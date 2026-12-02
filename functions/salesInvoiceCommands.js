@@ -5,6 +5,7 @@ const { billingActor } = require('./billingAccess');
 const { documentId, fail } = require('./companyActor');
 const { getStripe } = require('./stripe/stripeClient');
 const { isTaskChargeLine, draftTaskChargeMessage } = require('./jobScopePricing');
+const { assertCustomerBillingResetIdle } = require('./companyBillingResetState');
 
 const text = value => String(value ?? '').trim();
 const normalized = value => text(value).replace(/[^a-z0-9]/gi, '').toLowerCase();
@@ -120,6 +121,7 @@ function createSalesInvoiceCommands(db, stripeProvider = getStripe, now = () => 
       if (invoice.automationEmailStatus === 'sending' && Date.now() - millis(invoice.automationEmailStartedAt) < 300000) fail('failed-precondition', 'An invoice email is being sent. Wait for its result before changing this invoice.');
       if (invoice.paymentProcessing) fail('failed-precondition', 'A payment is being confirmed. Wait for its result before changing this invoice.');
       if (action === 'recordPayment') {
+        await assertCustomerBillingResetIdle(db, tx, companyId);
         const amounts = savedAmounts(invoice);
         if (closed(invoice) || !['open','overdue','partiallypaid'].includes(normalized(invoice.status))) fail('failed-precondition', 'Only an open invoice can receive a payment.');
         if (payment.amountCents > amounts.due) fail('failed-precondition', 'Payment exceeds the current balance. Record a customer credit separately.');

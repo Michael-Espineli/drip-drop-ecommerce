@@ -11,6 +11,7 @@ export const VIEW_ALL_OFFERED_WORK_PERMISSION_ID = "332";
 export const ACCEPT_OFFERED_WORK_PERMISSION_ID = "334";
 export const JOBS_PERMISSION_ID = "20";
 export const CREATE_JOBS_PERMISSION_ID = "22";
+export const MANAGE_JOB_TEMPLATES_PERMISSION_ID = "920";
 export const SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID = "23";
 export const UPDATE_JOBS_PERMISSION_ID = "24";
 export const EDIT_TEMPLATE_WORK_ORDERS_PERMISSION_ID = "28";
@@ -34,7 +35,7 @@ export const BASIC_WORK_ORDER_PERMISSION_IDS = [
 ];
 
 const webImplementedPermissionIds = new Set([
-  "100", "102", "104", "106", "268", "274", "408", "920",
+  "100", "102", "104", "106", "268", "274", "408", MANAGE_JOB_TEMPLATES_PERMISSION_ID,
   MANAGE_CUSTOMER_BILLING_PERMISSION_ID,
   "0", "10", "12", "14", "16", JOBS_PERMISSION_ID, CREATE_JOBS_PERMISSION_ID, SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID, UPDATE_JOBS_PERMISSION_ID, "26", CREATE_CUSTOM_WORK_ORDERS_FOR_SELF_PERMISSION_ID, EDIT_TEMPLATE_WORK_ORDERS_PERMISSION_ID, CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID, "30", CREATE_CUSTOM_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID, "32", "34", "36",
   "40", "42", "44", "50", "52", "54", "60", "62", "64", "66", FIELD_JOB_ESTIMATE_PLAN_PERMISSION_ID, FIELD_JOB_ESTIMATE_SEND_PERMISSION_ID,
@@ -52,7 +53,7 @@ const permissionCatalog = [
   {"id": "268", "name": "Private Personnel Files", "description": "View private personnel documents.", "category": "Management", "ios": true, "web": true},
   {"id": "274", "name": "Manage Performance Reviews", "description": "Create and update performance reviews and personnel attachments.", "category": "Management", "ios": true, "web": true},
   {"id": "408", "name": "Manage Connected Account", "description": "Manage company Stripe connection and payout configuration.", "category": "Finance", "ios": true, "web": true},
-  {"id": "920", "name": "Manage Job Templates", "description": "Manage job templates, availability, and template pay setup.", "category": "Settings", "ios": true, "web": true},
+  {"id": MANAGE_JOB_TEMPLATES_PERMISSION_ID, "name": "Manage Job Templates", "description": "Manage job templates, availability, and template pay setup.", "category": "Settings", "ios": true, "web": true},
   { id: "0", name: "Operations", description: "Can See the Operations Tabs", category: "Operations", ios: true, web: false },
   { id: "10", name: "Customer", description: "", category: "Operations", ios: true, web: false },
   { id: "12", name: "Create Customer", description: "", category: "Operations", ios: false, web: false },

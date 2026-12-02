@@ -2,6 +2,8 @@ const { HttpsError } = require('./appErrors');
 const {randomUUID}=require('node:crypto');
 const {createTechnicianWorkWorkflow,id,record,rows,date,key,stable,routeIds}=require('./technicianWorkWorkflow');
 const {calculatePayLines,reconcilePayLines,selectPayRate}=require('./payrollCalculation');
+const {clockIntervals,employeePayBasis,isEmployee,scheduleRef,splitClockInterval}=require('./employeePayroll');
+const {dateKey,timeZone}=require('./routeState');
 const fail=(code,message)=>{throw new HttpsError(code,message);};
 function createTechnicianTime(db,now=()=>new Date()) {
  const work=createTechnicianWorkWorkflow(db,now);
@@ -22,10 +24,19 @@ function createTechnicianTime(db,now=()=>new Date()) {
    if(log && !shift) fail('failed-precondition','The open work log has no active shift. Management must review it.');
    const staleShifts=openShifts.filter(v=>v.id!==shift?.id);
    const staleLogs=await Promise.all(staleShifts.map(v=>t.get(c.collection('workLogs').where('shiftId','==',v.id))));
-   if(d.action==='status') return {shiftId:shift?.id || null,logId:log?.id || null};
-   if(clock.lastRequestId===requestId) return {shiftId:clock.shiftId || '',logId:clock.logId || '',alreadyApplied:true};
    const when=now();
+   const basisFor=schedule=>shift && Object.hasOwn(shift,'employeePayBasis') ? shift.employeePayBasis
+     : employeePayBasis(schedule,actor.user,shift?.startTime || when,uid);
+   if(d.action==='status') {
+     const schedule=isEmployee(actor.user) ? (await t.get(scheduleRef(c))).data() : null;
+     const basis=basisFor(schedule);
+     return {shiftId:shift?.id || null,logId:log?.id || null,...(basis ? { employeePayBasis:basis } : {})};
+   }
+   if(clock.lastRequestId===requestId) return {shiftId:clock.shiftId || '',logId:clock.logId || '',alreadyApplied:true};
    const ctx=await work.context(t,c,actor);
+   const schedule=ctx.employeeSchedule;
+   const employeeBasis=basisFor(schedule);
+   const zone=schedule?.timeZone || timeZone(actor.company);
    const linkedOfferId=d.action==='clockOut' || d.offerId===undefined ? id(log?.workOfferId) : id(d.offerId);
    const linkedOffer=linkedOfferId ? record(await t.get(c.collection('workOffers').doc(linkedOfferId))) : null;
    const accepted=linkedOffer?.claims?.find(v=>v.workerId===uid && ['Accepted','Scheduled','In Progress','Completed'].includes(v.status));
@@ -33,10 +44,14 @@ function createTechnicianTime(db,now=()=>new Date()) {
    if(linkedOfferId && !accepted) fail('permission-denied','Choose accepted work assigned to you.');
    const agreedLines=(accepted?.agreement.quotedPayLines || []).filter(v=>v.rateType==='hourly');
    const uniqueHourly=[...new Set(agreedLines.map(v=>v.rateId))];
-   if(uniqueHourly.length>1) fail('failed-precondition','This offer has mixed hourly rates. Record time against its individual tasks instead.');
+   if(!employeeBasis && uniqueHourly.length>1) fail('failed-precondition','This offer has mixed hourly rates. Ask management to review the allocation.');
    const agreedRate=accepted?.agreement.rates?.find(v=>v.id===uniqueHourly[0]) || (accepted ? selectPayRate({companyId,technicianId:uid,workTypeId:'',basis:'technicianHourly',hourlyFallback:true,rates:accepted.agreement.rates || [],date:date(accepted.agreement.acceptedAt)}):null);
    const shiftRate=shift?.hourlyRateSnapshot || selectPayRate({companyId,technicianId:uid,workTypeId:'',basis:'technicianHourly',hourlyFallback:true,rates:ctx.rates,date:when});
-   const allocation={workOfferClaimId:accepted?.id || null,workOfferId:linkedOfferId || null,jobId:linkedOffer?.jobId || null,hourlyRateSnapshot:agreedRate || shiftRate || null,timePayIncluded:!!accepted && ['Offered Amount','Task Contracted Rates','Unpaid'].includes(accepted.agreement.paySource)};
+   const timePolicy=shift?.timePolicySnapshot || {payBreaks:employeeBasis ? true : ctx.settings.payBreaks===true,payLunches:ctx.settings.payLunches===true};
+   const allocation={workOfferClaimId:accepted?.id || null,workOfferId:linkedOfferId || null,jobId:linkedOffer?.jobId || null,
+     hourlyRateSnapshot:(employeeBasis ? shiftRate : agreedRate || shiftRate) || null,
+     timePayIncluded:employeeBasis ? employeeBasis==='pieceRate' : !!accepted && ['Offered Amount','Task Contracted Rates','Unpaid'].includes(accepted.agreement.paySource),
+     employeePayBasis:employeeBasis,timePolicySnapshot:timePolicy};
    staleShifts.forEach((stale,index)=>{
      const ends=rows(staleLogs[index]).filter(v=>v.endTime).map(v=>date(v.endTime).getTime()).filter(Number.isFinite);
      t.set(c.collection('shifts').doc(stale.id),{isCurrent:false,endTime:ends.length?new Date(Math.max(...ends)):stale.date,closedByReconciliation:true,payrollHistoricalRepairOnly:true,repairReason:'Legacy shift left open after its work logs closed.'},{merge:true});
@@ -44,7 +59,7 @@ function createTechnicianTime(db,now=()=>new Date()) {
    if(d.action==='clockIn') {
     if(shift || log) return {shiftId:shift?.id || '',logId:log?.id || '',alreadyApplied:true};
     const shiftId='comp_shi_'+stable(uid+'_'+requestId),logId='work_log_'+stable(shiftId+'_start');
-    t.set(c.collection('shifts').doc(shiftId),{id:shiftId,date:when,techId:uid,techName:actor.name,isCurrent:true,estimatedTime:0,estimatedMiles:0,startTime:when,endTime:null,hourlyRateSnapshot:shiftRate || null,timePolicySnapshot:{payBreaks:ctx.settings.payBreaks===true,payLunches:ctx.settings.payLunches===true}});
+    t.set(c.collection('shifts').doc(shiftId),{id:shiftId,date:when,techId:uid,techName:actor.name,isCurrent:true,estimatedTime:0,estimatedMiles:0,startTime:when,endTime:null,hourlyRateSnapshot:shiftRate || null,timePolicySnapshot:timePolicy,employeePayBasis:employeeBasis,payrollTimeZone:zone});
     t.set(c.collection('workLogs').doc(logId),{id:logId,shiftId,startTime:when,startLatitude:0,startLongitude:0,type:'Working',...allocation,companyId,companyName:actor.company.name || '',userId:uid,userName:actor.name,current:true});
     clock={shiftId,logId,lastRequestId:requestId};
    } else {
@@ -71,10 +86,61 @@ function createTechnicianTime(db,now=()=>new Date()) {
    const collection=source==='workLogs'?'shifts':'activeRoutes';
    const parent=record(await t.get(c.collection(collection).doc(sourceId)));
    if(!parent) return;
-   const [settingsSnap,wide,ratesSnap,oldSnap,logsSnap]=await Promise.all([t.get(c.collection('paySettings').doc('main')),t.get(c.collection('settings').doc('companyWide')),t.get(c.collection('technicianRates').where('technicianId','==',id(parent.techId))),t.get(c.collection('technicianPayLineItems').where(source==='workLogs'?'shiftId':'activeRouteId','==',sourceId)),t.get(c.collection(source==='workLogs'?'workLogs':'activeRouteLogs').where(source==='workLogs'?'shiftId':'activeRouteId','==',sourceId))]);
+   const [settingsSnap,wide,ratesSnap,oldSnap,logsSnap,scheduleSnap,workerSnap]=await Promise.all([t.get(c.collection('paySettings').doc('main')),t.get(c.collection('settings').doc('companyWide')),t.get(c.collection('technicianRates').where('technicianId','==',id(parent.techId))),t.get(c.collection('technicianPayLineItems').where(source==='workLogs'?'shiftId':'activeRouteId','==',sourceId)),t.get(c.collection(source==='workLogs'?'workLogs':'activeRouteLogs').where(source==='workLogs'?'shiftId':'activeRouteId','==',sourceId)),t.get(scheduleRef(c)),t.get(c.collection('companyUsers').where('userId','==',id(parent.techId)))]);
    const settings=settingsSnap.data() || {},wideData=wide.data() || {};
    if(parent.payrollHistoricalRepairOnly && oldSnap.empty) return;
    if([settings.payrollEnabled,settings.companyPayrollEnabled,wideData.payrollEnabled,wideData.companyPayrollEnabled].includes(false) || settings.payrollDisabled===true || wideData.payrollDisabled===true) return;
+   const employeeBasis=Object.hasOwn(parent,'employeePayBasis') ? parent.employeePayBasis
+     : employeePayBasis(scheduleSnap.data(),rows(workerSnap).find(isEmployee),parent.startTime || parent.date,parent.techId);
+   if(employeeBasis) {
+     if(source!=='workLogs') {
+       const result=reconcilePayLines({existing:rows(oldSnap)});
+       result.writes.forEach(line=>t.set(c.collection('technicianPayLineItems').doc(line.id),line,{merge:true}));
+       return;
+     }
+     if(parent.isCurrent!==false || !parent.endTime) return;
+     const zone=parent.payrollTimeZone || scheduleSnap.data()?.timeZone || 'UTC';
+     const finishedAt=date(parent.endTime),startedAt=date(parent.startTime || parent.date);
+     const elapsed=finishedAt-startedAt, valid=elapsed>0 && elapsed<=7*86400000;
+     const intervals=valid ? clockIntervals(rows(logsSnap),parent.timePolicySnapshot || settings,{start:startedAt.getTime(),end:finishedAt.getTime()}) : [];
+     const days=new Map();
+     intervals.filter(interval=>interval.type!=='unpaidBreak').forEach(interval=>{
+       splitClockInterval(interval,zone).forEach(segment=>{
+         const day=days.get(segment.day) || {start:segment.start,milliseconds:0};
+         day.milliseconds+=segment.milliseconds; days.set(segment.day,day);
+       });
+     });
+     const rate=parent.hourlyRateSnapshot || selectPayRate({companyId,technicianId:parent.techId,workTypeId:'',basis:'technicianHourly',
+       hourlyFallback:true,rates:rows(ratesSnap),date:startedAt});
+     const allTime=[...days.values()].reduce((sum,day)=>sum+day.milliseconds,0);
+     const amounts=new Map(days);
+     if(!amounts.size && !valid) {
+       const fallback=Number.isFinite(startedAt.getTime()) ? startedAt : nowAt;
+       amounts.set(dateKey(fallback,zone),{start:fallback.getTime(),milliseconds:0});
+     }
+     let accrued=0;
+     const previous=rows(oldSnap);
+     const priorPay=previous.filter(line=>line.employeePayBasis!=='hourly' && line.calculationStatus!=='voided'
+       && (line.approvedAt || line.paidAt || line.payStatementId || line.exportBatchId || ['approved','paid','adjusted'].includes(line.calculationStatus)));
+     const generated=employeeBasis==='hourly' && !priorPay.length ? [...amounts].map(([day,entry])=>{
+       const total=Math.round((accrued+entry.milliseconds)*Number(rate?.amountCents || 0)/3600000)-
+         Math.round(accrued*Number(rate?.amountCents || 0)/3600000);
+       accrued+=entry.milliseconds;
+       const notes=!valid ? 'Review the recorded shift start and end.' : !(rate?.amountCents>0) ? 'Set a general hourly rate for this employee.' : null;
+       return {id:'comp_pay_employee_'+stable(sourceId+'_'+day),companyId,technicianId:parent.techId,technicianName:parent.techName || parent.techId,workerType:'Employee',
+         employeePayBasis:'hourly',source:'manualAdjustment',payrollSource:'workLogs',shiftId:sourceId,serviceStopId:null,
+         payrollComponentId:'employeeShift:'+sourceId+':'+day,displayTitle:'Employee hourly wages',payTypeName:'Clocked shift',
+         completedDate:new Date(entry.start),calculatedAt:nowAt,rateId:rate?.id || null,rateType:'hourly',payBasis:'technicianHourly',
+         quantity:entry.milliseconds/60000,quantityUnit:'minutes',rateAmountCents:rate?.amountCents || 0,
+         totalAmountCents:notes ? 0 : total,calculationStatus:notes ? 'needsReview' : 'calculated',notes};
+     }) : [];
+     const result=reconcilePayLines({generated,existing:previous});
+     result.writes.forEach(line=>t.set(c.collection('technicianPayLineItems').doc(line.id),line,{merge:true}));
+     t.set(c.collection(collection).doc(sourceId),{employeePayBasis:employeeBasis,payrollTimeMinutes:allTime/60000,
+       payrollNeedsReview:!valid || priorPay.length>0 || generated.some(line=>line.calculationStatus==='needsReview'),
+       payrollConflictIds:result.conflicts},{merge:true});
+     return;
+   }
    const selected=settings.hourlyPaySource;
    if(source==='workLogs' && selected!=='workLogs' || source!=='workLogs' && !['activeRouteDuration','activeRouteLogs'].includes(selected) || !['hourlyOnly','hybrid'].includes(settings.payMode)) return;
    const closed=source==='workLogs'?parent.isCurrent===false && parent.endTime:parent.endTime && ['finished','completed'].includes(key(parent.status));

@@ -1,4 +1,5 @@
 import { lazy } from "react";
+import { TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
 
 const Home = lazy(() => import("../../views/Home"))
 
@@ -139,7 +140,8 @@ export const adminRoutes = [
     {
         path: '/admin/tester-strip-profiles',
         element: <TesterStripProfiles />,
-        role: 'Admin'
+        role: 'Admin',
+        featureFlagId: TESTER_STRIPS_FEATURE_FLAG_ID,
     }
     ,
     {

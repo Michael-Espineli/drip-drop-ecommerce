@@ -52,7 +52,7 @@ import {
     OFFERED_WORK_PERMISSION_ID,
     SERVICE_AGREEMENTS_PERMISSION_ID,
 } from "../utils/companyPermissions";
-import { PNL_VIEWER_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
+import { PNL_VIEWER_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
 
 export const companyBillingNav = [
     { id: 66, title: 'Estimates', icon: <MdOutlineRequestQuote />, role: 'Company', path: '/company/estimates', category: 'Finance', permissionId: '620', featureFlagId: 'feature_flag_007' },
@@ -67,7 +67,7 @@ export const allNav = [
     { id: 1, title: 'Dashboard', icon: <AiOutlineDashboard />, role: 'Admin', path: '/admin/dashboard', category: 'NA' },
     { id: 4, title: 'Universal Equipment', icon: <FaUsers />, role: 'Admin', path: '/admin/universal-equipment', category: 'Development' },
     { id: 13, title: 'Universal Readings & Dosages', icon: <FaClipboardList />, role: 'Admin', path: '/admin/universal-readings-dosages', category: 'Development' },
-    { id: 16, title: 'Tester Strip Profiles', icon: <FaClipboardList />, role: 'Admin', path: '/admin/tester-strip-profiles', category: 'Development' },
+    { id: 16, title: 'Tester Strip Profiles', icon: <FaClipboardList />, role: 'Admin', path: '/admin/tester-strip-profiles', category: 'Development', featureFlagId: TESTER_STRIPS_FEATURE_FLAG_ID },
     { id: 5, title: 'Feature Flags', icon: <AiOutlineApi />, role: 'Admin', path: '/admin/feature-flags', category: 'Development' },
     { id: 20, title: 'Permissions', icon: <MdSecurity />, role: 'Admin', path: '/admin/permissions', category: 'Development' },
     { id: 10, title: 'Product Feedback', icon: <GiBugNet />, role: 'Admin', path: '/admin/product-feedback', category: 'Development' },

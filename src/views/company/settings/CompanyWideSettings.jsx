@@ -20,6 +20,7 @@ import { collection, doc, getCountFromServer, getDoc, serverTimestamp, writeBatc
 import toast from "react-hot-toast";
 import { Context } from "../../../context/AuthContext";
 import { db } from "../../../utils/config";
+import { TESTER_STRIPS_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import {
   COMPANY_WIDE_SETTINGS_DOC_ID,
   DEFAULT_COMPANY_WORK_SETTINGS,
@@ -162,6 +163,17 @@ const onOffLabel = (enabled) => (enabled ? "On" : "Off");
 
 const settingSections = [
   {
+    title: "Route Mileage",
+    icon: MapIcon,
+    items: [
+      {
+        key: "requireEmployeeRouteMileage",
+        label: "Require route mileage for employees",
+        helper: "Employees must enter starting and ending odometer readings to finish a route. Contractors choose their own reminder preference.",
+      },
+    ],
+  },
+  {
     title: "Offered Work",
     icon: BriefcaseIcon,
     items: [
@@ -286,8 +298,11 @@ const CompanyWideSettings = () => {
     setPayrollEnabled,
     setSalesBillingAutomationEnabled,
     user,
+    featureFlagsLoaded,
+    isFeatureEnabled,
   } = useContext(Context);
   const { requirePermission } = useCompanyPermissions();
+  const testerStripsEnabled = featureFlagsLoaded && isFeatureEnabled(TESTER_STRIPS_FEATURE_FLAG_ID);
   const currentCompanyId = useRef(recentlySelectedCompany);
   currentCompanyId.current = recentlySelectedCompany;
   const loadedSettings = useRef(DEFAULT_COMPANY_WORK_SETTINGS);
@@ -398,7 +413,7 @@ const CompanyWideSettings = () => {
         safeGetDocData(companyDocRef(recentlySelectedCompany), "company profile"),
         safeGetDocData(emailConfigurationRef(recentlySelectedCompany), "email configuration"),
         safeGetDocData(paySettingsRef(recentlySelectedCompany), "payroll settings"),
-        safeGetDocData(testerStripSettingsRef(recentlySelectedCompany), "tester strip settings"),
+        testerStripsEnabled ? safeGetDocData(testerStripSettingsRef(recentlySelectedCompany), "tester strip settings") : null,
         safeGetDocData(recurringStopCounterRef(recentlySelectedCompany), "recurring service stop counter"),
         safeGetDocData(workOrderCounterRef(recentlySelectedCompany), "work order counter"),
         safeGetCollectionCount(refs.taskGroups, "task groups"),
@@ -447,7 +462,7 @@ const CompanyWideSettings = () => {
     return () => {
       cancelled = true;
     };
-  }, [recentlySelectedCompany]);
+  }, [recentlySelectedCompany, testerStripsEnabled]);
 
   const updateSetting = (key, value) => {
     setSettings((current) => normalizeCompanyWorkSettings({
@@ -640,7 +655,7 @@ const CompanyWideSettings = () => {
         {overviewLoading ? (
           <OverviewLoading />
         ) : (
-          <CompanyOverview overview={overview} currentUserId={user?.uid || ""} />
+          <CompanyOverview overview={overview} currentUserId={user?.uid || ""} testerStripsEnabled={testerStripsEnabled} />
         )}
 
         {loading ? (
@@ -751,7 +766,7 @@ const OverviewLoading = () => (
   </section>
 );
 
-const CompanyOverview = ({ overview, currentUserId }) => {
+const CompanyOverview = ({ overview, currentUserId, testerStripsEnabled }) => {
   const company = overview.company || {};
   const emailConfiguration = overview.emailConfiguration || {};
   const paySettings = overview.paySettings || {};
@@ -768,10 +783,11 @@ const CompanyOverview = ({ overview, currentUserId }) => {
     ? testerStripSettings.enabledProfileIds.length
     : 0;
   const payrollEnabled = isPayrollEnabled(company) && isPayrollEnabled(paySettings);
-  const setupConfigured = counts.taskGroups > 0 || counts.jobTemplates > 0 || counts.termsTemplates > 0 || counts.productCatalog > 0 || counts.vendorItems > 0;
-  const poolDataConfigured = counts.readingTemplates > 0 || counts.dosageTemplates > 0 || enabledTesterProfiles > 0;
+  const setupConfigured = counts.taskGroups > 0 || counts.jobTemplates > 0 || counts.termsTemplates > 0
+    || counts.productCatalog > 0 || counts.vendorItems > 0 || counts.onboardingChecklist > 0;
+  const poolDataConfigured = counts.readingTemplates > 0 || counts.dosageTemplates > 0 || (testerStripsEnabled && enabledTesterProfiles > 0);
   const payrollConfigured = Boolean(overview.paySettings);
-  const customerSetupConfigured = counts.pipelineStages > 0 || counts.onboardingChecklist > 0;
+  const customerSetupConfigured = counts.pipelineStages > 0;
 
   return (
     <section className="space-y-4">
@@ -840,6 +856,7 @@ const CompanyOverview = ({ overview, currentUserId }) => {
             { to: "/company/settings/terms-templates", label: "Terms Templates" },
             { to: "/company/settings/product-catalog", label: "Products" },
             { to: "/company/settings/vendor-items", label: "Vendor Items" },
+            { to: "/company/settings/user-onboarding-checklist", label: "User Onboarding Checklist" },
           ]}
         >
           <OverviewRow label="Task groups" value={formatCount(counts.taskGroups, "group")} />
@@ -847,6 +864,7 @@ const CompanyOverview = ({ overview, currentUserId }) => {
           <OverviewRow label="Terms templates" value={formatCount(counts.termsTemplates, "template")} />
           <OverviewRow label="Products" value={formatCount(counts.productCatalog, "product")} />
           <OverviewRow label="Vendor items" value={formatCount(counts.vendorItems, "vendor item")} />
+          <OverviewRow label="User onboarding items" value={formatCount(counts.onboardingChecklist, "item")} />
         </OverviewCard>
 
         <OverviewCard
@@ -855,13 +873,13 @@ const CompanyOverview = ({ overview, currentUserId }) => {
           badge={<StatusPill enabled={poolDataConfigured}>{poolDataConfigured ? "Mapped" : "Needs setup"}</StatusPill>}
           links={[
             { to: "/company/readingsAndDosages", label: "Readings & Dosages" },
-            { to: "/company/settings/tester-strips", label: "Tester Strips" },
+            ...(testerStripsEnabled ? [{ to: "/company/settings/tester-strips", label: "Tester Strips" }] : []),
             { to: "/company/settings/stop-data", label: "Stop Data" },
           ]}
         >
           <OverviewRow label="Reading templates" value={formatCount(counts.readingTemplates, "template")} />
           <OverviewRow label="Dosage templates" value={formatCount(counts.dosageTemplates, "template")} />
-          <OverviewRow label="Tester strip profiles" value={formatCount(enabledTesterProfiles, "enabled profile")} />
+          {testerStripsEnabled && <OverviewRow label="Tester strip profiles" value={formatCount(enabledTesterProfiles, "enabled profile")} />}
           <OverviewRow label="Next recurring stop" value={formatNextNumber(counters.recurringServiceStops, "RSS")} />
         </OverviewCard>
 
@@ -882,12 +900,8 @@ const CompanyOverview = ({ overview, currentUserId }) => {
           title="Customer Setup"
           icon={ChatBubbleLeftRightIcon}
           badge={<StatusPill enabled={customerSetupConfigured}>{customerSetupConfigured ? "Pipeline" : "Needs setup"}</StatusPill>}
-          links={[
-            { to: "/company/settings/onboarding-checklist", label: "Onboarding Checklist" },
-            { to: "/company/settings/onboarding-checklist#customer-pipeline", label: "Customer Pipeline" },
-          ]}
+          links={[{ to: "/company/settings/customer-onboarding-pipeline", label: "Customer Onboarding Pipeline" }]}
         >
-          <OverviewRow label="Onboarding items" value={formatCount(counts.onboardingChecklist, "item")} />
           <OverviewRow label="Pipeline stages" value={formatCount(counts.pipelineStages, "stage")} />
           <OverviewRow label="Lead sources" value={formatCount(counts.leadSources, "source")} />
           <OverviewRow label="Next work order" value={formatNextNumber(counters.workOrders, "J")} />

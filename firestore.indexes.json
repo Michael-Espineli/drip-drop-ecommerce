@@ -1,6 +1,30 @@
 {
   "indexes": [
     {
+      "collectionGroup": "shifts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "techId", "order": "ASCENDING" },
+        { "fieldPath": "startTime", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "workLogs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "endTime", "order": "ASCENDING" },
+        { "fieldPath": "startTime", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "payrollRuns",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "endDay", "order": "ASCENDING" },
+        { "fieldPath": "startDay", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "salesAgreements",
       "queryScope": "COLLECTION",
       "fields": [
@@ -2369,6 +2393,13 @@
     }
   ],
   "fieldOverrides": [
+    {
+      "collectionGroup": "payrollSchedules",
+      "fieldPath": "nextRunAt",
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+      ]
+    },
     {
       "collectionGroup": "tasks",
       "fieldPath": "workerId",

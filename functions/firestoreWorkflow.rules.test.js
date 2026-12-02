@@ -79,4 +79,17 @@ test('pay managers can add visit rates while legacy task rates stay historical',
  await denied(() => updateDoc(doc(manager, p + 'technicianRates/legacy-task'), { amountCents: 6000 }));
  await updateDoc(doc(manager, p + 'technicianRates/legacy-task'), { status: 'archived' });
 });
+test('payroll run records and reserved earnings are controlled by server commands', async () => {
+ await seeded;
+ await db.doc(p + 'payrollSchedules/main').set({ mode: 'automatic' });
+ await db.doc(p + 'payrollRuns/period').set({ status: 'readyForExport' });
+ await denied(() => getDoc(doc(tech, p + 'payrollRuns/period')));
+ await denied(() => updateDoc(doc(manager, p + 'payrollSchedules/main'), { mode: 'manual' }));
+ await denied(() => updateDoc(doc(manager, p + 'payrollRuns/period'), { status: 'paidExternally' }));
+ const path = p + 'technicianPayLineItems/reserved';
+ await db.doc(path).set({ technicianId: 'tech', totalAmountCents: 3500, exportBatchId: 'payrollRun_period' });
+ await getDoc(doc(tech, path));
+ await denied(() => updateDoc(doc(manager, path), { totalAmountCents: 500, exportBatchId: null }));
+ await denied(() => setDoc(doc(manager, p + 'technicianPayLineItems/forged-export'), { technicianId: 'tech', exportBatchId: 'payrollRun_period' }));
+});
 after(async()=>{for(const item of clients){await terminate(item.firestore);await deleteApp(item.app);}await admin.app().delete();});

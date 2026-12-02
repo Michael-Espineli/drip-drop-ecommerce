@@ -6025,20 +6025,16 @@ const JobDetailView = () => {
   const renderCustomerDetailLink = (label, source = {}, className = "", fallback = "Customer") => {
     const displayName = label || fallback;
     const customerDetailId = getCustomerDetailId(source);
-    const sharedClassName = className.trim();
 
     if (!customerDetailId || !displayName || displayName === "—" || displayName === "Not set") {
-      return <span className={sharedClassName}>{displayName}</span>;
+      return <span>{displayName}</span>;
     }
 
     return (
       <Link
         to={`/company/customers/details/${customerDetailId}`}
         onClick={(event) => event.stopPropagation()}
-        className={[
-          sharedClassName,
-          "text-blue-700 hover:text-blue-900 hover:underline",
-        ].filter(Boolean).join(" ")}
+        className={className || "text-blue-700 hover:text-blue-900 hover:underline"}
       >
         {displayName}
       </Link>
@@ -16334,10 +16330,11 @@ const JobDetailView = () => {
     const scheduleTaskFieldLabelClass = "block text-xs font-bold uppercase tracking-wide text-slate-600";
     const scheduleTaskInputClass =
       "mt-1 w-full rounded-md border border-slate-300 bg-white p-2 text-sm font-medium normal-case tracking-normal text-slate-800 disabled:cursor-not-allowed disabled:opacity-50";
+    const schedulePickerHeight = "max(44px, 2.75rem)";
     const scheduleSelectStyles = workspaceSelectStyles({
       control: (base, state) => ({
         ...base,
-        minHeight: 40,
+        height: schedulePickerHeight,
         borderColor: state.isFocused ? "#3b82f6" : "#cbd5e1",
         boxShadow: state.isFocused ? "0 0 0 2px rgba(59, 130, 246, 0.12)" : "none",
         "&:hover": { borderColor: state.isFocused ? "#3b82f6" : "#94a3b8" },
@@ -16440,7 +16437,8 @@ const JobDetailView = () => {
           value={form.serviceDate}
           onChange={(event) => updateForm("serviceDate", event.target.value)}
           disabled={saving}
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+          style={{ height: schedulePickerHeight }}
+          className="mt-1 block w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         />
       </label>
     );
@@ -16450,7 +16448,7 @@ const JobDetailView = () => {
           Estimated Duration (Min)
           <input
             type="number"
-            min="1"
+            min={plannedStop ? 0 : 1}
             step="1"
             value={form.estimatedDuration}
             onChange={(event) => updateForm("estimatedDuration", event.target.value)}
@@ -19206,97 +19204,90 @@ const JobDetailView = () => {
 
       <div className="w-full space-y-6">
         <WorkspaceRecordHeader
-          title={job.type || "Job Details"}
-          eyebrow="Job details"
+          title={isInitialShellLoading ? "Job" : (
+            <>
+              {`Job: ${displayReferenceValue(job.internalId, "—")}, `}
+              {renderCustomerDetailLink(
+                getCustomerDisplayName(),
+                {},
+                "text-inherit underline decoration-white/50 underline-offset-4 hover:decoration-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+              )}
+              {`, Created ${formattedDateCreated}`}
+            </>
+          )}
+          description={!isInitialShellLoading && (
+            <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <span>Last updated {formattedLastUpdated}</span>
+              <button
+                type="button"
+                onClick={() => setShowJobHistoryModal(true)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/30 bg-white/10 text-white transition hover:bg-white/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                aria-label="View job history"
+                title="View job history"
+              >
+                <GoHistory className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </span>
+          )}
           backLink={{ to: "/company/jobs", label: "Back to Jobs" }}
         >
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0">
               {isInitialShellLoading ? (
-                <div className="animate-pulse space-y-3">
-                  <div className="flex flex-wrap gap-2">
-                    <div className="h-7 w-24 rounded-full bg-slate-200" />
-                    <div className="h-7 w-28 rounded-full bg-slate-200" />
-                    <div className="h-7 w-32 rounded-full bg-slate-200" />
-                  </div>
-                  <div className="h-8 w-64 max-w-full rounded bg-slate-200" />
-                  <div className="h-4 w-80 max-w-full rounded bg-slate-100" />
+                <div className="flex animate-pulse flex-wrap gap-2">
+                  <div className="h-7 w-24 rounded-full bg-slate-200" />
+                  <div className="h-7 w-28 rounded-full bg-slate-200" />
+                  <div className="h-7 w-32 rounded-full bg-slate-200" />
                 </div>
               ) : (
-                <>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {job.internalId && (
-                      <span className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-                        {displayReferenceValue(job.internalId, "Job")}
-                      </span>
-                    )}
-                    <div className="min-w-[180px]">
-                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Billing</p>
-                      <Select
-                        value={edit ? selectedBillingStatus : statusSelectOption(job.billingStatus, "Draft")}
-                        options={billingStatusOptions}
-                        onChange={(opt) => handleQuickJobSelectChange("billingStatus", opt)}
-                        isSearchable
-                        isDisabled={Boolean(quickSavingJobField) || !canUpdateCurrentJob}
-                        placeholder={quickSavingJobField === "billingStatus" ? "Saving..." : "Billing status"}
-                        theme={selectTheme}
-                        styles={selectStyles}
-                        menuPortalTarget={selectMenuPortalTarget}
-                        menuPosition="fixed"
-                      />
-                    </div>
-                    <div className="min-w-[190px]">
-                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Operations</p>
-                      <Select
-                        value={edit ? selectedOperationStatus : statusSelectOption(job.operationStatus, "Estimate Pending")}
-                        aria-label="Job operations status"
-                        options={operationStatusOptions}
-                        onChange={(opt) => handleQuickJobSelectChange("operationStatus", opt)}
-                        isSearchable
-                        isDisabled={Boolean(quickSavingJobField) || !canUpdateCurrentJob}
-                        placeholder={quickSavingJobField === "operationStatus" ? "Saving..." : "Operations status"}
-                        theme={selectTheme}
-                        styles={selectStyles}
-                        menuPortalTarget={selectMenuPortalTarget}
-                        menuPosition="fixed"
-                      />
-                    </div>
-                    <div className="min-w-[190px]">
-                      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Priority</p>
-                      <Select
-                        value={edit ? selectedSolutionTier : issuePrioritySelectOption(job.issuePriorityLevel || job.priorityLevel || job.solutionTier)}
-                        options={issuePriorityOptions}
-                        onChange={(opt) => handleQuickJobSelectChange("priority", opt)}
-                        isSearchable={false}
-                        isDisabled={Boolean(quickSavingJobField) || !canUpdateCurrentJob}
-                        placeholder={quickSavingJobField === "priority" ? "Saving..." : "Issue priority"}
-                        theme={selectTheme}
-                        styles={selectStyles}
-                        menuPortalTarget={selectMenuPortalTarget}
-                        menuPosition="fixed"
-                      />
-                    </div>
+                <div role="group" aria-label="Job status and priority" className="flex flex-wrap items-center gap-2">
+                  <div className="min-w-[180px]">
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Billing</p>
+                    <Select
+                      value={edit ? selectedBillingStatus : statusSelectOption(job.billingStatus, "Draft")}
+                      options={billingStatusOptions}
+                      onChange={(opt) => handleQuickJobSelectChange("billingStatus", opt)}
+                      isSearchable
+                      isDisabled={Boolean(quickSavingJobField) || !canUpdateCurrentJob}
+                      placeholder={quickSavingJobField === "billingStatus" ? "Saving..." : "Billing status"}
+                      theme={selectTheme}
+                      styles={selectStyles}
+                      menuPortalTarget={selectMenuPortalTarget}
+                      menuPosition="fixed"
+                    />
                   </div>
-
-                  <div className="mt-2 flex max-w-3xl flex-col gap-2 text-sm text-slate-600 sm:flex-row sm:items-center sm:justify-between">
-                    <p>
-                      {renderCustomerDetailLink(getCustomerDisplayName())} · Created {formattedDateCreated}
-                    </p>
-
-                    <div className="inline-flex items-center gap-2 sm:justify-end">
-                      <span>Last updated {formattedLastUpdated}</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowJobHistoryModal(true)}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-blue-200 bg-blue-50 text-blue-700 transition hover:bg-blue-100 hover:text-blue-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
-                        aria-label="View job history"
-                        title="View job history"
-                      >
-                        <GoHistory className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    </div>
+                  <div className="min-w-[190px]">
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Operations</p>
+                    <Select
+                      value={edit ? selectedOperationStatus : statusSelectOption(job.operationStatus, "Estimate Pending")}
+                      aria-label="Job operations status"
+                      options={operationStatusOptions}
+                      onChange={(opt) => handleQuickJobSelectChange("operationStatus", opt)}
+                      isSearchable
+                      isDisabled={Boolean(quickSavingJobField) || !canUpdateCurrentJob}
+                      placeholder={quickSavingJobField === "operationStatus" ? "Saving..." : "Operations status"}
+                      theme={selectTheme}
+                      styles={selectStyles}
+                      menuPortalTarget={selectMenuPortalTarget}
+                      menuPosition="fixed"
+                    />
                   </div>
-                </>
+                  <div className="min-w-[190px]">
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Priority</p>
+                    <Select
+                      value={edit ? selectedSolutionTier : issuePrioritySelectOption(job.issuePriorityLevel || job.priorityLevel || job.solutionTier)}
+                      options={issuePriorityOptions}
+                      onChange={(opt) => handleQuickJobSelectChange("priority", opt)}
+                      isSearchable={false}
+                      isDisabled={Boolean(quickSavingJobField) || !canUpdateCurrentJob}
+                      placeholder={quickSavingJobField === "priority" ? "Saving..." : "Issue priority"}
+                      theme={selectTheme}
+                      styles={selectStyles}
+                      menuPortalTarget={selectMenuPortalTarget}
+                      menuPosition="fixed"
+                    />
+                  </div>
+                </div>
               )}
             </div>
             <div className="flex flex-wrap justify-start gap-2 lg:justify-end lg:pl-4">

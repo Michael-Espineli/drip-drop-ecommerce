@@ -4,6 +4,7 @@ const { calculatePayLines, normalizePaySources } = require('./payrollCalculation
 const { loadPayrollBodyOfWaterScope } = require('./payrollBodyOfWaterScope');
 const { started:workStarted, newActiveRoute } = require('./routeState');
 const { workOfferRouteSummary } = require('./workOfferRouteSummary');
+const { employeePayBasis, isEmployee, scheduleRef } = require('./employeePayroll');
 const str = v => String(v ?? '').trim();
 const id = v => str(typeof v === 'object' ? v?.id : v);
 const list = v => Array.isArray(v) ? v : [];
@@ -46,8 +47,8 @@ function createTechnicianWorkWorkflow(db, now = () => new Date()) {
   }
   const can = (a, permission) => a.admin || a.permissions.includes(permission);
   async function context(t, c, a) {
-    const [wide, settings, types, rates] = await Promise.all([t.get(c.collection('settings').doc('companyWide')), t.get(c.collection('paySettings').doc('main')), t.get(c.collection('companyPayTypes')), t.get(c.collection('technicianRates').where('technicianId','==',a.uid))]);
-    return { wide: wide.data() || {}, settings: { ...(settings.data() || {}), ...((wide.data()?.payrollEnabled === false || wide.data()?.companyPayrollEnabled === false || wide.data()?.payrollDisabled === true) ? { payrollEnabled:false } : {}) }, workTypes: rows(types), rates: rows(rates), workers:[{ ...a.user, userId:a.uid, userName:a.name }] };
+    const [wide, settings, types, rates, schedule] = await Promise.all([t.get(c.collection('settings').doc('companyWide')), t.get(c.collection('paySettings').doc('main')), t.get(c.collection('companyPayTypes')), t.get(c.collection('technicianRates').where('technicianId','==',a.uid)), isEmployee(a.user) ? t.get(scheduleRef(c)) : null]);
+    return { wide: wide.data() || {}, settings: { ...(settings.data() || {}), ...((wide.data()?.payrollEnabled === false || wide.data()?.companyPayrollEnabled === false || wide.data()?.payrollDisabled === true) ? { payrollEnabled:false } : {}) }, workTypes: rows(types), rates: rows(rates), workers:[{ ...a.user, userId:a.uid, userName:a.name }], employeeSchedule:schedule?.data() };
   }
   async function scopeFor(t, c, offer) {
     const jobId = id(offer.jobId);
@@ -85,9 +86,10 @@ function createTechnicianWorkWorkflow(db, now = () => new Date()) {
     ctx = { ...ctx, bodyOfWaterIdsByServiceLocation: await loadPayrollBodyOfWaterScope(t, c, [job, ...scope.stops], ctx.rates) };
     const selectedIds = unique(scope.stops.map(v=>v.id));
     ctx={...ctx,settings:paySettingsForOffer(offer,ctx.settings)};
+    const employeeBasis=employeePayBasis(ctx.employeeSchedule,actor.user,offer.proposedStartDate || scope.stops[0]?.serviceDate || now(),actor.uid);
     const allIds = selectedIds.length ? selectedIds : ['job'];
-    const fixed = offer.paySource === 'Offered Amount';
-    const incentive = offer.incentive || {};
+    const fixed = offer.paySource === 'Offered Amount' && employeeBasis!=='hourly';
+    const incentive = employeeBasis==='hourly' ? {} : offer.incentive || {};
     const lines = allIds.flatMap(stopId => {
       const typeId = offer.serviceStopTypeId || (offer.workPurpose === "diagnostic" ? "system_job_estimate_service_stop" : "system_job_service_stop");
       const tasks = selectedIds.length ? scope.tasks.filter(task => task.sourceStopId === stopId) : scope.tasks;
@@ -96,14 +98,14 @@ function createTechnicianWorkWorkflow(db, now = () => new Date()) {
         id: "offer_preview", jobId: offer.jobId, typeId, payTypeId: typeId,
         serviceDate: offer.proposedStartDate || now(), serviceLocationId: job?.serviceLocationId || "", estimatedMinutes,
       };
-      if (ctx.settings.payMode==='hourlyOnly' && ['workLogs','activeRouteDuration','activeRouteLogs'].includes(ctx.settings.hourlyPaySource) && !fixed && offer.paySource!=='Unpaid') {
+      if (employeeBasis==='hourly' || !employeeBasis && ctx.settings.payMode==='hourlyOnly' && ['workLogs','activeRouteDuration','activeRouteLogs'].includes(ctx.settings.hourlyPaySource) && !fixed && offer.paySource!=='Unpaid') {
         const minutes = Number(stop.estimatedMinutes || stop.estimatedDuration || estimatedMinutes);
         return calculatePayLines({...ctx,companyId,mode:'preview',tasks:[],serviceStop:{...stop,techId:actor.uid,payTypeId:'offer_hourly',estimatedMinutes:minutes},workTypes:[{id:'offer_hourly',name:'Hourly work',defaultRateType:'hourly'}],settings:{payMode:'hourlyOnly',hourlyPaySource:'serviceStopDuration'}});
       }
-      return calculatePayLines({ ...ctx, companyId, mode:'preview', serviceStop:{...stop, techId:actor.uid, tech:actor.name,
+      return calculatePayLines({ ...ctx, companyId, mode:'preview', serviceStop:{...stop, techId:actor.uid, tech:actor.name, employeePayBasis:employeeBasis,
         ...(fixed || offer.paySource === 'Unpaid' ? { payrollMode:'custom', manualPayOverrideCents:fixed ? allocation(cents(offer.offeredAmountCents),allIds,[stopId]) : 0 } : { payrollMode: 'automatic', manualPayOverrideCents: null }) }, tasks });
     });
-    if(ctx.settings.payMode==='hybrid' && ctx.settings.hourlyPaySource==='workLogs' && !fixed && offer.paySource!=='Unpaid') {
+    if(!employeeBasis && ctx.settings.payMode==='hybrid' && ctx.settings.hourlyPaySource==='workLogs' && !fixed && offer.paySource!=='Unpaid') {
       for(const stopId of allIds) {
         const stop=scope.stops.find(v=>v.id===stopId),minutes=Number(stop?.estimatedMinutes || stop?.estimatedDuration || offer.estimatedMinutes || scope.tasks.filter(v=>!v.sourceStopId || v.sourceStopId===stopId).reduce((sum,v)=>sum+Number(v.estimatedTime || 0),0));
         lines.push(...calculatePayLines({...ctx,companyId,mode:'preview',tasks:[],serviceStop:{id:'hourly_'+stopId,techId:actor.uid,payTypeId:'offer_hourly',serviceDate:stop?.serviceDate || offer.proposedStartDate || now(),estimatedDuration:minutes},workTypes:[{id:'offer_hourly',name:'Estimated clocked time',defaultRateType:'hourly'}],settings:{payMode:'hourlyOnly',hourlyPaySource:'serviceStopDuration'}}));

@@ -7,6 +7,8 @@ import { buildCompanyPayType, defaultStopPayCategories, emptyWorkTypeForm, rateT
 import PayRequestsPanel from './PayRequestsPanel';
 import PayStatementDailySummary from "./PayStatementDailySummary";
 import PayrollStopCompletion from "./PayrollStopCompletion";
+import CompanyPayrollRuns from "./CompanyPayrollRuns";
+import { EMPLOYEE_PAYROLL_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { buildStatementCandidateGroups, statementPreviewSummary, statementPreviewSummaryState } from "../../../utils/payroll/statementCandidates";
 import { canClearZeroTask, isTaskPayLine, normalizePaySources, suggestedBasis } from "../../../utils/payroll/payCalculation";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
@@ -1106,7 +1108,7 @@ const Payroll = ({ mode = "payroll" }) => {
   const [editingRateId, setEditingRateId] = useState("");
   const [activeTab, setActiveTab] = useState(() => {
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    const payrollTabs = ["statements", "lineItems", "requests"];
+    const payrollTabs = ["statements", "lineItems", "requests", "periods"];
     const setupTabs = ["overview", "stopPay", "rates", "settings"];
     return isSetupMode
       ? setupTabs.includes(requestedTab) ? requestedTab : "overview"
@@ -1221,7 +1223,7 @@ const Payroll = ({ mode = "payroll" }) => {
   useEffect(() => {
     setActiveTab(() => {
       const setupTabs = ["overview", "stopPay", "rates", "settings"];
-      const payrollTabs = ["statements", "lineItems", "requests"];
+      const payrollTabs = ["statements", "lineItems", "requests", "periods"];
       const allowedTabs = isSetupMode ? setupTabs : payrollTabs;
       const requestedTab = new URLSearchParams(location.search).get("tab");
       if (allowedTabs.includes(requestedTab)) return requestedTab;
@@ -1450,6 +1452,19 @@ const Payroll = ({ mode = "payroll" }) => {
     ["owner", "admin", "manager"].includes(String(companyUserAccess?.roleName || "").trim().toLowerCase());
   // Match the clearance callable's existing owner/admin/manager or 424 policy.
   const canManagePayroll = permissionsReady && (payrollAdministrator || can("424"));
+  const [employeePayrollEnabled, setEmployeePayrollEnabled] = useState(null);
+  useEffect(() => {
+    if (!canManagePayroll || !recentlySelectedCompany) return undefined;
+    let current = true;
+    getDoc(doc(db, "featureFlags", EMPLOYEE_PAYROLL_FEATURE_FLAG_ID)).then(snapshot => {
+      if (current) setEmployeePayrollEnabled(snapshot.exists() && snapshot.data()?.enabled === true);
+    }).catch(() => { if (current) setEmployeePayrollEnabled(false); });
+    return () => { current = false; };
+  }, [canManagePayroll, recentlySelectedCompany]);
+  const showEmployeePayroll = canManagePayroll && employeePayrollEnabled === true;
+  useEffect(() => {
+    if (activeTab === "periods" && (employeePayrollEnabled === false || (permissionsReady && !canManagePayroll))) setActiveTab("statements");
+  }, [activeTab, canManagePayroll, employeePayrollEnabled, permissionsReady]);
   const zeroTaskPermissionReason = !permissionsReady
     ? "Payroll permissions are still loading. Please wait."
     : !canManagePayroll ? "Your account cannot clear payroll tasks. Ask the company owner to enable Manage Payroll for your role." : "";
@@ -4730,6 +4745,7 @@ const Payroll = ({ mode = "payroll" }) => {
     ]
     : [
       ["statements", "Statements", "Pay statements and paid status"],
+      ...(showEmployeePayroll ? [["periods", "Payroll Periods", "Payroll preparation, exports, and external payment"]] : []),
       ["lineItems", "Line Items", "Payroll line review"],
       ["requests", "Pay Requests", "Rate changes, counteroffers, and pay questions"],
     ];
@@ -4750,7 +4766,7 @@ const Payroll = ({ mode = "payroll" }) => {
               >
                 Open Payroll
               </Link>
-            ) : (
+            ) : activeTab !== "periods" ? (
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto_auto]">
                 <input
                   type="date"
@@ -4796,8 +4812,21 @@ const Payroll = ({ mode = "payroll" }) => {
                 </PayrollActionButton>
                 <p className="col-span-full text-xs text-slate-600">Approve All covers the selected dates and technician across every page. Items that need review stay unapproved.</p>
               </div>
-            )}
+            ) : null}
         />
+
+        <div className="flex flex-wrap gap-2">
+          {tabItems.map(([tab, label]) => (
+            <button
+              key={tab}
+              onClick={() => handleTabChange(tab)}
+              className={`rounded-md px-4 py-2 text-sm font-bold transition ${activeTab === tab ? "bg-blue-600 text-white" : "bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
 
         {showServiceStopBackfillPanel && (
           <PayrollStopCompletion
@@ -4810,6 +4839,7 @@ const Payroll = ({ mode = "payroll" }) => {
             permissionsReady={permissionsReady}
             canPreview={can("240") && can("420")}
             canFinish={can("240") && can("244") && can("420")}
+            canManagePay={can("424")}
             otherAction={savingAction}
             onPayrollProcessed={reloadProcessedPayroll}
           />
@@ -4825,19 +4855,6 @@ const Payroll = ({ mode = "payroll" }) => {
           </section>
         ) : null}
 
-        <div className="flex flex-wrap gap-2">
-          {tabItems.map(([tab, label]) => (
-            <button
-              key={tab}
-              onClick={() => handleTabChange(tab)}
-              className={`rounded-md px-4 py-2 text-sm font-bold transition ${activeTab === tab ? "bg-blue-600 text-white" : "bg-white text-slate-700 hover:bg-slate-100"
-                }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
         {loading ? <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-500">Loading payroll...</div> : null}
         {error ? <div className="rounded-lg border border-slate-200 bg-white p-8 text-center">
           <button type="button" onClick={() => { setActionNotice(); setPayrollReloadVersion(version => version + 1); }}
@@ -4846,10 +4863,12 @@ const Payroll = ({ mode = "payroll" }) => {
         {!loading && !error && !isSetupMode && activeTab === "requests" && <PayRequestsPanel companyId={recentlySelectedCompany} companyUsers={companyUsers} workTypes={companyWorkTypes} payItems={lineItems} />}
         {!loading && !error && !isSetupMode && activeTab === "lineItems" ? renderLineItems() : null}
         {!loading && !error && !isSetupMode && activeTab === "statements" ? renderStatements() : null}
+        {showEmployeePayroll && !isSetupMode && activeTab === "periods" && <CompanyPayrollRuns key={recentlySelectedCompany} companyId={recentlySelectedCompany} />}
         {!loading && !error && isSetupMode && activeTab === "overview" ? renderSetupOverview() : null}
         {!loading && !error && isSetupMode && activeTab === "stopPay" ? renderStopPaySetup() : null}
         {!loading && !error && isSetupMode && activeTab === "rates" ? renderTechnicianRates() : null}
         {!loading && !error && isSetupMode && activeTab === "settings" ? renderSettings() : null}
+        {showEmployeePayroll && isSetupMode && activeTab === "settings" && <CompanyPayrollRuns key={recentlySelectedCompany} companyId={recentlySelectedCompany} setup />}
       </div>
       {renderStopPayEditorModal()}
       {renderAdvancedRatesDialog()}

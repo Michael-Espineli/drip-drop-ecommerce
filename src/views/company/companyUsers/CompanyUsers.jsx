@@ -9,6 +9,7 @@ import { Context } from "../../../context/AuthContext";
 import Select from 'react-select';
 import { Link } from 'react-router-dom';
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
+import { USER_ONBOARDING_MATRIX_PATH } from "../../../utils/userOnboarding";
 import toast from "react-hot-toast";
 import {
     canUsePersonalRouteVehicle,
@@ -405,9 +406,16 @@ const CompanyUsers = () => {
                     <ActionLink to="/company/settings" icon={MdSettings}>
                         Settings
                     </ActionLink>
-                    <ActionLink to="/company/settings/onboarding-checklist" icon={MdChecklist}>
-                        User Onboarding Checklist
-                    </ActionLink>
+                    {can("260") && (
+                        <ActionLink to={USER_ONBOARDING_MATRIX_PATH} icon={MdChecklist}>
+                            Onboarding Matrix
+                        </ActionLink>
+                    )}
+                    {can("900") && (
+                        <ActionLink to="/company/settings/user-onboarding-checklist" icon={MdChecklist}>
+                            User Onboarding Checklist
+                        </ActionLink>
+                    )}
                     <ActionLink to="/company/payroll" icon={MdPayment}>
                         Payroll
                     </ActionLink>

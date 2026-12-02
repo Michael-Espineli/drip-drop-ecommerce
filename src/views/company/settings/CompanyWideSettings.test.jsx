@@ -1,7 +1,7 @@
 import React, { act } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { getDoc, writeBatch } from "firebase/firestore";
+import { getCountFromServer, getDoc, writeBatch } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import CompanyWideSettings from "./CompanyWideSettings";
 
@@ -12,12 +12,20 @@ jest.mock("../../../utils/config", () => ({ db: {} }));
 jest.mock("react-hot-toast", () => ({ success: jest.fn(), error: jest.fn() }));
 jest.mock("firebase/firestore", () => ({
   doc: (_, ...parts) => parts.join("/"), collection: (_, ...parts) => parts.join("/"), getDoc: jest.fn(),
-  getCountFromServer: async () => ({ data: () => ({ count: 0 }) }), serverTimestamp: () => "server-time", writeBatch: jest.fn(),
+  getCountFromServer: jest.fn(), serverTimestamp: () => "server-time", writeBatch: jest.fn(),
 }));
 let storedSettings;
 let batch;
-const view = (company = "company") => <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-  <Context.Provider value={{ recentlySelectedCompany: company, user: { uid: "manager" }, setCustomerBillingEnabled: jest.fn(), setPayrollEnabled: jest.fn(), setSalesBillingAutomationEnabled: jest.fn() }}>
+const view = (company = "company", enabledFlags = []) => <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+  <Context.Provider value={{
+    recentlySelectedCompany: company,
+    user: { uid: "manager" },
+    setCustomerBillingEnabled: jest.fn(),
+    setPayrollEnabled: jest.fn(),
+    setSalesBillingAutomationEnabled: jest.fn(),
+    featureFlagsLoaded: true,
+    isFeatureEnabled: (id) => enabledFlags.includes(id),
+  }}>
     <CompanyWideSettings />
   </Context.Provider>
 </MemoryRouter>;
@@ -28,6 +36,35 @@ beforeEach(() => {
   batch = { set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) };
   writeBatch.mockReturnValue(batch);
   getDoc.mockImplementation(async (path) => ({ id: path.split('/').pop(), exists: () => path.endsWith('/companyWide'), data: () => storedSettings[path] || {} }));
+  getCountFromServer.mockResolvedValue({ data: () => ({ count: 0 }) });
+});
+
+test("the snapshot gives user onboarding and customer setup separate destinations", async () => {
+  getCountFromServer.mockImplementation(async (path) => ({
+    data: () => ({ count: path.endsWith("/onboardingChecklist/items") ? 2 : 0 }),
+  }));
+  render(view());
+
+  expect(await screen.findByRole("link", { name: "User Onboarding Checklist" })).toHaveAttribute("href", "/company/settings/user-onboarding-checklist");
+  expect(screen.getByRole("link", { name: "Customer Onboarding Pipeline" })).toHaveAttribute("href", "/company/settings/customer-onboarding-pipeline");
+  expect(screen.getByText("User onboarding items")).toBeInTheDocument();
+  expect(screen.getByText("2 items")).toBeInTheDocument();
+  expect(screen.queryByText("Pipeline")).not.toBeInTheDocument();
+});
+
+test("the settings snapshot reads and shows tester strip setup only with flag 18", async () => {
+  const settingsPath = "companies/company/settings/testerStripProfiles";
+  const { rerender } = render(view());
+
+  await screen.findByRole("heading", { name: "Settings Snapshot" });
+  expect(screen.queryByRole("link", { name: "Tester Strips" })).not.toBeInTheDocument();
+  expect(screen.queryByText("Tester strip profiles")).not.toBeInTheDocument();
+  expect(getDoc).not.toHaveBeenCalledWith(settingsPath);
+
+  rerender(view("company", ["feature_flag_018"]));
+  expect(await screen.findByRole("link", { name: "Tester Strips" })).toHaveAttribute("href", "/company/settings/tester-strips");
+  expect(screen.getByText("Tester strip profiles")).toBeInTheDocument();
+  expect(getDoc).toHaveBeenCalledWith(settingsPath);
 });
 
 test("an older company defaults to 2x and saves a changed multiplier under company settings", async () => {

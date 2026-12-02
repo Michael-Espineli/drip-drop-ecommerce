@@ -1,5 +1,6 @@
 import { isTaskChargeLine, visitCustomerPriceCents } from "../../../utils/jobScopePricing";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
+import { format, isValid } from "date-fns";
 import "./JobTemplateTheme.css";
 import { Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
 import { CalendarDaysIcon, ChevronDownIcon, DocumentDuplicateIcon, DocumentPlusIcon, EllipsisVerticalIcon, PencilSquareIcon, TrashIcon } from "@heroicons/react/24/outline";
@@ -46,6 +47,13 @@ import {
 } from "../../../utils/models/JobPlan";
 
 const templateDetailActionClass = "min-h-[44px] min-w-[44px] justify-center whitespace-nowrap rounded-md px-2 py-2 text-sm font-semibold md:min-h-0 md:min-w-0 md:px-4";
+const templateJobCreationPath = (templateId) => `/company/jobs/basic-create?templateId=${encodeURIComponent(templateId)}`;
+
+const formatTemplateDate = (value, pattern) => {
+  if (value == null || value === "") return "—";
+  const date = value?.toDate?.() ?? new Date(value);
+  return isValid(date) ? format(date, pattern) : "—";
+};
 
 const moneyFromCents = (value) =>
   new Intl.NumberFormat("en-US", {
@@ -67,6 +75,8 @@ const emptyTemplateForm = () => ({
   locked: false,
   technicianCanAdd: false,
 });
+
+const newTemplateModal = () => ({ mode: "create", template: null, id: `comp_job_template_${uuidv4()}` });
 
 const emptyTaskForm = () => ({
 
@@ -381,7 +391,8 @@ const countSubcollection = async (companyId, templateId, subcollectionName) => {
   return snapshot.size;
 };
 
-const JobTemplates = () => {
+const JobTemplates = ({ onTemplateCreated, onCreateCancel }) => {
+  const createDialogOnly = Boolean(onTemplateCreated);
   const navigate = useNavigate();
   const { recentlySelectedCompany, user } = useContext(Context);
   const { templateId: routeTemplateId } = useParams();
@@ -394,7 +405,7 @@ const JobTemplates = () => {
   const [actionMessage, setActionMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [deletingTemplate, setDeletingTemplate] = useState(false);
-  const [templateModal, setTemplateModal] = useState(null);
+  const [templateModal, setTemplateModal] = useState(() => createDialogOnly ? newTemplateModal() : null);
   const [templateForm, setTemplateForm] = useState(emptyTemplateForm);
   const [detailTemplate, setDetailTemplate] = useState(null);
   const [detailTab, setDetailTab] = useState("overview");
@@ -424,6 +435,7 @@ const JobTemplates = () => {
   const [creatingDatabaseProduct, setCreatingDatabaseProduct] = useState(false);
 
   useEffect(() => {
+    if (createDialogOnly) return;
     if (!recentlySelectedCompany) {
       setTemplates([]);
       setCompanyUsers([]);
@@ -499,7 +511,7 @@ const JobTemplates = () => {
     };
 
     loadTemplates();
-	  }, [recentlySelectedCompany]);
+	  }, [createDialogOnly, recentlySelectedCompany]);
 
   useEffect(() => {
     if (!recentlySelectedCompany) {
@@ -685,7 +697,7 @@ const JobTemplates = () => {
 
   const openCreateModal = () => {
     setTemplateForm(emptyTemplateForm());
-    setTemplateModal({ mode: "create", template: null, id: `comp_job_template_${uuidv4()}` });
+    setTemplateModal(newTemplateModal());
     setActionError("");
     setActionMessage("");
   };
@@ -708,6 +720,10 @@ const JobTemplates = () => {
 
   const closeTemplateModal = () => {
     if (saving) return;
+    if (createDialogOnly) {
+      onCreateCancel();
+      return;
+    }
     setTemplateModal(null);
     setTemplateForm(emptyTemplateForm());
   };
@@ -1408,6 +1424,10 @@ const JobTemplates = () => {
         batch.set(templateRef, payload);
         rows.forEach(({ type, item }) => batch.set(doc(templateRef, type, item.id), item));
         await batch.commit();
+        if (createDialogOnly) {
+          onTemplateCreated(payload);
+          return;
+        }
         setTemplates((items) =>
           [...items, payload]
             .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")))
@@ -2545,7 +2565,24 @@ const JobTemplates = () => {
     );
   };
 
-  const createJobFromTemplatePath = detailTemplate && `/company/jobs/basic-create?templateId=${encodeURIComponent(detailTemplate.id)}`;
+  const templateEditor = templateModal && (
+    <JobTemplateDialog
+      key={templateModal.id || templateModal.template.id}
+      mode={templateModal.mode} form={templateForm} setForm={setTemplateForm}
+      services={serviceCatalogItems} products={databaseProducts} payTypes={payTypes}
+      loadingCatalogs={loadingServiceCatalogItems || loadingDatabaseProducts}
+      saving={saving} deleting={deletingTemplate} error={actionError}
+      onSave={saveTemplate} onClose={closeTemplateModal}
+      onDelete={() => deleteTemplate(templateModal.template)}
+    />
+  );
+
+  if (createDialogOnly) return templateEditor;
+
+  const createJobFromTemplatePath = detailTemplate && templateJobCreationPath(detailTemplate.id);
+  const templateName = detailTemplate?.name || "Job Template";
+  const templateCreatedAt = detailTemplate?.createdAt ?? detailTemplate?.createdAtMillis;
+  const templateUpdatedAt = detailTemplate?.updatedAt ?? detailTemplate?.updatedAtMillis ?? templateCreatedAt;
 
   return (
     <div className="job-template-theme job-template-page min-h-screen px-2 py-6 sm:px-3 lg:px-4">
@@ -2557,8 +2594,8 @@ const JobTemplates = () => {
               <span className="template-kind-label"><DocumentDuplicateIcon className="h-4 w-4" aria-hidden="true" />Editing a Job Template</span>
             </div>
             <div className="mt-2 flex min-w-0 items-center gap-2 sm:gap-4">
-              <h1 className="template-header-title min-w-0 flex-1 truncate text-lg font-bold sm:text-2xl" title={detailTemplate?.name}>
-                {detailTemplate?.name || "Job Template"}
+              <h1 className="template-header-title min-w-0 flex-1 break-words text-lg font-bold leading-tight sm:text-2xl">
+                {detailTemplate ? `${templateName}, Created ${formatTemplateDate(templateCreatedAt, "MMMM d, yyyy")}` : templateName}
               </h1>
               {detailTemplate && (
                 <div className="flex shrink-0 items-center gap-1.5 md:gap-2">
@@ -2596,7 +2633,12 @@ const JobTemplates = () => {
                 </div>
               )}
             </div>
-            {detailTemplate && renderTemplateStatusPills()}
+            {detailTemplate && (
+              <>
+                <p className="template-header-muted mt-1 text-xs">Last updated {formatTemplateDate(templateUpdatedAt, "MMM d, yyyy • h:mm a")}</p>
+                {renderTemplateStatusPills()}
+              </>
+            )}
           </section>
         ) : (
           <section className="template-header rounded-lg border p-5 shadow-sm" aria-label="Job template library">
@@ -2703,67 +2745,70 @@ const JobTemplates = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 bg-white">
-                  {filteredTemplates.map((template) => (
-                    <tr key={template.id} className="transition hover:bg-slate-50">
-                      <td className="px-5 py-3">
-                        <Link to={`/company/settings/job-templates/detail/${template.id}`} className="block hover:text-blue-700">
-                          <span className="block text-sm font-semibold text-slate-900">{template.name || "Job Template"}</span>
-                          <span className="mt-1 line-clamp-1 block text-xs text-slate-500">
-                            {template.description || "Prebuilt job template"}
-                          </span>
-                        </Link>
-                      </td>
-                      <td className="px-5 py-3 text-sm text-slate-700">{templateDefaultPriorityDisplay(template)}</td>
-                      <td className="px-5 py-3">
-                        <div className="flex flex-wrap gap-1.5">
-                          <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${!isActiveJobTemplate(template) ? "bg-slate-100 text-slate-600" : "bg-emerald-50 text-emerald-700"}`}>
-                            {!isActiveJobTemplate(template) ? "Inactive" : "Active"}
-                          </span>
-                          {template.technicianCanAdd ? (
-                            <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">Available to Technicians</span>
-                          ) : null}
-                          {template.locked ? (
-                            <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">Locked</span>
-                          ) : null}
-                        </div>
-                      </td>
-                      <td className="px-5 py-3 text-sm text-slate-600">
-                        {template.taskCount || 0} tasks · {template.plannedStopCount || 0} stops · {template.laborLineCount || 0} services · {template.shoppingItemCount || 0} products
-                      </td>
-                      <td className="px-5 py-3 text-right text-sm font-semibold text-slate-900">
-                        {moneyFromCents(template.defaultRateCents || template.rate || 0)}
-                      </td>
-                      <td className="px-5 py-3 text-right text-sm font-semibold text-slate-900">
-                        {moneyFromCents(template.defaultLaborCostCents || 0)}
-                      </td>
-                      <td className="px-5 py-3">
-                        <div className="flex justify-end gap-2">
-                          <Link
-                            to={`/company/settings/job-templates/detail/${template.id}`}
-                            className="rounded-md bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                          >
-                            Details
+                  {filteredTemplates.map((template) => {
+                    const detailPath = `/company/settings/job-templates/detail/${encodeURIComponent(template.id)}`;
+                    const isActive = isActiveJobTemplate(template);
+                    return (
+                      <tr
+                        key={template.id}
+                        className="cursor-pointer transition hover:bg-slate-50 focus-within:bg-slate-50"
+                        onClick={(event) => {
+                          if (!event.target.closest("a, button")) navigate(detailPath);
+                        }}
+                      >
+                        <td className="px-5 py-3">
+                          <Link to={detailPath} className="block hover:text-blue-700">
+                            <span className="block text-sm font-semibold text-slate-900">{template.name || "Job Template"}</span>
+                            <span className="mt-1 line-clamp-1 block text-xs text-slate-500">
+                              {template.description || "Prebuilt job template"}
+                            </span>
                           </Link>
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(template)}
-                            disabled={deletingTemplate}
-                            className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteTemplate(template)}
-                            disabled={deletingTemplate}
-                            className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="px-5 py-3 text-sm text-slate-700">{templateDefaultPriorityDisplay(template)}</td>
+                        <td className="px-5 py-3">
+                          <div className="flex flex-wrap gap-1.5">
+                            <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${isActive ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                              {isActive ? "Active" : "Inactive"}
+                            </span>
+                            {template.technicianCanAdd ? (
+                              <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">Available to Technicians</span>
+                            ) : null}
+                            {template.locked ? (
+                              <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">Locked</span>
+                            ) : null}
+                          </div>
+                        </td>
+                        <td className="px-5 py-3 text-sm text-slate-600">
+                          {template.taskCount || 0} tasks · {template.plannedStopCount || 0} stops · {template.laborLineCount || 0} services · {template.shoppingItemCount || 0} products
+                        </td>
+                        <td className="px-5 py-3 text-right text-sm font-semibold text-slate-900">
+                          {moneyFromCents(template.defaultRateCents || template.rate || 0)}
+                        </td>
+                        <td className="px-5 py-3 text-right text-sm font-semibold text-slate-900">
+                          {moneyFromCents(template.defaultLaborCostCents || 0)}
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          {isActive ? (
+                            <Link
+                              to={`${templateJobCreationPath(template.id)}&requireTemplate=true`}
+                              className="template-primary-action min-h-[44px] whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold md:min-h-0"
+                            >
+                              Create Job from This Template
+                            </Link>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              title="Activate this template to create a job from it."
+                              className="template-secondary-action min-h-[44px] cursor-not-allowed whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold opacity-50 md:min-h-0"
+                            >
+                              Create Job from This Template
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {filteredTemplates.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-6 py-12 text-center text-sm text-slate-500">
@@ -3015,13 +3060,7 @@ const JobTemplates = () => {
         </div>
       ) : null}
 
-      {templateModal && <JobTemplateDialog key={templateModal.id || templateModal.template.id}
-        mode={templateModal.mode} form={templateForm} setForm={setTemplateForm}
-        services={serviceCatalogItems} products={databaseProducts} payTypes={payTypes}
-        loadingCatalogs={loadingServiceCatalogItems || loadingDatabaseProducts}
-        saving={saving} deleting={deletingTemplate} error={actionError}
-        onSave={saveTemplate} onClose={closeTemplateModal}
-        onDelete={() => deleteTemplate(templateModal.template)} />}
+      {templateEditor}
 
     </div>
   );

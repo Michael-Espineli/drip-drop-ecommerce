@@ -2,6 +2,7 @@ const {billingActor,companyBillingMembership}=require('./billingAccess');
 const {documentId,fail}=require('./companyActor');
 const {id,key,hash,millis,pricing,liveSubscription}=require('./billingMath');
 const {agreementTerms,readAgreement}=require('./billingAgreementTerms');
+const {assertCustomerBillingResetIdle}=require('./companyBillingResetState');
 const allowedOrigins=new Set(['https://dripdrop-poolapp.com','https://www.dripdrop-poolapp.com','https://the-pool-app-dev.web.app','https://the-pool-app-dev.firebaseapp.com','https://the-pool-app-3e652.web.app','https://the-pool-app-3e652.firebaseapp.com']);
 function redirect(value){let url;try{url=new URL(value);}catch(_){fail('invalid-argument','Choose a valid DripDrop return URL.');}const local=['localhost','127.0.0.1'].includes(url.hostname)&&process.env.FUNCTIONS_EMULATOR==='true';if((!allowedOrigins.has(url.origin)&&!local)||url.username||url.password)fail('invalid-argument','Return to the DripDrop app after billing setup.');return url.toString();}
 function createSubscriptionCheckout(db,stripe,now=()=>new Date()){
@@ -18,6 +19,7 @@ function createSubscriptionCheckout(db,stripe,now=()=>new Date()){
    if(platform){const actor=await companyBillingMembership(db,tx,companyId,uid);if(!actor.administrator&&!actor.permissions.includes('890'))fail('permission-denied','Subscription management permission is required.');}
    else if(!owns)await billingActor(db,tx,companyId,uid);
    if(!platform && (record.companyId!==companyId || !companySnap.exists))fail('permission-denied','The subscription belongs to another company.');
+   if(!platform)await assertCustomerBillingResetIdle(db,tx,companyId);
    if(!platform && data.agreementId && record.agreementId!==data.agreementId)fail('failed-precondition','This agreement has a different billing subscription.');
    if(!platform && (record.checkoutCancellationRequested || ['canceled','cancelled','superseded','expired','cancellationpending'].includes(key(record.status))))fail('failed-precondition','This billing agreement is closed or being canceled.');
    const connected=platform?'':company.stripeConnectedAccountId || company.stripeConnectAccountId || '';

@@ -9,6 +9,7 @@ export const DEFAULT_COMPANY_WORK_SETTINGS = {
   partApprovalAutoSendInvoices: false,
   salesCreateBillingSubscriptionOnAcceptanceDefault: true,
   payrollEnabled: true,
+  requireEmployeeRouteMileage: false,
   workOffersGoLiveByDefault: true,
   workOffersRequireApprovalBeforePosting: false,
   workOffersAutoAssignOnAcceptance: true,
@@ -54,6 +55,7 @@ export const normalizeCompanyWorkSettings = (settings = {}) => {
       boolWithDefault(data.salesBillingAutomationEnabled, DEFAULT_COMPANY_WORK_SETTINGS.salesCreateBillingSubscriptionOnAcceptanceDefault)
     ),
     payrollEnabled: isPayrollEnabled(data),
+    requireEmployeeRouteMileage: data.requireEmployeeRouteMileage === true,
     routeCoverageMode: ["review", "notify", "automatic"].includes(data.routeCoverageMode) ? data.routeCoverageMode : (data.workOffersRequireApprovalBeforeAssignment || data.workOffersAutoAssignOnAcceptance === false ? "review" : "automatic"),
     workOffersGoLiveByDefault: boolWithDefault(
       data.workOffersGoLiveByDefault,

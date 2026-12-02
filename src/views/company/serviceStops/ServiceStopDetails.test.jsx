@@ -5,6 +5,7 @@ import { getDoc, getDocs, updateDoc, writeBatch } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { Context } from '../../../context/AuthContext';
 import { runWorkCompletionEffects } from '../../../utils/workCompletionEffects';
+import { fetchStopDataForServiceStop } from '../../../utils/stopData';
 import ServiceStopDetails from './ServiceStopDetails';
 import toast from 'react-hot-toast';
 
@@ -16,7 +17,7 @@ const mockSendReport = jest.fn();
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../../../utils/config', () => ({ db: {}, functions: {}, storage: {} }));
 jest.mock('../../../utils/workCompletionEffects', () => ({ runWorkCompletionEffects: jest.fn(async () => ({})) }));
-jest.mock('../../../utils/stopData', () => ({ fetchStopDataForServiceStop: async () => [] }));
+jest.mock('../../../utils/stopData', () => ({ fetchStopDataForServiceStop: jest.fn() }));
 jest.mock('../../../hooks/useCompanyPermissions', () => () => ({
   can: (id) => mockPermissions.includes(String(id)),
   requirePermission: (id) => mockPermissions.includes(String(id)),
@@ -56,6 +57,7 @@ beforeEach(() => {
   httpsCallable.mockImplementation(() => mockSendReport);
   writeBatch.mockImplementation(() => ({ update: mockBatchUpdate, commit: mockCommit }));
   runWorkCompletionEffects.mockResolvedValue({});
+  fetchStopDataForServiceStop.mockResolvedValue([]);
   getDoc.mockImplementation(async (path) => snapshot(path.split('/').pop(), path.endsWith('/serviceStops/visit') ? stop : null));
   getDocs.mockImplementation(async (ref) => {
     const path = ref.path || ref;
@@ -69,10 +71,15 @@ beforeEach(() => {
   });
 });
 
-const renderStop = () => {
+const renderStop = (enabledFlags = []) => {
   render(
     <MemoryRouter initialEntries={['/company/serviceStops/detail/visit']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <Context.Provider value={{ recentlySelectedCompany: 'company', user: { uid: 'admin' } }}>
+      <Context.Provider value={{
+        recentlySelectedCompany: 'company',
+        user: { uid: 'admin' },
+        featureFlagsLoaded: true,
+        isFeatureEnabled: (id) => enabledFlags.includes(id),
+      }}>
         <Routes>
           <Route path="/company/serviceStops/detail/:serviceStopId" element={<ServiceStopDetails />} />
           <Route path="/company/serviceStops" element={<h1>Service Stops</h1>} />
@@ -82,6 +89,29 @@ const renderStop = () => {
     </MemoryRouter>
   );
 };
+
+test.each([false, true])('saved tester strip photo visibility matches flag 18 (%s)', async (enabled) => {
+  getDoc.mockImplementation(async (path) => snapshot(
+    path.split('/').pop(),
+    path.endsWith('/serviceStops/visit') ? { ...stop, type: 'Service Agreement Estimate' } : null
+  ));
+  fetchStopDataForServiceStop.mockResolvedValue([{
+    id: 'pool-data',
+    readings: [{ name: 'pH', amount: '7.4' }],
+    testerStripScans: [{ id: 'scan', image: { imageURL: 'https://example.test/strip.jpg' } }],
+  }]);
+
+  renderStop(enabled ? ['feature_flag_018'] : []);
+
+  const report = await screen.findByRole('heading', { name: 'Service Agreement Survey Report' });
+  const survey = within(report.closest('.shadow-sm'));
+  expect(survey.getByText('7.4', { exact: false })).toBeInTheDocument();
+  if (enabled) {
+    expect(survey.getByRole('img', { name: 'Tester strip 1' })).toBeInTheDocument();
+  } else {
+    expect(survey.queryByText('Tester Strip Photos')).not.toBeInTheDocument();
+  }
+});
 
 const openStop = async () => {
   renderStop();

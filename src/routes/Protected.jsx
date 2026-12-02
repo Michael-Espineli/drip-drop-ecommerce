@@ -22,7 +22,7 @@ export function Protected({ route, children }) {
     ].filter(Boolean);
 
     if (!user) {
-        const redirectTarget = encodeURIComponent(`${location.pathname}${location.search || ""}`);
+        const redirectTarget = encodeURIComponent(`${location.pathname}${location.search}${location.hash}`);
         const signInPath = routeRole === "client" ? "/homeownerSignIn" : "/signIn";
         return <Navigate to={`${signInPath}?redirect=${redirectTarget}`} />;
 

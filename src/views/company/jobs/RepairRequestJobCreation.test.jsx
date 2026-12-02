@@ -1,7 +1,7 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { getDoc, getDocs } from 'firebase/firestore';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { getDoc, getDocs, writeBatch } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
 import { createJobAtomically } from '../../../utils/createJobAtomically';
 import { appAlert } from '../../../utils/appDialog';
@@ -11,7 +11,7 @@ import CreateJobFlowLauncher from './CreateJobFlowLauncher';
 
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../../../utils/config', () => ({ db: {} }));
-jest.mock('../../../utils/productCatalog', () => ({ loadJobProductCatalog: async () => ({ items: [], categories: [], vendorItems: [] }) }));
+jest.mock('../../../utils/productCatalog', () => ({ loadJobProductCatalog: async () => ({ items: [], products: [], categories: [], vendorItems: [] }) }));
 jest.mock('../../../utils/createJobAtomically', () => ({ createJobAtomically: jest.fn() }));
 jest.mock('../../../utils/appDialog', () => ({ appAlert: jest.fn(), appConfirm: jest.fn(async () => true) }));
 let mockPermissions = null;
@@ -23,7 +23,7 @@ jest.mock('firebase/firestore', () => ({
   collection: (_, ...parts) => parts.join('/'), doc: (_, ...parts) => parts.join('/'),
   query: (ref) => ref, where: jest.fn(), orderBy: jest.fn(), arrayUnion: (...items) => items,
   serverTimestamp: () => 'server-time', Timestamp: { fromDate: (date) => date, now: () => new Date() },
-  getDoc: jest.fn(), getDocs: jest.fn(), updateDoc: jest.fn(),
+  getDoc: jest.fn(), getDocs: jest.fn(), updateDoc: jest.fn(), writeBatch: jest.fn(),
 }));
 
 const snapshot = (id, data) => ({ id, exists: () => true, data: () => data });
@@ -124,6 +124,58 @@ test('From Template requires an explicit choice and blocks creation after cleari
     expect.stringMatching(/\/workOrders\/[^/]+$/),
     expect.objectContaining({ sourceTemplateId: template.id }),
   ]));
+});
+
+function NewJobRoute() {
+  const { pathname, state } = useLocation();
+  return <><h1>Job from {state.startingTemplate.name}</h1><p>{pathname}</p></>;
+}
+
+async function openTemplateChooser() {
+  render(<MemoryRouter initialEntries={['/company/jobs']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <Context.Provider value={{ recentlySelectedCompany: 'company-1', user: { uid: 'user-1' } }}>
+      <Routes>
+        <Route path="/company/jobs" element={<CreateJobFlowLauncher customerId="customer-1" serviceLocationId="location-1" />} />
+        <Route path="/company/jobs/createNew/:customerId/:locationId" element={<NewJobRoute />} />
+      </Routes>
+    </Context.Provider>
+  </MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: 'Create Job' }));
+  fireEvent.click(screen.getByRole('button', { name: /^From Template/ }));
+  const chooser = within(await screen.findByRole('dialog', { name: 'Choose Template' }));
+  await chooser.findByRole('button', { name: /^Pump repair/ });
+  return chooser;
+}
+
+test('the chooser opens the template editor, restores the search on cancel, and starts the job after saving', async () => {
+  const batch = { set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) };
+  writeBatch.mockReturnValue(batch);
+  const chooser = await openTemplateChooser();
+  fireEvent.change(chooser.getByRole('textbox'), { target: { value: 'Pump' } });
+  fireEvent.click(chooser.getByRole('button', { name: 'New Template' }));
+  const editor = within(await screen.findByRole('dialog', { name: 'New Job Template' }));
+  fireEvent.click(editor.getByRole('button', { name: 'Cancel' }));
+
+  const reopened = within(await screen.findByRole('dialog', { name: 'Choose Template' }));
+  expect(reopened.getByRole('textbox')).toHaveValue('Pump');
+  fireEvent.click(reopened.getByRole('button', { name: 'New Template' }));
+  const newTemplate = within(await screen.findByRole('dialog', { name: 'New Job Template' }));
+  fireEvent.change(newTemplate.getByLabelText('Template name'), { target: { value: 'New filter template' } });
+  fireEvent.click(newTemplate.getByRole('button', { name: 'Create Template' }));
+
+  expect(await screen.findByRole('heading', { name: 'Job from New filter template' })).toBeInTheDocument();
+  expect(screen.getByText('/company/jobs/createNew/customer-1/location-1')).toBeInTheDocument();
+  expect(batch.set).toHaveBeenCalledWith(expect.stringMatching(/^companies\/company-1\/jobTemplates\/comp_job_template_/), expect.objectContaining({ name: 'New filter template' }));
+  expect(batch.commit).toHaveBeenCalledTimes(1);
+  expect(createJobAtomically).not.toHaveBeenCalled();
+});
+
+test('job creators without template management can still choose templates', async () => {
+  mockPermissions = ['22'];
+  const chooser = await openTemplateChooser();
+  expect(chooser.queryByRole('button', { name: 'New Template' })).not.toBeInTheDocument();
+  fireEvent.click(chooser.getByRole('button', { name: /^Pump repair/ }));
+  expect(await screen.findByRole('heading', { name: 'Job from Pump repair' })).toBeInTheDocument();
 });
 
 test.each(['custom', 'template'])('basic %s jobs inherit the request priority in the job and plan', async (mode) => {

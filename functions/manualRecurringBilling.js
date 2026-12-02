@@ -6,6 +6,7 @@ const {pricing,key,millis,hash}=require('./billingMath');
 const {billingPeriod}=require('./billingCalendar');
 const {createRecurringPartCharges}=require('./recurringPartCharges');
 const {agreementTerms,readAgreement}=require('./billingAgreementTerms');
+const {customerBillingResetActive}=require('./companyBillingResetState');
 
 function eligibility(subscription,now,scheduled=false){
   if(subscription.manualBillingEnabled!==true||subscription.autopayEnabled===true||subscription.billingCollectionMethod==='automaticStripe'||subscription.stripeSubscriptionId||subscription.checkoutHold)
@@ -28,6 +29,10 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
       const companySnap=await tx.get(db.collection('companies').doc(subscription.companyId));
       const company=companySnap.data()||{};
       if(!companySnap.exists)fail('failed-precondition','Company is unavailable.');
+      if(await customerBillingResetActive(db,tx,subscription.companyId)){
+        if(scheduled)return {skipped:'billingReset'};
+        fail('failed-precondition','Customer billing is being reset. Try again after the reset completes.');
+      }
       const period=billingPeriod(subscription,company,now());
       // An operator retries the exact displayed period; it must never advance another period.
       if(!scheduled&&!Number.isSafeInteger(expectedPeriodStartMillis))fail('invalid-argument','Refresh the billing period before generating an invoice.');

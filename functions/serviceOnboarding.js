@@ -5,6 +5,7 @@ const {billingActor, companyBillingMembership} = require('./billingAccess');
 const {documentId, fail} = require('./companyActor');
 const {key, millis, hash} = require('./billingMath');
 const policy = require('./onboardingPolicy');
+const {assertCustomerBillingResetIdle, customerBillingResetActive} = require('./companyBillingResetState');
 const canonical = value => value instanceof Date || typeof value?.toMillis === 'function' ? millis(value) :
   Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
     ? Object.fromEntries(Object.keys(value).sort().map(field => [field, canonical(value[field])])) : value;
@@ -118,9 +119,10 @@ function createServiceOnboarding(db, now = () => new Date()) {
   async function configure(request) {
     return db.runTransaction(async tx => {
       const {agreement, ref, actor, company} = await context(request, tx, true);
+      await assertCustomerBillingResetIdle(db, tx, agreement.companyId);
       const subRef = db.collection('salesBillingSubscriptions').doc(agreement.billingSubscriptionId || `sbs_${agreement.id}`);
       const sub = await tx.get(subRef), saved = sub.data() || {};
-      if (agreement.onboardingReleasedAt || saved.checkoutHold || saved.stripeSubscriptionId || saved.onboardingPaymentMethodId || saved.manualBillingLastInvoiceId) fail('failed-precondition', 'Billing has started or payment setup is open. Use a reviewed billing change instead.');
+      if ((agreement.onboardingReleasedAt && !agreement.customerBillingResetAt) || saved.checkoutHold || saved.stripeSubscriptionId || saved.onboardingPaymentMethodId || saved.manualBillingLastInvoiceId) fail('failed-precondition', 'Billing has started or payment setup is open. Use a reviewed billing change instead.');
       const data = request.data.config || {}, invoice = data.collectionMethod === 'invoice';
       if (!['invoice', 'autopay'].includes(data.collectionMethod)) fail('invalid-argument', 'Choose payment setup or office-approved invoices.');
       if (!['signup', 'companyOverride'].includes(data.scheduleMode)) fail('invalid-argument', 'Choose signup-date billing or a company override.');
@@ -137,7 +139,7 @@ function createServiceOnboarding(db, now = () => new Date()) {
       const next = {...agreement, onboardingBilling: config}, preview = policy.onboardingSchedule(next, company, now());
       if (config.prorationEnabled && request.data.confirmedInitialAmountCents !== preview.initialAmountCents) fail('failed-precondition', 'Review the current initial charge and confirm its amount before enabling proration.');
       config.reviewedStartAt = preview.start;
-      tx.set(ref, {onboardingBilling: config, updatedAt: now()}, {merge: true});
+      tx.set(ref, {onboardingBilling: config, ...(agreement.customerBillingResetAt ? {customerBillingResetAt: admin.firestore.FieldValue.delete()} : {}), updatedAt: now()}, {merge: true});
       if (key(agreement.status) === 'accepted' && invoice) {
         const subscription = subscriptionFromAgreement(next, company, now());
         tx.set(subRef, subscription, {merge: true});
@@ -154,6 +156,7 @@ function createServiceOnboarding(db, now = () => new Date()) {
     if (key(agreement.status) === 'accepted' && agreement.onboardingBilling?.collectionMethod === 'invoice' && agreement.onboardingBilling.approvedByUserId) {
       await db.runTransaction(async tx => {
         const fresh = await tx.get(ref), value = {...fresh.data(), id: fresh.id};
+        if (!fresh.exists || await customerBillingResetActive(db, tx, value.companyId)) return;
         const subRef = db.collection('salesBillingSubscriptions').doc(value.billingSubscriptionId || `sbs_${value.id}`), sub = await tx.get(subRef);
         if (key(value.status) !== 'accepted' || value.onboardingBilling?.collectionMethod !== 'invoice' || !value.onboardingBilling.approvedByUserId || sub.data()?.manualBillingLastInvoiceId) return;
         if (prorationReviewExpired(value, company, now())) return;
@@ -209,6 +212,7 @@ function createServiceOnboarding(db, now = () => new Date()) {
       const ref = db.collection('salesAgreements').doc(agreementId), snap = await tx.get(ref);
       if (!snap.exists) fail('not-found', 'Agreement was not found.');
       const agreement = {...snap.data(), id: snap.id};
+      await assertCustomerBillingResetIdle(db, tx, agreement.companyId);
       const company = (await tx.get(db.collection('companies').doc(agreement.companyId))).data() || {};
       const profileRef = db.collection('salesPaymentProfiles').doc(profileId), profile = await tx.get(profileRef), method = await tx.get(profileRef.collection('methods').doc(methodId));
       const subRef = db.collection('salesBillingSubscriptions').doc(agreement.billingSubscriptionId || `sbs_${agreement.id}`), sub = await tx.get(subRef);

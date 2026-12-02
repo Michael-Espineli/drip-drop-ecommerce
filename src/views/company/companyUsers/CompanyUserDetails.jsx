@@ -8,7 +8,6 @@ import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import Select from "react-select";
 import {
     ArrowDownTrayIcon,
-    ArrowLeftIcon,
     ArrowTopRightOnSquareIcon,
     BriefcaseIcon,
     CheckIcon,
@@ -64,8 +63,10 @@ import {
 } from "../../../utils/dashboardAccess";
 import { getCompanyUserDisplayName, sortCompanyUsersByName } from "../../../utils/companyUsers";
 import { CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
+import WorkspaceRecordHeader from "../../../components/workspace/WorkspaceRecordHeader";
 import { workspaceButtonClass } from "../../../components/workspace/workspaceStyles";
 import PerformanceDownloadDialog from "./PerformanceDownloadDialog";
+import CompanyUserOnboarding from "./CompanyUserOnboarding";
 
 const VEHICLE_TYPES = ["Car", "Truck", "Van"];
 const MAX_COMPANY_USER_FILE_SIZE = 25 * 1024 * 1024;
@@ -133,39 +134,6 @@ const emptySummaryDraft = {
     body: "",
     technicianVisible: true,
 };
-
-const DEFAULT_ONBOARDING_TEMPLATE_ITEMS = [
-    {
-        id: "default_invite_access",
-        name: "Confirm company access",
-        description: "Verify the user accepted the invite and can access the selected company.",
-        sortOrder: 10,
-    },
-    {
-        id: "default_profile",
-        name: "Complete profile",
-        description: "Confirm name, email, phone, photo, and basic profile details are filled in.",
-        sortOrder: 20,
-    },
-    {
-        id: "default_role_permissions",
-        name: "Review role and permissions",
-        description: "Assign the correct company role and confirm the user has the access they need.",
-        sortOrder: 30,
-    },
-    {
-        id: "default_payroll",
-        name: "Review payroll setup",
-        description: "Confirm worker type, rate sheet, payroll settings, and any required tax paperwork.",
-        sortOrder: 40,
-    },
-    {
-        id: "default_field_training",
-        name: "Complete field orientation",
-        description: "Review route workflow, service stop expectations, photos, notes, safety, and chemical handling.",
-        sortOrder: 50,
-    },
-];
 
 const selectStyles = {
     control: (base, state) => ({
@@ -260,11 +228,6 @@ const getContactPhoneNumber = (companyUser = {}) => {
         safeCompanyUser.cellPhone,
         safeCompanyUser.telephone
     );
-};
-
-const getInitials = (name) => {
-    const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
-    return parts.slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "CU";
 };
 
 const toDate = (value) => {
@@ -549,31 +512,9 @@ const performanceReviewsRef = (companyId, companyUserId) => (
     collection(db, "companyUserPerformanceReviews", companyId, "companyUsers", companyUserId, "reviews")
 );
 
-const onboardingTemplateItemsRef = (companyId) => (
-    collection(db, "companies", companyId, "settings", "onboardingChecklist", "items")
-);
-
-const companyUserOnboardingItemsRef = (companyId, companyUserId) => (
-    collection(db, "companies", companyId, "companyUsers", companyUserId, "onboardingChecklist")
-);
-
 const companyUserFilesRef = (companyId, companyUserId) => (
     collection(db, "companies", companyId, "companyUsers", companyUserId, "files")
 );
-
-const normalizeOnboardingItem = (item = {}, fallbackOrder = 0) => ({
-    id: item.id || "",
-    templateItemId: item.templateItemId || item.id || "",
-    name: String(item.name || "").trim(),
-    description: String(item.description || "").trim(),
-    sortOrder: Number.isFinite(Number(item.sortOrder)) ? Number(item.sortOrder) : fallbackOrder,
-    active: item.active !== false,
-    isComplete: item.isComplete === true,
-    dateCompleted: item.dateCompleted || item.completedAt || null,
-    completedAt: item.completedAt || item.dateCompleted || null,
-    completedByUserId: item.completedByUserId || "",
-    completedByName: item.completedByName || "",
-});
 
 const safeStorageFileName = (name) => (
     String(name || "attachment")
@@ -731,9 +672,15 @@ const CompanyUserDetails = () => {
         validCompanyUserTabs.includes(tabValue) ? tabValue : "general"
     ), []);
 
-    const [user, setUser] = useState(null);
+    const profileScope = JSON.stringify([recentlySelectedCompany, companyUserId, authUser?.uid]);
+    const [loadedUser, setUser] = useState(null);
+    const [loadedProfileScope, setLoadedProfileScope] = useState(null);
+    const [loadedDetailsScope, setLoadedDetailsScope] = useState(null);
+    const [profileError, setProfileError] = useState("");
+    const isLoading = loadedProfileScope !== profileScope;
+    const isLoadingProfileDetails = loadedDetailsScope !== profileScope;
+    const user = isLoading ? null : loadedUser;
     const [activeTab, setActiveTab] = useState(getInitialTab(tab));
-    const [isLoading, setIsLoading] = useState(true);
     const [roleList, setRoleList] = useState([]);
     const [areRolesLoading, setAreRolesLoading] = useState(true);
     const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -783,11 +730,6 @@ const CompanyUserDetails = () => {
     const [isSavingPerformance, setIsSavingPerformance] = useState(false);
     const [isUploadingPerformanceFiles, setIsUploadingPerformanceFiles] = useState(false);
     const [isSavingSummary, setIsSavingSummary] = useState(false);
-    const [onboardingItems, setOnboardingItems] = useState([]);
-    const [isOnboardingLoading, setIsOnboardingLoading] = useState(false);
-    const [onboardingError, setOnboardingError] = useState("");
-    const [isInitializingOnboarding, setIsInitializingOnboarding] = useState(false);
-    const [updatingOnboardingItemId, setUpdatingOnboardingItemId] = useState("");
     const [companyUserFiles, setCompanyUserFiles] = useState([]);
     const [isFilesLoading, setIsFilesLoading] = useState(false);
     const [filesError, setFilesError] = useState("");
@@ -823,6 +765,7 @@ const CompanyUserDetails = () => {
 
     useEffect(() => {
         if (!recentlySelectedCompany || !companyUserId) return;
+        let cancelled = false;
 
         const loadRegionalAccess = async (fetchedUser) => {
             const linkedUserId = fetchedUser?.userId || companyUserId;
@@ -836,6 +779,7 @@ const CompanyUserDetails = () => {
 
             try {
                 const accessSnap = await getDoc(doc(db, "users", linkedUserId, "userAccess", recentlySelectedCompany));
+                if (cancelled) return;
                 const accessDoc = accessSnap.exists() ? { id: accessSnap.id, ...accessSnap.data() } : null;
                 const accessSource = sourceHasRegionalAccessFields(accessDoc) ? accessDoc : fetchedUser;
                 const dashboardAccessSource = sourceHasDashboardScopeAccessFields(accessDoc) ? accessDoc : fetchedUser;
@@ -843,6 +787,7 @@ const CompanyUserDetails = () => {
                 setRegionalAccessDraft(buildRegionalAccessDraft(accessSource));
                 setDashboardScopeAccessDraft(buildDashboardScopeAccessDraft(dashboardAccessSource));
             } catch (error) {
+                if (cancelled) return;
                 console.warn("Could not load user regional access; using company-user profile fields.", error);
                 setCompanyUserAccessDoc(null);
                 setRegionalAccessDraft(buildRegionalAccessDraft(fetchedUser));
@@ -871,8 +816,16 @@ const CompanyUserDetails = () => {
         };
 
         const applyFetchedUser = async (userDoc) => {
+            if (cancelled) return;
             const fetchedUser = { ...userDoc.data(), id: userDoc.id };
-            const contactInfo = await loadCompanyUserContactInfo(fetchedUser);
+            setUser(fetchedUser);
+            setRouteVehicleAccess(normalizeRouteVehicleAccess(fetchedUser));
+            setPersonalVehicle(buildPersonalVehicleForm(fetchedUser));
+            setWorkOrderAdminDraft(buildWorkOrderAdminDraft(fetchedUser));
+            setLoadedProfileScope(profileScope);
+
+            const [contactInfo] = await Promise.all([loadCompanyUserContactInfo(fetchedUser), loadRegionalAccess(fetchedUser)]);
+            if (cancelled) return;
             const nextUser = contactInfo ? {
                 ...fetchedUser,
                 email: firstNonEmptyText(contactInfo.email, fetchedUser.email),
@@ -885,18 +838,18 @@ const CompanyUserDetails = () => {
 
             setUser(nextUser);
             setProfileDraft(buildProfileDraft(nextUser));
-            setRouteVehicleAccess(normalizeRouteVehicleAccess(nextUser));
-            setPersonalVehicle(buildPersonalVehicleForm(nextUser));
-            setWorkOrderAdminDraft(buildWorkOrderAdminDraft(nextUser));
-            await loadRegionalAccess(nextUser);
+            setLoadedDetailsScope(profileScope);
         };
 
         const fetchUser = async () => {
-            setIsLoading(true);
+            setLoadedProfileScope(null);
+            setLoadedDetailsScope(null);
+            setProfileError("");
             try {
                 const usersRef = collection(db, "companies", recentlySelectedCompany, "companyUsers");
                 const q = query(usersRef, where("userId", "==", companyUserId), limit(1));
                 const querySnapshot = await getDocs(q);
+                if (cancelled) return;
 
                 if (!querySnapshot.empty) {
                     await applyFetchedUser(querySnapshot.docs[0]);
@@ -904,22 +857,26 @@ const CompanyUserDetails = () => {
                 }
 
                 const userDoc = await getDoc(doc(db, "companies", recentlySelectedCompany, "companyUsers", companyUserId));
+                if (cancelled) return;
                 if (userDoc.exists()) {
                     await applyFetchedUser(userDoc);
                 } else {
-                    toast.error("User not found in this company.");
-                    navigate("/company/companyUsers");
+                    setUser(null);
+                    setProfileError("User not found in this company.");
+                    setLoadedProfileScope(profileScope);
                 }
             } catch (error) {
+                if (cancelled) return;
                 console.error("Error fetching user details: ", error);
-                toast.error(userFacingErrorMessage(error, "Failed to load user details."));
-            } finally {
-                setIsLoading(false);
+                setUser(null);
+                setProfileError(userFacingErrorMessage(error, "Failed to load user details."));
+                setLoadedProfileScope(profileScope);
             }
         };
 
         fetchUser();
-    }, [authUser, recentlySelectedCompany, companyUserId, navigate]);
+        return () => { cancelled = true; };
+    }, [authUser, recentlySelectedCompany, companyUserId, profileScope]);
 
     useEffect(() => {
         if (!recentlySelectedCompany) {
@@ -1295,50 +1252,6 @@ const CompanyUserDetails = () => {
 
     useEffect(() => {
         if (!recentlySelectedCompany || !user?.id) {
-            setOnboardingItems([]);
-            setOnboardingError("");
-            setIsOnboardingLoading(false);
-            return;
-        }
-
-        let cancelled = false;
-
-        const fetchOnboardingItems = async () => {
-            setIsOnboardingLoading(true);
-            setOnboardingError("");
-
-            try {
-                const onboardingSnapshot = await getDocs(query(
-                    companyUserOnboardingItemsRef(recentlySelectedCompany, user.id),
-                    orderBy("sortOrder", "asc")
-                ));
-
-                if (cancelled) return;
-
-                setOnboardingItems(
-                    onboardingSnapshot.docs.map((itemDoc, index) => (
-                        normalizeOnboardingItem({ id: itemDoc.id, ...itemDoc.data() }, index * 10)
-                    ))
-                );
-            } catch (error) {
-                if (cancelled) return;
-                console.error("Error loading onboarding checklist:", error);
-                setOnboardingError(userFacingErrorMessage(error, "Could not load onboarding checklist."));
-                setOnboardingItems([]);
-            } finally {
-                if (!cancelled) setIsOnboardingLoading(false);
-            }
-        };
-
-        fetchOnboardingItems();
-
-        return () => {
-            cancelled = true;
-        };
-    }, [recentlySelectedCompany, user?.id]);
-
-    useEffect(() => {
-        if (!recentlySelectedCompany || !user?.id) {
             setCompanyUserFiles([]);
             setFilesError("");
             setIsFilesLoading(false);
@@ -1504,7 +1417,6 @@ const CompanyUserDetails = () => {
     const isContractor = normalizeWorkerType(user?.workerType) === WorkerTypeEnum.contractor;
     const canViewPerformanceReviews = can("260");
     const canEditPerformanceReviews = can("264");
-    const canEditOnboardingChecklist = can("264");
     const canEditUserFiles = can("264");
     const customerAreaFilteringEnabled = featureFlagsLoaded && isFeatureEnabled(CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID);
 
@@ -1545,6 +1457,10 @@ const CompanyUserDetails = () => {
         authUser?.displayName ||
         authUser?.email ||
         "Management"
+    );
+    const onboardingActorName = firstNonEmptyText(
+        getCompanyUserDisplayName({ ...dataBaseUser, email: "" }, ""),
+        authUser?.displayName,
     );
     const workTypesById = useMemo(
         () => new Map(companyWorkTypes.map((workType) => [workType.id, workType])),
@@ -1868,15 +1784,6 @@ const CompanyUserDetails = () => {
         ),
         [performanceReviews]
     );
-    const onboardingStats = useMemo(() => {
-        const completed = onboardingItems.filter((item) => item.isComplete).length;
-
-        return {
-            total: onboardingItems.length,
-            completed,
-            remaining: Math.max(onboardingItems.length - completed, 0),
-        };
-    }, [onboardingItems]);
     const userFileStats = useMemo(() => {
         const totalBytes = companyUserFiles.reduce((total, file) => total + Number(file.size || 0), 0);
         const photos = companyUserFiles.filter(isImageFile).length;
@@ -2175,132 +2082,6 @@ const CompanyUserDetails = () => {
             toast.error(userFacingErrorMessage(error, "Failed to update vehicle access."));
         } finally {
             setIsSavingVehicleAccess(false);
-        }
-    };
-
-    const handleInitializeOnboardingChecklist = async () => {
-        if (!requirePermission("264", "initialize onboarding checklist")) return;
-        if (!recentlySelectedCompany || !user?.id) return;
-
-        setIsInitializingOnboarding(true);
-        try {
-            const [templateSnapshot, existingSnapshot] = await Promise.all([
-                getDocs(query(onboardingTemplateItemsRef(recentlySelectedCompany), orderBy("sortOrder", "asc"))),
-                getDocs(companyUserOnboardingItemsRef(recentlySelectedCompany, user.id)),
-            ]);
-            const templateItems = templateSnapshot.docs
-                .map((templateDoc, index) => normalizeOnboardingItem({ id: templateDoc.id, ...templateDoc.data() }, index * 10))
-                .filter((item) => item.name && item.active !== false);
-            const sourceItems = templateItems.length
-                ? templateItems
-                : DEFAULT_ONBOARDING_TEMPLATE_ITEMS.map((item) => normalizeOnboardingItem(item, item.sortOrder));
-            const existingTemplateIds = new Set(
-                existingSnapshot.docs
-                    .map((itemDoc) => {
-                        const item = itemDoc.data() || {};
-                        return item.templateItemId || item.id || itemDoc.id;
-                    })
-                    .filter(Boolean)
-            );
-            const batch = writeBatch(db);
-            const userChecklistRef = companyUserOnboardingItemsRef(recentlySelectedCompany, user.id);
-            const localNow = Timestamp.fromDate(new Date());
-            const newItems = [];
-
-            sourceItems.forEach((item, index) => {
-                const templateItemId = item.templateItemId || item.id || `onboarding_${index + 1}`;
-                if (!templateItemId || existingTemplateIds.has(templateItemId)) return;
-
-                const itemRef = doc(userChecklistRef, templateItemId);
-                const payload = {
-                    id: itemRef.id,
-                    templateItemId,
-                    name: item.name,
-                    description: item.description,
-                    sortOrder: Number(item.sortOrder || (index + 1) * 10),
-                    isComplete: false,
-                    dateCompleted: null,
-                    completedAt: null,
-                    completedByUserId: "",
-                    completedByName: "",
-                    companyId: recentlySelectedCompany,
-                    companyUserId: user.id,
-                    copiedFromTemplate: true,
-                    createdAt: serverTimestamp(),
-                    createdByUserId: dataBaseUser?.id || dataBaseUser?.userId || authUser?.uid || "",
-                    updatedAt: serverTimestamp(),
-                    updatedByUserId: dataBaseUser?.id || dataBaseUser?.userId || authUser?.uid || "",
-                };
-
-                batch.set(itemRef, payload, { merge: true });
-                existingTemplateIds.add(templateItemId);
-                newItems.push({
-                    ...payload,
-                    createdAt: localNow,
-                    updatedAt: localNow,
-                });
-            });
-
-            if (newItems.length === 0) {
-                toast.success("Onboarding checklist is already current.");
-                return;
-            }
-
-            await batch.commit();
-            setOnboardingItems((current) => (
-                [...current, ...newItems].sort((left, right) => Number(left.sortOrder || 0) - Number(right.sortOrder || 0))
-            ));
-            toast.success("Onboarding checklist copied to user.");
-        } catch (error) {
-            console.error("Error initializing onboarding checklist:", error);
-            toast.error(userFacingErrorMessage(error, "Could not copy onboarding checklist."));
-        } finally {
-            setIsInitializingOnboarding(false);
-        }
-    };
-
-    const handleToggleOnboardingItem = async (item, isComplete) => {
-        if (!requirePermission("264", "update onboarding checklist")) return;
-        if (!recentlySelectedCompany || !user?.id || !item?.id) return;
-
-        const actorUserId = dataBaseUser?.id || dataBaseUser?.userId || authUser?.uid || "";
-        const completedDate = isComplete ? Timestamp.fromDate(new Date()) : null;
-        const payload = isComplete
-            ? {
-                isComplete: true,
-                dateCompleted: completedDate,
-                completedAt: completedDate,
-                completedByUserId: actorUserId,
-                completedByName: reviewerName,
-                updatedAt: serverTimestamp(),
-                updatedByUserId: actorUserId,
-            }
-            : {
-                isComplete: false,
-                dateCompleted: null,
-                completedAt: null,
-                completedByUserId: "",
-                completedByName: "",
-                updatedAt: serverTimestamp(),
-                updatedByUserId: actorUserId,
-            };
-
-        setUpdatingOnboardingItemId(item.id);
-        try {
-            await updateDoc(doc(companyUserOnboardingItemsRef(recentlySelectedCompany, user.id), item.id), payload);
-            setOnboardingItems((current) => (
-                current.map((currentItem) => (
-                    currentItem.id === item.id
-                        ? { ...currentItem, ...payload, updatedAt: completedDate || Timestamp.fromDate(new Date()) }
-                        : currentItem
-                ))
-            ));
-            toast.success(isComplete ? "Onboarding item completed." : "Onboarding item reopened.");
-        } catch (error) {
-            console.error("Error updating onboarding item:", error);
-            toast.error(userFacingErrorMessage(error, "Could not update onboarding item."));
-        } finally {
-            setUpdatingOnboardingItemId("");
         }
     };
 
@@ -4068,103 +3849,6 @@ const CompanyUserDetails = () => {
         </Section>
     );
 
-    const renderOnboardingTab = () => (
-        <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <StatTile
-                    icon={ClipboardDocumentCheckIcon}
-                    title="Checklist Items"
-                    value={onboardingStats.total}
-                    subtitle="Copied to user"
-                />
-                <StatTile
-                    icon={CheckIcon}
-                    title="Completed"
-                    value={onboardingStats.completed}
-                    subtitle="Marked done"
-                />
-                <StatTile
-                    icon={ClockIcon}
-                    title="Remaining"
-                    value={onboardingStats.remaining}
-                    subtitle="Still open"
-                />
-            </div>
-
-            <Section
-                title="Onboarding Checklist"
-                description="Per-user setup items copied from the company onboarding template."
-                action={canEditOnboardingChecklist && (
-                    <button
-                        type="button"
-                        onClick={handleInitializeOnboardingChecklist}
-                        disabled={isInitializingOnboarding}
-                        className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                        <ClipboardDocumentCheckIcon className="h-4 w-4" />
-                        {isInitializingOnboarding ? "Copying..." : "Copy Company Template"}
-                    </button>
-                )}
-            >
-                <div className="space-y-4">
-                    {onboardingError && (
-                        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                            {onboardingError}
-                        </div>
-                    )}
-
-                    {isOnboardingLoading ? (
-                        <p className="text-sm text-slate-500">Loading onboarding checklist...</p>
-                    ) : onboardingItems.length === 0 ? (
-                        <EmptyState
-                            title="No onboarding checklist copied yet"
-                            description="Copy the company template to start tracking this user's setup items."
-                        />
-                    ) : (
-                        <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
-                            {onboardingItems.map((item) => {
-                                const isUpdating = updatingOnboardingItemId === item.id;
-
-                                return (
-                                    <article key={item.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
-                                        <label className="flex min-w-0 flex-1 items-start gap-3">
-                                            <input
-                                                type="checkbox"
-                                                checked={item.isComplete}
-                                                onChange={(event) => handleToggleOnboardingItem(item, event.target.checked)}
-                                                disabled={!canEditOnboardingChecklist || isUpdating}
-                                                className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
-                                            />
-                                            <span className="min-w-0">
-                                                <span className={`block text-sm font-semibold ${item.isComplete ? "text-slate-500 line-through" : "text-slate-950"}`}>
-                                                    {item.name}
-                                                </span>
-                                                <span className="mt-1 block text-sm text-slate-500">{item.description || "No description"}</span>
-                                            </span>
-                                        </label>
-                                        <div className="shrink-0 text-left sm:text-right">
-                                            <Badge className={item.isComplete ? "bg-emerald-50 text-emerald-700 ring-emerald-200" : "bg-slate-100 text-slate-600 ring-slate-200"}>
-                                                {item.isComplete ? "Complete" : "Open"}
-                                            </Badge>
-                                            <p className="mt-2 text-xs font-semibold text-slate-500">
-                                                {item.isComplete ? `Completed ${formatDate(item.dateCompleted)}` : "Date completed: Not set"}
-                                            </p>
-                                            {item.isComplete && (
-                                                <p className="mt-1 text-xs text-slate-500">
-                                                    By {item.completedByName || "Management"}
-                                                </p>
-                                            )}
-                                        </div>
-                                    </article>
-                                );
-                            })}
-                        </div>
-                    )}
-                </div>
-            </Section>
-        </div>
-    );
-
     const renderFilesTab = () => (
         <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -4923,52 +4607,26 @@ const CompanyUserDetails = () => {
         );
     };
 
-    if (isLoading) {
-        return (
-            <div className="flex min-h-screen items-center justify-center bg-slate-50">
-                <p className="text-sm text-slate-500">Loading user details...</p>
-            </div>
-        );
-    }
-
-    if (!user) {
-        return null;
-    }
-
     return (
-        <div className="min-h-screen bg-slate-50 px-3 py-4 text-slate-950 sm:px-4 lg:px-6">
-            <div className="w-full space-y-4">
-                <header className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0">
-                        <button
-                            type="button"
-                            onClick={() => navigate("/company/companyUsers")}
-                            className="mb-3 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-100"
-                        >
-                            <ArrowLeftIcon className="h-4 w-4" />
-                            Back
-                        </button>
-                        <h1 className="truncate text-2xl font-semibold tracking-tight text-slate-950 sm:text-3xl">{displayName}</h1>
-                        <p className="mt-1 text-sm text-slate-500">Company user profile, files, rate sheet, recent activity, and performance history.</p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                        <Badge className={getStatusClass(user.status)}>{normalizeStatus(user.status)}</Badge>
-                        <Badge className="bg-blue-50 text-blue-700 ring-blue-200">{normalizeWorkerType(user.workerType)}</Badge>
-                    </div>
-                </header>
-
-                <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="flex min-w-0 items-center gap-4">
-                            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-slate-900 text-base font-semibold text-white">
-                                {getInitials(displayName)}
+        <div className="min-h-screen bg-slate-50 px-2 py-4 text-slate-900 sm:px-3 sm:py-6 lg:px-4">
+            <div className="w-full space-y-4 sm:space-y-6">
+                <WorkspaceRecordHeader
+                    title={user ? displayName : "Company User Profile"}
+                    eyebrow="Company user profile"
+                    backLink={{ to: "/company/companyUsers", label: "Back to Users" }}
+                >
+                    {user && <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                        <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Badge className={getStatusClass(user.status)}>{normalizeStatus(user.status)}</Badge>
+                                <Badge className="bg-blue-50 text-blue-700 ring-blue-200">{normalizeWorkerType(user.workerType)}</Badge>
+                                {user.roleName && <Badge className="bg-slate-100 text-slate-700 ring-slate-200">{user.roleName}</Badge>}
                             </div>
-                            <div className="min-w-0">
-                                <p className="truncate text-lg font-semibold text-slate-950">{displayName}</p>
-                                <p className="truncate text-sm text-slate-500">{user.roleName || "No role assigned"}</p>
-                            </div>
+                            {(userEmail || userPhoneNumber) && <p className="mt-2 max-w-3xl break-words text-sm text-slate-600">
+                                {[userEmail, userPhoneNumber].filter(Boolean).join(" · ")}
+                            </p>}
                         </div>
-                        {can("264") && !isEditingProfile && (
+                        {can("264") && !isLoadingProfileDetails && !isEditingProfile && (
                             <button
                                 type="button"
                                 onClick={() => {
@@ -4976,14 +4634,14 @@ const CompanyUserDetails = () => {
                                     setIsEditingRoleAssignment(false);
                                     setIsEditingProfile(true);
                                 }}
-                                className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-700"
+                                className={workspaceButtonClass({ tone: "blue", className: "self-start" })}
                             >
                                 <PencilSquareIcon className="h-4 w-4" />
                                 Edit User
                             </button>
                         )}
-                    </div>
-                </section>
+                    </div>}
+                </WorkspaceRecordHeader>
 
                 <section className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
                     <aside className="space-y-4">
@@ -4997,6 +4655,7 @@ const CompanyUserDetails = () => {
                                             key={section.id}
                                             type="button"
                                             onClick={() => handleTabChange(section.id)}
+                                            aria-current={active ? "page" : undefined}
                                             className={[
                                                 "w-full rounded-md border px-3 py-2 text-left transition",
                                                 active
@@ -5012,7 +4671,7 @@ const CompanyUserDetails = () => {
                             </div>
                         </div>
 
-                        <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
+                        {user && <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
                             <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">User Snapshot</h2>
                             <dl className="mt-3 space-y-3">
                                 <div>
@@ -5032,18 +4691,32 @@ const CompanyUserDetails = () => {
                                     <dd className="mt-1 font-semibold text-slate-900">{activityItems.length}</dd>
                                 </div>
                             </dl>
-                        </div>
+                        </div>}
                     </aside>
 
                     <main className="min-w-0 space-y-4">
-                        {activeTab === "general"
+                        {isLoading || (isLoadingProfileDetails && user && ["general", "permissions"].includes(activeTab)) ? (
+                            <Section title={selectedSection.label}>
+                                <p role="status" className="text-sm text-slate-500">Loading user details…</p>
+                            </Section>
+                        ) : !user ? (
+                            <Section title={selectedSection.label}>
+                                <p role="alert" className="text-sm text-slate-700">{profileError || "User details are unavailable."}</p>
+                            </Section>
+                        ) : activeTab === "general"
                             ? renderGeneralTab()
                             : activeTab === "activity"
                                 ? renderActivityTab()
                                 : activeTab === "performance"
                                     ? renderPerformanceTab()
                                 : activeTab === "onboarding"
-                                    ? renderOnboardingTab()
+                                    ? <CompanyUserOnboarding
+                                        key={`${recentlySelectedCompany}/${user.id}`}
+                                        companyId={recentlySelectedCompany}
+                                        companyUserId={user.id}
+                                        actorId={authUser?.uid}
+                                        actorName={onboardingActorName}
+                                    />
                                     : activeTab === "files"
                                         ? renderFilesTab()
                                         : renderPermissionsTab()}

@@ -2,6 +2,9 @@ const { calculatePayLines, reconcilePayLines, isTaskPayLine, canClearZeroTask } 
 const { createPayrollRefreshQueue, rateScopes, matchesScopes } = require("./payrollRefreshQueue");
 const { operationalTask } = require("./taskFields");
 const { loadPayrollBodyOfWaterScope } = require("./payrollBodyOfWaterScope");
+const { employeePayBasis, isEmployee, scheduleRef } = require("./employeePayroll");
+const { date: workDate } = require("./routeState");
+const { resetStateRef, skipPayrollSettingsResetEvent } = require("./companyBillingResetState");
 
 const data = (snap) => snap.exists ? { ...snap.data(), id: snap.id } : null;
 const rows = (snap) => snap.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
@@ -169,10 +172,20 @@ function createPayrollWorkflow(db, options = {}) {
     const companyRef = company(companyId);
     const stopRef = companyRef.collection("serviceStops").doc(stopId);
     return db.runTransaction(async (transaction) => {
-      const stopSnap = await transaction.get(stopRef);
+      const [stopSnap, resetState] = await Promise.all([
+        transaction.get(stopRef), transaction.get(resetStateRef(db, companyId)),
+      ]);
       let stop = data(stopSnap);
       if (!matchesScopes(stop || { id: stopId }, scopes)) return { skippedUnchangedScope: true };
+      const resetAt = workDate(resetState.data()?.laborHistoryResetAt);
+      const completionDate = workDate(stop?.completedAt || stop?.finishedAt || stop?.endTime || stop?.serviceDate || stopSnap.createTime);
+      const isHistorical = resetAt && completionDate && completionDate <= resetAt &&
+        [stop?.operationStatus, stop?.status].some(status => ["finished", "completed", "complete", "done"].includes(String(status || "").toLowerCase()));
       const paySnap = await transaction.get(companyRef.collection("technicianPayLineItems").where("serviceStopId", "==", stopId));
+      if (isHistorical && !simulation) {
+        const result = { generatedLineItemCount: 0, savedLineItemCount: 0, needsReviewCount: 0, conflictLineItemIds: [], skippedHistoricalWork: true };
+        return includeLineItems ? summarizeStopPay(rows(paySnap), result) : result;
+      }
       if (ratesChanged && stop && ["finished", "completed", "complete", "done"].includes(String(stop.status || stop.operationStatus || "").toLowerCase()) && !stop.payrollLastProcessedAt && paySnap.empty) {
         return { generatedLineItemCount: 0, savedLineItemCount: 0, needsReviewCount: 0, conflictLineItemIds: [], skippedHistoricalWork: true };
       }
@@ -185,7 +198,24 @@ function createPayrollWorkflow(db, options = {}) {
       }
       const agreementCache = new Map();
       if (simulation && stop) stop = { ...stop, ...simulation.stop };
-      stop = await acceptedAgreement(transaction, companyRef, stop, agreementCache);
+      const workerId = id(stop?.techId || stop?.technicianId);
+      const worker = ctx.workers.find(value => (value.userId || value.id) === workerId);
+      const schedule = isEmployee(worker) ? (await transaction.get(scheduleRef(companyRef))).data() : null;
+      const started = workDate(stop?.startTime || stop?.startedAt || stop?.completedAt || stop?.endTime);
+      let employeeBasis = employeePayBasis(schedule, worker, started || stop?.serviceDate);
+      if (started && (schedule?.employeeHistory?.length || schedule?.employeeOverrides?.[workerId]?.length)) {
+        const recent = await transaction.get(companyRef.collection("shifts").where("techId", "==", workerId)
+          .where("startTime", "<=", started).orderBy("startTime", "desc").limit(1));
+        const shift = recent.docs[0]?.data();
+        if (shift && Object.hasOwn(shift, "employeePayBasis") && (shift.isCurrent || workDate(shift.endTime) >= started)) {
+          employeeBasis = shift.employeePayBasis;
+        }
+      }
+      if (employeeBasis === "hourly") stop = { ...stop, employeePayBasis: "hourly", payrollAgreement: null };
+      else {
+        stop = await acceptedAgreement(transaction, companyRef, stop, agreementCache);
+        if (employeeBasis) stop = { ...stop, employeePayBasis: employeeBasis };
+      }
       const tasks = rows(tasksSnap).map(task => ({ ...task, ...simulation?.tasks.get(task.id) }));
       const jobId = id(stop?.jobId);
       const jobPaySnap = jobId ? await transaction.get(companyRef.collection("technicianPayLineItems").where("jobId", "==", jobId)) : null;
@@ -193,7 +223,8 @@ function createPayrollWorkflow(db, options = {}) {
         const legacyType = ctx.stopTypes.get(stop.typeId);
         if (!stop.payTypeId && !ctx.workTypes.some((type) => type.id === stop.typeId)) stop.defaultWorkTypeIds = legacyType?.defaultWorkTypeIds || [];
       }
-      const bodyOfWaterIdsByServiceLocation = await loadPayrollBodyOfWaterScope(transaction, companyRef, [stop, ...tasks], ctx.rates);
+      const bodyOfWaterIdsByServiceLocation = employeeBasis === "hourly" ? {}
+        : await loadPayrollBodyOfWaterScope(transaction, companyRef, [stop, ...tasks], ctx.rates);
       const input = { ...ctx, companyId, bodyOfWaterIdsByServiceLocation, serviceStop: stop || { id: stopId, operationStatus: "Deleted" }, tasks: stop ? tasks : [] };
       const offerPaySnaps = await Promise.all([...agreementCache.keys()].map(value=>transaction.get(companyRef.collection("technicianPayLineItems").where("workOfferId","==",value))));
       const generated = calculatePayLines({...input, payHistory:offerPaySnaps.flatMap(rows)});
@@ -215,7 +246,8 @@ function createPayrollWorkflow(db, options = {}) {
       const needsReview = resultingLines.filter((line) => line.calculationStatus === "needsReview").length;
       if (stop && !simulation) {
         const preview = removeClearedZeroTasks(calculatePayLines({ ...input, mode: "preview" }), [...existing.values()]);
-        saveSummary(transaction, stopRef, stop, {
+        saveSummary(transaction, stopRef, stopSnap.data(), {
+          ...(employeeBasis || stopSnap.data()?.employeePayBasis ? { employeePayBasis: employeeBasis } : {}),
           estimatedPayCents: preview.reduce((sum, line) => sum + line.totalAmountCents, 0),
           estimatedPayLines: preview, estimatedPayNeedsReview: preview.some((line) => line.calculationStatus === "needsReview"),
           payrollReconcileStatus: result.conflicts.length ? "adjustmentRequired" : needsReview ? "needsReview" : "current",
@@ -335,6 +367,7 @@ function createPayrollWorkflow(db, options = {}) {
     const after = event.data?.after?.exists ? event.data.after.data() : null;
     const keys = ["technicianId", "payTypeId", "workTypeId", "amountCents", "rateType", "payBasis", "status", "effectiveStartDate", "effectiveEndDate"];
     if (JSON.stringify(keys.map((key) => before?.[key] ?? null)) === JSON.stringify(keys.map((key) => after?.[key] ?? null))) return;
+    if (await skipPayrollSettingsResetEvent(db, event)) return;
     await refreshQueue.enqueue(event.params.companyId, event.id, rateScopes(before, after));
   }
   async function onSettingsWrite(event) {
@@ -344,7 +377,9 @@ function createPayrollWorkflow(db, options = {}) {
     const keys = wide ? ["payrollEnabled", "companyPayrollEnabled", "payrollDisabled"] : event.params.payTypeId
       ? ["name", "isActive", "active", "archived", "category", "defaultRateType", "defaultStackBehavior"]
       : ["payrollEnabled", "payMode", "routePaySource", "hourlyPaySource", "defaultStackBehavior", "recalculateUnapprovedPayWhenRatesChange"];
-    if (JSON.stringify(keys.map((key) => before?.[key] ?? null)) !== JSON.stringify(keys.map((key) => after?.[key] ?? null))) await refreshQueue.enqueue(event.params.companyId, event.id, [{ kind: "company" }]);
+    if (JSON.stringify(keys.map((key) => before?.[key] ?? null)) === JSON.stringify(keys.map((key) => after?.[key] ?? null))) return;
+    if (await skipPayrollSettingsResetEvent(db, event)) return;
+    await refreshQueue.enqueue(event.params.companyId, event.id, [{ kind: "company" }]);
   }
   async function refreshRequestedStop(request) {
     const { HttpsError } = require('./appErrors');

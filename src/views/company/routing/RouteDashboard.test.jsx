@@ -17,6 +17,7 @@ jest.mock('firebase/firestore', () => ({
     orderBy: jest.fn(),
     getDocs: jest.fn(),
     getDoc: jest.fn(),
+    onSnapshot: () => () => {},
     doc: jest.fn(),
     updateDoc: jest.fn(),
     setDoc: jest.fn(),

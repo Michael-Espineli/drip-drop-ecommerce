@@ -1,5 +1,5 @@
 import '../components/workspace/Workspace.css';
-import React, { useEffect, useState, useContext } from 'react';
+import React, { Suspense, useEffect, useState, useContext } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import Header from './Header';
 import Sidebar from './Sidebar';
@@ -52,13 +52,18 @@ const MainLayout = () => {
     const shellMarginClass = accountType === 'Company' && recentlySelectedCompany && isCompanySidebarCollapsed
         ? "lg:ml-[4.75rem]"
         : "lg:ml-[16.25rem]";
+    const page = (
+        <Suspense fallback={<p role="status" className="p-6 text-sm text-slate-500">Loading page…</p>}>
+            <Outlet />
+        </Suspense>
+    );
 
     if (accountType === 'Client') return <ClientLayout />;
 
     if (isAccountingWorkspace) {
         return (
             <div className="theme-shell company-theme min-h-screen w-full">
-                <Outlet />
+                {page}
             </div>
         );
     }
@@ -78,13 +83,13 @@ const MainLayout = () => {
                             <div className="h-screen flex flex-col">
                                 <div className="h-[5.9375rem] flex-shrink-0" />
                                 <main className="flex-1 min-h-0">
-                                    <Outlet />
+                                    {page}
                                 </main>
                             </div>
                         ) : (
                             <div className="min-h-screen flex flex-col">
                                 <main className="app-main-content workspace-screen flex-grow pt-[5.9375rem]">
-                                    <Outlet />
+                                    {page}
                                 </main>
                                 <Footer workspace={accountType === 'Company'} />
                             </div>
@@ -95,7 +100,7 @@ const MainLayout = () => {
                     <div className="lg:ml-[16.25rem] admin-theme">
                         <div className="min-h-screen flex flex-col">
                             <main className="flex-grow">
-                                <Outlet />
+                                {page}
                             </main>
                         </div>
                     </div>

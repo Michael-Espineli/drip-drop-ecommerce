@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { getDoc, getDocs } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
@@ -7,7 +7,8 @@ import CompanyUserDetails from "./CompanyUserDetails";
 
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext() }));
 jest.mock("../../../utils/config", () => ({ db: {}, functions: {}, storage: {} }));
-jest.mock("firebase/functions", () => ({ httpsCallable: () => async () => ({ data: {} }) }));
+const mockContact = jest.fn();
+jest.mock("firebase/functions", () => ({ httpsCallable: () => mockContact }));
 jest.mock("firebase/storage", () => ({ getDownloadURL: jest.fn(), ref: jest.fn(), uploadBytes: jest.fn() }));
 jest.mock("react-hot-toast", () => ({ error: jest.fn(), success: jest.fn() }));
 let mockCanView = true;
@@ -18,6 +19,11 @@ jest.mock("firebase/firestore", () => ({
     collection: (_, ...parts) => parts.join("/"), doc: (_, ...parts) => parts.join("/"),
     query: (ref) => ref, where: jest.fn(), orderBy: jest.fn(), limit: jest.fn(),
     getDocs: jest.fn(), getDoc: jest.fn(), addDoc: jest.fn(), updateDoc: jest.fn(),
+    onSnapshot: (_, options, next) => {
+        const listener = typeof options === "function" ? options : next;
+        listener({ docs: [], metadata: { fromCache: false } });
+        return () => {};
+    },
     serverTimestamp: jest.fn(), Timestamp: { fromDate: (date) => date }, writeBatch: jest.fn(),
 }));
 const member = { id: "membership-1", data: () => ({ userId: "auth-tech-1", userName: "Taylor Technician" }), exists: () => true };
@@ -25,10 +31,11 @@ const snapshot = (docs = []) => ({ docs, empty: !docs.length, forEach: (callback
 beforeEach(() => {
     jest.clearAllMocks();
     mockCanView = true;
+    mockContact.mockResolvedValue({ data: {} });
     getDocs.mockImplementation(async (ref) => snapshot(ref === "companies/company-1/companyUsers" ? [member] : []));
     getDoc.mockResolvedValue({ exists: () => false });
 });
-const open = () => render(<MemoryRouter initialEntries={["/company/companyUsers/auth-tech-1/performance"]}>
+const open = (tab = "performance") => render(<MemoryRouter initialEntries={[`/company/companyUsers/auth-tech-1/${tab}`]}>
     <Context.Provider value={{ recentlySelectedCompany: "company-1", user: { uid: "manager-1" }, dataBaseUser: {}, isFeatureEnabled: () => false }}>
         <Routes><Route path="/company/companyUsers/:companyUserId/:tab" element={<CompanyUserDetails />} /></Routes>
     </Context.Provider>
@@ -48,4 +55,26 @@ test("performance access is required to show the download action", async () => {
     open();
     await screen.findByRole("heading", { name: "Taylor Technician" });
     expect(screen.queryByRole("button", { name: "Download", exact: true })).not.toBeInTheDocument();
+});
+
+test("the profile header and sections render during the initial read and stay visible during tab navigation", async () => {
+    let resolveUser;
+    getDocs.mockImplementationOnce(() => new Promise((resolve) => { resolveUser = resolve; }));
+    mockContact.mockReturnValueOnce(new Promise(() => {}));
+
+    open("general");
+    expect(screen.getByRole("heading", { name: "Company User Profile" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to Users" })).toHaveAttribute("href", "/company/companyUsers");
+    expect(screen.getByRole("heading", { name: "Sections" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Onboarding/ }));
+    expect(screen.getByRole("heading", { name: "Onboarding" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading user details");
+
+    await act(async () => { resolveUser(snapshot([member])); });
+    expect(await screen.findByRole("heading", { name: "Onboarding Checklist", exact: true })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Taylor Technician" })).toBeInTheDocument();
+    const readsBeforeSwitch = getDocs.mock.calls.filter(([path]) => path === "companies/company-1/companyUsers").length;
+    fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
+    expect(screen.getByRole("heading", { name: "Taylor Technician" })).toBeInTheDocument();
+    expect(getDocs.mock.calls.filter(([path]) => path === "companies/company-1/companyUsers")).toHaveLength(readsBeforeSwitch);
 });

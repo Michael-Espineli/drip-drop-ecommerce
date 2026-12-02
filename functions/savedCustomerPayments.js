@@ -5,6 +5,7 @@ const {documentId,fail}=require('./companyActor');
 const {id,hash,millis,invoiceDue}=require('./billingMath');
 const {createStripeProxy}=require('./stripe/stripeClient');
 const {HttpsError}=require('./appErrors');
+const {assertCustomerBillingResetIdle}=require('./companyBillingResetState');
 const text=value=>String(value ?? '').trim();
 const account=company=>text(company.stripeConnectedAccountId || company.stripeConnectAccountId);
 const open=invoice=>['open','overdue','partiallypaid'].includes(text(invoice.status).replace(/[^a-z]/gi,'').toLowerCase());
@@ -67,6 +68,7 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
   const attemptRef=profileRef.collection('setupAttempts').doc(hash(requestId));
   const attempt=await db.runTransaction(async tx=>{
    await context(request,tx,{agreementSetup:true});
+   await assertCustomerBillingResetIdle(db,tx,companyId);
    const [profile,saved]=await Promise.all([tx.get(profileRef),tx.get(attemptRef)]);
    if(saved.exists){if(saved.data().fingerprint!==fingerprint)fail('already-exists','Retry the original payment setup request.');return saved.data();}
    const value={fingerprint,method,consent,consentVersion,createdAt:now(),createdByUserId:request.auth?.uid||'email-link',status:'creating',
@@ -168,6 +170,7 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
   const ctx=await paymentContext(),commandId=hash(`${ctx.companyId}:${ctx.invoiceId}:${requestId}`),commandRef=ctx.invoiceRef.collection('officePaymentAttempts').doc(commandId);
   const fingerprint=hash({methodId,authorization});
   const reserved=await db.runTransaction(async tx=>{
+   await assertCustomerBillingResetIdle(db,tx,ctx.companyId);
    const current=await paymentContext(tx),[command,profile,method]=await Promise.all([tx.get(commandRef),tx.get(current.profileRef),tx.get(current.profileRef.collection('methods').doc(methodId))]);
    if(command.exists){if(command.data().fingerprint!==fingerprint)fail('already-exists','Retry the original payment instructions.');return command.data();}
    if(current.invoice.stripeInvoiceId||current.invoice.stripeSubscriptionId)fail('failed-precondition','Collect a Stripe-generated invoice through its Stripe invoice payment flow.');

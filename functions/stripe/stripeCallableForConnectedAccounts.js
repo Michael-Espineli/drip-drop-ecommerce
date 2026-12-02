@@ -29,6 +29,7 @@ const salesCollectionNames = {
   catalogItems: 'salesCatalogItems',
 };
 const { hasActiveCompanyPermission } = require('../billingAccess');
+const { assertCustomerBillingResetIdle } = require('../companyBillingResetState');
 const FINANCE_PERMISSION_ID = '404';
 const DELETE_SERVICE_AGREEMENTS_PERMISSION_ID = '436';
 
@@ -1688,6 +1689,7 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
 
   await db.runTransaction(async (transaction) => {
     const freshAgreementSnap = await transaction.get(agreementRef);
+    if (salesBillingAutomationEnabled) await assertCustomerBillingResetIdle(db, transaction, agreement.companyId);
     const subscriptionSnap = salesBillingAutomationEnabled
       ? await transaction.get(subscriptionRef)
       : null;
@@ -2335,6 +2337,7 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
 
   await db.runTransaction(async (transaction) => {
     const freshAgreementSnap = await transaction.get(agreementRef);
+    if (salesBillingAutomationEnabled) await assertCustomerBillingResetIdle(db, transaction, agreement.companyId);
     const subscriptionSnap = salesBillingAutomationEnabled
       ? await transaction.get(subscriptionRef)
       : null;

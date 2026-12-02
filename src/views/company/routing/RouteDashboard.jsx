@@ -34,6 +34,9 @@ import {
     canUsePersonalRouteVehicle,
 } from '../../../utils/models/CompanyUser';
 import { sortCompanyUsersByName } from '../../../utils/companyUsers';
+import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import { isRouteContractor, routeHasClosed, routeMileageMode, useRequireEmployeeRouteMileage, useRouteMileagePreference } from '../../../utils/routeMileage';
+import RouteMileageControls from './RouteMileageControls';
 import { moveRouteStops } from '../../../utils/routeMoves';
 import { mergeStopsIntoRouteOrder } from '../../../utils/routeOrdering';
 import {
@@ -777,12 +780,6 @@ const minutesBetween = (start, end) => {
     return Math.max(0, Math.round((end.getTime() - start.getTime()) / 60000));
 };
 
-const numberOrNull = (value) => {
-    if (value === "" || value === null || value === undefined) return null;
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-};
-
 const timelinePercent = (date, rangeStart, rangeEnd) => {
     if (!date || !rangeStart || !rangeEnd || rangeEnd <= rangeStart) return 0;
 
@@ -1102,7 +1099,10 @@ const useNow = () => {
 };
 
 const RouteDashboard = () => {
-    const { recentlySelectedCompany, recentlySelectedCompanyName } = useContext(Context);
+    const { recentlySelectedCompany, recentlySelectedCompanyName, user, companyUserAccess } = useContext(Context);
+    const { can } = useCompanyPermissions();
+    const requireEmployeeMileage = useRequireEmployeeRouteMileage(recentlySelectedCompany);
+    const mileagePreference = useRouteMileagePreference();
     const now = useNow();
     const todayDate = useMemo(() => startOfDayDate(new Date()), []);
     const currentWeekStart = useMemo(() => startOfWeekDate(todayDate), [todayDate]);
@@ -1430,11 +1430,7 @@ const RouteDashboard = () => {
             const totalStopsCount = techStops.length;
 
             const newStatus =
-                finishedStopsCount === totalStopsCount
-                    ? 'Finished'
-                    : inProgressStopsCount > 0
-                        ? 'In Progress'
-                        : 'Did Not Start';
+                finishedStopsCount > 0 || inProgressStopsCount > 0 ? 'In Progress' : 'Did Not Start';
 
             if (routeForTech) {
                 const routeRef = doc(db, 'companies', recentlySelectedCompany, 'activeRoutes', routeForTech.id);
@@ -1442,7 +1438,7 @@ const RouteDashboard = () => {
                 await updateDoc(routeRef, {
                     totalStops: totalStopsCount,
                     finishedStops: finishedStopsCount,
-                    status: routeForTech.endTime ? routeForTech.status
+                    status: routeHasClosed(routeForTech) ? routeForTech.status
                         : routeHasWorkActivity(routeForTech) && newStatus === 'Did Not Start' ? routeForTech.status : newStatus,
                     serviceStopsIds: orderedTechStops.map(stop => stop.id),
                     order: buildActiveRouteOrder(routeForTech, orderedTechStops)
@@ -2101,71 +2097,6 @@ const RouteDashboard = () => {
         }
     };
 
-    const saveRouteCompletion = async (route, draft) => {
-        if (!recentlySelectedCompany || !route?.id) return;
-
-        const startMileage = numberOrNull(draft.startMileage);
-        const endMileage = numberOrNull(draft.endMileage);
-
-        if (startMileage !== null && endMileage !== null && endMileage < startMileage) {
-            toast.error("End mileage must be greater than or equal to start mileage.");
-            return;
-        }
-
-        const completedAt = new Date();
-        const routeStartTime =
-            getDateValue(route.startTime) ||
-            getDateValue(route.startTimeDate) ||
-            getDateValue(route.date) ||
-            completedAt;
-        const distanceMiles =
-            startMileage !== null && endMileage !== null
-                ? Number((endMileage - startMileage).toFixed(1))
-                : Number(route.distanceMiles || route.distance || 0);
-        const durationMinutes = minutesBetween(routeStartTime, completedAt);
-        const payload = {
-            startMilage: startMileage,
-            startMileage,
-            endMilage: endMileage,
-            endMileage,
-            distanceMiles,
-            distance: distanceMiles,
-            endTime: Timestamp.fromDate(completedAt),
-            completedAt: Timestamp.fromDate(completedAt),
-            completedDate: Timestamp.fromDate(completedAt),
-            durationSeconds: durationMinutes * 60,
-            status: "Finished",
-            operationStatus: "Finished",
-            mileageStatus: endMileage !== null ? "Complete" : "Needs Mileage",
-            completionNotes: draft.completionNotes || "",
-            finishedStops: route.totalStops || route.finishedStops || 0,
-        };
-
-        try {
-            await updateDoc(doc(db, "companies", recentlySelectedCompany, "activeRoutes", route.id), payload);
-
-            if (route.vehicalId && endMileage !== null) {
-                await updateDoc(doc(db, "companies", recentlySelectedCompany, "vehicals", route.vehicalId), {
-                    miles: endMileage,
-                    lastRouteId: route.id,
-                    lastRouteDate: route.date || Timestamp.fromDate(completedAt),
-                    lastRouteMileageUpdatedAt: Timestamp.fromDate(completedAt),
-                });
-            }
-
-            setActiveRoutes((currentRoutes) =>
-                currentRoutes.map((currentRoute) =>
-                    currentRoute.id === route.id ? { ...currentRoute, ...payload } : currentRoute
-                )
-            );
-
-            toast.success("Route completion saved.");
-        } catch (error) {
-            console.error("Error saving route completion:", error);
-            toast.error(userFacingErrorMessage(error, "Failed to save route completion."));
-        }
-    };
-
     const findRecurringRouteForActiveRoute = async (route, activeOrder) => {
         if (!recentlySelectedCompany || !route?.techId) return null;
 
@@ -2594,7 +2525,26 @@ const RouteDashboard = () => {
                                     moveDay={moveDay}
                                     moveTechId={moveTechId}
                                     isMovingStops={isMovingStops}
-                                    onSaveRouteCompletion={saveRouteCompletion}
+                                    routeCompletion={selectedRoute.techId === user?.uid || can('234') ? (
+                                        <RouteMileageControls
+                                            key={`${recentlySelectedCompany}:${selectedRoute.id}`}
+                                            companyId={recentlySelectedCompany}
+                                            route={selectedRoute}
+                                            mode={routeMileageMode(
+                                                routeTechnician(selectedRoute, technicians)?.workerType ||
+                                                    (selectedRoute.techId === user?.uid ? companyUserAccess?.workerType : null),
+                                                requireEmployeeMileage,
+                                                selectedRoute.techId !== user?.uid || mileagePreference.showPrompts,
+                                            )}
+                                            canFinish
+                                            allowNotes={can('234')}
+                                            hidePrompts={selectedRoute.techId === user?.uid &&
+                                                isRouteContractor(routeTechnician(selectedRoute, technicians)?.workerType || companyUserAccess?.workerType)
+                                                ? () => mileagePreference.save(false) : undefined}
+                                            onChanged={(patch) => setActiveRoutes((current) => current.map((item) =>
+                                                item.id === selectedRoute.id ? { ...item, ...patch } : item))}
+                                        />
+                                    ) : null}
                                     onSaveRouteOrder={saveRouteOrder}
                                     onToggleStop={toggleSelectedStop}
                                     onSelectRouteStops={toggleRouteUnfinishedStops}
@@ -3703,7 +3653,7 @@ const ActiveRouteDetailPanel = ({
     moveDay,
     moveTechId,
     isMovingStops,
-    onSaveRouteCompletion,
+    routeCompletion,
     onSaveRouteOrder,
     onToggleStop,
     onSelectRouteStops,
@@ -3722,11 +3672,6 @@ const ActiveRouteDetailPanel = ({
     const latestLocation = locations[locations.length - 1] || null;
     const selectedCount = stops.filter(stop => selectedStopIds.includes(stop.id)).length;
     const unfinishedStops = stops.filter(isStopMovable);
-    const [completionDraft, setCompletionDraft] = useState({
-        startMileage: "",
-        endMileage: "",
-        completionNotes: "",
-    });
     const [isEditingOrder, setIsEditingOrder] = useState(false);
     const [draftStops, setDraftStops] = useState(stops);
     const [isOrderDirty, setIsOrderDirty] = useState(false);
@@ -3741,25 +3686,10 @@ const ActiveRouteDetailPanel = ({
     const selectedVendor = vendors.find(vendor => vendor.id === selectedVendorId);
 
     useEffect(() => {
-        setCompletionDraft({
-            startMileage: route.startMilage ?? route.startMileage ?? "",
-            endMileage: route.endMilage ?? route.endMileage ?? "",
-            completionNotes: route.completionNotes || "",
-        });
-    }, [route.completionNotes, route.endMilage, route.endMileage, route.id, route.startMilage, route.startMileage]);
-
-    useEffect(() => {
         setDraftStops(stops);
         setIsOrderDirty(false);
         setIsEditingOrder(false);
     }, [route.id, stopSignature]);
-
-    const updateCompletionDraft = (field, value) => {
-        setCompletionDraft((current) => ({
-            ...current,
-            [field]: value,
-        }));
-    };
 
     const startEditingOrder = () => {
         setDraftStops(stops);
@@ -4132,49 +4062,12 @@ const ActiveRouteDetailPanel = ({
                         )}
                     </div>
 
-                    <div className="rounded-lg border border-gray-200 p-4">
-                        <p className="font-semibold text-gray-800">Route Completion</p>
-                        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <label className="space-y-1">
-                                <span className="text-xs font-semibold text-gray-600">Start Mileage</span>
-                                <input
-                                    type="number"
-                                    min="0"
-                                    step="0.1"
-                                    value={completionDraft.startMileage}
-                                    onChange={(event) => updateCompletionDraft("startMileage", event.target.value)}
-                                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                                />
-                            </label>
-                            <label className="space-y-1">
-                                <span className="text-xs font-semibold text-gray-600">End Mileage</span>
-                                <input
-                                    type="number"
-                                    min="0"
-                                    step="0.1"
-                                    value={completionDraft.endMileage}
-                                    onChange={(event) => updateCompletionDraft("endMileage", event.target.value)}
-                                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                                />
-                            </label>
+                    {routeCompletion && (
+                        <div className="rounded-lg border border-gray-200 p-4">
+                            <p className="mb-3 font-semibold text-gray-800">Route Completion</p>
+                            {routeCompletion}
                         </div>
-                        <label className="mt-3 block space-y-1">
-                            <span className="text-xs font-semibold text-gray-600">Notes</span>
-                            <textarea
-                                value={completionDraft.completionNotes}
-                                onChange={(event) => updateCompletionDraft("completionNotes", event.target.value)}
-                                rows={2}
-                                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                            />
-                        </label>
-                        <button
-                            type="button"
-                            onClick={() => onSaveRouteCompletion(route, completionDraft)}
-                            className="mt-3 w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
-                        >
-                            Save Route Completion
-                        </button>
-                    </div>
+                    )}
 
                     <div className="rounded-lg border border-gray-200 p-4">
                         <p className="font-semibold text-gray-800">Route Logs</p>

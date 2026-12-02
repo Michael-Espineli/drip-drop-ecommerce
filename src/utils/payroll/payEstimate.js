@@ -59,6 +59,7 @@ export const estimateServiceStopPay = ({ companyId, settings, serviceStop = {}, 
   serviceStopUseCaseSourceId = "", serviceStopWorkTypeIds = null, tasks = [], worker,
   workTypes = [], mappings = [], rates = [], bodiesOfWater = null, date = new Date(), mode = "preview" }) => {
   const stop = serviceStop || {};
+  if (stop.employeePayBasis === "hourly") return [];
   // Accepted terms are private server data; use the authoritative projection on the stop.
   if (stop.workOfferId && stop.payrollAgreement && !Array.isArray(stop.payrollAgreement.rates) && Array.isArray(stop.estimatedPayLines)) return stop.estimatedPayLines.filter((line) => !isTaskPayLine(line));
   const mappedStop = mappings.find((mapping) => mapping.sourceType === "serviceStopType" &&

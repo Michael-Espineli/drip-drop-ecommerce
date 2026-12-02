@@ -16,6 +16,7 @@ import { format } from "date-fns/format";
 import { Context } from "../../../context/AuthContext";
 import toast from "react-hot-toast";
 import { getCallableAuthPayload } from "../../../utils/callableAuth";
+import CompanyBillingReset from "./CompanyBillingReset";
 
 const CompanyDetailView = () => {
   const ADMIN_YELLOW = "#efb12f";
@@ -379,6 +380,12 @@ const CompanyDetailView = () => {
               </div>
             </div>
           </div>
+
+          {company.id === companyId && (
+            <div className={`${panel} ${panelInner} mt-4`}>
+              <CompanyBillingReset key={companyId} companyId={companyId} companyName={company.name} />
+            </div>
+          )}
 
           <div className={`${panel} ${panelInner} mt-4`}>
             <div className={sectionTitle}>Owner Information</div>

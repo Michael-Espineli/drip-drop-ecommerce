@@ -209,4 +209,56 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   assert.deepEqual(retried.pay.lineItems.map(comparablePay).sort(), details(bulkLedger));
   assert.equal((await stops.doc("bulk").get()).data().completedAt.toMillis(), finishedStop.completedAt.toMillis());
   assert.equal((await ledger("bulk")).size, 1);
+  const override = { runId: payload.runId, stopId: "hourly", amountCents: 4200, reason: "Verified hourly earnings for this visit" };
+  await assert.rejects(viewer.call("overridePay", override), error => error.code === "functions/permission-denied");
+  await assert.rejects(owner.call("overridePay", { ...override, stopId: "bulk" }), error => error.code === "functions/failed-precondition");
+  const attempts = await Promise.all([owner.call("overridePay", override), owner.call("overridePay", override)]);
+  assert.equal(attempts[0].lineId, attempts[1].lineId);
+  const hourlyLines = (await ledger("hourly")).docs.map(doc => doc.data());
+  const approved = hourlyLines.filter(line => line.calculationStatus === "approved");
+  assert.equal(approved.length, 1);
+  assert.equal(approved[0].totalAmountCents, 4200);
+  assert.equal(approved[0].approvedByUserId, owner.uid);
+  assert.equal(approved[0].adminReviewNotes, override.reason);
+  assert.equal(hourlyLines.filter(line => line.calculationStatus === "needsReview").length, 0);
+  await assert.rejects(owner.call("overridePay", { ...override, amountCents: 9000 }), error => error.code === "functions/failed-precondition");
+
+  const historyCutoff = new Date("2026-10-28T07:00:00Z");
+  await db.collection("adminCompanyBillingResets").doc(COMPANY_ID).set({ laborHistoryResetAt: historyCutoff });
+  const historicalIds = ["historical", "historical-two"];
+  await Promise.all(historicalIds.map(id => stops.doc(id).set(routine)));
+  await until(async () => (await Promise.all(historicalIds.map(id => stops.doc(id).get())))
+    .every(snapshot => snapshot.data()?.payrollLastProcessedAt), "historical stop preview inputs");
+  const historicPreview = (await owner.call("preview", range)).items.filter(item => historicalIds.includes(item.stopId));
+  assert.equal(historicPreview.length, historicalIds.length);
+  for (const row of historicPreview) {
+    assert.equal(row.pay.skippedHistoricalWork, true);
+    assert.equal(row.pay.historyResetAtMillis, historyCutoff.getTime());
+    assert.deepEqual(row.pay.lineItems, []);
+  }
+  const historicRun = "historic-test";
+  await owner.call("finish", { ...range, runId: historicRun, stops: historicPreview.map(pick) });
+  const historicResult = await until(async () => {
+    const result = await viewer.call("status", { runId: historicRun });
+    return !result.pending && result.items[0];
+  }, "historical stop payroll result");
+  assert.equal(historicResult.status, "noPay");
+  assert.equal(historicResult.pay.skippedHistoricalWork, true);
+  assert.equal(historicResult.pay.historyResetAtMillis, historyCutoff.getTime());
+  assert.equal((await ledger("historical")).size, 0);
+
+  const clear = stopIds => ({ runId: historicRun, stopIds });
+  await assert.rejects(viewer.call("clearClosedHistory", clear(["historical"])), error => error.code === "functions/permission-denied");
+  await assert.rejects(owner.call("clearClosedHistory", clear(["bulk"])), error => error.code === "functions/not-found");
+  for (const stopId of historicalIds) {
+    assert.deepEqual(await owner.call("clearClosedHistory", clear([stopId])), { clearedStopIds: [stopId] });
+  }
+  assert.deepEqual(await owner.call("clearClosedHistory", clear(historicalIds)), { clearedStopIds: historicalIds });
+  const reviewed = await viewer.call("status", { runId: historicRun });
+  assert.ok(reviewed.items.every(item => item.closedHistoryReviewCleared && item.pay.skippedHistoricalWork));
+  const saved = (await company.collection("payrollStopCompletionRuns").doc(historicRun).get()).data().clearedClosedHistory;
+  assert.deepEqual(Object.keys(saved).sort(), historicalIds);
+  assert.equal(saved.historical.clearedByUserId, owner.uid);
+  assert.equal((await stops.doc("historical").get()).data().operationStatus, "Finished");
+  assert.equal((await ledger("historical")).size, 0);
 });

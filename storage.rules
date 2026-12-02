@@ -130,6 +130,12 @@ service firebase.storage {
       allow delete: if allowed(companyId, "274");
     }
 
+    match /companies/{companyId}/companyUsers/{companyUserId}/onboardingChecklist/{itemId}/attachments/{filePath=**} {
+      allow get, list: if allowed(companyId, "260") || allowed(companyId, "264") || allowed(companyId, "268");
+      allow create: if allowed(companyId, "264") && isCompanyUserFileUpload()
+        && request.resource.contentDisposition.matches("attachment;.*");
+    }
+
     match /companies/{companyId}/performanceReviews/{companyUserId}/internal/{allPaths=**} {
       allow read: if canReadPerformanceAttachment(companyId);
       allow write: if canWritePerformanceAttachment(companyId);

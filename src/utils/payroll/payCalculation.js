@@ -79,6 +79,7 @@ const explicitUnitQuantity = (record, body) => {
 export const calculatePayLines = ({ companyId, settings = {}, serviceStop = {}, tasks = [], workTypes = [], rates = [], workers = [],
   mode = "actual", date = new Date(), jobTaskSource = false, payHistory = [], bodyOfWaterIdsByServiceLocation = {} } = {}) => {
   if (jobTaskSource || !serviceStop.id || settings.payrollEnabled === false || settings.companyPayrollEnabled === false || settings.payrollDisabled === true) return [];
+  if (serviceStop.employeePayBasis === "hourly") return [];
   if (mode !== "preview" && !finished({ status: serviceStop.operationStatus || serviceStop.status })) return [];
 
   const agreement = Array.isArray(serviceStop.payrollAgreement?.rates) ? serviceStop.payrollAgreement : null;
@@ -96,7 +97,8 @@ export const calculatePayLines = ({ companyId, settings = {}, serviceStop = {}, 
   const stopPayId = payId(serviceStop) || (types.has(serviceStop.typeId) ? serviceStop.typeId : "")
     || (serviceStop.defaultWorkTypeIds || [])[0] || "";
   const custom = !fixed && (hasCustomPay(serviceStop) || serviceStop.payrollMode === "custom");
-  const stopSource = settings.payMode === "hourlyOnly"
+  const pieceRate = serviceStop.employeePayBasis === "pieceRate";
+  const stopSource = pieceRate ? "serviceStop" : settings.payMode === "hourlyOnly"
     ? settings.hourlyPaySource === "serviceStopDuration" ? "hourlyServiceStopDuration" : "none"
     : settings.routePaySource;
   const workerId = text(serviceStop.techId || serviceStop.technicianId);
@@ -108,6 +110,7 @@ export const calculatePayLines = ({ companyId, settings = {}, serviceStop = {}, 
       id: ["comp_pay_line", source, serviceStop.id, "no_task", "no_route", "no_route_log", workerId || "no_technician", stopPayId || "no_work_type"].join("_"),
       companyId, technicianId: workerId, technicianName: worker.userName || worker.name || serviceStop.tech || "Technician not assigned",
       workerType: worker.workerType || "Not Assigned", source,
+      ...(pieceRate ? { employeePayBasis: "pieceRate" } : {}),
       workOfferId: agreement?.offerId || null, workOfferClaimId: agreement?.claimId || null, workOfferRevision: agreement?.revision || null,
       payrollSource: source, serviceStopId: serviceStop.id, serviceStopTaskId: null,
       sourceTaskId: null, jobTaskId: null, payrollComponentId: `stop:${serviceStop.id}:base`,
@@ -149,11 +152,11 @@ export const calculatePayLines = ({ companyId, settings = {}, serviceStop = {}, 
         payBasis: "manualAdjustment", notes: record.manualPayOverrideNotes || "Custom pay replaces automatic pay for this work." };
     }
     if (record.payrollMode === "custom") return review("Enter the custom pay amount.");
-    const hourly = stopSource === "hourlyServiceStopDuration" || type?.defaultRateType === "hourly";
+    const hourly = !pieceRate && (stopSource === "hourlyServiceStopDuration" || type?.defaultRateType === "hourly");
     if (!hourly && (!stopPayId || !type)) return review("Select an active payroll pay item for this service stop.");
     if (type?.isActive === false || type?.active === false || type?.archived === true) return review("The selected payroll pay item is inactive.");
     const basis = hourly ? "technicianHourly" : "serviceStop";
-    const stopRates = rates.filter(candidate => candidate.rateType !== "flatPerTask");
+    const stopRates = rates.filter(candidate => candidate.rateType !== "flatPerTask" && (!pieceRate || candidate.rateType !== "hourly"));
     const rateArgs = { companyId, technicianId: workerId, workTypeId: stopPayId,
       rates: stopRates, date: dateValue(agreement?.rateDate || agreement?.acceptedAt) || on,
       hourlyFallback: hourly };

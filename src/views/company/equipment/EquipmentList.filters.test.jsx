@@ -105,3 +105,37 @@ test("search combines with RSS selection; filters persist across tabs and clear 
   expect(await screen.findByRole("button", { name: "Filters" })).toBeInTheDocument();
   await waitFor(() => expect(customerRows()).toHaveLength(3));
 });
+
+test("both quick actions buttons open upward near the bottom of the Needs Maintenance table", async () => {
+  render(renderList("company-1", "needs-maintenance"));
+  await waitFor(() => expect(customerRows()).toHaveLength(3));
+  const buttons = screen.getAllByRole("button", { name: "Open quick actions" });
+  const menuHeight = jest.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(300);
+
+  try {
+    jest.spyOn(buttons[0], "getBoundingClientRect").mockReturnValue({ top: 100, bottom: 136, right: 56 });
+    fireEvent.click(buttons[0]);
+    expect(screen.getByRole("menu")).toHaveStyle({ top: "144px" });
+    fireEvent.click(screen.getByRole("button", { name: "Close quick actions" }));
+
+    buttons.slice(-2).forEach((button) => {
+      jest.spyOn(button, "getBoundingClientRect").mockReturnValue({
+        top: window.innerHeight - 56,
+        bottom: window.innerHeight - 20,
+        right: 56,
+      });
+      fireEvent.click(button);
+      const menu = screen.getByRole("menu");
+      expect(menu).toHaveStyle({ bottom: "64px" });
+      expect(menu.style.top).toBe("");
+      expect(within(menu).getByRole("button", { name: "Schedule Repair" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Close quick actions" }));
+    });
+
+    menuHeight.mockReturnValue(2 * window.innerHeight);
+    fireEvent.click(buttons[buttons.length - 1]);
+    expect(screen.getByRole("menu")).toHaveStyle({ maxHeight: `${window.innerHeight - 72}px` });
+  } finally {
+    menuHeight.mockRestore();
+  }
+});

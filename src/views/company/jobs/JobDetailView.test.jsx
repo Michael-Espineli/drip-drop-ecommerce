@@ -267,6 +267,26 @@ beforeEach(() => {
   appPrompt.mockResolvedValue(null);
 });
 
+test("the job header shows record details above the billing, operations, and priority pickers", async () => {
+  mockJob.dateCreated = { toDate: () => new Date(2026, 10, 18, 9) };
+  mockJob.updatedAt = { toDate: () => new Date(2026, 10, 20, 10, 30) };
+  await openJob();
+
+  const header = within(screen.getByRole("banner"));
+  const title = header.getByRole("heading", { level: 1 });
+  expect(title).toHaveTextContent(/^Job: JOB-1, Test Customer, Created November 18, 2026$/);
+  expect(within(title).getByRole("link", { name: "Test Customer" }))
+    .toHaveAttribute("href", "/company/customers/details/customer-1");
+  expect(header.getByText("Last updated Nov 20, 2026 • 10:30 AM")).toBeInTheDocument();
+
+  const pickerSection = header.getByRole("group", { name: "Job status and priority" });
+  expect(within(pickerSection).getAllByRole("combobox")).toHaveLength(3);
+  expect(pickerSection).not.toHaveTextContent(/JOB-1|Test Customer|Created|Last updated/);
+
+  fireEvent.click(header.getByRole("button", { name: "View job history" }));
+  expect(screen.getByRole("dialog", { name: "Job History" })).toBeInTheDocument();
+});
+
 test("every job detail section can open and close the history pop-up", async () => {
   await openJob();
   expect(screen.queryByRole("button", { name: /^History\b/ })).not.toBeInTheDocument();
@@ -283,10 +303,10 @@ test("every job detail section can open and close the history pop-up", async () 
   }
 });
 
-const mockPlannedVisit = ({ status, linkedStopId, includeFollowUp = false } = {}) => {
+const mockPlannedVisit = ({ status, linkedStopId, includeFollowUp = false, estimatedMinutes = 45 } = {}) => {
   mockPermissions.push("242");
   const visit = {
-    name: "Install", taskIds: ["install"], description: "Prime the pump", estimatedMinutes: 45,
+    name: "Install", taskIds: ["install"], description: "Prime the pump", estimatedMinutes,
     includeReadings: false, payrollMode: "custom", manualPayOverrideCents: 3500,
     manualPayOverrideNotes: "Approved visit amount",
     ...(status ? { status } : {}),
@@ -313,8 +333,11 @@ const mockPlannedVisit = ({ status, linkedStopId, includeFollowUp = false } = {}
   return visit;
 };
 
-test("Operations Plan schedules a prefilled visit in place and immediately shows its saved appointment", async () => {
-  mockPlannedVisit({ includeFollowUp: true });
+test.each([
+  { estimatedMinutes: 45, scheduledMinutes: 45 },
+  { estimatedMinutes: 0, scheduledMinutes: 15 },
+])("Operations Plan schedules a visit with a $estimatedMinutes-minute estimate and immediately shows the appointment", async ({ estimatedMinutes, scheduledMinutes }) => {
+  mockPlannedVisit({ includeFollowUp: true, estimatedMinutes });
   const previousGetDocs = getDocs.getMockImplementation();
   let finishRouteRefresh;
   const routeRefresh = new Promise((resolve) => { finishRouteRefresh = resolve; });
@@ -329,7 +352,9 @@ test("Operations Plan schedules a prefilled visit in place and immediately shows
   expect(controls.queryByLabelText("Planned Operations Stop")).not.toBeInTheDocument();
   const advanced = controls.getByText("Advanced").parentElement;
   expect(advanced).not.toHaveAttribute("open");
-  expect(controls.getByLabelText("Estimated Duration (Min)")).toHaveValue(45);
+  const durationInput = controls.getByLabelText("Estimated Duration (Min)");
+  expect(durationInput).toHaveValue(estimatedMinutes);
+  expect(durationInput).toBeValid();
   expect(controls.getByLabelText("Readings")).not.toBeChecked();
   expect(controls.getByDisplayValue("Prime the pump")).toBeInTheDocument();
   fireEvent.keyDown(controls.getByRole("combobox", { name: "Assign Technician" }), { key: "ArrowDown" });
@@ -342,7 +367,7 @@ test("Operations Plan schedules a prefilled visit in place and immediately shows
   expect(scheduled.data).toMatchObject({
     plannedServiceStopId: "planned-visit", payrollMode: "custom", manualPayOverrideCents: 3500,
     manualPayOverrideNotes: "Approved visit amount", estimatedPayCents: 3500, tech: "Alex Technician",
-    estimatedDuration: 45, description: "Prime the pump", includeReadings: false,
+    estimatedDuration: scheduledMinutes, duration: scheduledMinutes, description: "Prime the pump", includeReadings: false,
   });
   expect(mockBatchWrites).toEqual(expect.arrayContaining([
     expect.objectContaining({ ref: expect.stringMatching(/plannedServiceStops\/planned-visit$/), data: expect.objectContaining({ scheduledServiceStopId: scheduled.data.id }) }),

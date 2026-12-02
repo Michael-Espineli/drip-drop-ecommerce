@@ -2,7 +2,7 @@ import React, { act } from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
-import { getDocs, getDoc, getDocFromServer, getCountFromServer, writeBatch, updateDoc, runTransaction } from "firebase/firestore";
+import { getDocs, getDoc, getDocFromServer, getCountFromServer, onSnapshot, writeBatch, updateDoc, runTransaction } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import { appConfirm } from "../../../utils/appDialog";
@@ -21,7 +21,7 @@ jest.mock("firebase/firestore", () => ({
   collection: (_, ...parts) => parts.join("/"), doc: (_, ...parts) => parts.join("/"), query: ref => ref,
   where: jest.fn(), orderBy: jest.fn(), startAfter: jest.fn(), limit: jest.fn(), documentId: jest.fn(),
   getDocs: jest.fn(), getDoc: jest.fn(), getDocFromServer: jest.fn(), getCountFromServer: jest.fn(), writeBatch: jest.fn(),
-  updateDoc: jest.fn(), setDoc: jest.fn(), runTransaction: jest.fn(),
+  updateDoc: jest.fn(), setDoc: jest.fn(), runTransaction: jest.fn(), onSnapshot: jest.fn(() => () => {}),
 }));
 
 const line = (id, extra = {}) => ({ id, source: "serviceStopTask", totalAmountCents: 0, calculationStatus: "calculated",
@@ -37,6 +37,8 @@ beforeEach(() => {
   mockCommit.mockResolvedValue(undefined);
   writeBatch.mockReturnValue({ update: mockUpdate, commit: mockCommit });
   getDoc.mockResolvedValue({ exists: () => false });
+  getDocFromServer.mockResolvedValue({ data: () => null });
+  onSnapshot.mockImplementation(() => () => {});
   getCountFromServer.mockImplementation(async () => ({ data: () => ({ count: mockLines.length }) }));
   getDocs.mockImplementation(async ref => ({ docs: ref.endsWith("technicianPayLineItems") ? mockLines.map(data => ({ id: data.id, data: () => data })) : [] }));
   appConfirm.mockResolvedValue(true);
@@ -406,6 +408,116 @@ test("stop payroll previews, confirms only selected work, then reloads actual pa
   sessionStorage.clear();
 });
 
+test.each([false, true])("selecting all eligible stops submits bounded batches (interrupted: %s)", async interrupted => {
+  sessionStorage.clear();
+  const eligible = Array.from({ length: 42 }, (_, index) => ({
+    ...payableStop, stopId: `stop-${index}`, customerName: `Customer ${index}`, tasks: [],
+  }));
+  const blocked = { ...payableStop, stopId: "blocked", blockedReason: "A service photo is required." };
+  const runs = new Map();
+  technicianWorkflow.mockImplementation(async (_name, { action, runId, stops }) => {
+    if (action === "preview") return { maxStops: 40, items: [...eligible, blocked] };
+    if (action === "finish") {
+      if (interrupted && runs.size === 1) throw new Error("Connection interrupted");
+      runs.set(runId, { runId, pending: false, items: stops.map(({ stopId }) => ({
+        ...recorded, ...eligible.find(stop => stop.stopId === stopId), status: "recorded",
+      })) });
+      return { runId, pending: true, items: [] };
+    }
+    if (runs.has(runId)) return runs.get(runId);
+    throw Object.assign(new Error("Run was not created"), { code: "functions/not-found" });
+  });
+
+  await openPayroll({ recentlySelectedCompany: backfillCompany });
+  fireEvent.click(screen.getByRole("button", { name: "Preview Payroll" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Select first 40 stops" }));
+  expect(screen.getByText("40 of 42 eligible stops selected")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Select all eligible stops" }));
+  expect(screen.getByText("42 of 42 eligible stops selected")).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Confirm stop Oak house" })).not.toBeChecked();
+  const last = screen.getByRole("checkbox", { name: "Confirm stop Customer 41" });
+  expect(last).toBeChecked();
+  fireEvent.click(last);
+  expect(screen.getByText("41 of 42 eligible stops selected")).toBeInTheDocument();
+  expect(technicianWorkflow.mock.calls.map(([, options]) => options.action)).toEqual(["preview"]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Finish Confirmed Stops" }));
+  const confirmedCount = interrupted ? 40 : 41;
+  await screen.findByText(new RegExp(`recorded across ${confirmedCount} confirmed stop`));
+  expect(appConfirm).toHaveBeenCalledTimes(1);
+  expect(appConfirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("41 selected stop(s) and 0 selected task(s)") }));
+  const batches = technicianWorkflow.mock.calls.map(([, options]) => options).filter(options => options.action === "finish");
+  expect(batches.map(({ stops }) => stops.length)).toEqual([40, 1]);
+  expect(batches.flatMap(({ stops }) => stops)).toEqual(eligible.slice(0, 41).map(({ stopId, version }) => ({ stopId, version, taskIds: [] })));
+  expect(JSON.parse(sessionStorage.getItem(`payroll-stop-completion:${backfillCompany}`))).toEqual([...runs.keys()]);
+  if (interrupted) {
+    expect(screen.getByText(/The server confirmed 40 of 41 stops.*Connection interrupted/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Preview Payroll" })).toBeEnabled();
+  }
+  sessionStorage.clear();
+});
+
+test("reviewing a saved no-pay result edits the finished stop and clears the issue when payroll records the correction", async () => {
+  sessionStorage.setItem(`payroll-stop-completion:${backfillCompany}`, "saved-run");
+  let stop = { operationStatus: "Finished", completionWorkRequestId: "saved-run", techId: "tech", tech: "Alex", duration: 25,
+    serviceDate: new Date("2026-11-05T12:00:00Z"), payrollMode: "custom", manualPayOverrideCents: 0 };
+  const emptyPay = { lineItems: [], conflictLineItemIds: [] };
+  const listeners = new Map();
+  const snapshot = docs => ({ metadata: { fromCache: false, hasPendingWrites: false }, docs });
+  const record = (id, data) => ({ id, data: () => data });
+  const update = jest.fn((_ref, patch) => { stop = { ...stop, ...patch }; });
+  onSnapshot.mockImplementation((ref, options, receive) => {
+    if (typeof options === "function") {
+      if (ref.endsWith("/main") || ref.endsWith("/companyWide")) options({ exists: () => false });
+      else options(snapshot([]));
+    } else {
+      listeners.set(ref.split("/").pop(), receive);
+      receive(snapshot(ref.endsWith("/serviceStops") ? [record("one", stop)] : []));
+    }
+    return () => {};
+  });
+  getDocFromServer.mockImplementation(async () => record("one", stop));
+  runTransaction.mockImplementation(async (_db, action) => action({ get: async () => record("one", stop), update }));
+  technicianWorkflow.mockImplementation(async (name, { runId }) => {
+    if (name === "refreshServiceStopPayroll") {
+      listeners.get("serviceStops")(snapshot([record("one", stop)]));
+      return {};
+    }
+    return { runId, pending: false, items: [{ ...recorded, status: "noPay", pay: emptyPay }] };
+  });
+
+  try {
+    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    const review = await screen.findByRole("button", { name: "Review payroll issues" });
+    expect(screen.getByRole("button", { name: "Line Items" }).compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(review);
+    const dialog = within(await screen.findByRole("dialog", { name: "Payroll review" }));
+    expect(await dialog.findByText("The fixed pay amount is $0.00.")).toBeInTheDocument();
+    expect(dialog.getByRole("link", { name: "Open service stop" })).toHaveAttribute("href", "/company/serviceStops/detail/one");
+    expect(dialog.getByRole("link", { name: "Open payroll rates" })).toHaveAttribute("href", "/company/settings/payroll-setup?tab=rates");
+    expect(dialog.getByLabelText("Actual work minutes")).toHaveValue(25);
+    fireEvent.change(dialog.getByLabelText("Fixed pay amount"), { target: { value: "62" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save and recalculate" }));
+    await dialog.findByText("Changes saved. Payroll recalculated. This item still needs review.");
+    expect(update).toHaveBeenCalledWith(`companies/${backfillCompany}/serviceStops/one`, { manualPayOverrideCents: 6200, updatedAt: expect.any(Date) });
+    expect(technicianWorkflow).toHaveBeenCalledWith("refreshServiceStopPayroll", { companyId: backfillCompany, serviceStopId: "one" });
+
+    await act(async () => listeners.get("technicianPayLineItems")(snapshot([record("review", { serviceStopId: "one", calculationStatus: "needsReview", notes: "Assign a technician before calculating pay." })])));
+    expect(dialog.getByText("Assign a technician before calculating pay.")).toBeInTheDocument();
+    expect(dialog.queryByText("Payroll recorded")).not.toBeInTheDocument();
+    await act(async () => listeners.get("technicianPayLineItems")(snapshot([record("pay", { serviceStopId: "one", title: "Corrected stop pay", totalAmountCents: 6200, calculationStatus: "calculated" })])));
+    expect(dialog.getByText("Payroll recorded")).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    expect(screen.getByText("$62.00 recorded across 1 confirmed stop(s)")).toBeInTheDocument();
+    expect(screen.getByText(/Corrected stop pay/)).toBeInTheDocument();
+    expect(screen.queryByText("The current pay rules produced no payable lines for this stop.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review payroll issues" })).not.toBeInTheDocument();
+  } finally {
+    onSnapshot.mockImplementation(() => () => {});
+    sessionStorage.clear();
+  }
+});
+
 test.each([
   [false, [], "Loading service stop permissions…", true],
   [true, ["244", "420"], "You need View Payroll and View Service Stops access to preview payroll.", true],
@@ -432,6 +544,7 @@ test("a saved stop payroll run can recover and retry a failed payroll step", asy
     }] };
   });
   await openPayroll({ recentlySelectedCompany: backfillCompany });
+  fireEvent.click(await screen.findByRole("button", { name: "Review payroll issues" }));
   expect(await screen.findByText("payroll: transient failure")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Retry Payroll" }));
   expect(await screen.findByText(/Recorded payroll line/)).toBeInTheDocument();
@@ -439,4 +552,188 @@ test("a saved stop payroll run can recover and retry a failed payroll step", asy
     companyId: backfillCompany, action: "retry", runId: "saved-run", stopId: "one",
   });
   sessionStorage.clear();
+});
+
+test("an offer-controlled no-pay stop can be overridden without the rate catalog and advance to the next issue", async () => {
+  sessionStorage.setItem(`payroll-stop-completion:${backfillCompany}`, "saved-run");
+  const stop = { operationStatus: "Finished", completionWorkRequestId: "saved-run", techId: "tech", tech: "Alex",
+    workOfferId: "accepted", payrollAgreement: { paySource: "Unpaid" } };
+  const first = { ...recorded, status: "noPay", pay: { lineItems: [], conflictLineItemIds: [] } };
+  const second = { ...first, stopId: "two", customerName: "Cedar yard" };
+  const snapshot = (id, data) => ({ id, data: () => data });
+  let ledgerListener;
+  const payload = docs => ({ docs, metadata: { fromCache: false, hasPendingWrites: false } });
+  onSnapshot.mockImplementation((ref, options, receive) => {
+    if (typeof options === "function") receive(new Error("Catalog unavailable"));
+    else if (ref.endsWith("/technicianPayLineItems")) { ledgerListener = receive; receive(payload([])); }
+    else receive(payload([snapshot("one", stop), snapshot("two", stop)]));
+    return () => {};
+  });
+  getDocFromServer.mockImplementation(async ref => snapshot(ref.split("/").pop(), stop));
+  technicianWorkflow.mockImplementation(async (name, { action, runId }) => {
+    if (name === "refreshServiceStopPayroll") return { generatedLineItemCount: 0, needsReviewCount: 0 };
+    if (action === "overridePay") {
+      ledgerListener(payload([snapshot("override", { serviceStopId: "one", title: "Approved stop override", totalAmountCents: 4200,
+        calculationStatus: "approved", approvedAt: new Date(), payrollStopReviewOverride: true })]));
+      return { lineId: "override" };
+    }
+    return { runId, pending: false, items: [first, second] };
+  });
+  try {
+    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    expect(await screen.findByText("2 items need review")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review payroll issues" }));
+    const dialog = () => within(screen.getByRole("dialog", { name: "Payroll review" }));
+    expect(await dialog().findByText("The accepted work offer specifies unpaid work.")).toBeInTheDocument();
+    fireEvent.click(dialog().getByRole("button", { name: "Recalculate & next" }));
+    await dialog().findByText("Payroll recalculated. This item still needs review.");
+    expect(dialog().getByRole("heading", { name: /Oak house/ })).toBeInTheDocument();
+    fireEvent.change(dialog().getByLabelText("Override amount ($)"), { target: { value: "42" } });
+    fireEvent.change(dialog().getByLabelText("Override reason"), { target: { value: "Verified stop earnings" } });
+    fireEvent.click(dialog().getByRole("button", { name: "Override, approve & next" }));
+    await waitFor(() => expect(dialog().getByRole("heading", { name: /Cedar yard/ })).toBeInTheDocument());
+    expect(dialog().getByText("1 item remaining")).toBeInTheDocument();
+    expect(technicianWorkflow).toHaveBeenCalledWith("managePayrollStopCompletion", { companyId: backfillCompany,
+      action: "overridePay", runId: "saved-run", stopId: "one", amountCents: 4200, reason: "Verified stop earnings" });
+  } finally {
+    onSnapshot.mockImplementation(() => () => {});
+    sessionStorage.clear();
+  }
+});
+
+test("a history-reset receipt explains the cutoff after live pay data loads", async () => {
+  sessionStorage.setItem(`payroll-stop-completion:${backfillCompany}`, "saved-run");
+  const stop = { operationStatus: "Finished", completionWorkRequestId: "saved-run", techId: "tech", tech: "Alex",
+    serviceDate: new Date("2026-11-05T12:00:00Z"), payTypeId: "visit", payTypeName: "Pool visit" };
+  const record = (id, data) => ({ id, data: () => data });
+  const snapshot = docs => ({ docs, metadata: { fromCache: false, hasPendingWrites: false } });
+  onSnapshot.mockImplementation((ref, options, receive) => {
+    if (typeof options === "function") {
+      if (ref.endsWith("/main") || ref.endsWith("/companyWide")) options({ exists: () => false });
+      else if (ref.endsWith("/companyPayTypes")) options(snapshot([record("visit", { name: "Pool visit" })]));
+      else if (ref.endsWith("/technicianRates")) options(snapshot([record("rate", {
+        technicianId: "tech", payTypeId: "visit", payBasis: "serviceStop", rateType: "flatPerStop", amountCents: 3750,
+      })]));
+      else options(snapshot([]));
+    } else receive(snapshot(ref.endsWith("/serviceStops") ? [record("one", stop)] : []));
+    return () => {};
+  });
+  getDocFromServer.mockResolvedValue(record("one", stop));
+  const pay = { lineItems: [], conflictLineItemIds: [], skippedHistoricalWork: true, historyResetAtMillis: Date.parse("2026-11-27T19:14:42Z") };
+  technicianWorkflow.mockImplementation(async (_name, { runId }) => ({ runId, pending: false, items: [{ ...recorded, status: "noPay", pay }] }));
+  try {
+    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    fireEvent.click(await screen.findByRole("button", { name: "Review payroll issues" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Payroll review" }));
+    expect(await dialog.findByText(/labor-history reset on Nov 27, 2026, 11:14 AM PST/)).toBeInTheDocument();
+    expect(await dialog.findByText("$37.50/stop")).toBeInTheDocument();
+    expect(dialog.queryByText(/current setup produced no payable amount/i)).not.toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "Recalculate" })).not.toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "Override & approve" })).not.toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "Recalculate all" })).toBeDisabled();
+    expect(dialog.getByText("All stops in this queue are in closed payroll history.")).toBeInTheDocument();
+  } finally {
+    sessionStorage.clear();
+  }
+});
+
+test("closed-history reviews can be cleared individually or across runs and stay out of the count after reopening payroll", async () => {
+  sessionStorage.setItem(`payroll-stop-completion:${backfillCompany}`, JSON.stringify(["run-one", "run-two"]));
+  const emptyPay = { lineItems: [], conflictLineItemIds: [] };
+  const closed = (stopId, customerName) => ({ ...recorded, stopId, customerName, status: "noPay", pay: { ...emptyPay, skippedHistoricalWork: true } });
+  const runs = {
+    "run-one": [closed("one", "Oak house"), closed("two", "Cedar yard")],
+    "run-two": [closed("three", "Pine house"), { ...recorded, stopId: "four", customerName: "Elm villa", status: "noPay", pay: emptyPay }],
+  };
+  const cleared = new Set();
+  getDocFromServer.mockResolvedValue({ data: () => ({ operationStatus: "Finished" }) });
+  technicianWorkflow.mockImplementation(async (_name, { action, runId, stopIds }) => {
+    if (action === "clearClosedHistory") {
+      stopIds.forEach(id => cleared.add(id));
+      return { clearedStopIds: stopIds };
+    }
+    return { runId, pending: false, items: runs[runId].map(item => ({ ...item, closedHistoryReviewCleared: cleared.has(item.stopId) })) };
+  });
+  try {
+    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    expect(await screen.findByText("4 items need review")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review payroll issues" }));
+    const dialog = () => within(screen.getByRole("dialog", { name: "Payroll review" }));
+    fireEvent.click(await dialog().findByRole("button", { name: "Clear from review" }));
+    expect(await dialog().findByText("3 items remaining")).toBeInTheDocument();
+    expect(dialog().getByRole("heading", { name: /Cedar yard/ })).toBeInTheDocument();
+    fireEvent.click(dialog().getByRole("button", { name: "Clear all closed-history stops" }));
+    expect(await dialog().findByText("1 item remaining")).toBeInTheDocument();
+    expect(dialog().getByRole("heading", { name: /Elm villa/ })).toBeInTheDocument();
+    expect(dialog().queryByRole("button", { name: /Clear from review|Clear all closed-history stops/ })).not.toBeInTheDocument();
+    expect(technicianWorkflow.mock.calls.filter(([, payload]) => payload.action === "clearClosedHistory").map(([, { runId, stopIds }]) => [runId, stopIds]))
+      .toEqual([["run-one", ["one"]], ["run-one", ["two"]], ["run-two", ["three"]]]);
+    fireEvent.click(dialog().getByRole("button", { name: "Close" }));
+    expect(screen.getByText("1 item needs review")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Statements" }));
+    fireEvent.click(screen.getByRole("button", { name: "Line Items" }));
+    expect(await screen.findByText("1 item needs review")).toBeInTheDocument();
+    expect(screen.getAllByText(/Closed history review cleared/)).toHaveLength(3);
+  } finally {
+    sessionStorage.clear();
+  }
+});
+
+test("recalculate all checks the eligible queue and keeps the results visible when selecting another stop", async () => {
+  sessionStorage.setItem(`payroll-stop-completion:${backfillCompany}`, "saved-run");
+  const emptyPay = { lineItems: [], conflictLineItemIds: [] };
+  const issue = (stopId, customerName, extra = {}) => ({ ...recorded, stopId, customerName, status: "noPay", pay: emptyPay, ...extra });
+  const items = [issue("one", "Oak house"), issue("two", "Cedar yard"), issue("three", "Elm villa"), issue("four", "Pine home"),
+    issue("closed", "Closed house", { pay: { ...emptyPay, skippedHistoricalWork: true } }),
+    issue("failed", "Retry house", { status: "failed", pay: null })];
+  const stop = { operationStatus: "Finished", completionWorkRequestId: "saved-run", techId: "tech", tech: "Alex" };
+  const record = (id, data) => ({ id, data: () => data });
+  const snapshot = docs => ({ docs, metadata: { fromCache: false, hasPendingWrites: false } });
+  const ledger = [];
+  let updateLedger;
+  let finishFirst;
+  const addPay = id => {
+    ledger.push(record(`paid-${id}`, { serviceStopId: id, totalAmountCents: 4200, calculationStatus: "calculated", title: "Stop pay" }));
+    updateLedger(snapshot(ledger));
+  };
+  onSnapshot.mockImplementation((ref, options, receive) => {
+    if (typeof options === "function") options(snapshot([]));
+    else if (ref.endsWith("/technicianPayLineItems")) { updateLedger = receive; receive(snapshot(ledger)); }
+    else receive(snapshot(items.map(item => record(item.stopId, stop))));
+    return () => {};
+  });
+  getDocFromServer.mockResolvedValue(record("one", stop));
+  technicianWorkflow.mockImplementation(async (name, { runId, serviceStopId }) => {
+    if (name !== "refreshServiceStopPayroll") return { runId, pending: false, items };
+    if (serviceStopId === "one") return new Promise(resolve => { finishFirst = resolve; });
+    if (serviceStopId === "two") throw new Error("Connection interrupted");
+    if (serviceStopId === "three") return { skippedHistoricalWork: true };
+    addPay(serviceStopId);
+    return { generatedLineItemCount: 1 };
+  });
+  try {
+    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    fireEvent.click(await screen.findByRole("button", { name: "Review payroll issues" }));
+    const panel = await screen.findByRole("dialog", { name: "Payroll review" });
+    const dialog = within(panel);
+    const queue = within(dialog.getByRole("list", { name: "Payroll issues" }));
+    const details = within(dialog.getByRole("region", { name: "Selected payroll issue" }));
+    expect(queue.getByRole("button", { name: /Oak house/ })).toHaveAttribute("aria-current", "true");
+    expect(details.getByRole("heading", { name: /Oak house/ })).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "Recalculate all" }));
+    expect(await dialog.findByText("Checking 0 of 4 stops…")).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "Close" })).toBeDisabled();
+    expect(technicianWorkflow.mock.calls.filter(([name]) => name === "refreshServiceStopPayroll")).toHaveLength(3);
+    await act(async () => { addPay("one"); finishFirst({ generatedLineItemCount: 1 }); });
+    const summary = "Recalculated 2 of 4 stops. 1 skipped by payroll settings or closed history. 1 failed. Connection interrupted";
+    expect(await dialog.findByText(summary)).toBeInTheDocument();
+    expect(technicianWorkflow.mock.calls.filter(([name]) => name === "refreshServiceStopPayroll").map(([, args]) => args.serviceStopId))
+      .toEqual(["one", "two", "three", "four"]);
+    expect(queue.queryByRole("button", { name: /Oak house|Pine home/ })).not.toBeInTheDocument();
+    fireEvent.click(queue.getByRole("button", { name: /Cedar yard/ }));
+    expect(await dialog.findByRole("heading", { name: /Cedar yard/ })).toBeInTheDocument();
+    expect(dialog.getByText(summary)).toBeInTheDocument();
+  } finally {
+    sessionStorage.clear();
+  }
 });

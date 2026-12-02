@@ -4,6 +4,7 @@ const admin = require("firebase-admin");
 const { v4: uuidv4 } = require("uuid");
 
 const db = admin.firestore();
+const TESTER_STRIPS_FEATURE_FLAG_ID = "feature_flag_018";
 const AQUACHEK_7_IN_1_PROFILE_ID = "aquachek_7_in_1";
 const AQUACHEK_7_IN_1_PROFILE = {
   id: AQUACHEK_7_IN_1_PROFILE_ID,
@@ -614,10 +615,18 @@ const profileEnabledByCompanySettings = (settings = {}, profileId = "") => {
   return enabledProfileIds.includes(profileId) || profileConfig.enabled === true;
 };
 
+const requireTesterStripsEnabled = async () => {
+  const snapshot = await db.collection("featureFlags").doc(TESTER_STRIPS_FEATURE_FLAG_ID).get();
+  if (snapshot.data()?.enabled !== true) {
+    throw new HttpsError("failed-precondition", "Tester strips are currently disabled.");
+  }
+};
+
 exports.seedAquaChekTesterStripProfile = onCall(async (request) => {
   const payload = getCallablePayload(request.data);
   const authContext = await getVerifiedCallableAuth(payload, request);
   const adminUser = await getRequiredDripDropAdmin(authContext?.uid);
+  await requireTesterStripsEnabled();
   const profileRef = db
     .collection("universal")
     .doc("settings")
@@ -667,6 +676,8 @@ exports.analyzeTesterStripScan = onCall(async (request) => {
   if (!access.isAdmin && !access.hasCompanyAccess) {
     throw new HttpsError("permission-denied", "You do not have access to this company.");
   }
+
+  await requireTesterStripsEnabled();
 
   const profileSnapshot = await db
     .collection("universal")

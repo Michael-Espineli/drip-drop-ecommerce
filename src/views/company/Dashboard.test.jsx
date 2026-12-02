@@ -12,8 +12,10 @@ jest.mock('../dashboard/components/RecentChatsWidget', () => () => <div>Personal
 jest.mock('react-apexcharts', () => () => <div aria-label="Financial chart" />);
 jest.mock('firebase/firestore', () => ({
     collection: (_, ...parts) => parts.join('/'),
+    doc: (_, ...parts) => parts.join('/'),
     query: (path) => path,
     where: jest.fn(),
+    limit: jest.fn(),
     orderBy: jest.fn(),
     getDocs: jest.fn(),
     onSnapshot: jest.fn(),
@@ -44,12 +46,12 @@ beforeEach(() => {
         docs: (fixtures[path.split('/').pop()] || []).map(({ id, ...data }) => ({ id, data: () => data })),
     }));
     onSnapshot.mockImplementation((_, next) => {
-        next({ docs: [] });
+        next({ docs: [], data: () => ({}) });
         return jest.fn();
     });
 });
 
-function Harness({ role = {}, userAccess = {}, initialTag = '', featureFlagsLoaded = true, enabledFlags = [] }) {
+function Harness({ role = {}, userAccess = {}, initialTag = '', featureFlagsLoaded = true, enabledFlags = [], canAccessAccounting = false }) {
     const [selectedTag, setSelectedTag] = useState(initialTag);
     return (
         <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -63,6 +65,7 @@ function Harness({ role = {}, userAccess = {}, initialTag = '', featureFlagsLoad
                 setSelectedCustomerRegionTag: setSelectedTag,
                 featureFlagsLoaded,
                 isFeatureEnabled: (flagId) => enabledFlags.includes(flagId),
+                hasCompanyPermission: (permissionId) => permissionId === '400' && canAccessAccounting,
             }}>
                 <Dashboard />
             </Context.Provider>
@@ -73,6 +76,20 @@ function Harness({ role = {}, userAccess = {}, initialTag = '', featureFlagsLoad
 const openJobsTile = () => screen.getByRole('link', { name: /Open Jobs/ });
 const moneyMetric = () => screen.getByRole('group', { name: 'Business Done' });
 const selectArea = (tag) => fireEvent.change(screen.getByRole('combobox', { name: 'Customer area' }), { target: { value: tag } });
+
+test('the Manager Dashboard only links to Accounting when it is available', async () => {
+    const enabledFlags = ['feature_flag_004', 'feature_flag_019'];
+    const accountingLink = () => screen.queryByRole('link', { name: 'Accounting' });
+    const { rerender } = render(<Harness enabledFlags={['feature_flag_004']} canAccessAccounting />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Manager' }));
+    expect(accountingLink()).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Money Overview' })).toBeInTheDocument();
+
+    rerender(<Harness enabledFlags={enabledFlags} />);
+    expect(accountingLink()).not.toBeInTheDocument();
+    rerender(<Harness enabledFlags={enabledFlags} canAccessAccounting />);
+    expect(accountingLink()).toHaveAttribute('href', '/company/accounting');
+});
 
 test('Personal and Manager replace the three views, and the same Manager page filters all work and money', async () => {
     render(<Harness />);

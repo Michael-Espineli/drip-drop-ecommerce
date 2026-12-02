@@ -29,6 +29,7 @@ import { db } from "../../utils/config";
 import { Context } from "../../context/AuthContext";
 import { TODO_ALL_BOARDS_PERMISSION_ID } from '../../utils/companyPermissions';
 import { roleHasCompanyPermission } from '../../utils/companyPermissionAccess';
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID } from '../../utils/models/FeatureFlag';
 import { SalesAgreementSourceType, SalesAgreementStatus, salesCollectionNames } from '../../utils/models/Sales';
 import { SERVICE_STOP_TYPE_USE_CASES, normalizeServiceStopTypeBucket } from '../../utils/serviceStopTypes/serviceStopTypeResolver';
 import { normalizeEquipmentStatus } from '../../utils/models/Equipment';
@@ -46,6 +47,7 @@ import {
     getManagerDashboardArea,
 } from '../../utils/dashboardAccess';
 import RecentChatsWidget from '../dashboard/components/RecentChatsWidget';
+import MyRoutePanel from './routing/MyRoutePanel';
 import {
     TODO_LIST_FEATURE_FLAG_ID,
     compareTodosByUrgency,
@@ -869,6 +871,11 @@ const MoneyMetric = ({ label, value, helper, tone = 'slate' }) => {
 };
 
 const FinancialOverviewPanel = ({ summary, moneySeries }) => {
+    const { featureFlagsLoaded, isFeatureEnabled, hasCompanyPermission } = useContext(Context);
+    const showAccountingLink = featureFlagsLoaded
+        && isFeatureEnabled('feature_flag_004')
+        && isFeatureEnabled(ACCOUNTING_MODE_FEATURE_FLAG_ID)
+        && hasCompanyPermission('400');
     const categories = moneySeries.map((row) => row.label);
     const chartSeries = [
         { name: 'Revenue', data: moneySeries.map((row) => Math.round(row.revenueCents / 100)) },
@@ -923,7 +930,9 @@ const FinancialOverviewPanel = ({ summary, moneySeries }) => {
                     <h2 className="text-sm font-bold text-slate-950">Money Overview</h2>
                     <p className="mt-1 text-xs text-slate-500">Service agreement run rate, business done, and known PNL.</p>
                 </div>
-                <Link to="/company/accounting" className="text-xs font-bold text-blue-700 hover:text-blue-900">Accounting</Link>
+                {showAccountingLink && (
+                    <Link to="/company/accounting" className="text-xs font-bold text-blue-700 hover:text-blue-900">Accounting</Link>
+                )}
             </div>
             <div className="mt-4 grid gap-3 md:grid-cols-3">
                 <MoneyMetric
@@ -1240,6 +1249,7 @@ const PersonalDashboardView = ({
 
     return (
         <div className="space-y-3">
+            <MyRoutePanel />
             <section className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
                 <PersonalWeekTimeline days={personalDashboard.weekTimeline} />
                 <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-1">

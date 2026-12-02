@@ -20,6 +20,7 @@ const billingEnabled = company => company.customerBillingEnabled === true || com
 const accountId = company => text(company.stripeConnectedAccountId || company.stripeConnectAccountId);
 const millis = value => value?.toMillis?.() ?? value?.getTime?.() ?? 0;
 const {invoiceCredits,invoiceDue} = require('./billingMath');
+const { assertCustomerBillingResetIdle } = require('./companyBillingResetState');
 const invoiceBalance = invoiceDue;
 function canAccess(record, auth, token = '') {
   if (auth?.uid && record.customerUserId === auth.uid) return true;
@@ -61,6 +62,7 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
       if(paymentMethodType==='ach' && normalized(invoice.currency || 'usd')!=='usd')fail('failed-precondition','Bank account payments require a USD invoice.');
       if (!Number.isSafeInteger(balance) || balance < 50) fail('failed-precondition', 'This invoice has no payable online balance. Contact the company for small balances.');
       const company = await tx.get(db.collection('companies').doc(documentId(invoice.companyId, 'Company')));
+      await assertCustomerBillingResetIdle(db, tx, invoice.companyId);
       const connected = accountId(company.data() || {});
       if (!company.exists || !billingEnabled(company.data()) || !connected) fail('failed-precondition', 'This company is not accepting online invoice payments. Contact them for payment instructions.');
       // A single outstanding balance owns one idempotent Checkout attempt, even across two browser tabs.

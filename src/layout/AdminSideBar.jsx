@@ -12,7 +12,7 @@ const AdminSideBar = ({ showSidebar, setShowSidebar }) => {
   const ADMIN_YELLOW = '#efb12f';
 
   const auth = getAuth();
-  const { role, recentlySelectedCompany, user } = useContext(Context);
+  const { role, recentlySelectedCompany, user, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
   const { pathname } = useLocation();
   const [navItemsByCategory, setNavItemsByCategory] = useState({});
   const [counts, setCounts] = useState({ leads: 0, messages: 0, errors: 0 });
@@ -171,7 +171,9 @@ const AdminSideBar = ({ showSidebar, setShowSidebar }) => {
                 )}
 
                 <ul className="flex flex-col gap-1">
-                  {navItemsByCategory[category].map((item) => {
+                  {navItemsByCategory[category].filter((item) => (
+                    !item.featureFlagId || (featureFlagsLoaded && isFeatureEnabled(item.featureFlagId))
+                  )).map((item) => {
                     const isActive = pathname.toLowerCase() === item.path.toLowerCase();
                     const count =
                       item.title === 'Leads'

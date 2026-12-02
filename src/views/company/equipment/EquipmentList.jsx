@@ -4,7 +4,7 @@ import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { resolveJobCreator } from "../../../utils/jobHistory";
 import { completeJobLaborLines, jobLaborTotals } from "../../../utils/jobScopePricing";
 import { createJobAtomically } from "../../../utils/createJobAtomically";
-import React, { useState, useEffect, useContext, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useContext, useMemo, useCallback, useRef } from "react";
 import Select from "react-select";
 import { Context } from "../../../context/AuthContext";
 import CompanyUserSelect from "../../../components/CompanyUserSelect";
@@ -939,7 +939,9 @@ export default function EquipmentList() {
   // all | maintenance | upcoming | repair | nonOperational
   const [topFilter, setTopFilter] = useState(() => getEquipmentFilterFromTab(tab));
   const [openActionMenuId, setOpenActionMenuId] = useState("");
+  const [actionMenuAnchor, setActionMenuAnchor] = useState(null);
   const [actionMenuPosition, setActionMenuPosition] = useState(null);
+  const actionMenuRef = useRef(null);
   const [activeQuickModal, setActiveQuickModal] = useState("");
   const [selectedQuickEquipment, setSelectedQuickEquipment] = useState(null);
 
@@ -3834,8 +3836,47 @@ export default function EquipmentList() {
     [filteredEquipmentList, openActionMenuId]
   );
 
+  const canEditEquipment = can("64");
+  const canCreateEquipmentJob = can(CREATE_JOBS_PERMISSION_ID);
+
+  useLayoutEffect(() => {
+    const menu = actionMenuRef.current;
+    if (!menu || !actionMenuAnchor) return;
+
+    const positionMenu = (event) => {
+      if (event?.target === menu) return;
+
+      const gap = 8;
+      const { innerHeight, innerWidth } = window;
+      const button = actionMenuAnchor.getBoundingClientRect();
+      const below = Math.max(gap, button.bottom + gap);
+      const above = Math.max(gap, innerHeight - button.top + gap);
+      const spaceBelow = innerHeight - below - gap;
+      const spaceAbove = innerHeight - above - gap;
+      const menuHeight = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
+      const menuWidth = menu.offsetWidth;
+      const opensUp = menuHeight > spaceBelow && spaceAbove > spaceBelow;
+      const left = Math.max(gap, Math.min(button.right - menuWidth, innerWidth - menuWidth - gap));
+
+      setActionMenuPosition({
+        left,
+        ...(opensUp ? { bottom: above } : { top: below }),
+        maxHeight: Math.max(0, opensUp ? spaceAbove : spaceBelow),
+      });
+    };
+
+    positionMenu();
+    window.addEventListener("resize", positionMenu);
+    window.addEventListener("scroll", positionMenu, true);
+    return () => {
+      window.removeEventListener("resize", positionMenu);
+      window.removeEventListener("scroll", positionMenu, true);
+    };
+  }, [actionMenuAnchor, openActionEquipment, canEditEquipment, canCreateEquipmentJob, canScheduleTemplateSelf]);
+
   const closeQuickActions = () => {
     setOpenActionMenuId("");
+    setActionMenuAnchor(null);
     setActionMenuPosition(null);
   };
 
@@ -3845,18 +3886,8 @@ export default function EquipmentList() {
       return;
     }
 
-    const buttonRect = event.currentTarget.getBoundingClientRect();
-    const menuWidth = 224;
-    const left = Math.min(
-      Math.max(8, buttonRect.right - menuWidth),
-      window.innerWidth - menuWidth - 8
-    );
-
     setOpenActionMenuId(equipmentId);
-    setActionMenuPosition({
-      top: buttonRect.bottom + 8,
-      left,
-    });
+    setActionMenuAnchor(event.currentTarget);
   };
 
   // -----------------------------
@@ -4119,7 +4150,7 @@ export default function EquipmentList() {
                   const maintenanceFlag = isNeedsMaintenance(equipment);
                   const statusLabel = maintenanceFlag ? "Needs Maintenance" : displayEquipmentStatus(equipment.status);
                   const actionMenuOpen = openActionMenuId === equipment.id;
-                  const hasQuickActions = can("64") || canScheduleTemplateSelf;
+                  const hasQuickActions = canEditEquipment || canScheduleTemplateSelf;
                   const serviceLocation = getEquipmentServiceLocation(equipment);
                   const serviceAddress = getEquipmentServiceAddress(equipment);
                   const activeJobs = getEquipmentActiveJobs(equipment);
@@ -4260,7 +4291,7 @@ export default function EquipmentList() {
           </div>
         </section>
 
-        {openActionEquipment && actionMenuPosition && (
+        {openActionEquipment && actionMenuAnchor && (
           <>
             <button
               type="button"
@@ -4269,14 +4300,12 @@ export default function EquipmentList() {
               onClick={closeQuickActions}
             />
             <div
+              ref={actionMenuRef}
               role="menu"
-              style={{
-                top: actionMenuPosition.top,
-                left: actionMenuPosition.left,
-              }}
-              className="fixed z-50 w-56 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-sm"
+              style={actionMenuPosition ?? { visibility: "hidden" }}
+              className="fixed z-50 w-56 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-sm"
             >
-              {can("64") && (
+              {canEditEquipment && (
                 <>
                   <QuickActionMenuItem
                     label="Edit Equipment"
@@ -4307,7 +4336,7 @@ export default function EquipmentList() {
                   />
                 </>
               )}
-              {can(CREATE_JOBS_PERMISSION_ID) && (
+              {canCreateEquipmentJob && (
                 <QuickActionMenuItem
                   label="Create Job"
                   icon={BriefcaseIcon}

@@ -1,0 +1,17 @@
+.company-settings-section > .workspace-section-header {
+    background-color: #334155;
+    border-bottom-color: var(--color-header-border);
+}
+
+.theme-dark .company-settings-section > .workspace-section-header {
+    background-color: #1b2736;
+}
+
+.company-settings-section .workspace-section-title {
+    color: var(--color-header-text);
+}
+
+.company-settings-section .workspace-section-icon {
+    background-color: var(--color-header-action-bg);
+    color: var(--color-header-muted);
+}

@@ -187,6 +187,7 @@ exports.createCompanyAfterSignUp = callableGeneral.createCompanyAfterSignUp;
 exports.updateCompanyHistory = callableGeneral.updateCompanyHistory;
 exports.createCompanyAdminNotes = callableGeneral.createCompanyAdminNotes;
 exports.updateCompanyAdminFlags = callableGeneral.updateCompanyAdminFlags;
+exports.resetCompanyBilling = onCall({ timeoutSeconds: 120 }, require('./companyBillingReset').createCompanyBillingReset(db));
 exports.getAdminCompanyListStats = callableGeneral.getAdminCompanyListStats;
 exports.getAdminUserListStats = callableGeneral.getAdminUserListStats;
 exports.deleteUser = callableGeneral.deleteUser;
@@ -317,6 +318,11 @@ exports.setRecurringServiceStopEstimatedDuration = serviceStopDurationAverages.s
 const serviceStopCompletion = require('./serviceStopCompletion');
 exports.processServiceStopCompletionWork = serviceStopCompletion.processServiceStopCompletionWork;
 exports.managePayrollStopCompletion = serviceStopCompletion.managePayrollStopCompletion;
+const companyPayroll = require('./companyPayroll').createCompanyPayroll(db);
+exports.manageCompanyPayroll = onCall({ cors: true, timeoutSeconds: 120 }, companyPayroll.command);
+exports.prepareScheduledCompanyPayroll = require('firebase-functions/v2/scheduler').onSchedule(
+  { schedule: 'every 15 minutes', timeZone: 'UTC', timeoutSeconds: 540 }, companyPayroll.runScheduled
+);
 exports.reconcileServiceStopPayroll = serviceStopCompletion.reconcileServiceStopPayroll;
 exports.reconcileServiceStopTaskPayroll = serviceStopCompletion.reconcileServiceStopTaskPayroll;
 exports.reconcileJobTaskPayroll = serviceStopCompletion.reconcileJobTaskPayroll;
@@ -511,6 +517,7 @@ exports.deliverCollectionReminder = require('./collectionReminders').deliverColl
 exports.createJobSalesInvoice = require('./jobBilling').createJobSalesInvoice;
 
 exports.ensureOwnTechnicianRoute = require("./technicianWork").ensureOwnTechnicianRoute;
+exports.updateRouteMileage = onCall(require("./routeMileage").createRouteMileage(db));
 
 // Personal, read-only paysheet; identity comes from Firebase Auth.
 exports.getTechnicianPaysheet = onCall({ timeoutSeconds: 120 }, require("./technicianPaysheet").createTechnicianPaysheet(admin.firestore()));

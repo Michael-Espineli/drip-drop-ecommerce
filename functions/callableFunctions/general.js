@@ -23,6 +23,7 @@ const { sendCompanyUserInviteEmailInternal } = require("../sendGrid/general");
 const { publicMeasurements, publicPhotos } = require('../homeownerServicePublishing');
 const db = admin.firestore();
 const { weeklyServiceDates } = require("../recurringSchedule");
+const { ensureCompanyOnboardingChecklistTemplates, copyOnboardingChecklistToCompanyUser } = require("../companyUserOnboarding");
 const { reviewCurrentWeekRouteMove } = require("../currentWeekRouteMove");
 const { DEFAULT_RECURRING_TASK_GROUP_ID, loadTaskGroupItems, seedDefaultRecurringTaskGroup } = require("../taskGroupStorage");
 const recurringAccess = require("../recurringAccess").createRecurringAccess(db, {
@@ -36,38 +37,6 @@ const DEFAULT_SERVICE_AGREEMENT_TEMPLATE_ID = "d-866f4368544048aeabf108413f8b8c5
 const APP_LIVE_FEATURE_FLAG_ID = "feature_flag_000";
 const BASE_TECHNICIAN_RATE_ID = "base_technician_default";
 const BASE_TECHNICIAN_RATE_COPY_PLAN_ID = "base_technician_default_copy";
-const DEFAULT_ONBOARDING_CHECKLIST_ITEMS = [
-  {
-    id: "default_invite_access",
-    name: "Confirm company access",
-    description: "Verify the user accepted the invite and can access the selected company.",
-    sortOrder: 10,
-  },
-  {
-    id: "default_profile",
-    name: "Complete profile",
-    description: "Confirm name, email, phone, photo, and basic profile details are filled in.",
-    sortOrder: 20,
-  },
-  {
-    id: "default_role_permissions",
-    name: "Review role and permissions",
-    description: "Assign the correct company role and confirm the user has the access they need.",
-    sortOrder: 30,
-  },
-  {
-    id: "default_payroll",
-    name: "Review payroll setup",
-    description: "Confirm worker type, rate sheet, payroll settings, and any required tax paperwork.",
-    sortOrder: 40,
-  },
-  {
-    id: "default_field_training",
-    name: "Complete field orientation",
-    description: "Review route workflow, service stop expectations, photos, notes, safety, and chemical handling.",
-    sortOrder: 50,
-  },
-];
 const DEFAULT_CUSTOMER_PIPELINE_ITEMS = [
   {
     id: "default_lead",
@@ -219,103 +188,6 @@ const copyBaseTechnicianRatesToCompanyUser = async ({ firestore, companyId, tech
 
     batch.set(ratesRef.doc(rateId), copiedRate, { merge: true });
     existingKeys.add(copyKey);
-    copiedCount += 1;
-  });
-
-  return copiedCount;
-};
-
-const onboardingTemplateItemsRef = (firestore, companyId) => (
-  firestore
-    .collection("companies")
-    .doc(companyId)
-    .collection("settings")
-    .doc("onboardingChecklist")
-    .collection("items")
-);
-
-const companyUserOnboardingItemsRef = (firestore, companyId, companyUserId) => (
-  firestore
-    .collection("companies")
-    .doc(companyId)
-    .collection("companyUsers")
-    .doc(companyUserId)
-    .collection("onboardingChecklist")
-);
-
-const ensureCompanyOnboardingChecklistTemplates = async ({ firestore, companyId, now }) => {
-  if (!firestore || !companyId) return 0;
-
-  const templateRef = onboardingTemplateItemsRef(firestore, companyId);
-  const existingTemplateSnap = await templateRef.limit(1).get();
-  if (!existingTemplateSnap.empty) return 0;
-
-  const templateBatch = firestore.batch();
-  DEFAULT_ONBOARDING_CHECKLIST_ITEMS.forEach((item) => {
-    templateBatch.set(templateRef.doc(item.id), {
-      ...item,
-      active: true,
-      createdAt: now,
-      updatedAt: now,
-    }, { merge: true });
-  });
-  await templateBatch.commit();
-  return DEFAULT_ONBOARDING_CHECKLIST_ITEMS.length;
-};
-
-const copyOnboardingChecklistToCompanyUser = async ({
-  firestore,
-  companyId,
-  companyUserId,
-  batch,
-  now,
-  actorUserId,
-}) => {
-  if (!firestore || !companyId || !companyUserId || !batch) return 0;
-
-  await ensureCompanyOnboardingChecklistTemplates({ firestore, companyId, now });
-
-  const [templateSnap, existingUserItemsSnap] = await Promise.all([
-    onboardingTemplateItemsRef(firestore, companyId).orderBy("sortOrder", "asc").get(),
-    companyUserOnboardingItemsRef(firestore, companyId, companyUserId).get(),
-  ]);
-  const existingTemplateIds = new Set(
-    existingUserItemsSnap.docs
-      .map((itemDoc) => {
-        const item = itemDoc.data() || {};
-        return item.templateItemId || item.id || itemDoc.id;
-      })
-      .filter(Boolean)
-  );
-  const userItemsRef = companyUserOnboardingItemsRef(firestore, companyId, companyUserId);
-  let copiedCount = 0;
-
-  templateSnap.docs.forEach((templateDoc) => {
-    const template = templateDoc.data() || {};
-    if (template.active === false || existingTemplateIds.has(templateDoc.id)) return;
-
-    const userItem = removeUndefinedDeep({
-      id: templateDoc.id,
-      templateItemId: templateDoc.id,
-      name: template.name || "",
-      description: template.description || "",
-      sortOrder: Number(template.sortOrder || 0),
-      isComplete: false,
-      dateCompleted: null,
-      completedAt: null,
-      completedByUserId: "",
-      completedByName: "",
-      companyId,
-      companyUserId,
-      copiedFromTemplate: true,
-      createdAt: now,
-      createdByUserId: actorUserId || "",
-      updatedAt: now,
-      updatedByUserId: actorUserId || "",
-    });
-
-    batch.set(userItemsRef.doc(templateDoc.id), userItem, { merge: true });
-    existingTemplateIds.add(templateDoc.id);
     copiedCount += 1;
   });
 
@@ -570,99 +442,7 @@ const defaultServiceStopCategoryEmailSettings = (companyName = "your pool compan
   },
 });
 
-const DEFAULT_COMPANY_PAY_TYPES = [
-  {
-    id: "system_recurring_service_stop",
-    name: "Residential",
-    iconName: "house",
-    category: "route",
-    serviceStopCategory: "Route",
-    bucketId: "route",
-    bucketLabel: "Routes",
-    stopPayBucketId: "route",
-    stopPayBucketLabel: "Routes",
-    defaultRateType: "flatPerStop",
-    defaultStackBehavior: "stackable",
-  },
-  {
-    id: "system_recurring_commercial_pay_type",
-    name: "Commercial",
-    iconName: "building.2",
-    category: "commercial",
-    serviceStopCategory: "Route",
-    bucketId: "route",
-    bucketLabel: "Routes",
-    stopPayBucketId: "route",
-    stopPayBucketLabel: "Routes",
-    defaultRateType: "flatPerStop",
-    defaultStackBehavior: "stackable",
-  },
-  {
-    id: "system_job_service_stop",
-    name: "Filter Cleaning",
-    iconName: "sparkles",
-    category: "cleaning",
-    serviceStopCategory: "Job",
-    bucketId: "job",
-    bucketLabel: "Jobs",
-    stopPayBucketId: "job",
-    stopPayBucketLabel: "Jobs",
-    defaultRateType: "flatPerStop",
-    defaultStackBehavior: "stackable",
-  },
-  {
-    id: "system_job_salt_cell_cleaning_pay_type",
-    name: "Salt Cell Cleaning",
-    iconName: "drop",
-    category: "cleaning",
-    serviceStopCategory: "Job",
-    bucketId: "job",
-    bucketLabel: "Jobs",
-    stopPayBucketId: "job",
-    stopPayBucketLabel: "Jobs",
-    defaultRateType: "flatPerStop",
-    defaultStackBehavior: "stackable",
-  },
-  {
-    id: "system_job_estimate_service_stop",
-    name: "Estimate",
-    iconName: "doc.text.magnifyingglass",
-    category: "serviceCall",
-    serviceStopCategory: "Job Estimate",
-    bucketId: "jobEstimate",
-    bucketLabel: "Job Estimates",
-    stopPayBucketId: "jobEstimate",
-    stopPayBucketLabel: "Job Estimates",
-    defaultRateType: "flatPerStop",
-    defaultStackBehavior: "stackable",
-  },
-  {
-    id: "system_service_agreement_estimate_service_stop",
-    name: "Estimate",
-    iconName: "list.clipboard",
-    category: "startup",
-    serviceStopCategory: "Service Agreement Estimate",
-    bucketId: "serviceAgreementEstimate",
-    bucketLabel: "Service Agreement Estimates",
-    stopPayBucketId: "serviceAgreementEstimate",
-    stopPayBucketLabel: "Service Agreement Estimates",
-    defaultRateType: "flatPerStop",
-    defaultStackBehavior: "stackable",
-  },
-  {
-    id: "system_customer_relationship_service_stop",
-    name: "Service Call",
-    iconName: "phone",
-    category: "serviceCall",
-    serviceStopCategory: "Customer Relationship",
-    bucketId: "customerRelationship",
-    bucketLabel: "Customer Relationships",
-    stopPayBucketId: "customerRelationship",
-    stopPayBucketLabel: "Customer Relationships",
-    defaultRateType: "flatPerStop",
-    defaultStackBehavior: "stackable",
-  },
-];
+const { defaultPaySettings, DEFAULT_COMPANY_PAY_TYPES } = require("../payrollDefaults");
 
 const REQUIRED_UNIVERSAL_READING_TEMPLATES = [
   {
@@ -3182,6 +2962,12 @@ exports.createCompanyAfterSignUp = functions.https.onCall(async (data, context) 
       .set(company);
     console.log("Finished Creating Company")
 
+    await ensureCompanyOnboardingChecklistTemplates({
+      firestore: getFirestore(),
+      companyId,
+      now: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
     //Create First Company User
     const companyUserId = 'com_cu' + uuidv4()
     let companyUser = {
@@ -3214,24 +3000,7 @@ exports.createCompanyAfterSignUp = functions.https.onCall(async (data, context) 
     const PayLineItemsIncrement = { category: "payLineItems", increment: 0 }
     await getFirestore().collection("companies").doc(companyId).collection("settings").doc("payLineItems").set(PayLineItemsIncrement);
     //Payroll Settings
-    const CompanyPaySettings = {
-      companyId: companyId,
-      payrollEnabled: true,
-      payMode: "productionOnly",
-      routePaySource: "serviceStop",
-      taskPaySource: "none",
-      hourlyPaySource: "none",
-      allowMultipleWorkTypesPerStop: false,
-      defaultStackBehavior: "stackable",
-      allowTechnicianRateOverrides: true,
-      allowManualPayAdjustments: false,
-      payCommercialAsSeparateWorkType: false,
-      paySpaAsSeparateWorkType: false,
-      payPerBodyOfWater: false,
-      commercialMultiBodyPayStyle: "singleCommercialRate",
-      lockPayAfterApproval: true,
-      recalculateUnapprovedPayWhenRatesChange: true
-    }
+    const CompanyPaySettings = defaultPaySettings(companyId);
     await getFirestore().collection("companies").doc(companyId).collection("paySettings").doc("main").set(CompanyPaySettings);
     await getFirestore().collection("companies").doc(companyId).collection("settings").doc("companyWide").set({
       payrollEnabled: true,

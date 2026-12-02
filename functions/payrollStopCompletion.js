@@ -2,6 +2,7 @@ const { createHash } = require("node:crypto");
 const { companyActor, can, documentId, fail, key } = require("./companyActor");
 const { addCalendarDays, calendarDate, date, dateKey, finished, timeZone } = require("./routeState");
 const { assertServiceOnboardingReady } = require("./serviceOnboardingGate");
+const { isTaskPayLine } = require("./payrollCalculation");
 
 const COMPANY_ID = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
 const SOURCE = "payroll_bulk_completion";
@@ -57,6 +58,7 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
   const reader = { get: ref => ref.get() };
   const payRun = (company, runId) => company.collection("payrollStopCompletionRuns").doc(runId);
   const workFor = (company, stopId) => company.collection("serviceStopCompletionWork").doc(stopId);
+  const resetFor = company => db.collection("adminCompanyBillingResets").doc(company.id);
 
   async function authorize(transaction, { auth }, companyId, edit = false) {
     if (companyId !== COMPANY_ID) fail("permission-denied", "This payroll action is available for Murdock Pool Service.");
@@ -158,11 +160,13 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
     const at = now();
     const range = serviceRange(actor.company, options);
     const configRef = company.collection("settings").doc("emailConfiguration");
-    const [snapshot, config, cached] = await Promise.all([
+    const [snapshot, config, cached, reset] = await Promise.all([
       company.collection("serviceStops").where("serviceDate", ">=", range.start).where("serviceDate", "<", range.end).limit(MAX_SCAN + 1).get(),
       configRef.get(),
       payroll.loadStopPayContext(company.id),
+      resetFor(company).get(),
     ]);
+    const historyCutoff = date(reset.data()?.laborHistoryResetAt);
     if (snapshot.size > MAX_SCAN) fail("resource-exhausted", "Choose a shorter service date range to preview payroll.");
     const candidates = snapshot.docs.filter(snap => openStop(snap.data()) && dateKey(snap.data().serviceDate, range.zone) <= dateKey(at, range.zone));
     const items = [];
@@ -171,6 +175,9 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
       const page = await Promise.all(candidates.slice(offset, offset + 10).map(async snap => {
         const plan = await inspect(reader, company, snap, picks.get(snap.id), actor, range, config.data() || {}, at);
         if (!plan || plan.item.blockedReason) return plan?.item;
+        if (historyCutoff && plan.patch.completedAt <= historyCutoff) {
+          return { ...plan.item, pay: { lineItems: [], conflictLineItemIds: [], skippedHistoricalWork: true, historyResetAtMillis: historyCutoff.getTime() } };
+        }
         const pay = await payroll.reconcileStop(company.id, snap.id, { simulation: plan.simulation, includeLineItems: true, loadBatchContext: () => cached });
         return { ...plan.item, pay };
       }));
@@ -249,18 +256,63 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
         tx.getAll(...run.items.map(item => workFor(company, item.stopId))),
         tx.getAll(...run.items.map(item => payRun(company, runId).collection("results").doc(item.stopId))),
       ]);
+      const historyCutoff = receipts.some(receipt => receipt.data()?.pay?.skippedHistoricalWork)
+        ? date((await tx.get(resetFor(company))).data()?.laborHistoryResetAt) : null;
       const items = run.items.map((item, index) => {
         const data = work[index].data();
         if (data?.requestId !== runId) return { ...item, status: "superseded", errorMessages: ["A newer stop completion replaced this run."] };
         const receipt = receipts[index].data();
-        const pay = receipt?.attempt === data.attempts && ["completed", "completedWithErrors"].includes(data.status) ? receipt.pay : null;
+        const receiptPay = receipt?.attempt === data.attempts && ["completed", "completedWithErrors"].includes(data.status) ? receipt.pay : null;
+        const pay = historyCutoff && receiptPay?.skippedHistoricalWork ? { ...receiptPay, historyResetAtMillis: historyCutoff.getTime() } : receiptPay;
         const status = statusFor(data, now(), pay);
         const messages = data.errorMessages || [];
-        return { ...item, status, pay, errorMessages: status === "failed" && messages.length === 0
+        return { ...item, status, pay, ...(Object.hasOwn(run.clearedClosedHistory || {}, item.stopId) && { closedHistoryReviewCleared: true }),
+          errorMessages: status === "failed" && messages.length === 0
           ? [data.skippedReason || "Payroll did not finish processing. Retry this stop."] : messages };
       });
       return { runId, items, pending: items.some(item => ["queued", "processing"].includes(item.status)) };
     }, { readOnly: true });
+  }
+
+  async function clearClosedHistory(company, options, request) {
+    const runId = documentId(options.runId, "Run");
+    if (!Array.isArray(options.stopIds) || !options.stopIds.length || options.stopIds.length > MAX_STOPS) {
+      fail("invalid-argument", `Choose up to ${MAX_STOPS} stops from this run to clear.`);
+    }
+    const stopIds = [...new Set(options.stopIds.map(id => documentId(id, "Service stop")))];
+    const runRef = payRun(company, runId);
+    return db.runTransaction(async tx => {
+      const actor = await authorize(tx, request, company.id);
+      if (!can(actor, "424")) fail("permission-denied", "Manage Payroll access is required to clear closed-history reviews.");
+      const run = await getRun(company, runId, tx);
+      const inRun = new Set(run.items.map(item => item.stopId));
+      if (stopIds.some(id => !inRun.has(id))) fail("not-found", "A selected stop is outside this run.");
+      const [reset, stops, work] = await Promise.all([
+        tx.get(resetFor(company)),
+        tx.getAll(...stopIds.map(id => company.collection("serviceStops").doc(id))),
+        tx.getAll(...stopIds.map(id => workFor(company, id))),
+      ]);
+      const cutoff = date(reset.data()?.laborHistoryResetAt);
+      const clearedStopIds = [];
+      const newClearances = [];
+      for (const [index, stopId] of stopIds.entries()) {
+        if (Object.hasOwn(run.clearedClosedHistory || {}, stopId)) {
+          clearedStopIds.push(stopId);
+          continue;
+        }
+        const stop = stops[index].data();
+        const completion = work[index].data();
+        const completedAt = date(stop?.completedAt || stop?.finishedAt || stop?.endTime || stop?.serviceDate || stops[index].createTime);
+        if (cutoff && completedAt && completedAt <= cutoff && finished({ status: stop?.operationStatus || stop?.status }) &&
+          stop.completionWorkRequestId === runId && completion?.requestId === runId && completion.source === SOURCE &&
+          ["completed", "completedWithErrors"].includes(completion.status)) {
+          clearedStopIds.push(stopId);
+          newClearances.push([stopId, { clearedAt: now(), clearedByUserId: actor.uid }]);
+        }
+      }
+      if (newClearances.length) tx.set(runRef, { clearedClosedHistory: Object.fromEntries(newClearances) }, { merge: true });
+      return { clearedStopIds };
+    });
   }
 
   async function retry(company, options, request) {
@@ -285,6 +337,88 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
     return status(company, runId);
   }
 
+  async function overridePay(company, options, request) {
+    const runId = documentId(options.runId, "Run");
+    const stopId = documentId(options.stopId, "Service stop");
+    const { amountCents } = options;
+    const reason = typeof options.reason === "string" ? options.reason.trim() : "";
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || !reason || reason.length > 500) {
+      fail("invalid-argument", "Enter a positive override amount and a reason of up to 500 characters.");
+    }
+    const stopRef = company.collection("serviceStops").doc(stopId);
+    const lines = company.collection("technicianPayLineItems");
+    const overrideRef = lines.doc(`stop_review_override_${fingerprint([runId, stopId])}`);
+    return db.runTransaction(async tx => {
+      const actor = await authorize(tx, request, company.id, true);
+      if (!can(actor, "424")) fail("permission-denied", "Manage Payroll access is required to approve an override.");
+      const run = await getRun(company, runId, tx);
+      if (!run.items.some(item => item.stopId === stopId)) fail("not-found", "This stop is outside the selected run.");
+      const [stopSnap, workSnap, paySnap, settings, companyWide, reset] = await Promise.all([
+        tx.get(stopRef), tx.get(workFor(company, stopId)), tx.get(lines.where("serviceStopId", "==", stopId)),
+        tx.get(company.collection("paySettings").doc("main")), tx.get(company.collection("settings").doc("companyWide")),
+        tx.get(resetFor(company)),
+      ]);
+      const stop = stopSnap.data();
+      const work = workSnap.data();
+      if (!stop || stop.completionWorkRequestId !== runId || work?.source !== SOURCE || work.requestId !== runId ||
+        !["completed", "completedWithErrors"].includes(work.status) || !finished({ status: stop.operationStatus || stop.status })) {
+        fail("failed-precondition", "This stop’s completion changed or is still processing. Refresh the review before approving pay.");
+      }
+      const technicianId = asId(stop.techId || stop.technicianId);
+      if (!technicianId) fail("failed-precondition", "Assign a technician on the service stop before approving pay.");
+      const completionDate = date(stop.completedAt || stop.finishedAt || stop.endTime || stop.serviceDate);
+      const resetState = reset.data();
+      const resetAt = date(resetState?.laborHistoryResetAt);
+      if (!completionDate || (resetAt && completionDate <= resetAt) || (resetState?.activeRequestId && ["all", "laborHistory", "payrollSettings"].includes(resetState.activeScope))) {
+        fail("failed-precondition", "This stop is in closed payroll history or payroll is being reset.");
+      }
+      if ([settings.data(), companyWide.data()].some(value => value && (value.payrollEnabled === false || value.companyPayrollEnabled === false || value.payrollDisabled === true))) {
+        fail("failed-precondition", "Payroll is disabled in company settings.");
+      }
+      if (stop.employeePayBasis === "hourly") fail("failed-precondition", "This employee is paid through tracked shift hours.");
+
+      const existing = paySnap.docs.filter(snap => snap.data().calculationStatus !== "voided" && !snap.data().voidedAt);
+      const previous = existing.find(snap => snap.id === overrideRef.id)?.data();
+      if (previous?.totalAmountCents === amountCents && previous.notes === reason && previous.approvedByUserId === actor.uid) {
+        return { lineId: overrideRef.id };
+      }
+      if (existing.some(snap => {
+        const line = snap.data();
+        return line.approvedAt || line.paidAt || line.payStatementId || line.exportBatchId ||
+          ["approved", "paid", "adjusted"].includes(line.calculationStatus) || Number(line.totalAmountCents);
+      })) fail("failed-precondition", "This stop already has payable or locked earnings. Review those lines before changing pay.");
+
+      const component = `stop:${stopId}:base`;
+      const placeholders = existing.filter(snap => {
+        const line = snap.data();
+        return !isTaskPayLine(line) && line.payrollSource !== "workOfferIncentive" &&
+          (!line.payrollComponentId || line.payrollComponentId === component);
+      });
+      if (existing.length !== placeholders.length || placeholders.length > 399 || stop.payrollReconcileConflictIds?.length) {
+        fail("failed-precondition", "Other payroll issues on this stop must be reviewed before overriding its pay.");
+      }
+      const approvedAt = now();
+      const payTypeId = asId(stop.payTypeId || stop.payWorkTypeId || stop.workTypeId || stop.estimatedPayLines?.[0]?.payTypeId) || null;
+      const title = stop.type || "Service stop";
+      tx.create(overrideRef, {
+        companyId: company.id, technicianId, technicianName: stop.tech || stop.technicianName || "", source: "manualAdjustment",
+        payrollSource: "manualAdjustment", payrollMode: "custom", payrollComponentId: component, payrollStopReviewOverride: true,
+        serviceStopId: stopId, jobId: asId(stop.jobId) || null, customerId: asId(stop.customerId) || null,
+        customerName: stop.customerName || null, serviceLocationId: asId(stop.serviceLocationId) || null,
+        serviceStopTypeName: title, title, displayTitle: `${title} · Pay override`, payTypeId,
+        workTypeId: payTypeId, payTypeName: stop.payTypeName || null, workTypeName: stop.payTypeName || null,
+        completedDate: completionDate, calculatedAt: approvedAt, rateAmountCents: amountCents, totalAmountCents: amountCents,
+        rateType: "manual", payBasis: "manualAdjustment", quantity: 1, quantityUnit: "each", calculationStatus: "approved",
+        approvedAt, approvedByUserId: actor.uid, notes: reason, adminReviewNotes: reason,
+      });
+      for (const placeholder of placeholders) {
+        tx.update(placeholder.ref, { calculationStatus: "voided", voidedAt: approvedAt, voidedByUserId: actor.uid,
+          voidReason: "supersededByApprovedStopOverride", autoReconciled: true });
+      }
+      return { lineId: overrideRef.id };
+    });
+  }
+
   return async request => {
     const options = request.data || {};
     const companyId = documentId(options.companyId, "Company");
@@ -294,7 +428,9 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
       case "preview": return preview(company, options, actor);
       case "finish": return finish(company, options, request);
       case "status": return status(company, documentId(options.runId, "Run"));
+      case "clearClosedHistory": return clearClosedHistory(company, options, request);
       case "retry": return retry(company, options, request);
+      case "overridePay": return overridePay(company, options, request);
       default: fail("invalid-argument", "Choose a payroll stop completion action.");
     }
   };

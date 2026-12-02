@@ -9,13 +9,13 @@ import { roleHasCompanyPermission } from '../utils/companyPermissionAccess';
 jest.mock('../utils/config',()=>({db:{}}));
 jest.mock('firebase/auth',()=>({getAuth:()=>({currentUser:{uid:'tech',emailVerified:true}})}));
 
-function mount({permissions=[],audience='company',subscription=null,loading=false,path='/company/payroll',routeConfig,enabledFlags=['feature_flag_006']}={}) {
+function mount({permissions=[],audience='company',subscription=null,loading=false,path='/company/payroll',routeConfig,enabledFlags=['feature_flag_006'],content='Authorized payroll'}={}) {
   const route=routeConfig || {path,role:audience};
   const context={user:{uid:'tech',emailVerified:true},accountType:'Company',recentlySelectedCompany:'company',companySubscription:subscription,
     companyRoleLoading:loading,companyRoleLoaded:!loading,featureFlagsLoaded:true,isFeatureEnabled:id=>enabledFlags.includes(id),
     hasCompanyPermission:id=>roleHasCompanyPermission({permissionIdList:permissions},id)};
   return render(<Context.Provider value={context}><MemoryRouter initialEntries={[path]}><Routes>
-    <Route path={path} element={<Protected route={route}>Authorized payroll</Protected>} />
+    <Route path={path} element={<Protected route={route}>{content}</Protected>} />
     <Route path="/company/dashboard" element={<div>Dashboard</div>} />
   </Routes></MemoryRouter></Context.Provider>);
 }
@@ -46,4 +46,27 @@ test.each([
   const routeConfig = sellerRoutes.find((route) => route.path === path);
   mount({ path, routeConfig, enabledFlags, permissions });
   expect(screen.getByText(allowed ? 'Authorized payroll' : 'Dashboard')).toBeInTheDocument();
+});
+
+test.each([
+  [[], ['900'], false],
+  [['feature_flag_018'], [], false],
+  [['feature_flag_018'], ['900'], true],
+])('Tester Strip settings require flag 18 and settings access (%j, %j)', (enabledFlags, permissions, allowed) => {
+  const path = '/company/settings/tester-strips';
+  const routeConfig = sellerRoutes.find((route) => route.path === path);
+  mount({ path, routeConfig, enabledFlags, permissions });
+  expect(screen.getByText(allowed ? 'Authorized payroll' : 'Dashboard')).toBeInTheDocument();
+});
+
+test.each([
+  [['feature_flag_004'], ['400'], false],
+  [['feature_flag_019'], ['400'], false],
+  [['feature_flag_004', 'feature_flag_019'], [], false],
+  [['feature_flag_004', 'feature_flag_019'], ['400'], true],
+])('Accounting Mode requires both flags and accounting access (%j, %j)', (enabledFlags, permissions, allowed) => {
+  const path = '/company/accounting';
+  const routeConfig = sellerRoutes.find((route) => route.path === path);
+  mount({ path, routeConfig, enabledFlags, permissions, content: 'Accounting workspace' });
+  expect(screen.getByText(allowed ? 'Accounting workspace' : 'Dashboard')).toBeInTheDocument();
 });

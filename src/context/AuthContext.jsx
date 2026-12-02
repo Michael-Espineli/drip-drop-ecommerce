@@ -8,7 +8,7 @@ import { isCompanyAccessInactive } from "../utils/invites";
 import { FIREBASE_NETWORK_FALLBACK_MS, isFirebaseNetworkError } from "../utils/firebaseNetwork";
 import { normalizeCustomerTag } from "../utils/customerTags";
 import { normalizeAccountType } from "../utils/accountTypes";
-import { PNL_VIEWER_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
 import {
     isCustomerBillingEnabled,
     isSalesBillingAutomationEnabled,
@@ -455,6 +455,10 @@ export function AuthContext({ children }) {
     }, [companyRole, companyUserAccess, companyOwnerId, user?.uid, companyRoleLoading, companyRoleLoaded]);
 
     const isFeatureEnabled = useCallback((featureFlagId) => {
+        if (featureFlagId === TESTER_STRIPS_FEATURE_FLAG_ID || featureFlagId === ACCOUNTING_MODE_FEATURE_FLAG_ID) {
+            return featureFlags[featureFlagId]?.enabled === true;
+        }
+
         if (featureFlagsOfflineFallback && !featureFlags[featureFlagId] && featureFlagId !== PNL_VIEWER_FEATURE_FLAG_ID) {
             return true;
         }
@@ -512,7 +516,11 @@ export function AuthContext({ children }) {
 
     return (
         <Context.Provider value={values}>
-            {!loading && children}
+            {loading ? (
+                <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+                    <p role="status" className="text-sm font-medium text-slate-700">Loading Drip Drop…</p>
+                </div>
+            ) : children}
         </Context.Provider>
     );
 }

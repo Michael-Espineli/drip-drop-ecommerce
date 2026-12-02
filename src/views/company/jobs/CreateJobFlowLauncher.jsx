@@ -1,5 +1,6 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useContext, useMemo, useState } from "react";
+import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import { useNavigate } from "react-router-dom";
 import {
   collection,
@@ -16,12 +17,15 @@ import {
 import { db } from "../../../utils/config";
 import { Context } from "../../../context/AuthContext";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
+import { workspaceButtonClass } from "../../../components/workspace/workspaceStyles";
+import JobTemplates from "../settings/JobTemplates";
 import { isActiveJobTemplate } from "../../../utils/jobTemplateAvailability";
 import {
   CREATE_CUSTOM_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID,
   CREATE_CUSTOM_WORK_ORDERS_FOR_SELF_PERMISSION_ID,
   CREATE_JOBS_PERMISSION_ID,
   CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID,
+  MANAGE_JOB_TEMPLATES_PERMISSION_ID,
   SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID,
 } from "../../../utils/companyPermissions";
 import {
@@ -176,11 +180,13 @@ const CreateJobFlowLauncher = ({
   const { can } = useCompanyPermissions();
   const [showCreateOptionsModal, setShowCreateOptionsModal] = useState(false);
   const [showTemplatePickerModal, setShowTemplatePickerModal] = useState(false);
+  const [showNewTemplateDialog, setShowNewTemplateDialog] = useState(false);
   const [jobTemplates, setJobTemplates] = useState([]);
   const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [templateSearchTerm, setTemplateSearchTerm] = useState("");
 
   const canCreateJobs = can(CREATE_JOBS_PERMISSION_ID);
+  const canManageJobTemplates = can(MANAGE_JOB_TEMPLATES_PERMISSION_ID);
   const canCreateBasicWorkOrders =
     canCreateJobs ||
     can(SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID) ||
@@ -265,10 +271,13 @@ const CreateJobFlowLauncher = ({
     await fetchJobTemplates();
   };
 
-  const handleCreateFromTemplate = (template) => {
+  const closeTemplatePicker = () => {
     setShowTemplatePickerModal(false);
     setTemplateSearchTerm("");
+  };
 
+  const handleCreateFromTemplate = (template) => {
+    closeTemplatePicker();
     navigate(jobCreatePathForContext({ customerId, serviceLocationId, contextState }), {
       state: createState({
         requireTemplate: true,
@@ -277,6 +286,11 @@ const CreateJobFlowLauncher = ({
         templateId: template.id,
       }),
     });
+  };
+
+  const handleNewTemplateSaved = (template) => {
+    setShowNewTemplateDialog(false);
+    if (isActiveJobTemplate(template)) handleCreateFromTemplate(template);
   };
 
   const handleCreateBasicWorkOrder = () => {
@@ -390,148 +404,158 @@ const CreateJobFlowLauncher = ({
         </div>
       )}
 
-      {showTemplatePickerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="max-h-[85vh] w-full max-w-5xl overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-200 p-5">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h3 className="text-xl font-bold text-slate-950">Choose Template</h3>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Select a template to prefill the new job.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowTemplatePickerModal(false);
-                    setTemplateSearchTerm("");
-                  }}
-                  className="flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50"
-                  aria-label="Close template picker"
-                >
-                  <XMarkIcon className="h-5 w-5" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-
-            <div className="border-b border-slate-200 p-5">
-              <div className="grid gap-3 sm:grid-cols-[minmax(240px,1fr)_auto] sm:items-center">
-                <input
-                  value={templateSearchTerm}
-                  onChange={(event) => setTemplateSearchTerm(event.target.value)}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-                  type="text"
-                  placeholder="Search templates by name, description, price, priority, or status..."
-                  autoFocus
-                />
-                <p className="text-sm font-semibold text-slate-500">
-                  {filteredJobTemplates.length} of {jobTemplates.length} shown
-                </p>
-              </div>
-            </div>
-
-            <div className="max-h-[56vh] overflow-y-auto">
-              {loadingTemplates ? (
-                <div className="m-5 rounded-lg border border-slate-200 bg-slate-50 p-6 text-center">
-                  <p className="font-semibold text-slate-800">Loading templates...</p>
-                </div>
-              ) : jobTemplates.length === 0 ? (
-                <div className="m-5 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
-                  <p className="font-semibold text-slate-800">No templates found.</p>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Create a job template first, then return here.
-                  </p>
-                </div>
-              ) : filteredJobTemplates.length === 0 ? (
-                <div className="m-5 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
-                  <p className="font-semibold text-slate-800">No templates match that search.</p>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Try a name, description, price, priority, or status.
-                  </p>
-                </div>
-              ) : (
-                <div className="min-w-full">
-                  <div className="sticky top-0 z-10 hidden grid-cols-[minmax(260px,1fr)_140px_180px_150px_96px] gap-4 border-b border-slate-200 bg-slate-50 px-5 py-3 text-xs font-bold uppercase tracking-wide text-slate-500 md:grid">
-                    <span>Template</span>
-                    <span>Price</span>
-                    <span>Priority</span>
-                    <span>Labor</span>
-                    <span className="text-right">Action</span>
-                  </div>
-
-                  <div className="divide-y divide-slate-200">
-                    {filteredJobTemplates.map((template) => (
+      {showTemplatePickerModal && !showNewTemplateDialog && (
+        <Dialog open onClose={closeTemplatePicker} className="company-theme relative z-50">
+          <div className="fixed inset-0 bg-slate-950/60" aria-hidden="true" />
+          <div className="fixed inset-0 flex items-center justify-center p-4">
+            <DialogPanel className="flex h-[calc(100dvh-2rem)] w-full max-w-[96rem] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+              <div className="shrink-0 border-b border-slate-200 px-4 py-3 sm:px-5">
+                <div className="flex items-center justify-between gap-2">
+                  <DialogTitle as="h3" className="text-lg font-bold leading-tight text-slate-950 sm:text-xl">Choose Template</DialogTitle>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {canManageJobTemplates && (
                       <button
-                        key={template.id}
                         type="button"
-                        onClick={() => handleCreateFromTemplate(template)}
-                        className="grid w-full gap-3 px-5 py-4 text-left transition hover:bg-blue-50 focus:outline-none focus-visible:bg-blue-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 md:grid-cols-[minmax(260px,1fr)_140px_180px_150px_96px] md:items-center md:gap-4"
+                        onClick={() => setShowNewTemplateDialog(true)}
+                        className={workspaceButtonClass({ className: "min-h-[44px] whitespace-nowrap" })}
                       >
-                        <div>
-                          <p className="font-bold text-slate-900">
-                            {template.name || "Job Template"}
-                          </p>
-
-                          {template.description && (
-                            <p className="mt-1 line-clamp-2 text-sm text-slate-500 md:line-clamp-1">
-                              {template.description}
-                            </p>
-                          )}
-
-                          <div className="mt-2 flex flex-wrap gap-2 md:hidden">
-                            {template.locked && (
-                              <span className="rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
-                                Locked
-                              </span>
-                            )}
-                            {template.isActive === false && (
-                              <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
-                                Inactive
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="font-bold text-slate-900 md:text-sm">
-                          {formatTemplateMoney(template)}
-                        </div>
-
-                        <div>
-                          {renderSolutionTier(getTemplateDefaultPriorityLevel(template))}
-                        </div>
-
-                        <div className="text-sm font-semibold text-slate-700">
-                          {template.defaultLaborCostCents !== undefined && (
-                            <span>{moneyFromCents(template.defaultLaborCostCents)}</span>
-                          )}
-                          {template.defaultLaborCostCents === undefined && <span className="text-slate-400">-</span>}
-                        </div>
-
-                        <div className="flex items-center justify-between gap-3 md:justify-end">
-                          <div className="hidden flex-wrap justify-end gap-2 md:flex">
-                            {template.locked && (
-                              <span className="rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
-                                Locked
-                              </span>
-                            )}
-                            {template.isActive === false && (
-                              <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
-                                Inactive
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-sm font-bold text-blue-700">Select</span>
-                        </div>
+                        New Template
                       </button>
-                    ))}
+                    )}
+                    <button
+                      type="button"
+                      onClick={closeTemplatePicker}
+                      className="flex h-[44px] w-[44px] items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50"
+                      aria-label="Close template picker"
+                    >
+                      <XMarkIcon className="h-5 w-5" aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
-              )}
-            </div>
+                <p className="mt-1 text-sm text-slate-500">Select a template to prefill the new job.</p>
+              </div>
+
+              <div className="shrink-0 border-b border-slate-200 px-4 py-3 sm:px-5">
+                <div className="grid gap-3 sm:grid-cols-[minmax(240px,1fr)_auto] sm:items-center">
+                  <input
+                    value={templateSearchTerm}
+                    onChange={(event) => setTemplateSearchTerm(event.target.value)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    type="text"
+                    placeholder="Search templates by name, description, price, priority, or status..."
+                    data-autofocus
+                  />
+                  <p className="text-sm font-semibold text-slate-500">
+                    {filteredJobTemplates.length} of {jobTemplates.length} shown
+                  </p>
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {loadingTemplates ? (
+                  <div className="m-5 rounded-lg border border-slate-200 bg-slate-50 p-6 text-center">
+                    <p className="font-semibold text-slate-800">Loading templates...</p>
+                  </div>
+                ) : jobTemplates.length === 0 ? (
+                  <div className="m-5 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
+                    <p className="font-semibold text-slate-800">No templates found.</p>
+                    {canManageJobTemplates && <p className="mt-1 text-sm text-slate-500">Use New Template to add one.</p>}
+                  </div>
+                ) : filteredJobTemplates.length === 0 ? (
+                  <div className="m-5 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
+                    <p className="font-semibold text-slate-800">No templates match that search.</p>
+                    <p className="mt-1 text-sm text-slate-500">
+                      Try a name, description, price, priority, or status.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="min-w-full">
+                    <div className="sticky top-0 z-10 hidden grid-cols-[minmax(260px,1fr)_140px_180px_150px_96px] gap-4 border-b border-slate-200 bg-slate-50 px-5 py-3 text-xs font-bold uppercase tracking-wide text-slate-500 lg:grid">
+                      <span>Template</span>
+                      <span>Price</span>
+                      <span>Priority</span>
+                      <span>Labor</span>
+                      <span className="text-right">Action</span>
+                    </div>
+
+                    <div className="divide-y divide-slate-200">
+                      {filteredJobTemplates.map((template) => (
+                        <button
+                          key={template.id}
+                          type="button"
+                          onClick={() => handleCreateFromTemplate(template)}
+                          className="grid w-full gap-3 px-5 py-4 text-left transition hover:bg-blue-50 focus:outline-none focus-visible:bg-blue-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 lg:grid-cols-[minmax(260px,1fr)_140px_180px_150px_96px] lg:items-center lg:gap-4"
+                        >
+                          <div>
+                            <p className="font-bold text-slate-900">
+                              {template.name || "Job Template"}
+                            </p>
+
+                            {template.description && (
+                              <p className="mt-1 line-clamp-2 text-sm text-slate-500 lg:line-clamp-1">
+                                {template.description}
+                              </p>
+                            )}
+
+                            <div className="mt-2 flex flex-wrap gap-2 lg:hidden">
+                              {template.locked && (
+                                <span className="rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
+                                  Locked
+                                </span>
+                              )}
+                              {template.isActive === false && (
+                                <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="font-bold text-slate-900 lg:text-sm">
+                            {formatTemplateMoney(template)}
+                          </div>
+
+                          <div>
+                            {renderSolutionTier(getTemplateDefaultPriorityLevel(template))}
+                          </div>
+
+                          <div className="text-sm font-semibold text-slate-700">
+                            {template.defaultLaborCostCents !== undefined && (
+                              <span>{moneyFromCents(template.defaultLaborCostCents)}</span>
+                            )}
+                            {template.defaultLaborCostCents === undefined && <span className="text-slate-400">-</span>}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-3 lg:justify-end">
+                            <div className="hidden flex-wrap justify-end gap-2 lg:flex">
+                              {template.locked && (
+                                <span className="rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
+                                  Locked
+                                </span>
+                              )}
+                              {template.isActive === false && (
+                                <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-sm font-bold text-blue-700">Select</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </DialogPanel>
           </div>
-        </div>
+        </Dialog>
+      )}
+      {showNewTemplateDialog && (
+        <JobTemplates
+          onTemplateCreated={handleNewTemplateSaved}
+          onCreateCancel={() => setShowNewTemplateDialog(false)}
+        />
       )}
     </>
   );

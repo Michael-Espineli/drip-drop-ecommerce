@@ -41,7 +41,8 @@ beforeEach(() => {
     const docs = path === 'companies/company/jobTemplates' ? [record('template-1', {
       name: 'Cartridge filter service', description: 'Clean and inspect filter elements.', isActive: true, technicianCanAdd: true,
       defaultIssuePriorityLevel: 3, defaultRateCents: 0, defaultLaborCostCents: 0,
-    })] : path === 'catalog' ? [record('catalog-service', {
+      createdAt: { toDate: () => new Date(2026, 10, 18, 9) }, updatedAt: new Date(2026, 10, 20, 10, 30),
+    }), record('inactive-template', { name: 'Retired filter service', isActive: false })] : path === 'catalog' ? [record('catalog-service', {
       name: 'Catalog filter service', type: 'service', sourceType: 'serviceStopType', sourceId: 'visit', unitAmountCents: 15000, unitCostCents: 3500, defaultQuantity: 1,
       metadata: { taskTemplates: [{ id: 'included', name: 'Routine checklist', payrollMode: 'included', estimatedMinutes: 30, equipmentId: 'old-equipment', serviceLocationId: 'old-site' },
         { id: 'extra-task', name: 'Additional cleaning', payTypeId: 'extra', payrollMode: 'automatic', payrollStackBehavior: 'stackable', estimatedMinutes: 15 }] },
@@ -55,13 +56,20 @@ beforeEach(() => {
   });
 });
 
-async function openTemplate() {
-  const view = render(<MemoryRouter initialEntries={['/company/settings/job-templates/detail/template-1']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+function renderTemplates(path) {
+  return render(<MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <Context.Provider value={{ recentlySelectedCompany: 'company', user: { uid: 'creator' } }}>
-      <Routes><Route path="/company/settings/job-templates/detail/:templateId" element={<JobTemplates />} /></Routes>
+      <Routes>
+        <Route path="/company/settings/job-templates" element={<JobTemplates />} />
+        <Route path="/company/settings/job-templates/detail/:templateId" element={<JobTemplates />} />
+        <Route path="/company/jobs/basic-create" element={<h1>Create Job</h1>} />
+      </Routes>
     </Context.Provider>
   </MemoryRouter>);
-  templateFragment = view.asFragment;
+}
+
+async function openTemplate() {
+  templateFragment = renderTemplates('/company/settings/job-templates/detail/template-1').asFragment;
   const summary = await screen.findByRole('region', { name: 'Summary' });
   await waitFor(() => expect(within(summary).getByText('$162.00')).toBeInTheDocument());
   return summary;
@@ -80,8 +88,11 @@ test('the template summary explains future-job context and keeps job-only action
   expect(within(sections).getByRole('button', { name: /^Overview/ })).toHaveAttribute('aria-current', 'page');
   expect(screen.queryByText('Template Snapshot')).not.toBeInTheDocument();
   expect(screen.queryByText('Scheduled Date')).not.toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Create and Schedule Job' })).toHaveAttribute('href', '/company/jobs/basic-create?templateId=template-1');
-  expect(screen.getByRole('link', { name: 'Create Unscheduled Job' })).toHaveAttribute('href', '/company/jobs/basic-create?templateId=template-1&schedule=later&requireTemplate=true');
+  const header = within(screen.getByRole('region', { name: 'Editing a job template' }));
+  expect(header.getByRole('heading', { level: 1, name: 'Cartridge filter service, Created November 18, 2026' })).toBeInTheDocument();
+  expect(header.getByText('Last updated Nov 20, 2026 • 10:30 AM')).toBeInTheDocument();
+  expect(header.getByRole('link', { name: 'Create and Schedule Job' })).toHaveAttribute('href', '/company/jobs/basic-create?templateId=template-1');
+  expect(header.getByRole('link', { name: 'Create Unscheduled Job' })).toHaveAttribute('href', '/company/jobs/basic-create?templateId=template-1&schedule=later&requireTemplate=true');
   expect(getDocs.mock.calls.every(([path]) => !path.includes('/workOrders'))).toBe(true);
   // Optional local sample capture uses the actual mounted component, never live data.
   if (process.env.JOB_TEMPLATE_LAYOUT_PREVIEW) {
@@ -92,12 +103,32 @@ test('the template summary explains future-job context and keeps job-only action
 test('the job-style Actions menu edits only the reusable template metadata', async () => {
   await openTemplate();
   fireEvent.click(screen.getByRole('button', { name: 'Actions', exact: true }));
+  expect(await screen.findByRole('menuitem', { name: 'Delete Template' })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit Template' }));
   const dialog = await screen.findByRole('dialog', { name: 'Edit Job Template' });
   fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Revised filter service' } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Save Template' }));
   await waitFor(() => expect(updateDoc).toHaveBeenCalledWith(templatePath, expect.objectContaining({ name: 'Revised filter service' })));
-  expect(await screen.findByRole('heading', { name: 'Revised filter service', level: 1 })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Revised filter service, Created November 18, 2026', level: 1 })).toBeInTheDocument();
+});
+
+test('clicking a template row opens its detail, with creation as the only list action', async () => {
+  renderTemplates('/company/settings/job-templates');
+  const row = within(await screen.findByRole('row', { name: /Cartridge filter service/ }));
+  expect(row.getByRole('link', { name: /^Cartridge filter service/ })).toHaveAttribute('href', '/company/settings/job-templates/detail/template-1');
+  expect(row.queryByRole('link', { name: 'Details' })).not.toBeInTheDocument();
+  expect(row.queryByRole('button', { name: /^(Edit|Delete)$/ })).not.toBeInTheDocument();
+  fireEvent.click(row.getByRole('cell', { name: /tasks.*stops/ }));
+  expect(await screen.findByRole('heading', { name: /^Cartridge filter service, Created/ })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('link', { name: /Back to Job Templates/ }));
+  const inactive = within(await screen.findByRole('row', { name: /Retired filter service/ }));
+  expect(inactive.getByRole('button', { name: 'Create Job from This Template' })).toBeDisabled();
+  const active = within(await screen.findByRole('row', { name: /Cartridge filter service/ }));
+  const create = active.getByRole('link', { name: 'Create Job from This Template' });
+  expect(create).toHaveAttribute('href', '/company/jobs/basic-create?templateId=template-1&requireTemplate=true');
+  fireEvent.click(create);
+  expect(await screen.findByRole('heading', { name: 'Create Job', exact: true })).toBeInTheDocument();
 });
 
 test('scope section navigation still edits tasks in the template collection', async () => {

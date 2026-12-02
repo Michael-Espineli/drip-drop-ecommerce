@@ -1,11 +1,12 @@
 import { lazy } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
+import useCompanyPermissions from "../../hooks/useCompanyPermissions";
 import {
     CREATE_SERVICE_AGREEMENTS_PERMISSION_ID,
     FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
     SERVICE_AGREEMENTS_PERMISSION_ID,
 } from "../../utils/companyPermissions";
-import { PNL_VIEWER_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
 
 const Home = lazy(() => import("../../views/Home"))
 const ProfilePage = lazy(() => import("../../views/company/ProfilePage"))
@@ -124,6 +125,7 @@ const WorkLogDetails = lazy(() => import("../../views/company/worklogs/WorkLogDe
 
 const CompanyUsers = lazy(() => import("../../views/company/companyUsers/CompanyUsers"))
 const CompanyUserDetails = lazy(() => import("../../views/company/companyUsers/CompanyUserDetails"))
+const CompanyUserOnboardingMatrix = lazy(() => import("../../views/company/companyUsers/CompanyUserOnboardingMatrix"))
 const CreateNewCompanyUser = lazy(() => import("../../views/company/companyUsers/CreateNewCompanyUser"))
 
 const TaskGroups = lazy(() => import("../../views/company/settings/TaskGroups/TaskGroups"))
@@ -148,7 +150,8 @@ const CompanySettings = lazy(() => import("../../views/company/settings/CompanyS
 const CompanyWideSettings = lazy(() => import("../../views/company/settings/CompanyWideSettings"))
 const TesterStripSettings = lazy(() => import("../../views/company/settings/TesterStripSettings"))
 const StripeBillingSnapshot = lazy(() => import("../../views/company/settings/StripeBillingSnapshot"))
-const OnboardingChecklistSettings = lazy(() => import("../../views/company/settings/OnboardingChecklistSettings"))
+const UserOnboardingChecklistSettings = lazy(() => import("../../views/company/settings/UserOnboardingChecklistSettings"))
+const CustomerOnboardingPipelineSettings = lazy(() => import("../../views/company/settings/CustomerOnboardingPipelineSettings"))
 const TextMessageTemplates = lazy(() => import("../../views/company/settings/TextMessageTemplates"))
 const CompanySetupGuide = lazy(() => import("../../views/company/setup/CompanySetupGuide"))
 
@@ -203,6 +206,16 @@ const PendingInvites = lazy(() => import("../../views/company/invites/CompanyPen
 const AcceptedInvites = lazy(() => import("../../views/company/invites/CompanyAcceptedInvites"));
 const RejectedInvites = lazy(() => import("../../views/company/invites/CompanyRejectedInvites"));
 
+function OnboardingSettingsRedirect() {
+    const { hash, search } = useLocation();
+    const { can } = useCompanyPermissions();
+    const pathname = hash === '#customer-pipeline' || !can('900')
+        ? '/company/settings/customer-onboarding-pipeline'
+        : '/company/settings/user-onboarding-checklist';
+
+    return <Navigate to={{ pathname, search }} replace />;
+}
+
 export const sellerRoutes = [
 
     {
@@ -222,6 +235,7 @@ export const sellerRoutes = [
         ability: ['Admin', 'Seller'],
         role: 'Company',
         permissionId: '900',
+        featureFlagId: TESTER_STRIPS_FEATURE_FLAG_ID,
     }, {
         path: '/company/settings/stripe-billing',
         element: <StripeBillingSnapshot />,
@@ -237,7 +251,19 @@ export const sellerRoutes = [
         featureFlagId: 'feature_flag_006',
     }, {
         path: '/company/settings/onboarding-checklist',
-        element: <OnboardingChecklistSettings />,
+        element: <OnboardingSettingsRedirect />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company',
+        permissionIds: ['900', '634'],
+    }, {
+        path: '/company/settings/user-onboarding-checklist',
+        element: <UserOnboardingChecklistSettings />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company',
+        permissionId: '900',
+    }, {
+        path: '/company/settings/customer-onboarding-pipeline',
+        element: <CustomerOnboardingPipelineSettings />,
         ability: ['Admin', 'Seller'],
         role: 'Company',
         permissionIds: ['900', '634'],
@@ -1147,6 +1173,14 @@ export const sellerRoutes = [
     }
     ,
     {
+        path: '/company/companyUsers/onboarding-matrix',
+        element: <CompanyUserOnboardingMatrix />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company',
+        permissionId: '260'
+    }
+    ,
+    {
         path: '/company/companyUsers/:companyUserId',
         element: <CompanyUserDetails />,
         ability: ['Admin', 'Seller'],
@@ -1480,6 +1514,7 @@ export const sellerRoutes = [
         role: 'Company',
         permissionId: '400',
         featureFlagId: 'feature_flag_004',
+        featureFlagIds: [ACCOUNTING_MODE_FEATURE_FLAG_ID],
     }, {
         path: '/company/sales/pnl-viewer',
         element: <PnlViewer />,

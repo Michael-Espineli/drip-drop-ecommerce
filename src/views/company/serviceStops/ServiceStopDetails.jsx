@@ -23,6 +23,7 @@ import { v4 as uuidv4 } from "uuid";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "../../../utils/config";
 import { Context } from "../../../context/AuthContext";
+import { TESTER_STRIPS_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { ServiceStop } from "../../../utils/models/ServiceStop";
 import { format } from "date-fns";
 import toast from "react-hot-toast";
@@ -1003,8 +1004,11 @@ const ServiceStopDetails = () => {
         dataBaseUser,
         companyUserAccess,
         shoppingItemInstallInvoiceAutomationEnabled,
+        featureFlagsLoaded,
+        isFeatureEnabled,
     } = useContext(Context);
     const { can, requirePermission } = useCompanyPermissions();
+    const testerStripsEnabled = featureFlagsLoaded && isFeatureEnabled(TESTER_STRIPS_FEATURE_FLAG_ID);
     const { serviceStopId } = useParams();
     const navigate = useNavigate();
 
@@ -4621,7 +4625,7 @@ const ServiceStopDetails = () => {
                                                     : Array.isArray(record.observations)
                                                         ? record.observations
                                                         : [];
-                                                const stripPhotos = testerStripScanPhotos(record);
+                                                const stripPhotos = testerStripsEnabled ? testerStripScanPhotos(record) : [];
 
                                                 return (
                                                     <div key={record.id || record.bodyOfWaterId} className="rounded-lg border border-slate-200 bg-slate-50 p-4">

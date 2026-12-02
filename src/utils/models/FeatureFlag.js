@@ -4,6 +4,9 @@ export const APP_LIVE_FEATURE_FLAG_ID = 'feature_flag_000';
 export const CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID = 'feature_flag_014';
 export const POOL_EQUIPMENT_SCANNER_FEATURE_FLAG_ID = 'feature_flag_015';
 export const PNL_VIEWER_FEATURE_FLAG_ID = 'feature_flag_016';
+export const EMPLOYEE_PAYROLL_FEATURE_FLAG_ID = 'feature_flag_017';
+export const TESTER_STRIPS_FEATURE_FLAG_ID = 'feature_flag_018';
+export const ACCOUNTING_MODE_FEATURE_FLAG_ID = 'feature_flag_019';
 
 export class FeatureFlag {
   constructor({
@@ -52,6 +55,9 @@ export class FeatureFlag {
         14: 'Customer Area Filtering',
         15: 'Pool Equipment Scanner',
         16: 'PNL Viewer',
+        17: 'Employee Payroll and Automation',
+        18: 'Tester Strips',
+        19: 'Accounting Mode',
       }[index] || ''
     );
   }
@@ -76,6 +82,9 @@ export class FeatureFlag {
         14: 'Enables customer area tags, the desktop area picker, user-level regional customer access, and area-aware customer/work filtering.',
         15: 'Enables the iOS pool equipment scanner for identifying equipment, mapping above-ground pipe pathways, and collecting technician-confirmed learning feedback.',
         16: 'Shows the PNL Viewer in company Finance when Sales is enabled.',
+        17: 'Enables employee pay settings, payroll period reports, and scheduled payroll exports.',
+        18: 'Enables tester strip setup, service-stop photo scanning and reading autofill, and review of saved strip photos.',
+        19: 'Enables the company Accounting workspace when Sales is enabled.',
       }[index] || ''
     );
   }

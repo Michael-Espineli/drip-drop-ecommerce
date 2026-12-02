@@ -14,6 +14,8 @@ import { HiOutlineUserCircle, HiOutlineBuildingOffice2, HiOutlineWallet, HiOutli
 
 import { ProfilePaySnapshot } from "./personalPay/Paysheet";
 import { canViewOwnPay } from "../../utils/myPay";
+import { isRouteContractor, routeHasClosed, useRouteMileagePreference } from "../../utils/routeMileage";
+import RouteMileageControls from "./routing/RouteMileageControls";
 import "./ProfilePage.css";
 import toast from 'react-hot-toast';
 import { appConfirm } from "../../utils/appDialog";
@@ -158,6 +160,7 @@ export default function ProfilePage() {
         companyRoleLoaded,
     } = useContext(Context);
     const canViewPayrollInformation = canViewOwnPay({ user, recentlySelectedCompany, companyUserAccess, companyOwnerId, companyRoleLoading, companyRoleLoaded });
+    const mileagePreference = useRouteMileagePreference();
 
     const [editMode, setEditMode] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -648,12 +651,20 @@ export default function ProfilePage() {
                     </div>
                     {companyProfile.routes.length === 0 ? <p className="profile-empty">No past routes found. Completed route activity will appear here.</p> : (
                         <div>{companyProfile.routes.slice(0, 6).map((route) => (
-                            <div key={route.id} className="profile-route">
-                                <div><p className="profile-route-title">{route.name || "Route"}</p><p className="profile-caption">{shortDate(route.date)} · {route.status || "No status"}</p></div>
-                                <div className="profile-route-badges">
-                                    <span>{Number(route.finishedStops || 0)}/{Number(route.totalStops || 0)} stops</span>
-                                    <span>{Number(route.distanceMiles || 0).toLocaleString(undefined, { maximumFractionDigits: 1 })} mi</span>
+                            <div key={route.id}>
+                                <div className="profile-route">
+                                    <div><p className="profile-route-title">{route.name || "Route"}</p><p className="profile-caption">{shortDate(route.date)} · {route.status || "No status"}</p></div>
+                                    <div className="profile-route-badges">
+                                        <span>{Number(route.finishedStops || 0)}/{Number(route.totalStops || 0)} stops</span>
+                                        <span>{Number(route.distanceMiles || 0).toLocaleString(undefined, { maximumFractionDigits: 1 })} mi</span>
+                                    </div>
                                 </div>
+                                {routeHasClosed(route) && !route.duplicateOf && <div className="pb-3">
+                                    <RouteMileageControls key={`${recentlySelectedCompany}:${route.id}`} companyId={recentlySelectedCompany} route={route} mode="optional"
+                                        onChanged={(patch) => setCompanyProfile((current) => current.scope !== profileScope ? current : ({
+                                            ...current, routes: current.routes.map((item) => item.id === route.id ? { ...item, ...patch } : item),
+                                        }))} />
+                                </div>}
                             </div>
                         ))}</div>
                     )}
@@ -760,6 +771,20 @@ export default function ProfilePage() {
                             </div>
                         </ProfileCard>
                         <ProfileCard title="Settings" className="profile-settings">
+                            {recentlySelectedCompany && isRouteContractor(companyProfile.companyUser?.workerType || companyUserAccess?.workerType) && (
+                                <label className="mb-3 flex items-start gap-3 text-sm text-theme">
+                                    <input type="checkbox" className="mt-1" checked={mileagePreference.showPrompts} disabled={mileagePreference.saving}
+                                        onChange={(event) => {
+                                            mileagePreference.save(event.target.checked).catch((error) => {
+                                                toast.error(userFacingErrorMessage(error, "Could not save your mileage preference."));
+                                            });
+                                        }} />
+                                    <span>
+                                        <span className="block font-semibold">Ask me for route mileage</span>
+                                        <span className="block text-theme-subtle">You can enter mileage later from your route or work history.</span>
+                                    </span>
+                                </label>
+                            )}
                             <button
                                 type="button"
                                 onClick={handlePasswordReset}

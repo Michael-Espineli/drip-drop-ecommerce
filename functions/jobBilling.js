@@ -6,6 +6,7 @@ const {hash,key,money,pricing}=require('./billingMath');
 const {assertApprovedJobPartsCovered}=require('./jobMaterialInvoice');
 const {isTaskChargeLine,hasDraftTaskCharges,draftTaskChargeMessage}=require('./jobScopePricing');
 const {dayStart,addInterval}=require('./billingCalendar');
+const {assertCustomerBillingResetIdle}=require('./companyBillingResetState');
 
 function createJobBilling(db,now=()=>new Date()){
   async function create(request){
@@ -13,6 +14,7 @@ function createJobBilling(db,now=()=>new Date()){
     const draft=data.invoiceDraft||{},agreementId=data.agreementId?documentId(data.agreementId,'Agreement'):'',contractId=data.contractId?documentId(data.contractId,'Contract'):'';
     return db.runTransaction(async tx=>{
       const actor=await billingActor(db,tx,companyId,request.auth?.uid);
+      await assertCustomerBillingResetIdle(db,tx,companyId);
       const jobRef=db.collection('companies').doc(companyId).collection('workOrders').doc(jobId),jobSnap=await tx.get(jobRef),job=jobSnap.data()||{};
       if(!jobSnap.exists)fail('not-found','Job not found.');
       const customerSnap=job.customerId?await tx.get(db.collection('companies').doc(companyId).collection('customers').doc(documentId(job.customerId,'Customer'))):null;

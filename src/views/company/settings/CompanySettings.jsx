@@ -1,7 +1,7 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceSectionHeader from '../../../components/workspace/WorkspaceSectionHeader';
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext, useEffect, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
     BuildingOffice2Icon,
@@ -28,8 +28,10 @@ import { doc, getDoc } from 'firebase/firestore';
 import toast from 'react-hot-toast';
 import { Context } from "../../../context/AuthContext";
 import { db, functions } from '../../../utils/config';
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
 import NavigationOrderSettings from '../../../components/navigation/NavigationOrderSettings';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import './CompanySettings.css';
 
 const SettingsLink = ({ to, icon, title, description, accent = "default" }) => {
     const isAccounting = accent === "accounting";
@@ -57,9 +59,11 @@ const SettingsLink = ({ to, icon, title, description, accent = "default" }) => {
 };
 
 const SettingsSection = ({ title, items }) => {
+    const headingId = useId();
+
     return (
-        <section className="mb-6 overflow-hidden rounded-lg border border-slate-200 bg-white">
-            <WorkspaceSectionHeader title={title} icon={CogIcon} />
+        <section aria-labelledby={headingId} className="company-settings-section mb-6 overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <WorkspaceSectionHeader headingId={headingId} title={title} icon={CogIcon} />
             <div className="divide-y divide-slate-200">
                 {items.map(item => <SettingsLink key={item.to} {...item} />)}
             </div>
@@ -161,9 +165,7 @@ const CompanySettings = () => {
                 title: 'Manage Subscriptions',
                 description: 'Upgrade, downgrade, or cancel your subscription plans.',
                 permissionId: '890',
-            }
-        ],
-        configuration: [
+            },
             {
                 to: '/Company/CompanyInfo',
                 icon: <BuildingOffice2Icon className="w-6 h-6" />,
@@ -178,13 +180,8 @@ const CompanySettings = () => {
                 description: 'Manage labor pricing, billing, offered work, route coverage, assignment, and incentives.',
                 permissionId: '900',
             },
-            {
-                to: '/Company/TaskGroups',
-                icon: <ArchiveBoxIcon className="w-6 h-6" />,
-                title: 'Task Groups',
-                description: 'Manage templates for recurring job tasks.',
-                permissionId: '820',
-            },
+        ],
+        configuration: [
             {
                 to: '/company/settings/job-templates',
                 icon: <DocumentTextIcon className="w-6 h-6" />,
@@ -200,6 +197,13 @@ const CompanySettings = () => {
                 permissionId: '830',
             },
             {
+                to: '/Company/TaskGroups',
+                icon: <ArchiveBoxIcon className="w-6 h-6" />,
+                title: 'Task Groups',
+                description: 'Manage templates for recurring job tasks.',
+                permissionId: '820',
+            },
+            {
                 to: '/company/settings/text-templates',
                 icon: <ChatBubbleLeftRightIcon className="w-6 h-6" />,
                 title: 'Text Templates',
@@ -209,22 +213,8 @@ const CompanySettings = () => {
             {
                 to: '/company/readingsAndDosages',
                 icon: <BeakerIcon className="w-6 h-6" />,
-                title: 'Reading and Dosages',
+                title: 'Readings & Dosages',
                 description: 'Set up measurement units and chemical dosages.',
-                permissionId: '840',
-            },
-            {
-                to: '/company/settings/tester-strips',
-                icon: <BeakerIcon className="w-6 h-6" />,
-                title: 'Tester Strips',
-                description: 'Enable strip profiles and map strip readings to company reading templates.',
-                permissionId: '900',
-            },
-            {
-                to: '/company/settings/stop-data',
-                icon: <BeakerIcon className="w-6 h-6" />,
-                title: 'Stop Data',
-                description: 'Review captured readings, dosages, observations, and service stop details.',
                 permissionId: '840',
             },
             {
@@ -235,21 +225,59 @@ const CompanySettings = () => {
                 permissionId: '860',
             },
             {
-                to: '/company/settings/onboarding-checklist',
+                to: '/company/settings/user-onboarding-checklist',
                 icon: <ClipboardDocumentCheckIcon className="w-6 h-6" />,
-                title: 'Onboarding Checklists',
+                title: 'User Onboarding Checklist',
                 description: 'Manage the default setup list copied onto new company users.',
                 permissionId: '900',
             },
             {
-                to: '/company/settings/onboarding-checklist#customer-pipeline',
-                icon: <ClipboardDocumentCheckIcon className="w-6 h-6" />,
+                to: '/company/settings/customer-onboarding-pipeline',
+                icon: <ChatBubbleLeftRightIcon className="w-6 h-6" />,
                 title: 'Customer Onboarding Pipeline',
                 description: 'Manage customer setup stages, lead sources, and pipeline follow-through defaults.',
                 permissionIds: ['900', '634'],
             },
+            {
+                to: '/company/settings/tester-strips',
+                icon: <BeakerIcon className="w-6 h-6" />,
+                title: 'Tester Strips',
+                description: 'Enable strip profiles and map strip readings to company reading templates.',
+                permissionId: '900',
+                featureFlagId: TESTER_STRIPS_FEATURE_FLAG_ID,
+            },
         ],
-        catalog: [
+        billing: [
+            {
+                to: '/company/accounting',
+                icon: <CurrencyDollarIcon className="w-6 h-6" />,
+                title: 'Switch to Accounting Mode',
+                description: 'Open the accountant workspace for AR, reconciliation, payouts, tax, and accounting notes.',
+                permissionId: '400',
+                featureFlagIds: ['feature_flag_004', ACCOUNTING_MODE_FEATURE_FLAG_ID],
+                accent: 'accounting',
+            },
+            ...(ownerCanManageStripe ? [{
+                to: '/company/settings/stripe-billing',
+                icon: <CreditCardIcon className="w-6 h-6" />,
+                title: 'Customer Billing',
+                description: 'Turn billing automation on or off, review Stripe setup, and check recent payouts.',
+                permissionId: '400',
+            }] : []),
+            // Update 3.1
+            // {
+            //     to: '/Company/StripeProfile',
+            //     icon: <CurrencyDollarIcon className="w-6 h-6" />,
+            //     title: 'Stripe Profile',
+            //     description: 'Manage your company\'s Stripe account and payment details.'
+            // },
+            {
+                to: '/company/settings/payroll-setup',
+                icon: <CurrencyDollarIcon className="w-6 h-6" />,
+                title: 'Payroll Setup',
+                description: 'Configure stop pay, technician rates, and pay rules.',
+                permissionId: '420',
+            },
             {
                 to: '/company/settings/product-catalog',
                 icon: <BiPurchaseTagAlt className="w-6 h-6" />,
@@ -319,7 +347,7 @@ const CompanySettings = () => {
                 permissionId: '910',
                 featureFlagId: 'feature_flag_008',
             },
-        ].filter((item) => featureFlagsEnabledForItem(item, featureFlagsLoaded, isFeatureEnabled)),
+        ],
         exports: [
             {
                 to: '/company/migration/customer-export',
@@ -361,7 +389,14 @@ const CompanySettings = () => {
                 permissionId: '910',
                 featureFlagId: 'feature_flag_008',
             },
-        ].filter((item) => featureFlagsEnabledForItem(item, featureFlagsLoaded, isFeatureEnabled)),
+            {
+                to: '/company/settings/stop-data',
+                icon: <BeakerIcon className="w-6 h-6" />,
+                title: 'Stop Data',
+                description: 'Review captured readings, dosages, observations, and service stop details.',
+                permissionId: '840',
+            },
+        ],
         other: [
             {
                 to: '/company/vendors',
@@ -385,43 +420,13 @@ const CompanySettings = () => {
                 permissionId: '870',
             }
         ],
-        billing: [
-            {
-                to: '/company/accounting',
-                icon: <CurrencyDollarIcon className="w-6 h-6" />,
-                title: 'Switch to Accounting Mode',
-                description: 'Open the accountant workspace for AR, reconciliation, payouts, tax, and accounting notes.',
-                permissionId: '400',
-                accent: 'accounting'
-            },
-            ...(ownerCanManageStripe ? [{
-                to: '/company/settings/stripe-billing',
-                icon: <CreditCardIcon className="w-6 h-6" />,
-                title: 'Customer Billing',
-                description: 'Turn billing automation on or off, review Stripe setup, and check recent payouts.',
-                permissionId: '400',
-            }] : []),
-            // Update 3.1
-            // {
-            //     to: '/Company/StripeProfile',
-            //     icon: <CurrencyDollarIcon className="w-6 h-6" />,
-            //     title: 'Stripe Profile',
-            //     description: 'Manage your company\'s Stripe account and payment details.'
-            // },
-            {
-                to: '/company/settings/payroll-setup',
-                icon: <CurrencyDollarIcon className="w-6 h-6" />,
-                title: 'Payroll Setup',
-                description: 'Configure stop pay, technician rates, and pay rules.',
-                permissionId: '420',
-            }
-        ]
     };
 
     const visibleSettings = Object.fromEntries(
         Object.entries(settings).map(([section, items]) => [
             section,
-            items.filter((item) => permissionsEnabledForItem(item, can)),
+            items.filter((item) => featureFlagsEnabledForItem(item, featureFlagsLoaded, isFeatureEnabled)
+                && permissionsEnabledForItem(item, can)),
         ])
     );
     async function runFunction(e) {
@@ -462,7 +467,6 @@ const CompanySettings = () => {
 
                 {visibleSettings.general.length > 0 && <SettingsSection title="General" items={visibleSettings.general} />}
                 {visibleSettings.configuration.length > 0 && <SettingsSection title="Configuration" items={visibleSettings.configuration} />}
-                {visibleSettings.catalog.length > 0 && <SettingsSection title="Products & Services" items={visibleSettings.catalog} />}
                 {visibleSettings.billing.length > 0 && <SettingsSection title="Billing & Payroll" items={visibleSettings.billing} />}
                 {visibleSettings.other.length > 0 && <SettingsSection title="Other" items={visibleSettings.other} />}
                 {visibleSettings.uploads.length > 0 && (
