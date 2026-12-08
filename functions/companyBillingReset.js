@@ -55,6 +55,7 @@ const subscription = { children: ['checkoutAttempts', 'manualInvoiceCommands'], 
 const profile = { children: ['setupAttempts', 'methods'], guard: 'profile' };
 const customerStages = [
   one('billingReminderPolicies', { topLevel: true }),
+  one('chemicalBillingPolicies', { topLevel: true }),
   owned('billingEmailQueue', { guard: 'email' }),
   owned('salesBillingSubscriptions', subscription),
   owned('salesInvoices', invoice),

@@ -39,6 +39,19 @@ export const getPlannedRouteRssIds = (routeData = {}, orderOverride = null) => {
   return [...new Set(ids.filter((id) => typeof id === "string" && id.trim().length > 0))];
 };
 
+export const mergeEditedPlannedRouteOrder = (originalRoute, currentRoute, draftOrder) => {
+  const previousIds = new Set(getPlannedRouteRssIds(originalRoute));
+  const currentIds = new Set(getPlannedRouteRssIds(currentRoute));
+  const draftIds = new Set(getPlannedRouteRssIds({}, draftOrder));
+  const order = [
+    ...draftOrder.filter(item => !previousIds.has(item.recurringServiceStopId) || currentIds.has(item.recurringServiceStopId)),
+    ...getPlannedRouteOrder(currentRoute).filter(item =>
+      !draftIds.has(item.recurringServiceStopId) && !previousIds.has(item.recurringServiceStopId)),
+  ].map((item, index) => ({ ...item, order: index + 1 }));
+  const rssIds = getPlannedRouteRssIds({ rssIds: [...currentIds].filter(id => !previousIds.has(id)) }, order);
+  return { order, recurringRouteOrder: order, rssIds };
+};
+
 export const mergePlannedRouteOrders = (destinationOrder = [], incomingOrder = []) => {
   const incomingIds = new Set(
     incomingOrder

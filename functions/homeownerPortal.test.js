@@ -69,7 +69,7 @@ test('a deleted or canceled visit never remains scheduled',async()=>{
 });
 function paymentFixture(records=base()){
  const db=new MemoryFirestore(records),sessions=new Map(),calls=[];
- const stripe={accounts:{retrieve:async()=>({charges_enabled:true})},checkout:{sessions:{create:async(params,options)=>{
+ const stripe={accounts:{retrieve:async()=>({charges_enabled:true,capabilities:{us_bank_account_ach_payments:'active'}})},checkout:{sessions:{create:async(params,options)=>{
    calls.push({params,options});if(sessions.has(options.idempotencyKey))return sessions.get(options.idempotencyKey);
    const session={...params,id:`cs_${sessions.size+1}`,url:'https://checkout.stripe.com/test',status:'open',amount_total:params.line_items[0].price_data.unit_amount,currency:'usd',payment_intent:`pi_${sessions.size+1}`,payment_status:'unpaid'};sessions.set(options.idempotencyKey,session);return session;
  },retrieve:async id=>[...sessions.values()].find(s=>s.id===id),expire:async id=>{const session=[...sessions.values()].find(s=>s.id===id);session.status='expired';return session;}}},paymentIntents:{retrieve:async()=>({latest_charge:{receipt_url:'https://pay.stripe.com/receipt'}})},billingPortal:{configurations:{create:async()=>({id:'bpc_config'})},sessions:{create:async(params,options)=>{calls.push({params,options});return {url:'https://billing.stripe.com/test'};}}}};
@@ -77,6 +77,28 @@ function paymentFixture(records=base()){
 }
 const payRequest=()=>({auth,data:{invoiceId:'invoice',amountCents:1,returnUrl:'https://dripdrop-poolapp.com/client/billing/invoices/invoice'}});
 const eventFor=(session,type='checkout.session.completed',id='evt_first')=>({id,type,account:'acct_pool',data:{object:{...session,payment_status:'paid'}}});
+test('checkout availability respects invoice access and the connected account payment methods',async()=>{
+ const f=paymentFixture();
+ const request={data:{invoiceId:'invoice',availabilityOnly:true,accessToken:'email-token'}};
+ assert.deepEqual(await f.worker.startInvoiceCheckout(request),{cardAvailable:true,achAvailable:true});
+ await assert.rejects(f.worker.startInvoiceCheckout({data:{...request.data,accessToken:'wrong'}}),{code:'permission-denied'});
+ f.stripe.accounts.retrieve=async()=>({charges_enabled:false,capabilities:{us_bank_account_ach_payments:'inactive'}});
+ assert.deepEqual(await f.worker.startInvoiceCheckout(request),{cardAvailable:false,achAvailable:false});
+ assert.deepEqual(Object.fromEntries(f.db.records),base());
+ assert.equal(f.calls.length,0);
+});
+test('an unsupported bank payment cannot replace an open card checkout',async()=>{
+ const f=paymentFixture();
+ f.stripe.accounts.retrieve=async()=>({charges_enabled:true,capabilities:{us_bank_account_ach_payments:'inactive'}});
+ const card=await f.worker.startInvoiceCheckout(payRequest());
+ const before=Object.fromEntries(f.db.records);
+ const request=payRequest();
+ await assert.rejects(f.worker.startInvoiceCheckout({...request,data:{...request.data,paymentMethodType:'ach'}}),{code:'failed-precondition'});
+ assert.deepEqual(Object.fromEntries(f.db.records),before);
+ assert.deepEqual(await f.worker.startInvoiceCheckout(request),card);
+ assert.equal(f.sessions.size,1);
+ assert.equal([...f.sessions.values()][0].status,'open');
+});
 test('invoice checkout uses the trusted remaining balance, connected account and idempotent attempt',async()=>{
  const f=paymentFixture();await Promise.all([f.worker.startInvoiceCheckout(payRequest()),f.worker.startInvoiceCheckout(payRequest())]);assert.equal(f.sessions.size,1);
  const call=f.calls[0];assert.equal(call.params.line_items[0].price_data.unit_amount,15000);assert.equal(call.params.mode,'payment');assert.equal(call.options.stripeAccount,'acct_pool');assert.equal(call.params.payment_intent_data.application_fee_amount,12);assert.equal(call.params.metadata.flow,'customer_invoice_payment');

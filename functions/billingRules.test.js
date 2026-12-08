@@ -2,7 +2,7 @@ const {test,after}=require('node:test');
 const assert=require('node:assert/strict');
 const admin=require('firebase-admin');
 const {initializeApp,deleteApp}=require('firebase/app');
-const {getFirestore,connectFirestoreEmulator,doc,getDoc,getDocs,setDoc,updateDoc,deleteDoc,collection,query,where,terminate,writeBatch}=require('firebase/firestore');
+const {getFirestore,connectFirestoreEmulator,doc,getDoc,getDocs,setDoc,updateDoc,deleteDoc,collection,query,where,terminate,writeBatch,serverTimestamp}=require('firebase/firestore');
 const projectId='demo-billing-hardening';
 if(!process.env.FIRESTORE_EMULATOR_HOST || process.env.GCLOUD_PROJECT!==projectId)throw Error('Disposable local billing emulator required.');
 admin.initializeApp({projectId});const db=admin.firestore(),clients=[];
@@ -46,5 +46,72 @@ test('payouts, transaction reconciliation, and platform subscriptions are readab
  await getDoc(doc(reader,paths[0]));await getDoc(doc(manager,paths[1]));
  for(const store of [manager,reader,owner,homeowner,master])for(const path of paths){await denied(()=>updateDoc(doc(store,path),{status:'paid',amountCents:1}));await denied(()=>deleteDoc(doc(store,path)));}
  for(const store of [owner,master])await denied(()=>updateDoc(doc(store,'companies/company'),{checkoutHold:false,stripeCustomerId:'cus_forged'}));
+});
+test('chemical billing activation is scoped to billing managers and the current server time; charges stay server-owned', async () => {
+  await seeded;
+  const path = 'chemicalBillingPolicies/company';
+  for (const store of [tech, reader, revoked, homeowner])
+    await denied(() => setDoc(doc(store, path), { enabled: true, enabledAt: serverTimestamp() }));
+  await denied(() => setDoc(doc(manager, path), { enabled: true, enabledAt: new Date('2000-01-01') }));
+  await setDoc(doc(manager, path), { enabled: true, enabledAt: serverTimestamp() });
+  assert.equal((await getDoc(doc(reader, path))).data().enabled, true);
+  await denied(() => setDoc(doc(manager, path), { enabled: true, enabledAt: serverTimestamp() }));
+  await setDoc(doc(owner, path), { enabled: false, enabledAt: null });
+  for (const store of [manager, owner, master]) for (const type of ['recurringChemicalCharges', 'recurringChemicalInvoiceBatches'])
+    await denied(() => setDoc(doc(store, type + '/forged'), { companyId: 'company', status: 'complete' }));
+});
+test('a billing manager can link an accepted agreement to its initial matching plan only after company billing is enabled', async () => {
+  await seeded;
+  const companyId = 'legacy-conversion-company';
+  const agreementId = 'legacy-conversion-agreement';
+  const agreementPath = 'salesAgreements/' + agreementId;
+  const subscriptionId = 'sbs_' + agreementId;
+  const company = db.doc('companies/' + companyId);
+  await company.set({ ownerId: 'owner', customerBillingEnabled: false });
+  await db.doc(agreementPath).set({ companyId, customerId: 'existing-customer', status: 'accepted' });
+  const attempt = (patch = {}) => {
+    const batch = writeBatch(owner);
+    batch.set(doc(owner, 'salesBillingSubscriptions/' + subscriptionId), { companyId, customerId: 'existing-customer', agreementId, ...patch });
+    batch.update(doc(owner, agreementPath), { billingSubscriptionId: subscriptionId });
+    return batch.commit();
+  };
+  await denied(() => attempt());
+  await company.update({ customerBillingEnabled: true });
+  await denied(() => attempt({ customerId: 'different-customer' }));
+  await denied(() => updateDoc(doc(owner, agreementPath), { billingSubscriptionId: 'other-plan' }));
+  await attempt();
+  assert.equal((await db.doc(agreementPath).get()).data().billingSubscriptionId, subscriptionId);
+  await denied(() => updateDoc(doc(owner, agreementPath), { billingSubscriptionId: 'other-plan' }));
+});
+test('real invoice transactions claim completed chemical usage once across concurrent invoice generation', async () => {
+  await seeded;
+  const starts = new Date('2026-12-01T00:00:00Z');
+  const visit = new Date('2026-12-15T12:00:00Z');
+  const current = new Date('2026-12-16T12:00:00Z');
+  const companyId = 'chemical-company';
+  const base = 'companies/' + companyId;
+  const records = {
+    [base]: { ownerId: 'owner' },
+    'chemicalBillingPolicies/chemical-company': { enabled: true, enabledAt: starts },
+    'salesAgreements/chemical-agreement': { companyId, customerId: 'customer', chemicalBillingMode: 'billAllSeparately',
+      status: 'accepted', acceptedAt: starts, serviceLocationIds: ['site'], billingSubscriptionId: 'chemical-plan' },
+    'salesBillingSubscriptions/chemical-plan': { companyId, customerId: 'customer', agreementId: 'chemical-agreement',
+      status: 'active', manualBillingEnabled: true, interval: 'month', manualBillingNextPeriodStart: starts,
+      manualBillingNextInvoiceAt: starts, amountCents: 12500, currency: 'usd' },
+    [base + '/serviceStops/stop']: { customerId: 'customer', serviceLocationId: 'site', operationStatus: 'Finished',
+      serviceDate: visit, endTime: visit },
+    [base + '/stopData/dose']: { serviceStopId: 'stop', bodyOfWaterId: 'pool', date: visit,
+      dosages: [{ templateId: 'chlorine', amount: '2.5', UOM: 'gal' }] },
+    [base + '/settings/dosages/dosages/chlorine']: { name: 'Chlorine', UOM: 'gal', priceCents: 600 },
+  };
+  const batch = db.batch();
+  for (const [path, data] of Object.entries(records)) batch.set(db.doc(path), data);
+  await batch.commit();
+  const worker = require('./manualRecurringBilling').createManualRecurringBilling(db, () => current);
+  const input = { subscriptionId: 'chemical-plan', companyId, uid: 'owner', expectedPeriodStartMillis: starts.getTime() };
+  const [one, two] = await Promise.all([worker.generate(input), worker.generate(input)]);
+  assert.equal(one.invoiceId, two.invoiceId);
+  assert.equal((await db.doc('salesInvoices/' + one.invoiceId).get()).data().totalAmountCents, 14000);
+  assert.equal((await db.collection('recurringChemicalCharges').where('companyId', '==', companyId).get()).size, 1);
 });
 after(async()=>{for(const {app,store}of clients){await terminate(store);await deleteApp(app);}await admin.app().delete();});

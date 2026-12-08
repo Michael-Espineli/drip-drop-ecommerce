@@ -176,6 +176,7 @@ const Cancel = lazy(() => import("../../views/Cancel"))
 const Leads = lazy(() => import('../../views/company/marketing/Leads'));
 const LeadDetail = lazy(() => import('../../views/company/marketing/LeadDetail'));
 const AddLead = lazy(() => import('../../views/company/marketing/AddLead'));
+const LeadSettings = lazy(() => import('../../views/company/marketing/LeadSettings'));
 const InitialEstimates = lazy(() => import('../../views/company/marketing/InitialEstimates'));
 const CreateCustomerFromLead = lazy(() => import('../../views/company/customers/CreateCustomerFromLead'));
 
@@ -1465,6 +1466,11 @@ export const sellerRoutes = [
         path: '/company/leads',
         element: <Leads />,
         role: 'Company',
+    }, {
+        path: '/company/leads/settings',
+        element: <LeadSettings />,
+        role: 'Company',
+        permissionId: '900',
     }, {
         path: '/company/leads/new',
         element: <AddLead />,

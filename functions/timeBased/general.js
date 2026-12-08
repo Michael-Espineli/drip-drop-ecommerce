@@ -1317,90 +1317,58 @@ function didRouteRelevantRssChange(before = {}, after = {}) {
   );
 }
 
-// Build a patch for one route based on current RSS docs.
-// This keeps route.order entries consistent and removes missing references.
-async function reconcileRouteForRssChange({ db, companyId, routeRef, routeData, changedRssId }) {
-  const order = recurringRouteOrderItems(routeData);
-  const rssIds = recurringRouteRssIds(routeData, order);
+// Re-read the route inside the write transaction so listener events cannot
+// overwrite membership added after the initial route scan.
+async function reconcileRouteForRssChange({ db, companyId, routeRef, changedRssId }) {
+  await db.runTransaction(async (transaction) => {
+    const route = await transaction.get(routeRef);
+    const routeData = route.data();
+    if (!routeData || !recurringRouteReferencesRss(routeData, changedRssId)) return;
 
-  // Fetch all RSS docs referenced by this route (bounded by the route size)
-  const uniqueRssIds = Array.from(new Set([
-    ...order.map(o => o.recurringServiceStopId).filter(Boolean),
-    ...rssIds,
-  ]));
+    const order = reindexRecurringRouteOrderItems(recurringRouteOrderItems(routeData));
+    const rssIds = recurringRouteRssIds(routeData, order);
+    const orderByRssId = new Map(order.map(item => [item.recurringServiceStopId, item]));
+    const routeTechId = routeData.techId || "";
+    const routeDay = normalizeDay(routeData.day);
+    const [rssSnapshots, technician] = await Promise.all([
+      Promise.all(rssIds.map(id => transaction.get(db.doc(`${RSS_COL(companyId)}/${id}`)))),
+      routeTechId ? transaction.get(db.doc(`companies/${companyId}/companyUsers/${routeTechId}`)) : null,
+    ]);
+    const canonicalTechId = technician?.data()?.userId || routeTechId;
 
-  const rssSnaps = await Promise.all(
-    uniqueRssIds.map(id => db.doc(`${RSS_COL(companyId)}/${id}`).get())
-  );
+    let invalidReason = null;
+    const reconciledOrder = [];
+    for (const snapshot of rssSnapshots) {
+      if (!snapshot.exists) continue;
+      const rss = snapshot.data();
+      const item = orderByRssId.get(snapshot.id) || { id: snapshot.id, recurringServiceStopId: snapshot.id };
+      reconciledOrder.push({
+        ...item,
+        order: reconciledOrder.length + 1,
+        customerId: rss.customerId ?? item.customerId ?? "",
+        customerName: rss.customerName ?? item.customerName ?? "",
+        locationId: rss.serviceLocationId ?? item.locationId ?? "",
+      });
 
-  const rssMap = new Map();
-  for (const snap of rssSnaps) {
-    if (snap.exists) rssMap.set(snap.id, snap.data());
-  }
+      const rssDay = normalizeDay(rss.day);
+      if (rss.techId && canonicalTechId && ![routeTechId, canonicalTechId].includes(rss.techId)) {
+        invalidReason ??= `techId mismatch: route=${routeTechId} rss(${snapshot.id})=${rss.techId}`;
+      } else if (rssDay && routeDay && rssDay !== routeDay) {
+        invalidReason ??= `day mismatch: route=${routeDay} rss(${snapshot.id})=${rssDay}`;
+      }
+    }
 
-  // Remove order entries whose RSS no longer exists
-  const filteredOrder = order.filter(o => rssMap.has(o.recurringServiceStopId));
-
-  // Optional: update denormalized fields in order[] from the RSS doc
-  const reconciledOrder = filteredOrder.map((o) => {
-    const rss = rssMap.get(o.recurringServiceStopId);
-    if (!rss) return o;
-
-    return {
-      ...o,
-      customerId: rss.customerId ?? o.customerId ?? "",
-      customerName: rss.customerName ?? o.customerName ?? "",
-      locationId: rss.serviceLocationId ?? o.locationId ?? "",
-      // keep o.order and o.id as-is
-    };
+    transaction.set(routeRef, {
+      order: reconciledOrder,
+      recurringRouteOrder: reconciledOrder,
+      rssIds: reconciledOrder.map(item => item.recurringServiceStopId),
+      isValid: invalidReason === null,
+      invalidReason,
+      lastValidatedAt: FieldValue.serverTimestamp(),
+      lastValidatedBy: "cf_rss_listener",
+      lastValidatedRssId: changedRssId,
+    }, { merge: true });
   });
-
-  // Optional: ensure order.order values are unique + ascending.
-  // If you want to force contiguous 0..n-1, enable this block.
-  // const sorted = [...reconciledOrder].sort((a,b) => (a.order ?? 0) - (b.order ?? 0));
-  // const normalized = sorted.map((o, idx) => ({ ...o, order: idx }));
-
-  // Compute rssIds derived field
-  const newRssIds = reconciledOrder.map(o => o.recurringServiceStopId);
-
-  // Optional: validate/derive route tech/day from RSS set
-  // Rule suggestion: if all RSS share same techId/day, keep route aligned. If mismatch, mark invalid.
-  let isValid = true;
-  let mismatchReason = null;
-
-  const routeTechId = routeData.techId ?? "";
-  const routeDay = normalizeDay(routeData.day);
-
-  for (const [rssId, rss] of rssMap.entries()) {
-    const rssTechId = rss.techId ?? "";
-    const rssDay = normalizeDay(rss.day);
-    // If your RSS doc doesn't store day/techId, remove these checks.
-    if (rssTechId && routeTechId && rssTechId !== routeTechId) {
-      isValid = false;
-      mismatchReason = `techId mismatch: route=${routeTechId} rss(${rssId})=${rssTechId}`;
-      break;
-    }
-    if (rssDay && routeDay && rssDay !== routeDay) {
-      isValid = false;
-      mismatchReason = `day mismatch: route=${routeDay} rss(${rssId})=${rssDay}`;
-      break;
-    }
-  }
-
-  const patch = {
-    order: reconciledOrder,
-    recurringRouteOrder: reconciledOrder,
-    rssIds: newRssIds,
-    isValid,
-    invalidReason: mismatchReason,
-    lastValidatedAt: FieldValue.serverTimestamp(),
-    lastValidatedBy: "cf_rss_listener",
-    lastValidatedRssId: changedRssId,
-  };
-
-  // Only write if something materially changed (optional optimization).
-  // Simplest safe approach: always merge patch.
-  await routeRef.set(patch, { merge: true });
 }
 
 // Find all routes that reference rssId, including older docs where rssIds is missing.
@@ -1456,7 +1424,6 @@ exports.onRssCreated = onDocumentCreated(
         db,
         companyId,
         routeRef: routeDoc.ref,
-        routeData: routeDoc.data(),
         changedRssId: rssId,
       });
     }
@@ -1484,7 +1451,6 @@ exports.onRssUpdated = onDocumentUpdated(
         db,
         companyId,
         routeRef: routeDoc.ref,
-        routeData: routeDoc.data(),
         changedRssId: rssId,
       });
     }
@@ -1502,33 +1468,29 @@ exports.onRssDeleted = onDocumentDeleted(
     const routeDocs = await findRoutesContainingRss({ db, companyId, rssId });
 
     for (const routeDoc of routeDocs) {
-      const routeRef = routeDoc.ref;
-      const routeData = routeDoc.data();
-      const order = recurringRouteOrderItems(routeData);
-      const currentRssIds = recurringRouteRssIds(routeData, order);
+      await db.runTransaction(async (transaction) => {
+        const route = await transaction.get(routeDoc.ref);
+        const routeData = route.data();
+        if (!routeData || !recurringRouteReferencesRss(routeData, rssId)) return;
+        const stop = await transaction.get(db.doc(`${RSS_COL(companyId)}/${rssId}`));
+        if (stop.exists) return;
 
-      // Remove entries referencing deleted RSS
-      const newOrder = reindexRecurringRouteOrderItems(
-        order.filter((o) => o.recurringServiceStopId !== rssId)
-      );
-      const newRssIds = currentRssIds.filter((id) => id !== rssId);
-
-      if (newOrder.length === 0 && newRssIds.length === 0) {
-        await routeRef.delete();
-        continue;
-      }
-
-      await routeRef.set(
-        {
+        const order = recurringRouteOrderItems(routeData);
+        const newOrder = reindexRecurringRouteOrderItems(order.filter(item => item.recurringServiceStopId !== rssId));
+        const newRssIds = recurringRouteRssIds(routeData, order).filter(id => id !== rssId);
+        if (!newOrder.length && !newRssIds.length) {
+          transaction.delete(routeDoc.ref);
+          return;
+        }
+        transaction.set(routeDoc.ref, {
           order: newOrder,
           recurringRouteOrder: newOrder,
           rssIds: newRssIds,
           lastValidatedAt: FieldValue.serverTimestamp(),
           lastValidatedBy: "cf_rss_listener",
           lastValidatedRssId: rssId,
-        },
-        { merge: true }
-      );
+        }, { merge: true });
+      });
     }
   }
 );

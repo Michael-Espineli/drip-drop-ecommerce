@@ -1,18 +1,19 @@
 import React, { act } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { getCountFromServer, getDoc, writeBatch } from "firebase/firestore";
+import { getCountFromServer, getDoc, setDoc, writeBatch } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import CompanyWideSettings from "./CompanyWideSettings";
 
 const mockRequirePermission = jest.fn();
-jest.mock("../../../hooks/useCompanyPermissions", () => () => ({ requirePermission: mockRequirePermission }));
+const mockCan = jest.fn();
+jest.mock("../../../hooks/useCompanyPermissions", () => () => ({ requirePermission: mockRequirePermission, can: mockCan }));
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext() }));
 jest.mock("../../../utils/config", () => ({ db: {} }));
 jest.mock("react-hot-toast", () => ({ success: jest.fn(), error: jest.fn() }));
 jest.mock("firebase/firestore", () => ({
   doc: (_, ...parts) => parts.join("/"), collection: (_, ...parts) => parts.join("/"), getDoc: jest.fn(),
-  getCountFromServer: jest.fn(), serverTimestamp: () => "server-time", writeBatch: jest.fn(),
+  getCountFromServer: jest.fn(), serverTimestamp: () => "server-time", setDoc: jest.fn(), writeBatch: jest.fn(),
 }));
 let storedSettings;
 let batch;
@@ -33,6 +34,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   storedSettings = {};
   mockRequirePermission.mockReturnValue(true);
+  mockCan.mockReturnValue(false);
   batch = { set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) };
   writeBatch.mockReturnValue(batch);
   getDoc.mockImplementation(async (path) => ({ id: path.split('/').pop(), exists: () => path.endsWith('/companyWide'), data: () => storedSettings[path] || {} }));
@@ -158,4 +160,17 @@ test("approved-part automatic sending defaults off and saves independently of re
   await waitFor(() => expect(batch.commit).toHaveBeenCalled());
   expect(batch.set).toHaveBeenCalledWith('companies/company/settings/companyWide', expect.objectContaining({ partApprovalAutoSendInvoices: true }), { merge: true });
   expect(batch.set).toHaveBeenCalledTimes(1);
+});
+
+test("chemical billing is company-scoped and enabling uses a server timestamp", async () => {
+  mockCan.mockImplementation(permission => permission === "404");
+  setDoc.mockResolvedValue(undefined);
+  storedSettings["chemicalBillingPolicies/second"] = { enabled: true };
+  const { rerender } = render(view("first"));
+  fireEvent.click(await screen.findByRole("button", { name: "Enable chemical billing" }));
+  expect(setDoc).toHaveBeenCalledWith("chemicalBillingPolicies/first", { enabled: true, enabledAt: "server-time" });
+  await screen.findByRole("button", { name: "Disable chemical billing" });
+  rerender(view("second"));
+  fireEvent.click(await screen.findByRole("button", { name: "Disable chemical billing" }));
+  expect(setDoc).toHaveBeenLastCalledWith("chemicalBillingPolicies/second", { enabled: false, enabledAt: null });
 });

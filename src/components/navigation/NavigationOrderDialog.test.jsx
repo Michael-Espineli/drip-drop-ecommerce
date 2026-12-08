@@ -18,6 +18,11 @@ const baseContext = {
     featureFlagsLoaded: true,
     isFeatureEnabled: () => true,
 };
+const customizedSidebar = {
+    companyNavigationCategoryOrder: ['Finance', 'Operations', 'Management', 'Marketing', 'Migration'],
+    companyNavigationBookmarks: ['/company/repair-requests'],
+    companyNavigationAllTheRest: ['/company/customers'],
+};
 let lastProfile;
 
 const Harness = ({ settings = {}, context = {} }) => {
@@ -53,6 +58,41 @@ test('restores all links without clearing category order or bookmarks', async ()
     await waitFor(() => expect(lastProfile.settings.companyNavigationAllTheRest).toEqual([]));
     expect(lastProfile.settings.companyNavigationBookmarks).toEqual(settings.companyNavigationBookmarks);
     expect(lastProfile.settings.companyNavigationCategoryOrder).toEqual(settings.companyNavigationCategoryOrder);
+});
+
+test('Reset sidebar restores all three preferences in a single save', async () => {
+    const dialog = openEditor({ settings: customizedSidebar });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reset sidebar' }));
+
+    await waitFor(() => expect(lastProfile.settings).toEqual({
+        theme: 'dark',
+        companyNavigationCategoryOrder: DEFAULT_COMPANY_CATEGORY_ORDER,
+        companyNavigationBookmarks: [],
+        companyNavigationAllTheRest: [],
+    }));
+    expect(updateDoc).toHaveBeenCalledTimes(1);
+    expect(updateDoc).toHaveBeenCalledWith('users/user-1', {
+        'settings.companyNavigationCategoryOrder': DEFAULT_COMPANY_CATEGORY_ORDER,
+        'settings.companyNavigationBookmarks': [],
+        'settings.companyNavigationAllTheRest': [],
+    });
+    expect(within(dialog).getByRole('button', { name: 'Move Customers to All the rest' })).toBeEnabled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Book Marks', exact: true }));
+    expect(within(dialog).getByRole('checkbox', { name: 'Bookmark Repair Requests' })).not.toBeChecked();
+});
+
+test('a failed sidebar reset restores the previous layout and allows a retry', async () => {
+    updateDoc.mockRejectedValueOnce(new Error('Offline'));
+    const dialog = openEditor({ settings: customizedSidebar });
+    const reset = within(dialog).getByRole('button', { name: 'Reset sidebar' });
+    fireEvent.click(reset);
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not save your sidebar changes');
+    expect(lastProfile.settings).toEqual({ theme: 'dark', ...customizedSidebar });
+    expect(within(dialog).getByRole('button', { name: 'Move Customers back to sidebar' })).toBeEnabled();
+    expect(reset).toBeEnabled();
+    fireEvent.click(reset);
+    await waitFor(() => expect(lastProfile.settings.companyNavigationAllTheRest).toEqual([]));
 });
 
 test('a failed save restores the original sidebar and permits retry', async () => {

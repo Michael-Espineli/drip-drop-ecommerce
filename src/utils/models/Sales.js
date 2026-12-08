@@ -353,6 +353,7 @@ export class SalesAgreement {
     pnlExcludedChemicalKeywords = [],
     pnlExcludeCustomerPurchasedChemicals = true,
     chemicalBillingMode = SalesAgreementChemicalBillingMode.includedAll,
+    chemicalBillingMixedSelectionMode = '',
     includedChemicalIds = [],
     includedChemicalKeywords = [],
     separatelyBilledChemicalIds = [],
@@ -457,6 +458,7 @@ export class SalesAgreement {
       : normalizeSalesList(pnlExcludedChemicalKeywords);
     this.pnlExcludeCustomerPurchasedChemicals = pnlExcludeCustomerPurchasedChemicals !== false;
     this.chemicalBillingMode = chemicalBillingMode || SalesAgreementChemicalBillingMode.includedAll;
+    this.chemicalBillingMixedSelectionMode = chemicalBillingMixedSelectionMode;
     this.includedChemicalIds = normalizeSalesList(includedChemicalIds);
     this.includedChemicalKeywords = normalizeSalesList(includedChemicalKeywords);
     this.separatelyBilledChemicalIds = normalizeSalesList(separatelyBilledChemicalIds);

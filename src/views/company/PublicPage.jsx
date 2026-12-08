@@ -16,6 +16,7 @@ import {
 import useCompanyProfile from '../../hooks/useCompanyProfile';
 import { Context } from '../../context/AuthContext';
 import { db } from '../../utils/config';
+import { getCompanyServiceLabels, getCompanyServiceOption } from '../../utils/companyServices';
 import { MultiLocationMap } from '../components/MultiLocationMap';
 
 const GOOGLE_MAPS_GEOCODE_KEY = 'AIzaSyCeLjQNGFZ6W7pIYIXECBq7N47TBNKhivE';
@@ -23,7 +24,7 @@ const GOOGLE_MAPS_GEOCODE_KEY = 'AIzaSyCeLjQNGFZ6W7pIYIXECBq7N47TBNKhivE';
 const emptyCompany = {
     name: '',
     bio: '',
-    services: [],
+    services: '',
     serviceAreas: [],
     serviceZipCodes: [],
     region: '',
@@ -71,7 +72,7 @@ const normalizeCompany = (company = {}, companyId = '') => ({
     ...emptyCompany,
     ...company,
     id: company.id || companyId,
-    services: toList(company.services),
+    services: getCompanyServiceLabels(company.services).join(', '),
     serviceAreas: toList(company.serviceAreas),
     serviceZipCodes: toList(company.serviceZipCodes),
     publicHeaderImageUrl: firstText(
@@ -340,7 +341,6 @@ export default function PublicPage() {
             const payload = {
                 name: String(formData.name || '').trim(),
                 bio: String(formData.bio || '').trim(),
-                services: toList(formData.services),
                 serviceAreas: toList(formData.serviceAreas),
                 serviceZipCodes: toList(formData.serviceZipCodes),
                 region: String(formData.region || '').trim(),
@@ -354,6 +354,10 @@ export default function PublicPage() {
                 hideFromBrowse: Boolean(formData.hideFromBrowse),
                 updatedAt: serverTimestamp(),
             };
+            if (formData.services !== originalData.services) {
+                payload.services = getCompanyServiceLabels(formData.services)
+                    .map((service) => getCompanyServiceOption(service)?.value || service);
+            }
 
             await updateDoc(doc(db, 'companies', recentlySelectedCompany), payload);
 
@@ -456,7 +460,7 @@ export default function PublicPage() {
                                     <TextArea label="Bio" name="bio" value={formData.bio} onChange={handleFieldChange} rows={5} placeholder="What should homeowners know about your company?" />
                                 </div>
                                 <div className="md:col-span-2">
-                                    <TextArea label="Services" name="services" value={listToText(formData.services)} onChange={handleListChange('services')} rows={3} placeholder="Weekly service, equipment repair, green pool cleanup" />
+                                    <TextArea label="Services" name="services" value={formData.services} onChange={handleFieldChange} rows={3} placeholder="Weekly service, equipment repair, green pool cleanup" />
                                 </div>
                             </div>
                         </section>

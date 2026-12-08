@@ -1921,6 +1921,7 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
       acceptedIpAddress: acceptanceAudit.acceptedIpAddress,
       acceptedSnapshot: {
         onboardingWorkflowVersion: freshAgreement.onboardingWorkflowVersion || 0,
+        chemicalTerms: require('../recurringChemicalCharges').chemicalTerms(freshAgreement),
         onboardingBilling: freshAgreement.onboardingBilling || {},
         agreementId: freshAgreement.id,
         title: freshAgreement.title || 'Service Agreement',
@@ -2569,6 +2570,7 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
       acceptedIpAddress: acceptanceAudit.acceptedIpAddress,
       acceptedSnapshot: {
         onboardingWorkflowVersion: freshAgreement.onboardingWorkflowVersion || 0,
+        chemicalTerms: require('../recurringChemicalCharges').chemicalTerms(freshAgreement),
         onboardingBilling: freshAgreement.onboardingBilling || {},
         agreementId: freshAgreement.id,
         title: freshAgreement.title || 'Service Agreement',

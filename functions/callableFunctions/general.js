@@ -2039,385 +2039,365 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
       Math.floor((functionalEndDate.getTime() - functionalStartDate.getTime()) / msPerDay)
     );
 
-    // MARK: - Load Counter
+    const destinationRouteId = receivedData.destinationRouteId || "";
+    const explicitSeed = Boolean(destinationRouteId) || receivedData.syncRoute === false;
+    const settingsRef = db.collection(SSIncrementCol).doc("serviceStops");
+    const defaultTasks = await loadTaskGroupItems(db, companyId, DEFAULT_RECURRING_TASK_GROUP_ID);
+    const routeLink = destinationRouteId ? routeAssignmentLinkPatch(destinationRouteId) : {};
 
-    let counterPush = 0;
+    const seed = async (write, settingsDoc, rssData) => {
+      let counterPush = Number(settingsDoc.data()?.increment ?? 0);
 
-    const settingsDoc = await db.collection(SSIncrementCol).doc("serviceStops").get();
+      // MARK: - Save RSS Doc
 
-    if (settingsDoc.exists) {
-      counterPush = Number(settingsDoc.data()?.increment ?? 0);
-    }
-
-    // MARK: - Save RSS Doc
-
-    const upLoadRSSData = {
-      ...rssData,
-      typeId: recurringServiceStopTypeFields.typeId,
-      type: recurringServiceStopTypeFields.type,
-      typeImage: recurringServiceStopTypeFields.typeImage,
-      category: recurringServiceStopTypeFields.category,
-    };
-
-    upLoadRSSData.dateCreated =
-      toFirestoreTimestamp(rssData.dateCreated, new Date()) ||
-      admin.firestore.Timestamp.now();
-
-    upLoadRSSData.startDate =
-      toFirestoreTimestamp(rssData.startDate, functionalStartDate) ||
-      admin.firestore.Timestamp.fromDate(functionalStartDate);
-
-    if (rssData.endDate) {
-      upLoadRSSData.endDate = toFirestoreTimestamp(rssData.endDate);
-    } else {
-      upLoadRSSData.endDate = null;
-    }
-
-    await recurringServiceStopDoc.set(upLoadRSSData, { merge: true });
-
-    // MARK: - Create Tasks For Recurring Service Stop
-
-    console.log("create Tasks For Recurring Service Stops");
-
-    const taskGroupId = DEFAULT_RECURRING_TASK_GROUP_ID;
-    const defaultTasks = await loadTaskGroupItems(db, companyId, taskGroupId);
-
-    const taskList = [];
-
-    console.log("defaultTasks.length: ", defaultTasks.length);
-
-    for (const task of defaultTasks) {
-
-      const taskId = "com_rss_tas_" + uuidv4();
-
-      const recurringServiceStopTask = {
-        id: taskId,
-        name: String(task.name || "").trim(),
-        description: String(task.description || "").trim(),
-        type: task.type,
-        estimatedTime: Number(task.estimatedTime || 0),
-        status: "Accepted",
-        isTaskGroup: true,
-        taskGroupId: taskGroupId,
-        taskGroupTaskId: task.id,
+      const upLoadRSSData = {
+        ...rssData,
+        typeId: recurringServiceStopTypeFields.typeId,
+        type: recurringServiceStopTypeFields.type,
+        typeImage: recurringServiceStopTypeFields.typeImage,
+        category: recurringServiceStopTypeFields.category,
+        ...(explicitSeed ? { routeSeedDestinationId: destinationRouteId } : {}),
+        ...routeLink,
       };
 
-      taskList.push(recurringServiceStopTask);
+      upLoadRSSData.dateCreated =
+        toFirestoreTimestamp(rssData.dateCreated, new Date()) ||
+        admin.firestore.Timestamp.now();
 
-      await db.collection("companies")
-        .doc(companyId)
-        .collection("recurringServiceStop")
-        .doc(rssData.id)
-        .collection("tasks")
-        .doc(taskId)
-        .set(recurringServiceStopTask);
-    }
+      upLoadRSSData.startDate =
+        toFirestoreTimestamp(rssData.startDate, functionalStartDate) ||
+        admin.firestore.Timestamp.fromDate(functionalStartDate);
 
-    // MARK: - Shared Helpers
-
-    const weekdayArray = [
-      "Sunday",
-      "Monday",
-      "Tuesday",
-      "Wednesday",
-      "Thursday",
-      "Friday",
-      "Saturday",
-    ];
-
-    const normalizeDayName = (value) => {
-      return String(value || "")
-        .trim()
-        .toLowerCase()
-        .replace(/[\s_-]/g, "");
-    };
-
-    const dayNameToIndex = (name) => {
-      const normalized = normalizeDayName(name);
-
-      return weekdayArray.findIndex((day) => {
-        return normalizeDayName(day) === normalized;
-      });
-    };
-
-    const alignDateToDayOnOrAfter = (date, dayName) => {
-      const targetDow = dayNameToIndex(dayName);
-
-      if (targetDow < 0) {
-        throw new Error(`Invalid rssData.day: ${dayName}`);
+      if (rssData.endDate) {
+        upLoadRSSData.endDate = toFirestoreTimestamp(rssData.endDate);
+      } else {
+        upLoadRSSData.endDate = null;
       }
 
-      const aligned = normalizeToNoon(date);
-      const diff = (targetDow - aligned.getDay() + 7) % 7;
-      aligned.setDate(aligned.getDate() + diff);
-      return aligned;
-    };
+      if (!explicitSeed) await write(recurringServiceStopDoc, upLoadRSSData);
 
-    const buildServiceStop = (serviceDate) => {
-      const idss = "com_ss_" + uuidv4();
-      const internalId = "S" + String(counterPush + 1);
-      counterPush += 1;
+      // MARK: - Create Tasks For Recurring Service Stop
 
-      return {
-        id: idss,
-        internalId,
+      console.log("create Tasks For Recurring Service Stops");
 
-        address: {
-          city: rssData.address?.city ?? "",
-          state: rssData.address?.state ?? "",
-          streetAddress: rssData.address?.streetAddress ?? "",
-          zip: rssData.address?.zip ?? "",
-          latitude: rssData.address?.latitude ?? 0,
-          longitude: rssData.address?.longitude ?? 0,
-        },
+      const taskGroupId = DEFAULT_RECURRING_TASK_GROUP_ID;
 
-        customerId: rssData.customerId ?? "",
-        customerName: rssData.customerName ?? "",
+      const taskList = [];
 
-        companyName: "",
-        companyId: companyId,
+      console.log("defaultTasks.length: ", defaultTasks.length);
 
-        description: rssData.description ?? "",
-        duration: rssData.estimatedTime ?? 15,
-        estimatedDuration: rssData.estimatedTime ?? 15,
+      for (const task of defaultTasks) {
 
-        isInvoiced: false,
-        dateCreated: new Date(),
-        serviceDate,
+        const taskId = "com_rss_tas_" + uuidv4();
 
-        operationStatus: "Not Finished",
-        billingStatus: "Not Invoiced",
-        rate: 0,
-
-        recurringServiceStopId: rssData.id,
-        tech: rssData.tech ?? "",
-        techId: rssData.techId ?? "",
-
-        serviceLocationId: rssData.serviceLocationId ?? "",
-
-        type: recurringServiceStopTypeFields.type,
-        typeId: recurringServiceStopTypeFields.typeId,
-        typeImage: recurringServiceStopTypeFields.typeImage,
-        payTypeId: rssData.payTypeId || recurringServiceStopTypeFields.typeId,
-        payTypeName: rssData.payTypeName || recurringServiceStopTypeFields.type,
-        defaultWorkTypeIds: Array.isArray(rssData.defaultWorkTypeIds) ? rssData.defaultWorkTypeIds : [],
-        category: recurringServiceStopTypeFields.category,
-
-        jobId: "",
-        jobName: "",
-
-        checkList: [],
-        includeReadings: true,
-        includeDosages: true,
-
-        contractedCompanyId: rssData.contractedCompanyId ?? "",
-        laborContractId: rssData.laborContractId ?? "",
-        otherCompany: Boolean(rssData.otherCompany),
-      };
-    };
-
-    const uploadStop = async (serviceDate) => {
-      const normalizedServiceDate = normalizeToNoon(serviceDate);
-      const stop = buildServiceStop(normalizedServiceDate);
-
-      await db.collection(serviceStopsCol).doc(stop.id).set(stop);
-
-      for (let i = 0; i < taskList.length; i++) {
-        const task = taskList[i];
-
-        const serviceStopTaskId = "com_ss_tas_" + uuidv4();
-
-        const serviceStopTask = {
-          id: serviceStopTaskId,
+        const recurringServiceStopTask = {
+          id: taskId,
           name: String(task.name || "").trim(),
+          description: String(task.description || "").trim(),
           type: task.type,
-          status: task.status || "Not Finished",
           estimatedTime: Number(task.estimatedTime || 0),
-
-          customerApproval: false,
-          actualTime: 0,
-
-          workerId: "",
-          workerType: "",
-          workerName: "",
-
-          laborContractId: "",
-
-          serviceStopId: {
-            id: stop.id,
-            internalId: stop.internalId || "",
-          },
-
-          jobId: {
-            id: "",
-            internalId: "",
-          },
-
-          recurringServiceStopId: {
-            id: rssData.id ?? "",
-            internalId: rssData.internalId || "",
-          },
-
-          jobTaskId: "",
-          recurringServiceStopTaskId: task.id,
-
-          equipmentId: "",
-          serviceLocationId: stop.serviceLocationId || rssData.serviceLocationId || "",
-          bodyOfWaterId: "",
-          shoppingListItemId: "",
+          status: "Accepted",
+          isTaskGroup: true,
+          taskGroupId: taskGroupId,
+          taskGroupTaskId: task.id,
         };
 
-        await db.collection(serviceStopsCol)
-          .doc(stop.id)
-          .collection("tasks")
-          .doc(serviceStopTaskId)
-          .set(serviceStopTask);
+        taskList.push(recurringServiceStopTask);
+
+        await write(recurringServiceStopDoc.collection("tasks").doc(taskId), recurringServiceStopTask);
       }
 
-      return normalizedServiceDate;
-    };
+      // MARK: - Shared Helpers
 
-    // MARK: - Frequency Helpers
+      const buildServiceStop = (serviceDate) => {
+        const idss = "com_ss_" + uuidv4();
+        const internalId = "S" + String(counterPush + 1);
+        counterPush += 1;
 
-    const seedDaily = async () => {
-      let lastCreated = null;
+        return {
+          id: idss,
+          internalId,
 
-      for (let counter = 0; counter <= daysBetween; counter++) {
-        const d = new Date(functionalStartDate);
-        d.setDate(d.getDate() + counter);
+          address: {
+            city: rssData.address?.city ?? "",
+            state: rssData.address?.state ?? "",
+            streetAddress: rssData.address?.streetAddress ?? "",
+            zip: rssData.address?.zip ?? "",
+            latitude: rssData.address?.latitude ?? 0,
+            longitude: rssData.address?.longitude ?? 0,
+          },
 
-        if (d.getTime() > functionalEndDate.getTime()) break;
+          customerId: rssData.customerId ?? "",
+          customerName: rssData.customerName ?? "",
 
-        lastCreated = await uploadStop(d);
-      }
+          companyName: "",
+          companyId: companyId,
 
-      return lastCreated;
-    };
+          description: rssData.description ?? "",
+          duration: rssData.estimatedTime ?? 15,
+          estimatedDuration: rssData.estimatedTime ?? 15,
 
-    const seedWeekDay = async () => {
-      let lastCreated = null;
+          isInvoiced: false,
+          dateCreated: new Date(),
+          serviceDate,
 
-      for (let counter = 0; counter <= daysBetween; counter++) {
-        const d = new Date(functionalStartDate);
-        d.setDate(d.getDate() + counter);
+          operationStatus: "Not Finished",
+          billingStatus: "Not Invoiced",
+          rate: 0,
 
-        if (d.getTime() > functionalEndDate.getTime()) break;
+          recurringServiceStopId: rssData.id,
+          tech: rssData.tech ?? "",
+          techId: rssData.techId ?? "",
 
-        const dow = d.getDay();
+          serviceLocationId: rssData.serviceLocationId ?? "",
 
-        if (dow === 0 || dow === 6) {
-          continue;
+          type: recurringServiceStopTypeFields.type,
+          typeId: recurringServiceStopTypeFields.typeId,
+          typeImage: recurringServiceStopTypeFields.typeImage,
+          payTypeId: rssData.payTypeId || recurringServiceStopTypeFields.typeId,
+          payTypeName: rssData.payTypeName || recurringServiceStopTypeFields.type,
+          defaultWorkTypeIds: Array.isArray(rssData.defaultWorkTypeIds) ? rssData.defaultWorkTypeIds : [],
+          category: recurringServiceStopTypeFields.category,
+
+          jobId: "",
+          jobName: "",
+
+          checkList: [],
+          includeReadings: true,
+          includeDosages: true,
+
+          contractedCompanyId: rssData.contractedCompanyId ?? "",
+          laborContractId: rssData.laborContractId ?? "",
+          otherCompany: Boolean(rssData.otherCompany),
+          ...routeLink,
+        };
+      };
+
+      const uploadStop = async (serviceDate) => {
+        const normalizedServiceDate = normalizeToNoon(serviceDate);
+        const stop = buildServiceStop(normalizedServiceDate);
+
+        const stopRef = db.collection(serviceStopsCol).doc(stop.id);
+        await write(stopRef, stop);
+
+        for (let i = 0; i < taskList.length; i++) {
+          const task = taskList[i];
+
+          const serviceStopTaskId = "com_ss_tas_" + uuidv4();
+
+          const serviceStopTask = {
+            id: serviceStopTaskId,
+            name: String(task.name || "").trim(),
+            type: task.type,
+            status: task.status || "Not Finished",
+            estimatedTime: Number(task.estimatedTime || 0),
+
+            customerApproval: false,
+            actualTime: 0,
+
+            workerId: "",
+            workerType: "",
+            workerName: "",
+
+            laborContractId: "",
+
+            serviceStopId: {
+              id: stop.id,
+              internalId: stop.internalId || "",
+            },
+
+            jobId: {
+              id: "",
+              internalId: "",
+            },
+
+            recurringServiceStopId: {
+              id: rssData.id ?? "",
+              internalId: rssData.internalId || "",
+            },
+
+            jobTaskId: "",
+            recurringServiceStopTaskId: task.id,
+
+            equipmentId: "",
+            serviceLocationId: stop.serviceLocationId || rssData.serviceLocationId || "",
+            bodyOfWaterId: "",
+            shoppingListItemId: "",
+          };
+
+          await write(stopRef.collection("tasks").doc(serviceStopTaskId), serviceStopTask);
         }
 
-        lastCreated = await uploadStop(d);
-      }
+        return normalizedServiceDate;
+      };
 
-      return lastCreated;
-    };
+      // MARK: - Frequency Helpers
 
-    const seedWeeklyInterval = async (intervalDays) => {
-      const dates = weeklyServiceDates({ startDate: functionalStartDate, horizon: functionalEndDate, day: rssData.day, intervalDays });
+      const seedDaily = async () => {
+        let lastCreated = null;
+
+        for (let counter = 0; counter <= daysBetween; counter++) {
+          const d = new Date(functionalStartDate);
+          d.setDate(d.getDate() + counter);
+
+          if (d.getTime() > functionalEndDate.getTime()) break;
+
+          lastCreated = await uploadStop(d);
+        }
+
+        return lastCreated;
+      };
+
+      const seedWeekDay = async () => {
+        let lastCreated = null;
+
+        for (let counter = 0; counter <= daysBetween; counter++) {
+          const d = new Date(functionalStartDate);
+          d.setDate(d.getDate() + counter);
+
+          if (d.getTime() > functionalEndDate.getTime()) break;
+
+          const dow = d.getDay();
+
+          if (dow === 0 || dow === 6) {
+            continue;
+          }
+
+          lastCreated = await uploadStop(d);
+        }
+
+        return lastCreated;
+      };
+
+      const seedWeeklyInterval = async (intervalDays) => {
+        const dates = weeklyServiceDates({ startDate: functionalStartDate, horizon: functionalEndDate, day: rssData.day, intervalDays });
+        let lastCreated = null;
+        for (const serviceDate of dates) lastCreated = await uploadStop(serviceDate);
+        return lastCreated;
+      };
+      const seedWeekly = () => seedWeeklyInterval(7);
+      const seedBiWeekly = () => seedWeeklyInterval(14);
+
+      const seedMonthly = async () => {
+        let lastCreated = null;
+
+        const first = normalizeToNoon(functionalStartDate);
+
+        if (first.getTime() <= functionalEndDate.getTime()) {
+          lastCreated = await uploadStop(first);
+        }
+
+        const second = new Date(functionalStartDate);
+        second.setMonth(second.getMonth() + 1);
+        const normalizedSecond = normalizeToNoon(second);
+
+        if (normalizedSecond.getTime() <= functionalEndDate.getTime()) {
+          lastCreated = await uploadStop(normalizedSecond);
+        }
+
+        return lastCreated;
+      };
+
+      // MARK: - Dispatch
+
       let lastCreated = null;
-      for (const serviceDate of dates) lastCreated = await uploadStop(serviceDate);
-      return lastCreated;
-    };
-    const seedWeekly = () => seedWeeklyInterval(7);
-    const seedBiWeekly = () => seedWeeklyInterval(14);
 
-    const seedMonthly = async () => {
-      let lastCreated = null;
+      let frequency = String(rssData.frequency || "");
 
-      const first = normalizeToNoon(functionalStartDate);
+      switch (frequency) {
+        case "Daily":
+          lastCreated = await seedDaily();
+          break;
 
-      if (first.getTime() <= functionalEndDate.getTime()) {
-        lastCreated = await uploadStop(first);
+        case "Week Day":
+          lastCreated = await seedWeekDay();
+          break;
+
+        case "Weekly":
+          lastCreated = await seedWeekly();
+          break;
+
+        case "Twice Weekly":
+          lastCreated = await seedWeekly();
+          break;
+
+        case "Three Times Weekly":
+          lastCreated = await seedWeekly();
+          break;
+
+        case "Bi-Weekly":
+          lastCreated = await seedBiWeekly();
+          break;
+
+        case "Monthly":
+          lastCreated = await seedMonthly();
+          break;
+
+        case "Yearly":
+          // Seed within 4 weeks usually means no yearly seed unless startDate is desired.
+          // If you want yearly to create the startDate, uncomment:
+          // lastCreated = await uploadStop(functionalStartDate);
+          lastCreated = null;
+          break;
+
+        default:
+          throw new Error(`Unsupported frequency: ${rssData.frequency}`);
       }
 
-      const second = new Date(functionalStartDate);
-      second.setMonth(second.getMonth() + 1);
-      const normalizedSecond = normalizeToNoon(second);
-
-      if (normalizedSecond.getTime() <= functionalEndDate.getTime()) {
-        lastCreated = await uploadStop(normalizedSecond);
+      if (explicitSeed) {
+        upLoadRSSData.lastCreated = admin.firestore.Timestamp.fromDate(lastCreated || functionalStartDate);
+        await write(recurringServiceStopDoc, upLoadRSSData);
+      } else if (lastCreated) {
+        await write(recurringServiceStopDoc, { lastCreated: admin.firestore.Timestamp.fromDate(lastCreated) });
       }
+      await write(settingsRef, { increment: counterPush, category: "serviceStops" });
 
-      return lastCreated;
+      return { status: 200, rssId: rssData.id, lastCreated, destinationRouteId };
     };
 
-    // MARK: - Dispatch
+    if (explicitSeed) {
+      const companyRef = db.collection("companies").doc(companyId);
+      const routeRef = destinationRouteId ? companyRef.collection("recurringRoutes").doc(destinationRouteId) : null;
+      const rssSettingsRef = companyRef.collection("settings").doc("recurringServiceStops");
+      return await db.runTransaction(async (transaction) => {
+        const [existing, route, settings, rssSettings] = await Promise.all([
+          transaction.get(recurringServiceStopDoc),
+          routeRef ? transaction.get(routeRef) : null,
+          transaction.get(settingsRef),
+          transaction.get(rssSettingsRef),
+        ]);
+        const routeData = route?.data();
+        if (routeRef && (!routeData || routeData.day !== rssData.day ||
+            ![rssData.techId, receivedData.technicianDocumentId].includes(routeData.techId) ||
+            (routeData.companyId && routeData.companyId !== companyId))) {
+          throw new HttpsError("failed-precondition", "The selected route changed. Reopen it before adding stops.");
+        }
+        if (existing.exists) {
+          const saved = existing.data();
+          if (saved.routeSeedDestinationId !== destinationRouteId ||
+              saved.customerId !== rssData.customerId || saved.serviceLocationId !== rssData.serviceLocationId ||
+              saved.day !== rssData.day || saved.techId !== rssData.techId ||
+              (destinationRouteId && (saved.plannedRouteId !== destinationRouteId ||
+                !getRecurringRouteRssIds(routeData).includes(rssData.id)))) {
+            throw new HttpsError("already-exists", "This recurring service stop ID is already in use.");
+          }
+          return { status: 200, rssId: rssData.id, lastCreated: saved.lastCreated, destinationRouteId };
+        }
 
-    let lastCreated = null;
-
-    let frequency = String(rssData.frequency || "");
-
-    switch (frequency) {
-      case "Daily":
-        lastCreated = await seedDaily();
-        break;
-
-      case "Week Day":
-        lastCreated = await seedWeekDay();
-        break;
-
-      case "Weekly":
-        lastCreated = await seedWeekly();
-        break;
-
-      case "Twice Weekly":
-        lastCreated = await seedWeekly();
-        break;
-
-      case "Three Times Weekly":
-        lastCreated = await seedWeekly();
-        break;
-
-      case "Bi-Weekly":
-        lastCreated = await seedBiWeekly();
-        break;
-
-      case "Monthly":
-        lastCreated = await seedMonthly();
-        break;
-
-      case "Yearly":
-        // Seed within 4 weeks usually means no yearly seed unless startDate is desired.
-        // If you want yearly to create the startDate, uncomment:
-        // lastCreated = await uploadStop(functionalStartDate);
-        lastCreated = null;
-        break;
-
-      default:
-        throw new Error(`Unsupported frequency: ${rssData.frequency}`);
-    }
-
-    // MARK: - Persist Last Created
-
-    if (lastCreated) {
-      await recurringServiceStopDoc.update({
-        lastCreated: admin.firestore.Timestamp.fromDate(lastCreated),
+        const nextRssId = Number(rssSettings.data()?.increment || 0) + 1;
+        const stop = { ...rssData, internalId: `RSS${nextRssId}` };
+        const result = await seed((ref, fields) => transaction.set(ref, fields, { merge: true }), settings, stop);
+        if (routeRef) transaction.set(routeRef, appendPlannedRouteStop(routeData, stop), { merge: true });
+        transaction.set(rssSettingsRef, { increment: nextRssId }, { merge: true });
+        return result;
       });
     }
 
-    // MARK: - Persist Counter
-
-    await db.collection(SSIncrementCol).doc("serviceStops").set(
-      {
-        increment: counterPush,
-        category: "serviceStops",
-      },
-      { merge: true }
-    );
-
-    // MARK: - Update Recurring Route
-
+    const result = await seed((ref, fields) => ref.set(fields, { merge: true }), await settingsRef.get(), rssData);
     await updateRecurringRoute({ db, companyId, rss: rssData });
-
-    return {
-      status: 200,
-      rssId: rssData.id,
-      lastCreated,
-    };
+    return result;
   } catch (error) {
+    if (error instanceof HttpsError) throw error;
     console.error("Error in createFirstRecurringServiceStop2", error);
     await reportCloudFunctionError(error, {
       functionName: "createFirstRecurringServiceStop2",
@@ -2795,82 +2775,36 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
 //   }
 // });
 
-async function updateRecurringRoute({ db, companyId, rss } = {}) {
-  try {
-    if (!db || typeof db.collection !== "function") {
-      throw new Error("updateRecurringRoute requires a valid Firestore instance.");
-    }
+function appendPlannedRouteStop(routeData, rss) {
+  const currentOrder = getRecurringRouteOrder(routeData);
+  const itemsByRssId = new Map(currentOrder.filter(item => item?.recurringServiceStopId)
+    .map(item => [item.recurringServiceStopId, item]));
+  const membershipIds = getRecurringRouteRssIds(routeData, currentOrder);
+  if (!membershipIds.includes(rss.id)) membershipIds.push(rss.id);
+  const indexed = membershipIds.map((id, index) => {
+    const item = itemsByRssId.get(id) || buildRecurringRouteOrderItemFromRSS(id === rss.id ? rss : { id });
+    return { ...item, order: index + 1 };
+  });
+  return {
+    order: indexed,
+    recurringRouteOrder: indexed,
+    rssIds: membershipIds,
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+}
 
-    if (!companyId || !rss?.id) {
-      console.log("[updateRecurringRoute] Missing companyId or recurring service stop id. Skipping route update.", {
-        companyId,
-        recurringServiceStopId: rss?.id || "",
-      });
-      return [];
-    }
-
-    if (!rss.day || !rss.techId) {
-      console.log("[updateRecurringRoute] Missing day or techId. Skipping route update.", {
-        recurringServiceStopId: rss.id,
-        day: rss.day || "",
-        techId: rss.techId || "",
-      });
-      return [];
-    }
-
-    // Match the same collection/fields used by handleSaveTemplate
-    const recurringRoutesRef = db
-      .collection("companies")
-      .doc(companyId)
-      .collection("recurringRoutes");
-
-    const querySnapshot = await recurringRoutesRef
-      .where("day", "==", rss.day)
-      .where("techId", "==", rss.techId)
-      .get();
-
-    const updatedRouteIds = [];
-
-    for (const routeDoc of querySnapshot.docs) {
-      const documentData = routeDoc.data();
-      const currentOrder = Array.isArray(documentData.order) ? documentData.order : [];
-
-      // Avoid duplicate insertion if this RSS is already present
-      const alreadyExists = currentOrder.some(
-        (item) => item.recurringServiceStopId === rss.id
-      );
-
-      if (alreadyExists) {
-        continue;
-      }
-
-      const addedOrder = {
-        id: uuidv4(),
-        order: currentOrder.length + 1,
-        recurringServiceStopId: rss.id,
-        customerId: rss.customerId,
-        customerName: rss.customerName,
-        locationId: rss.serviceLocationId,
-      };
-
-      const updatedOrder = [...currentOrder, addedOrder];
-
-      const routeRef = recurringRoutesRef.doc(routeDoc.id);
-
-      await routeRef.update({
-        order: updatedOrder,
-        rssIds: admin.firestore.FieldValue.arrayUnion(rss.id),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-
-      updatedRouteIds.push(routeDoc.id);
-    }
-
-    return updatedRouteIds;
-  } catch (error) {
-    console.log("Error updating recurring route:", error);
-    throw error;
-  }
+async function updateRecurringRoute({ db, companyId, rss }) {
+  if (!rss.day || !rss.techId) return;
+  const matchingRoutes = db.collection("companies").doc(companyId).collection("recurringRoutes")
+    .where("day", "==", rss.day)
+    .where("techId", "==", rss.techId)
+    .limit(2);
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(matchingRoutes);
+    if (snapshot.docs.length !== 1) return;
+    const route = snapshot.docs[0];
+    transaction.set(route.ref, appendPlannedRouteStop(route.data(), rss), { merge: true });
+  });
 }
 
 exports.createFirstRecurringServiceStop = recurringCallable("create", async (data, context) => (
@@ -6688,42 +6622,30 @@ async function removeRSSFromRecurringRoute({ db, companyId, rss }) {
     });
 
     for (const routeDoc of routesById.values()) {
-      const documentData = routeDoc.data();
-      const removal = removeRssFromRecurringRouteData(documentData, rssId);
-
-      if (!removal.changed) {
-        continue;
-      }
-
-      const routeRef = db
-        .collection("companies")
-        .doc(companyId)
-        .collection("recurringRoutes")
-        .doc(routeDoc.id);
-
-      removedFromRouteIds.push(routeDoc.id);
-
-      if (removal.isEmpty) {
-        if (typeof db.recursiveDelete === "function") {
-          await db.recursiveDelete(routeRef);
-        } else {
-          await routeRef.delete();
+      if (!getRecurringRouteRssIds(routeDoc.data()).includes(rssId)) continue;
+      const result = await db.runTransaction(async (transaction) => {
+        const current = await transaction.get(routeDoc.ref);
+        if (!current.exists) return null;
+        const removal = removeRssFromRecurringRouteData(current.data(), rssId);
+        if (!removal.changed) return null;
+        if (removal.isEmpty) {
+          transaction.delete(routeDoc.ref);
+          return "deleted";
         }
-        deletedRouteIds.push(routeDoc.id);
-        continue;
-      }
 
-      const updates = {
-        order: removal.order,
-        recurringRouteOrder: removal.recurringRouteOrder,
-        rssIds: removal.rssIds,
-        isValid: true,
-        invalidReason: admin.firestore.FieldValue.delete(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      };
-
-      await routeRef.set(updates, { merge: true });
-      updatedRouteIds.push(routeDoc.id);
+        transaction.set(routeDoc.ref, {
+          order: removal.order,
+          recurringRouteOrder: removal.recurringRouteOrder,
+          rssIds: removal.rssIds,
+          isValid: true,
+          invalidReason: admin.firestore.FieldValue.delete(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return "updated";
+      });
+      if (result) removedFromRouteIds.push(routeDoc.id);
+      if (result === "deleted") deletedRouteIds.push(routeDoc.id);
+      if (result === "updated") updatedRouteIds.push(routeDoc.id);
     }
 
     return {

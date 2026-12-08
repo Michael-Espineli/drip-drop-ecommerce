@@ -73,8 +73,7 @@ export const getNav = (accountType, categoryOrderOverride = null) => {
         return {};
     }
 
-    // Filter the navigation items that match the user's account type
-    const filteredNavs = allNav.filter(nav => nav.role === accountType);
+    const filteredNavs = allNav.filter(nav => nav.role === accountType && !nav.hideFromSidebar);
 
     const fallbackOrder =
         accountType === 'Company'

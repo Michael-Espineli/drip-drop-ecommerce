@@ -16,6 +16,7 @@ import {
 import PublicHeader from '../../layout/PublicHeader';
 import Footer from '../../layout/Footer';
 import { functions } from '../../utils/config';
+import { getCompanyServiceLabels } from '../../utils/companyServices';
 
 const safeExternalHref = (value = '') => {
     const text = String(value || '').trim();
@@ -43,7 +44,8 @@ const filterCompanies = (companies, searchTerm) => {
             company.name,
             company.bio,
             company.region,
-            ...(company.services || []),
+            ...(Array.isArray(company.services) ? company.services : []),
+            ...getCompanyServiceLabels(company.services),
             ...(company.serviceAreas || []),
             ...(company.serviceZipCodes || []),
         ].join(' ').toLowerCase();
@@ -226,7 +228,7 @@ export default function Companies() {
                                 const profilePath = `/companies/profile/${company.id}`;
                                 const requestPath = `/request-service/${company.id}`;
                                 const websiteHref = safeExternalHref(company.website || company.websiteURL);
-                                const services = Array.isArray(company.services) ? company.services.slice(0, 4) : [];
+                                const services = getCompanyServiceLabels(company.services).slice(0, 4);
 
                                 return (
                                     <article key={company.id} className="flex h-full flex-col rounded-md border border-slate-200 bg-white p-5 shadow-sm transition hover:border-cyan-200 hover:shadow-md">

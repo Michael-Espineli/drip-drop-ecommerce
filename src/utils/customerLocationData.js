@@ -196,7 +196,7 @@ export const normalizeServiceLocationForFirestore = (serviceLocation = {}) => {
     label,
     isActive,
     active: isActive,
-    ...Object.fromEntries(['serviceOnboarding', 'firstServiceCompletedAt']
+    ...Object.fromEntries(['serviceOnboarding', 'firstServiceCompletedAt', 'fieldSurveyAccess']
       .filter(field => Object.prototype.hasOwnProperty.call(serviceLocation, field))
       .map(field => [field, serviceLocation[field]])),
   };

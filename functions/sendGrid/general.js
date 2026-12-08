@@ -1475,12 +1475,36 @@ exports.getPublicServiceAgreement = legacyCallable(async (data) => {
         email: payload.email,
     });
 
+    const document = publicServiceAgreementSnapshot(agreement, {
+        accessToken,
+        baseUrl: payload.baseUrl || payload.appBaseUrl || "",
+    });
+    const terms = require("../recurringChemicalCharges").chemicalTerms(agreement.status === "accepted" && agreement.acceptedSnapshot?.chemicalTerms
+        ? agreement.acceptedSnapshot.chemicalTerms : agreement);
+    const lists = ["included", "separatelyBilled", "customerPurchased"];
+    const hasSelections = lists.some(prefix => terms[prefix + "ChemicalIds"].length > 0);
+    const dosageNames = new Map();
+    if (hasSelections && agreement.companyId) {
+        const templates = await db.collection("companies").doc(agreement.companyId)
+            .collection("settings").doc("dosages").collection("dosages").get();
+        for (const snap of templates.docs) {
+            const template = snap.data();
+            if (template.name) {
+                for (const alias of [snap.id, template.dosageTemplateId, template.universalTemplateId].filter(Boolean)) {
+                    dosageNames.set(alias, template.name);
+                }
+            }
+        }
+    }
+    for (const prefix of lists) {
+        const names = terms[prefix + "ChemicalIds"].map(id => dosageNames.get(id)).filter(Boolean);
+        document[prefix + "ChemicalNames"] = [...new Set([...names, ...terms[prefix + "ChemicalKeywords"]])];
+    }
+    document.chemicalBillingMode = terms.chemicalBillingMode;
+    document.chemicalBillingMixedSelectionMode = terms.chemicalBillingMixedSelectionMode;
     return {
         status: 200,
-        agreement: publicServiceAgreementSnapshot(agreement, {
-            accessToken,
-            baseUrl: payload.baseUrl || payload.appBaseUrl || "",
-        }),
+        agreement: document,
     };
 });
 

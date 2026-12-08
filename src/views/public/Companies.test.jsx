@@ -1,8 +1,9 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
 import Companies from './Companies';
+import CompanyPublicProfile from './CompanyPublicProfile';
 jest.mock('../../utils/config',()=>({functions:{}}));
 jest.mock('../../layout/PublicHeader',()=>()=>null);
 jest.mock('../../layout/Footer',()=>()=>null);
@@ -21,4 +22,35 @@ test('directory shows useful recovery and retry loads profiles after a callable 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByText('opaque-company-id')).not.toBeInTheDocument();
   }finally{log.mockRestore();}
+});
+
+test('service phrases are searchable in the directory and appear as separate profile tags', async () => {
+  const company = {
+    id: 'pool-care',
+    name: 'Pool Care',
+    services: ['equipment_repair', 'led_light_upgrade', 'Spa pH check', 'custom_water_testing', 'Equipment Repair'],
+  };
+  httpsCallable.mockImplementation((_functions, name) => async () => ({
+    data: name === 'listPublicCompanies' ? { status: 200, companies: [company] } : { status: 200, company },
+  }));
+
+  render(
+    <MemoryRouter initialEntries={['/companies']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <Routes>
+        <Route path="/companies" element={<Companies />} />
+        <Route path="/companies/profile/:companyId" element={<CompanyPublicProfile />} />
+      </Routes>
+    </MemoryRouter>
+  );
+
+  expect(await screen.findByText('Equipment Repair')).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'equipment repair' } });
+  fireEvent.click(screen.getByRole('link', { name: 'Public profile' }));
+
+  expect(await screen.findByRole('heading', { name: 'Services' })).toBeInTheDocument();
+  expect(screen.getByText('Equipment Repair')).toBeInTheDocument();
+  expect(screen.getByText('LED Light Upgrade')).toBeInTheDocument();
+  expect(screen.getByText('Spa pH check')).toBeInTheDocument();
+  expect(screen.getByText('Custom Water Testing')).toBeInTheDocument();
+  expect(screen.queryByText('equipment_repair')).not.toBeInTheDocument();
 });

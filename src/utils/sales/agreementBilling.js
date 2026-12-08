@@ -17,6 +17,7 @@ import {
   serviceFrequencyForAgreement,
 } from './agreementCadence';
 import { AgreementBillingType, getAgreementBillingType } from './agreementRouting';
+import { addInterval, dayStart } from './billingCalendar';
 
 const normalizeStatus = (value) => String(value || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 
@@ -404,6 +405,23 @@ export const ensureBillingSubscriptionForAgreement = async (db, agreement, optio
       createdAt: existingSubscription?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+
+    if (!existingSubscription) {
+      // Stripe establishes the customer and Checkout session on the server.
+      delete nextSubscription.stripeCustomerId;
+      delete nextSubscription.checkoutSessionId;
+      if (normalizeStatus(currentAgreement.status) === 'accepted' && !options.agreementUpdates) {
+        const zone = nextSubscription.billingTimeZone;
+        const tomorrow = dayStart(addInterval(new Date(), 'day', 1, zone), zone);
+        const chosen = nextSubscription.manualBillingNextInvoiceAt;
+        const chosenMillis = chosen?.toMillis?.() || chosen?.getTime?.() || Date.parse(chosen) || 0;
+        const firstInvoiceAt = new Date(Math.max(tomorrow.getTime(), chosenMillis));
+        nextSubscription.currentPeriodStart = dayStart(firstInvoiceAt, zone);
+        nextSubscription.firstInvoiceSendAt = firstInvoiceAt;
+        nextSubscription.manualBillingNextInvoiceAt = firstInvoiceAt;
+        nextSubscription.manualBillingAutoSendEnabled = false;
+      }
+    }
 
     const willBeAccepted = normalizeStatus(options.agreementUpdates?.status || currentAgreement.status) === 'accepted';
     const acceptedTimestamp = options.agreementUpdates?.acceptedAt || serverTimestamp();

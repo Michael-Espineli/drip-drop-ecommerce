@@ -2,9 +2,10 @@ const {onCall}=require('firebase-functions/v2/https');
 const admin=require('firebase-admin');
 const {billingActor}=require('./billingAccess');
 const {documentId,fail}=require('./companyActor');
-const {pricing,key,millis,hash}=require('./billingMath');
+const {pricing,key,millis,hash,money}=require('./billingMath');
 const {billingPeriod}=require('./billingCalendar');
 const {createRecurringPartCharges}=require('./recurringPartCharges');
+const {createRecurringChemicalCharges}=require('./recurringChemicalCharges');
 const {agreementTerms,readAgreement}=require('./billingAgreementTerms');
 const {customerBillingResetActive}=require('./companyBillingResetState');
 
@@ -74,24 +75,36 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
       const parts=invoice.exists?{eligible:[],invalid:[]}:await partBilling.readManual(tx,subscription);
       const partTotal=parts.eligible.reduce((sum,snap)=>sum+snap.data().amountCents,0);
       const timestamp=now();
-      const send=scheduled&&subscription.manualBillingAutoSendEnabled===true&&['email','customerPortal'].includes(subscription.invoiceDeliveryMethod||'email');
+      const chemicalBilling=createRecurringChemicalCharges(db);
+      const chemicals=invoice.exists?{lines:[],issues:[]}:await chemicalBilling.readUsage(tx,subscription,agreement,company,timestamp.getTime());
+      const chemicalTotal=chemicals.lines.reduce((sum,line)=>sum+line.totalAmountCents,0);
+      const subtotal=money(price.subtotalAmountCents+partTotal+chemicalTotal,'Invoice subtotal',true);
+      const total=money(price.totalAmountCents+partTotal+chemicalTotal,'Invoice total');
+      const customerPaymentRequired=chemicalTotal>0&&subscription.onboardingCollectionMethod==='savedMethod';
+      const send=scheduled&&(subscription.manualBillingAutoSendEnabled===true||customerPaymentRequired)&&['email','customerPortal'].includes(subscription.invoiceDeliveryMethod||'email');
       const fields={id:invoiceRef.id,companyId:subscription.companyId,companyName:subscription.companyName||company.name||'',customerId:subscription.customerId,
         customerUserId:subscription.customerUserId||null,customerName:subscription.customerName||'',email:subscription.email||'',
         relationshipId:subscription.relationshipId||subscription.customerCompanyRelationshipId||'',customerCompanyRelationshipId:subscription.customerCompanyRelationshipId||subscription.relationshipId||'',
         serviceLocationIds:subscription.serviceLocationIds||[],serviceLocationSnapshots:subscription.serviceLocationSnapshots||[],agreementId:subscription.agreementId||'',jobId:'',billingProfileId:subscription.billingProfileId||'',
         billingSubscriptionId:subscriptionId,stripeConnectedAccountId:company.stripeConnectedAccountId||subscription.stripeConnectedAccountId||'',invoiceNumber:period.invoiceNumber,type:'subscription',sourceType:'manualBillingSubscription',
-        status:'open',deliveryMethod:subscription.invoiceDeliveryMethod||'email',billingCollectionMethod:subscription.billingCollectionMethod||'manualUntilAutopay',
+        status:'open',deliveryMethod:subscription.invoiceDeliveryMethod||'email',billingCollectionMethod:customerPaymentRequired?'manualInvoices':subscription.billingCollectionMethod||'manualUntilAutopay',
         autopayStatus:subscription.autopayStatus||'unavailable',receiptDeliveryMethod:subscription.receiptDeliveryMethod||subscription.invoiceDeliveryMethod||'email',receiptsEnabled:subscription.receiptsEnabled!==false,
-        currency:price.currency,lineItems:[...price.lines,...parts.eligible.map(partBilling.lineFor)],recurringPartChargeIds:parts.eligible.map(snap=>snap.id),subtotalAmountCents:price.subtotalAmountCents+partTotal,discountAmountCents:price.discountAmountCents,taxAmountCents:price.taxAmountCents,totalAmountCents:price.totalAmountCents+partTotal,
-        amountPaidCents:0,amountDueCents:price.totalAmountCents+partTotal,writeOffAmountCents:0,scheduledSendAt:period.invoiceSendAt,billingPeriodStart:period.periodStart,billingPeriodEnd:period.periodEnd,dueDate:period.dueDate,
+        currency:price.currency,lineItems:[...price.lines,...parts.eligible.map(partBilling.lineFor),...chemicals.lines],recurringPartChargeIds:parts.eligible.map(snap=>snap.id),
+        ...(chemicalTotal||chemicals.issues.length?{chemicalBillingIssues:chemicals.issues,chemicalCustomerPaymentRequired:customerPaymentRequired}:{}),
+        subtotalAmountCents:subtotal,discountAmountCents:price.discountAmountCents,taxAmountCents:price.taxAmountCents,totalAmountCents:total,
+        amountPaidCents:0,amountDueCents:total,writeOffAmountCents:0,scheduledSendAt:period.invoiceSendAt,billingPeriodStart:period.periodStart,billingPeriodEnd:period.periodEnd,dueDate:period.dueDate,
         memo:String(memo||subscription.manualInvoiceMemo||'').slice(0,5000),recurringManualInvoice:true,manualBilling:{generatedFromSubscriptionId:subscriptionId,periodStartKey:period.invoiceId,autoGenerated:scheduled},createdByUserId:actor?.uid||'scheduled-manual-invoice',createdAt:timestamp,updatedAt:timestamp};
-      if(!invoice.exists){tx.set(invoiceRef,fields);partBilling.claimManual(tx,parts,invoiceRef.id);}
+      if(!invoice.exists){
+        tx.set(invoiceRef,fields);
+        partBilling.claimManual(tx,parts,invoiceRef.id);
+        chemicalBilling.claimUsage(tx,chemicals,invoiceRef.id,timestamp);
+      }
       tx.set(ref,{billingTimeZone:period.timeZone,billingAnchorDay:period.anchorDay,billingSendAnchorDay:period.sendAnchorDay,
         manualBillingLastInvoiceId:period.invoiceId,manualBillingLastInvoiceNumber:period.invoiceNumber,manualBillingLastInvoiceAt:timestamp,
         manualBillingLastPeriodStart:period.periodStart,manualBillingLastPeriodEnd:period.periodEnd,manualBillingLastInvoiceDueDate:period.dueDate,
         manualBillingNextPeriodStart:period.nextPeriodStart,manualBillingNextPeriodEnd:period.nextPeriodEnd,manualBillingNextInvoiceAt:period.nextInvoiceAt,manualBillingNextDueDate:period.nextDueDate,
         manualBillingStatus:'invoiceCreated',manualBillingUpdatedAt:timestamp,updatedAt:timestamp},{merge:true});
-      if(send)tx.set(db.collection('billingEmailQueue').doc(period.invoiceId),{companyId:subscription.companyId,invoiceId:period.invoiceId,status:'pending',createdAt:timestamp});
+      if(send&&!invoice.exists)tx.set(db.collection('billingEmailQueue').doc(period.invoiceId),{companyId:subscription.companyId,invoiceId:period.invoiceId,status:'pending',createdAt:timestamp});
       const result={invoiceId:period.invoiceId,invoiceNumber:period.invoiceNumber,created:!invoice.exists};
       tx.set(commandRef,{createdAt:timestamp,actorUserId:actor?.uid||'scheduler',result});
       return result;
@@ -112,7 +125,7 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
           const collector=require('./savedCustomerPayments').createSavedCustomerPayments(db,stripeProvider(),now);
           for(const invoice of invoices.docs){
             const bill=invoice.data();
-            if(['open','overdue','partiallypaid'].includes(key(bill.status))&&Number(bill.amountDueCents||0)>=50)
+            if(!bill.chemicalCustomerPaymentRequired&&['open','overdue','partiallypaid'].includes(key(bill.status))&&Number(bill.amountDueCents||0)>=50)
               await collector.collectRecurringInvoice({subscriptionId:doc.id,invoiceId:invoice.id});
           }
         }

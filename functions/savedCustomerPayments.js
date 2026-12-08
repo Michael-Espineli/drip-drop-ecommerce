@@ -47,6 +47,7 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
   const snap=await reader.get(db.collection('salesInvoices').doc(invoiceId)),invoice=snap.data();
   if(!invoice||invoice.companyId!==companyId)fail('permission-denied','Select the company that owns this invoice.');
   if(subscriptionId&&invoice.billingSubscriptionId!==subscriptionId)fail('permission-denied','This invoice is not part of the authorized recurring plan.');
+  if(subscriptionId&&invoice.chemicalCustomerPaymentRequired)fail('failed-precondition','This invoice includes chemical usage and requires a customer payment.');
   const customerId=documentId(invoice.customerId,'Customer'),connected=account(actor.company);
   if(!connected||![actor.company.customerBillingEnabled,actor.company.salesBillingEnabled,actor.company.salesBillingAutomationEnabled].includes(true))fail('failed-precondition','Enable customer billing and connect the company’s Stripe account.');
   const profileId=hash(`${companyId}:${customerId}:${connected}`),profileRef=db.collection('salesPaymentProfiles').doc(profileId);
@@ -276,6 +277,8 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
  async function collectRecurringInvoice({subscriptionId,invoiceId}){
   const sub=(await db.collection('salesBillingSubscriptions').doc(subscriptionId).get()).data();
   if(!sub||sub.onboardingWorkflowVersion!==1||sub.onboardingCollectionMethod!=='savedMethod')return {skipped:true};
+  const invoice=(await db.collection('salesInvoices').doc(invoiceId).get()).data();
+  if(invoice?.chemicalCustomerPaymentRequired)return {skipped:true};
   return charge({data:{companyId:sub.companyId,invoiceId,requestId:`recurring_${invoiceId}`,paymentMethodId:sub.onboardingPaymentMethodId,
    authorizationConfirmed:true,authorizationReference:`Accepted service agreement ${sub.agreementId}; payment setup ${sub.onboardingPaymentProfileId}`}}, {subscriptionId});
  }

@@ -6,7 +6,7 @@ import React, { useState, useEffect, useContext, useMemo, useCallback } from 're
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Context } from "../../../context/AuthContext";
 import { db } from "../../../utils/config";
-import { collection, getDocs, query, where, writeBatch, doc, getDoc, updateDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, query, where, writeBatch, doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import toast from 'react-hot-toast';
 import { DragDropContext, Droppable, Draggable } from 'react-beautiful-dnd';
@@ -26,6 +26,7 @@ import { getCompanyUserDisplayName, sortCompanyUsersByName } from '../../../util
 import {
   getPlannedRouteOrder,
   getPlannedRouteRssIds,
+  mergeEditedPlannedRouteOrder,
   mergePlannedRouteOrders,
   removeRecurringServiceStopsFromOtherPlannedRoutes,
 } from '../../../utils/recurringRouteSync';
@@ -191,8 +192,11 @@ const RouteBuilder = () => {
   };
 
   const buildRouteStopsFromRouteOrder = useCallback(async (route, stopList) => {
-    const orderedStops = [...getPlannedRouteOrder(route)]
-      .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
+    const orderById = new Map([...getPlannedRouteOrder(route)]
+      .sort((a, b) => Number(a.order || 0) - Number(b.order || 0))
+      .map((item) => [item.recurringServiceStopId, item]));
+    const orderedStops = getPlannedRouteRssIds(route, [...orderById.values()])
+      .map((id) => orderById.get(id) || { recurringServiceStopId: id });
 
     const recurringStopEntries = await Promise.all(
       orderedStops
@@ -226,8 +230,6 @@ const RouteBuilder = () => {
           location.id === recurringStop.serviceLocationId
         );
 
-        if (!serviceLocation && !recurringStop.serviceLocationId) return null;
-
         return {
           ...(serviceLocation || {}),
           id: serviceLocation?.id || recurringStop.serviceLocationId || orderedStop.locationId || orderedStop.recurringServiceStopId,
@@ -236,7 +238,9 @@ const RouteBuilder = () => {
           recurringServiceStopId: orderedStop.recurringServiceStopId,
           internalId: recurringStop.internalId || orderedStop.internalId || "",
           customerId: orderedStop.customerId || recurringStop.customerId || serviceLocation?.customerId || "",
-          customerName: orderedStop.customerName || recurringStop.customerName || serviceLocation?.customerName || "",
+          customerName: recurringStop.customerName || orderedStop.customerName || serviceLocation?.customerName || orderedStop.recurringServiceStopId,
+          missingRecurringStop: !recurringStopsById.get(orderedStop.recurringServiceStopId),
+          serviceLocationId: recurringStop.serviceLocationId || serviceLocation?.id || orderedStop.locationId || "",
           address: serviceLocation?.address || recurringStop.address || {},
           type: orderedStop.type || recurringStop.type || serviceLocation?.type || "",
           typeId: orderedStop.typeId || recurringStop.typeId || serviceLocation?.typeId || "",
@@ -308,12 +312,13 @@ const RouteBuilder = () => {
   // =============================
   const ms = (d) => (d ? Math.floor(new Date(d).getTime()) : null);
 
-  const createFirstRecurringServiceStop = async (companyId, recurringServiceStop) => {
+  const createFirstRecurringServiceStop = async (companyId, recurringServiceStop, destinationRouteId) => {
     const functions = getFunctions();
     const callable = httpsCallable(functions, "createFirstRecurringServiceStop2");
 
     const payload = {
       companyId,
+      ...(destinationRouteId ? { destinationRouteId } : { syncRoute: false }),
       recurringServiceStop: {
         id: recurringServiceStop.id,
         internalId: recurringServiceStop.internalId ?? null,
@@ -361,34 +366,18 @@ const RouteBuilder = () => {
 
     const result = await callable(payload);
 
-    // mimic Swift "guard let json = result.data as? [String: Any]"
-    if (result.data === null || typeof result.data !== "object") {
-      throw new Error("unable_to_read_function_response");
+    if (result.data?.status !== 200 || result.data.rssId !== recurringServiceStop.id ||
+        result.data.destinationRouteId !== (destinationRouteId || "")) {
+      throw new Error("The server did not confirm the recurring stop was saved to the selected route.");
     }
-
-    // Swift returns recurringServiceStop.id
     return recurringServiceStop.id;
   };
 
-  const getNextRecurringServiceStopInternalId = async () => {
-    const ref = doc(db, "companies", recentlySelectedCompany, "settings", "recurringServiceStops");
-    const snap = await getDoc(ref);
-    const currentCount = snap.exists() && typeof snap.data().increment === "number" ? snap.data().increment : 0;
-    const nextCount = currentCount + 1;
-    if (snap.exists()) {
-      await updateDoc(ref, { increment: nextCount });
-    } else {
-      await setDoc(ref, { category: "recurringServiceStops", increment: nextCount }, { merge: true });
-    }
-    return `RRS_${nextCount}`;
-  };
-
-  const createRecurringServiceStopForRouteStop = async (stop) => {
+  const createRecurringServiceStopForRouteStop = async (stop, destinationRouteId) => {
     const resolvedTypeFields = resolveStopTypeFields(stop, serviceStopTypeForStop(stop));
     const firstServiceDate = nextDateForDay(selectedDay.value);
     const recurringServiceStop = {
-      id: `comp_rss_${uuidv4()}`,
-      internalId: await getNextRecurringServiceStopInternalId(),
+      id: stop.newRecurringServiceStopId,
       type: resolvedTypeFields.type,
       typeId: resolvedTypeFields.typeId,
       typeImage: resolvedTypeFields.typeImage,
@@ -419,10 +408,10 @@ const RouteBuilder = () => {
       context: "RouteBuilder.createRecurringServiceStopForRouteStop",
       payload: recurringServiceStop,
     });
-    return createFirstRecurringServiceStop(recentlySelectedCompany, recurringServiceStop);
+    return createFirstRecurringServiceStop(recentlySelectedCompany, recurringServiceStop, destinationRouteId);
   };
 
-  const updateRecurringServiceStopForRouteStop = async (stop, resolvedTypeFields) => {
+  const updateRecurringServiceStopForRouteStop = async (stop, resolvedTypeFields, keepSchedule) => {
     if (!stop.recurringServiceStopId) return null;
 
     const callable = httpsCallable(functions, "updateRecurringServiceStop");
@@ -437,14 +426,14 @@ const RouteBuilder = () => {
       customerName: stop.customerName,
       customerId: stop.customerId,
       address: stop.address || {},
-      tech: selectedTechnician.label,
-      techId: selectedTechnician.value,
+      tech: keepSchedule ? stop.tech : selectedTechnician.label,
+      techId: keepSchedule ? stop.techId : selectedTechnician.value,
       dateCreated: stop.dateCreated || new Date(),
       startDate: stop.startDate || nextDateForDay(selectedDay.value),
       endDate: stop.endDate || null,
       noEndDate: stop.noEndDate ?? true,
       frequency: stop.frequency || "Weekly",
-      day: selectedDay.value,
+      day: keepSchedule ? stop.day : selectedDay.value,
       description: description || stop.description || "",
       lastCreated: stop.lastCreated || stop.startDate || nextDateForDay(selectedDay.value),
       serviceLocationId: stop.serviceLocationId || stop.id,
@@ -522,10 +511,11 @@ const RouteBuilder = () => {
 
   const buildRouteOrderItem = async (stop, index, options = {}) => {
     const resolvedTypeFields = resolveStopTypeFields(stop, serviceStopTypeForStop(stop));
-    const recurringServiceStopId = stop.recurringServiceStopId || await createRecurringServiceStopForRouteStop(stop);
+    const recurringServiceStopId = stop.recurringServiceStopId ||
+      await createRecurringServiceStopForRouteStop(stop, options.destinationRouteId);
 
-    if (stop.recurringServiceStopId && options.syncExistingRecurringStop) {
-      await updateRecurringServiceStopForRouteStop(stop, resolvedTypeFields);
+    if (stop.recurringServiceStopId && !stop.missingRecurringStop && options.syncExistingRecurringStop) {
+      await updateRecurringServiceStopForRouteStop(stop, resolvedTypeFields, options.keepSchedule);
     }
 
     return {
@@ -534,7 +524,7 @@ const RouteBuilder = () => {
       recurringServiceStopId,
       customerId: stop.customerId,
       customerName: stop.customerName,
-      locationId: stop.serviceLocationId || stop.id,
+      locationId: stop.serviceLocationId || (stop.missingRecurringStop ? "" : stop.id),
       type: resolvedTypeFields.type,
       typeId: resolvedTypeFields.typeId,
       typeImage: resolvedTypeFields.typeImage,
@@ -561,6 +551,7 @@ const RouteBuilder = () => {
             value: data.userId || data.id || doc.id,
             label: getCompanyUserDisplayName(data, "Technician"),
             ...data,
+            companyUserDocumentId: doc.id,
           };
         }));
         setTechnicians(techList);
@@ -586,7 +577,7 @@ const RouteBuilder = () => {
 
         // If editing, set the technician and stops
         if (editingTemplate) {
-          const tech = techList.find(t => t.value === editingTemplate.techId);
+          const tech = techList.find(t => [t.value, t.id, t.companyUserDocumentId].includes(editingTemplate.techId));
           setSelectedTechnician(tech || null);
           const orderedStops = await buildRouteStopsFromRouteOrder(editingTemplate, stopList);
           setRouteStops(orderedStops);
@@ -615,6 +606,7 @@ const RouteBuilder = () => {
   // Auto-load existing template when day/tech changes (if not in edit mode)
   useEffect(() => {
     if (editingTemplate || !selectedDay || !selectedTechnician) return;
+    let cancelled = false;
 
     const findAndLoadRoute = async () => {
       setIsLoading(true);
@@ -625,27 +617,30 @@ const RouteBuilder = () => {
           where("day", "==", selectedDay.value)
         );
         const snapshot = await getDocs(routesQuery);
+        if (cancelled) return;
 
         if (!snapshot.empty) {
-          const existing = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() };
+          if (snapshot.docs.length > 1) {
+            toast.error("Multiple routes match this assignment. Open the route you want to edit from Planned Routes.");
+            return;
+          }
+          const existing = { ...snapshot.docs[0].data(), id: snapshot.docs[0].id };
+          const ordered = await buildRouteStopsFromRouteOrder(existing, allStops);
+          if (cancelled) return;
           toast.success(`Loaded existing route for ${existing.tech} on ${existing.day}.`);
           setEditingTemplate(existing);
-          setDescription(existing.description);
-          const ordered = await buildRouteStopsFromRouteOrder(existing, allStops);
+          setDescription(existing.description || '');
           setRouteStops(ordered);
-        } else {
-          // Reset if no template found for this combo
-          setRouteStops([]);
-          setDescription('');
         }
       } catch (error) {
-        toast.error(userFacingErrorMessage(error, "Error checking for existing route."));
+        if (!cancelled) toast.error(userFacingErrorMessage(error, "Error checking for existing route."));
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
     findAndLoadRoute();
+    return () => { cancelled = true; };
   }, [selectedDay, selectedTechnician, editingTemplate, recentlySelectedCompany, allStops, buildRouteStopsFromRouteOrder]);
 
   // =============================
@@ -671,13 +666,27 @@ const RouteBuilder = () => {
     });
 
     let reviewedRoute;
+    const previousRssIds = getPlannedRouteRssIds(editingTemplate || {});
+    const sameAssignment = editingTemplate?.day === selectedDay.value &&
+      [selectedTechnician.value, selectedTechnician.id, selectedTechnician.companyUserDocumentId].includes(editingTemplate?.techId);
+    const destinationRouteIdForNewStops = sameAssignment ? editingTemplate.id : "";
     const recurringById = new Map(allRecurringStops.map(stop => [stop.id, stop]));
     const movingIds = routeStops.map(stop => stop.recurringServiceStopId).filter(id => {
-      if (!id) return false;
+      if (!id || (sameAssignment && previousRssIds.includes(id))) return false;
       const recurring = recurringById.get(id);
       return !recurring || recurring.day !== selectedDay.value || recurring.techId !== selectedTechnician.value;
     });
     try {
+      if (!editingTemplate) {
+        const matchingRoutes = await getDocs(query(
+          collection(db, 'companies', recentlySelectedCompany, 'recurringRoutes'),
+          where("day", "==", selectedDay.value),
+          where("techId", "==", selectedTechnician.value)
+        ));
+        if (matchingRoutes.docs.length > 1) {
+          throw new Error("Multiple routes match this assignment. Open the route you want to edit from Planned Routes.");
+        }
+      }
       if (movingIds.length) {
         const callable = httpsCallable(functions, "updateRecurringServiceStopsRouteAssignment");
         reviewedRoute = await saveWithCurrentWeekReview(callable, {
@@ -685,6 +694,8 @@ const RouteBuilder = () => {
           recurringServiceStopIds: movingIds,
           targetDay: selectedDay.value,
           targetTech: { userId: selectedTechnician.value, userName: selectedTechnician.label },
+          ...(sameAssignment && editingTemplate.techId === selectedTechnician.value
+            ? { destinationRouteId: editingTemplate.id } : {}),
         });
         if (!reviewedRoute) return;
       }
@@ -695,9 +706,6 @@ const RouteBuilder = () => {
       if (editingTemplate) {
         const routeId = editingTemplate.id;
         const routeRef = doc(db, 'companies', recentlySelectedCompany, 'recurringRoutes', routeId);
-
-        // RSS ids that were previously on the template
-        const previousRssIds = getPlannedRouteRssIds(editingTemplate);
 
         // RSS ids that are still present in the edited routeStops
         const currentRssIds = routeStops
@@ -733,18 +741,20 @@ const RouteBuilder = () => {
           });
           newRouteOrder.push(await buildRouteOrderItem(routeStops[i], i, {
             syncExistingRecurringStop: true,
+            destinationRouteId: destinationRouteIdForNewStops,
+            keepSchedule: sameAssignment && previousRssIds.includes(routeStops[i].recurringServiceStopId),
           }));
         }
 
         const routeRecurringServiceStopIds = newRouteOrder
           .map((item) => item.recurringServiceStopId)
           .filter(Boolean);
-        const destinationRoutesSnapshot = await getDocs(query(
+        const destinationRoutesSnapshot = sameAssignment ? null : await getDocs(query(
           collection(db, 'companies', recentlySelectedCompany, 'recurringRoutes'),
           where("day", "==", selectedDay.value),
           where("techId", "==", selectedTechnician.value)
         ));
-        const destinationRouteDoc = destinationRoutesSnapshot.docs.find(routeDoc =>
+        const destinationRouteDoc = destinationRoutesSnapshot?.docs.find(routeDoc =>
           reviewedRoute ? routeDoc.id === reviewedRoute.destinationRouteId : routeDoc.id !== routeId
         ) || null;
         const destinationRouteData = destinationRouteDoc?.data() || {};
@@ -760,7 +770,9 @@ const RouteBuilder = () => {
         await removeRecurringServiceStopsFromOtherPlannedRoutes({
           db,
           companyId: recentlySelectedCompany,
-          recurringServiceStopIds: routeRecurringServiceStopIds,
+          recurringServiceStopIds: sameAssignment
+            ? routeRecurringServiceStopIds.filter(id => !previousRssIds.includes(id))
+            : routeRecurringServiceStopIds,
           destinationRouteId,
         });
 
@@ -769,7 +781,7 @@ const RouteBuilder = () => {
           description: description || destinationRouteData.description || "",
           day: selectedDay.value,
           tech: selectedTechnician.label,
-          techId: selectedTechnician.value,
+          techId: sameAssignment ? editingTemplate.techId : selectedTechnician.value,
           order: routeOrderToSave,
           recurringRouteOrder: routeOrderToSave,
           rssIds: routeRssIdsToSave,
@@ -777,16 +789,33 @@ const RouteBuilder = () => {
           updatedAt: serverTimestamp(),
         };
 
-        const batch = writeBatch(db);
-        batch.set(destinationRouteRef, templateData, { merge: true });
         setRouteSaveProgress({
           action: saveAction,
           current: totalRouteStops,
           total: totalRouteStops,
           detail: "Saving route...",
         });
-        await batch.commit();
-        await syncRecurringStopRouteLinks(routeRecurringServiceStopIds.filter(id => !movingIds.includes(id)), destinationRouteId);
+        if (sameAssignment) {
+          await runTransaction(db, async (transaction) => {
+            const current = (await transaction.get(routeRef)).data();
+            if (!current || current.day !== editingTemplate.day || current.techId !== editingTemplate.techId) {
+              throw new Error("The selected route changed. Reopen it before saving.");
+            }
+            transaction.set(routeRef, {
+              ...templateData,
+              description: description === (editingTemplate.description || "") ? current.description || "" : description,
+              ...mergeEditedPlannedRouteOrder(editingTemplate, current, newRouteOrder),
+            }, { merge: true });
+          });
+        } else {
+          const batch = writeBatch(db);
+          batch.set(destinationRouteRef, templateData, { merge: true });
+          await batch.commit();
+        }
+        const newStopIds = new Set(routeStops.map(stop => stop.newRecurringServiceStopId).filter(Boolean));
+        await syncRecurringStopRouteLinks(routeRecurringServiceStopIds.filter(id =>
+          !movingIds.includes(id) && (!sameAssignment || !previousRssIds.includes(id)) &&
+          (!sameAssignment || !newStopIds.has(id))), destinationRouteId);
 
         toast.success(destinationRouteDoc ? "Route merged successfully!" : "Route successfully updated!");
         navigate('/company/route-management');
@@ -985,7 +1014,9 @@ const RouteBuilder = () => {
   const handleAddStop = (stop) => {
     const stopKey = routeStopKey(stop);
     const selectedType = availableStopTypeSelections[stopKey] || selectedServiceStopType;
-    setRouteStops([...routeStops, stopWithServiceStopType(stop, selectedType)]);
+    const newStop = stop.recurringServiceStopId ? stop : { ...stop, newRecurringServiceStopId: `comp_rss_${uuidv4()}` };
+    setRouteStops((current) => current.some((item) => routeStopKey(item) === stopKey)
+      ? current : [...current, stopWithServiceStopType(newStop, selectedType)]);
     setAvailableStopTypeSelections((current) => {
       const next = { ...current };
       delete next[stopKey];

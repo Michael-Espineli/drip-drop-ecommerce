@@ -493,14 +493,17 @@ const PublicServiceAgreementLanding = () => {
 
                 <dl className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
                   <Field label="Treatment" value={chemicalBillingLabel(agreement)} />
-                  {listDisplay(agreement.separatelyBilledChemicalKeywords) && (
-                    <Field label="Billed Separately" value={listDisplay(agreement.separatelyBilledChemicalKeywords)} />
+                  {agreement.chemicalBillingMode === 'mixed' && agreement.chemicalBillingMixedSelectionMode === 'included' && (
+                    <Field label="Other Dosages" value="Billed separately when used" />
                   )}
-                  {listDisplay(agreement.includedChemicalKeywords) && (
-                    <Field label="Included Chemicals" value={listDisplay(agreement.includedChemicalKeywords)} />
+                  {listDisplay(agreement.separatelyBilledChemicalNames || agreement.separatelyBilledChemicalKeywords) && (
+                    <Field label="Billed Separately" value={listDisplay(agreement.separatelyBilledChemicalNames || agreement.separatelyBilledChemicalKeywords)} />
                   )}
-                  {listDisplay(agreement.customerPurchasedChemicalKeywords) && (
-                    <Field label="Customer Purchased" value={listDisplay(agreement.customerPurchasedChemicalKeywords)} />
+                  {listDisplay(agreement.includedChemicalNames || agreement.includedChemicalKeywords) && (
+                    <Field label="Included Chemicals" value={listDisplay(agreement.includedChemicalNames || agreement.includedChemicalKeywords)} />
+                  )}
+                  {listDisplay(agreement.customerPurchasedChemicalNames || agreement.customerPurchasedChemicalKeywords) && (
+                    <Field label="Customer-Supplied Chemicals" value={listDisplay(agreement.customerPurchasedChemicalNames || agreement.customerPurchasedChemicalKeywords)} />
                   )}
                   {agreement.chemicalBillingNotes && (
                     <div className="sm:col-span-2">

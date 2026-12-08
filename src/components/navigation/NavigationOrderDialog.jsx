@@ -15,15 +15,24 @@ import {
 } from '../../navigation/companyNavigationPreferences';
 import { workspaceButtonClass } from '../workspace/workspaceStyles';
 
+const normalizeSidebarPreferences = (categoryOrder, bookmarkPaths, restPaths) => ({
+    companyNavigationCategoryOrder: normalizeNavigationOrder(categoryOrder),
+    companyNavigationBookmarks: normalizeBookmarkPaths(bookmarkPaths),
+    companyNavigationAllTheRest: normalizeAllTheRestPaths(restPaths),
+});
+
 const NavigationOrderDialog = ({ onClose }) => {
     const context = useContext(Context);
     const { user, dataBaseUser, setDataBaseUser } = context;
     const savedOrder = dataBaseUser?.settings?.companyNavigationCategoryOrder;
     const savedBookmarks = dataBaseUser?.settings?.companyNavigationBookmarks;
     const savedRestPaths = dataBaseUser?.settings?.companyNavigationAllTheRest;
-    const [categoryOrder, setCategoryOrder] = useState(() => normalizeNavigationOrder(savedOrder));
-    const [bookmarkPaths, setBookmarkPaths] = useState(() => normalizeBookmarkPaths(savedBookmarks));
-    const [restPaths, setRestPaths] = useState(() => normalizeAllTheRestPaths(savedRestPaths));
+    const [preferences, setPreferences] = useState(() => normalizeSidebarPreferences(savedOrder, savedBookmarks, savedRestPaths));
+    const {
+        companyNavigationCategoryOrder: categoryOrder,
+        companyNavigationBookmarks: bookmarkPaths,
+        companyNavigationAllTheRest: restPaths,
+    } = preferences;
     const [activePanel, setActivePanel] = useState('Sidebar links');
     const [isSaving, setIsSaving] = useState(false);
     const [saveError, setSaveError] = useState('');
@@ -32,9 +41,7 @@ const NavigationOrderDialog = ({ onClose }) => {
     currentUserIdRef.current = user?.uid;
 
     useEffect(() => {
-        setCategoryOrder(normalizeNavigationOrder(savedOrder));
-        setBookmarkPaths(normalizeBookmarkPaths(savedBookmarks));
-        setRestPaths(normalizeAllTheRestPaths(savedRestPaths));
+        setPreferences(normalizeSidebarPreferences(savedOrder, savedBookmarks, savedRestPaths));
     }, [savedOrder, savedBookmarks, savedRestPaths, user?.uid]);
 
     const candidates = getCompanyNavigationCandidates(context);
@@ -43,25 +50,27 @@ const NavigationOrderDialog = ({ onClose }) => {
     const bookmarkCandidates = mainItems.filter((item) => item.category !== COMPANY_PINNED_CATEGORY);
     const disabled = isSaving || !user?.uid;
 
-    const savePreference = async (field, nextValue, setValue, previousValue, successMessage) => {
+    const savePreferences = async (changes, successMessage) => {
         if (savingRef.current || !user?.uid) return;
         const savingUserId = user.uid;
+        const nextPreferences = { ...preferences, ...changes };
+        const updates = Object.fromEntries(Object.entries(changes).map(([field, value]) => [`settings.${field}`, value]));
         savingRef.current = true;
         setIsSaving(true);
         setSaveError('');
-        setValue(nextValue);
+        setPreferences(nextPreferences);
 
         try {
-            await updateDoc(doc(db, 'users', savingUserId), { [`settings.${field}`]: nextValue });
+            await updateDoc(doc(db, 'users', savingUserId), updates);
             if (currentUserIdRef.current !== savingUserId) return;
             setDataBaseUser((current) => ({
                 ...current,
-                settings: { ...(current?.settings || {}), [field]: nextValue },
+                settings: { ...current?.settings, ...changes },
             }));
             toast.success(successMessage);
         } catch (error) {
             if (currentUserIdRef.current !== savingUserId) return;
-            setValue(previousValue);
+            setPreferences((current) => current === nextPreferences ? preferences : current);
             const message = userFacingErrorMessage(error, 'Could not save your sidebar changes. Please try again.');
             setSaveError(message);
             toast.error(message);
@@ -71,17 +80,24 @@ const NavigationOrderDialog = ({ onClose }) => {
         }
     };
 
-    const saveRestPaths = (nextPaths) => savePreference(
-        'companyNavigationAllTheRest', normalizeAllTheRestPaths(nextPaths), setRestPaths, restPaths, 'Sidebar updated.'
-    );
+    const saveRestPaths = (nextPaths) => savePreferences({ companyNavigationAllTheRest: normalizeAllTheRestPaths(nextPaths) }, 'Sidebar updated.');
 
     const moveCategory = (index, direction) => {
         const nextIndex = index + direction;
         if (nextIndex < 0 || nextIndex >= categoryOrder.length) return;
         const nextOrder = [...categoryOrder];
         [nextOrder[index], nextOrder[nextIndex]] = [nextOrder[nextIndex], nextOrder[index]];
-        savePreference('companyNavigationCategoryOrder', nextOrder, setCategoryOrder, categoryOrder, 'Navigation order updated.');
+        savePreferences({ companyNavigationCategoryOrder: nextOrder }, 'Navigation order updated.');
     };
+
+    const toggleBookmark = (path) => {
+        const nextPaths = bookmarkPaths.includes(path)
+            ? bookmarkPaths.filter((bookmarkPath) => bookmarkPath !== path)
+            : [...bookmarkPaths, path];
+        savePreferences({ companyNavigationBookmarks: nextPaths }, 'Book marks updated.');
+    };
+
+    const resetSidebar = () => savePreferences(normalizeSidebarPreferences(), 'Sidebar reset to default.');
 
     const close = () => { if (!savingRef.current) onClose(); };
     const renderLinkRow = (item, inRest) => (
@@ -162,7 +178,7 @@ const NavigationOrderDialog = ({ onClose }) => {
                                         </li>
                                     ))}
                                 </ol>
-                                <button type="button" disabled={disabled} onClick={() => savePreference('companyNavigationCategoryOrder', DEFAULT_COMPANY_CATEGORY_ORDER, setCategoryOrder, categoryOrder, 'Navigation order updated.')} className={workspaceButtonClass({ tone: 'slate', className: 'mt-4' })}>Reset Default</button>
+                                <button type="button" disabled={disabled} onClick={() => savePreferences({ companyNavigationCategoryOrder: DEFAULT_COMPANY_CATEGORY_ORDER }, 'Navigation order updated.')} className={workspaceButtonClass({ tone: 'slate', className: 'mt-4' })}>Reset Default</button>
                             </div>
                         )}
                         {activePanel === 'Book Marks' && (
@@ -171,7 +187,7 @@ const NavigationOrderDialog = ({ onClose }) => {
                                 <div className="grid gap-2 sm:grid-cols-2">
                                     {bookmarkCandidates.map((item) => (
                                         <label key={item.path} className="flex cursor-pointer items-center gap-3 rounded-md border border-slate-200 p-3 text-sm text-slate-700">
-                                            <input type="checkbox" checked={bookmarkPaths.includes(item.path)} disabled={disabled} aria-label={`Bookmark ${item.title}`} onChange={() => savePreference('companyNavigationBookmarks', bookmarkPaths.includes(item.path) ? bookmarkPaths.filter((path) => path !== item.path) : [...bookmarkPaths, item.path], setBookmarkPaths, bookmarkPaths, 'Book marks updated.')} className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900" />
+                                            <input type="checkbox" checked={bookmarkPaths.includes(item.path)} disabled={disabled} aria-label={`Bookmark ${item.title}`} onChange={() => toggleBookmark(item.path)} className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900" />
                                             <span className="flex h-6 w-6 shrink-0 items-center justify-center text-slate-500 [&>svg]:h-5 [&>svg]:w-5" aria-hidden="true">{item.icon}</span>
                                             <span className="min-w-0 break-words font-medium">{item.title}</span>
                                         </label>
@@ -181,9 +197,12 @@ const NavigationOrderDialog = ({ onClose }) => {
                             </div>
                         )}
                     </div>
-                    <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-4">
+                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-4">
                         <p className="text-xs text-slate-500" role="status">{isSaving ? 'Saving…' : 'Changes save automatically for your account.'}</p>
-                        <button type="button" onClick={close} disabled={isSaving} className={workspaceButtonClass({ tone: 'blue' })}>Done</button>
+                        <div className="ml-auto flex items-center gap-2">
+                            <button type="button" onClick={resetSidebar} disabled={disabled} className={workspaceButtonClass({ tone: 'slate' })}>Reset sidebar</button>
+                            <button type="button" onClick={close} disabled={isSaving} className={workspaceButtonClass({ tone: 'blue' })}>Done</button>
+                        </div>
                     </div>
                 </DialogPanel>
             </div>

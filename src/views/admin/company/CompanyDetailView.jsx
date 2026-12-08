@@ -16,6 +16,7 @@ import { format } from "date-fns/format";
 import { Context } from "../../../context/AuthContext";
 import toast from "react-hot-toast";
 import { getCallableAuthPayload } from "../../../utils/callableAuth";
+import { getCompanyServiceLabels } from "../../../utils/companyServices";
 import CompanyBillingReset from "./CompanyBillingReset";
 
 const CompanyDetailView = () => {
@@ -415,7 +416,7 @@ const CompanyDetailView = () => {
             <div className="mt-4">
               <div className={label}>Services:</div>
               <div className="mt-2 flex flex-wrap gap-2">
-                {(company.services || []).map((item) => (
+                {getCompanyServiceLabels(company.services).map((item) => (
                   <span
                     key={item}
                     className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold

@@ -874,7 +874,7 @@ const ReadingsAndDosages = () => {
                 />
             </Field>
 
-            <Field label="Price">
+            <Field label="Customer price per dosage unit">
                 <TextInput
                     type="text"
                     value={form.price}

@@ -1294,6 +1294,12 @@ const SalesInvoiceDetail = () => {
         {invoice && !companyMismatch && (
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
             <main className="space-y-6">
+              {(invoice.chemicalCustomerPaymentRequired || invoice.chemicalBillingIssues?.length > 0) && (
+                <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                  {invoice.chemicalCustomerPaymentRequired && <p>This invoice includes chemical usage and requires customer payment.</p>}
+                  {invoice.chemicalBillingIssues?.map(issue => <p key={issue}>{issue}</p>)}
+                </div>
+              )}
               {editing ? (
                 <>
                   <form onSubmit={saveInvoice} className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">

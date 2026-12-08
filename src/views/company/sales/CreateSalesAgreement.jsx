@@ -255,7 +255,7 @@ const deriveChemicalBillingFields = (form = {}) => {
       ? normalizeCommaList(form.separatelyBilledChemicalIds)
       : [],
     customerPurchasedChemicalKeywords: [],
-    customerPurchasedChemicalIds: [],
+    customerPurchasedChemicalIds: normalizeCommaList(form.customerPurchasedChemicalIds),
     chemicalBillingNotes: String(form.chemicalBillingNotes || '').trim(),
   };
 };
@@ -484,6 +484,7 @@ const CreateSalesAgreement = () => {
     chemicalBillingMixedSelectionMode: ChemicalBillingMixedSelectionMode.separatelyBilled,
     includedChemicalIds: [],
     separatelyBilledChemicalIds: [],
+    customerPurchasedChemicalIds: [],
     chemicalBillingNotes: '',
     startDate: toInputDate(new Date()),
     expiresAt: '',
@@ -1809,6 +1810,18 @@ const CreateSalesAgreement = () => {
                           onChange={(nextIds) => handleFieldChange('separatelyBilledChemicalIds', nextIds)}
                         />
                       )}
+                    </div>
+                  )}
+                  {form.chemicalBillingMode !== SalesAgreementChemicalBillingMode.includedAll && (
+                    <div className="mt-3">
+                      <ChemicalDosagePicker
+                        id="customerPurchasedChemicalIds"
+                        label="Customer-Supplied Dosages"
+                        selectedIds={form.customerPurchasedChemicalIds}
+                        dosageTemplates={dosageTemplates}
+                        loading={loadingDosageTemplates}
+                        onChange={(nextIds) => handleFieldChange('customerPurchasedChemicalIds', nextIds)}
+                      />
                     </div>
                   )}
                 </div>

@@ -1,3 +1,5 @@
+import CompanySettingsDocumentation from './CompanySettingsDocumentation';
+
 export default function DripDropWorkflowArchitectureDocsPage() {
     const ADMIN_YELLOW = '#efb12f';
     const sections = [
@@ -236,36 +238,24 @@ export default function DripDropWorkflowArchitectureDocsPage() {
         <div className="min-h-screen bg-slate-900 px-2 py-5 text-slate-100 md:px-7">
             <div className="mx-auto max-w-7xl space-y-6">
                 <div className="rounded-xl border border-slate-800/60 bg-slate-950 p-6 shadow-2xl md:p-8">
-                    <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                        <div>
-                            <p
-                                className="text-sm font-semibold uppercase tracking-wide"
-                                style={{ color: ADMIN_YELLOW }}
-                            >
-                                Internal Documentation
-                            </p>
-                            <h1 className="mt-2 text-4xl font-extrabold text-slate-100">
-                                DripDrop Workflow Architecture
-                            </h1>
-                            <p className="mt-3 max-w-3xl text-base text-slate-400">
-                                Architecture overview for jobs, planned labor, shopping integration,
-                                templates, route prep, payroll, billing, and reusable workflow data models.
-                            </p>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                            <StatCard title="Core Modules" value="13" />
-                            <StatCard title="Primary Principle" value="Reuse Records" />
-                        </div>
-                    </div>
+                    <h1 className="text-4xl font-extrabold text-slate-100">Drip Drop Documentation</h1>
+                    <p className="mt-3 max-w-3xl text-base text-slate-400">
+                        Company settings for web and iOS, plus the workflow architecture for jobs, routes, shopping, payroll, and billing.
+                    </p>
                 </div>
 
                 <div className="grid gap-6 lg:grid-cols-[280px_1fr]">
-                    <div className="sticky top-6 h-fit rounded-xl border border-slate-800/60 bg-slate-950 p-5 shadow-2xl">
+                    <nav aria-label="Documentation" className="h-fit rounded-xl border border-slate-800/60 bg-slate-950 p-5 shadow-2xl lg:sticky lg:top-6">
                         <h2 className="mb-4 text-lg font-semibold text-slate-100">
-                            Navigation
+                            On this page
                         </h2>
 
+                        <div className="mb-4 space-y-2">
+                            <a href="#company-settings" className="block rounded-md px-3 py-2 text-sm font-semibold text-[#efb12f] hover:bg-slate-900/70">Company Settings</a>
+                            <a href="#proposed-settings-layout" className="block rounded-md px-3 py-2 text-sm text-slate-300 hover:bg-slate-900/70">Proposed Settings Layout</a>
+                            <a href="#settings-review" className="block rounded-md px-3 py-2 text-sm text-slate-300 hover:bg-slate-900/70">Settings Review Priorities</a>
+                            <a href="#workflow-architecture" className="block rounded-md px-3 py-2 text-sm font-semibold text-slate-100 hover:bg-slate-900/70">Workflow Architecture</a>
+                        </div>
                         <div className="space-y-2">
                             {sections.map((section, index) => (
                                 <a
@@ -277,9 +267,12 @@ export default function DripDropWorkflowArchitectureDocsPage() {
                                 </a>
                             ))}
                         </div>
-                    </div>
+                    </nav>
 
-                    <div className="space-y-6">
+                    <div className="min-w-0 space-y-6">
+                        <CompanySettingsDocumentation />
+
+                        <h2 id="workflow-architecture" className="scroll-mt-6 text-2xl font-bold text-slate-100">Workflow Architecture</h2>
                         {sections.map((section, index) => (
                             <div
                                 id={`section-${index}`}
@@ -421,18 +414,6 @@ export default function DripDropWorkflowArchitectureDocsPage() {
                     </div>
                 </div>
             </div>
-        </div>
-    );
-}
-
-function StatCard({ title, value }) {
-    return (
-        <div className="rounded-lg border border-slate-800/60 bg-slate-900/60 p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {title}
-            </p>
-
-            <p className="mt-2 text-lg font-bold text-slate-100">{value}</p>
         </div>
     );
 }

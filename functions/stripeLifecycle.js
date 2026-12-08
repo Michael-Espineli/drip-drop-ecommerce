@@ -117,6 +117,7 @@ function createStripeLifecycle(db,stripe,now=()=>new Date()){
    if(intentId){processorIntent=await stripe.paymentIntents.retrieve(intentId,{expand:['latest_charge.balance_transaction']},options(event));charge=typeof processorIntent.latest_charge==='object'?processorIntent.latest_charge:null;}
    return async tx=>{
     const [subscriptionSnap,current,paymentSnap,receipts]=await Promise.all([tx.get(record.ref),tx.get(ref),tx.get(paymentRef),tx.get(db.collection('salesPayments').where('invoiceId','==',invoiceId))]);
+    const chemicals=(await tx.get(db.collection('recurringChemicalInvoiceBatches').doc(hash([event.account,invoice.id])))).data();
     const subscription=subscriptionSnap.data() || {},saved=current.data() || {},oldPayment=paymentSnap.data() || {};
     if(subscription.stripeConnectedAccountId!==event.account||subscription.stripeSubscriptionId!==subId||subscription.stripeCustomerId&&subscription.stripeCustomerId!==id(invoice.customer))fail('permission-denied','Stripe invoice does not match its billing customer/account.');
     if(current.exists&&(saved.companyId!==subscription.companyId||saved.stripeConnectedAccountId&&saved.stripeConnectedAccountId!==event.account))fail('permission-denied','Invoice ownership changed.');
@@ -139,7 +140,12 @@ function createStripeLifecycle(db,stripe,now=()=>new Date()){
       stripeGrossPaidCents:outOfBandPaid?0:amountPaid,legacyExternalPaidCents:legacy,paymentReviewRequired:!!review,paymentReviewReason:review?(priorReview?saved.paymentReviewReason || 'stripeReversal':missingExternal?'externalStripeReceiptMissing':'stripeReversal'):'',refundCreditCents:refunded,stripeCreditAmountCents:Number(invoice.pre_payment_credit_notes_amount || 0),stripeAutoAdvance:invoice.auto_advance===true,
       stripePaymentIntentId:intentId,stripeHostedInvoiceUrl:invoice.hosted_invoice_url || '',stripeInvoicePdfUrl:invoice.invoice_pdf || '',receiptUrl:invoice.hosted_invoice_url || '',
       invoiceNumber:invoice.number || saved.invoiceNumber || invoice.id,dueDate:stamp(invoice.due_date),issuedAt:stamp(invoice.created),paidAt:stamp(invoice.status_transitions?.paid_at),
-      lineItems:invoiceLines.map(line=>({id:line.id,name:line.description || 'Recurring service',quantity:line.quantity ?? 1,totalAmountCents:line.amount,unitAmountCents:line.price?.unit_amount ?? line.pricing?.unit_amount_decimal ?? line.amount,metadata:line.metadata || {}})),
+      lineItems:invoiceLines.map(line=>{
+       const chemical=chemicals?.lines?.find(item=>item.id===line.metadata?.chemicalChargeLineId && item.totalAmountCents===line.amount);
+       return chemical?{...chemical,id:line.id}:{id:line.id,name:line.description || 'Recurring service',quantity:line.quantity ?? 1,totalAmountCents:line.amount,unitAmountCents:line.price?.unit_amount ?? line.pricing?.unit_amount_decimal ?? line.amount,metadata:line.metadata || {}};
+      }),
+      ...(chemicals?.status==='complete'?{chemicalBillingIssues:chemicals.issues,chemicalCustomerPaymentRequired:chemicals.customerPaymentRequired===true,
+       ...(chemicals.customerPaymentRequired?{billingCollectionMethod:'manualInvoices'}:{})}:{}),
       lastStripeEventId:event.id,lastStripeEventType:event.type,updatedAt:now(),createdAt:saved.createdAt || stamp(invoice.created) || now()};
     fields.paymentActionRequired=processorIntent?.status==='requires_action' && invoice.status!=='paid';
     fields.lastPaymentFailure=invoice.last_finalization_error?.message || processorIntent?.last_payment_error?.message || '';
@@ -223,9 +229,11 @@ function createStripeLifecycle(db,stripe,now=()=>new Date()){
   if(type==='invoice.created'){
    const handled=await require('./recurringPartCharges').createRecurringPartCharges(db,stripe,now).applyStripeInvoice(event);
    if(!handled)return false;
+   await require('./recurringChemicalCharges').createRecurringChemicalCharges(db,stripe).applyStripeInvoice(event);
    return (await syncInvoice(event,event.data.object.id))!==false;
   }
   if(['invoice.paid','invoice.payment_succeeded','invoice.payment_failed','invoice.payment_action_required','invoice.finalization_failed','invoice.finalized','invoice.updated','invoice.voided','invoice.marked_uncollectible'].includes(type)){
+   if(['invoice.finalized','invoice.paid','invoice.voided'].includes(type))await require('./recurringChemicalCharges').createRecurringChemicalCharges(db,stripe).applyStripeInvoice(event,true);
    const result=await syncInvoice(event,event.data.object.id);return result!==false;
   }
   if(type.startsWith('charge.dispute.')){const dispute=await stripe.disputes.retrieve(event.data.object.id,{},options(event));return reversal(event,id(dispute.charge));}

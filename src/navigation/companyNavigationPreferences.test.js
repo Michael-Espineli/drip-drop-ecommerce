@@ -9,7 +9,7 @@ import {
 
 test('normalizes old and malformed preferences while permitting every sidebar link to move', () => {
     expect(normalizeAllTheRestPaths(null)).toEqual([]);
-    expect(normalizeAllTheRestPaths(['/company/dashboard', '/company/messages', '/company/dashboard', null, '/company/setup-guide', '/admin/users', '/bad'])).toEqual(['/company/dashboard', '/company/messages']);
+    expect(normalizeAllTheRestPaths(['/company/dashboard', '/company/messages', '/company/dashboard', null, '/company/setup-guide', '/company/alerts', '/admin/users', '/bad'])).toEqual(['/company/dashboard', '/company/messages']);
     expect(normalizeBookmarkPaths(['/company/dashboard', '/company/customers', '/company/customers', null])).toEqual(['/company/customers']);
     expect(normalizeNavigationOrder(['Finance', 'Finance', 'NA', null])).toEqual(['Finance', 'Operations', 'Management', 'Marketing', 'Migration']);
 });

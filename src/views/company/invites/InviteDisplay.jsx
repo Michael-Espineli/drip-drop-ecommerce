@@ -22,6 +22,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { db } from "../../../utils/config";
 import { buildCompanyInviteUrl, isCompanyAccessInactive } from "../../../utils/invites";
+import { getCompanyServiceLabels } from "../../../utils/companyServices";
 
 const KNOWN_INVITE_FIELDS = new Set([
   "id",
@@ -202,14 +203,6 @@ const getCompanyDisplayName = (company) =>
 const getCompanyDescription = (company) =>
   company?.bio || company?.description || company?.about || company?.mission || "";
 
-const getCompanyServices = (company) => {
-  if (Array.isArray(company?.services)) return company.services.filter(Boolean);
-  if (typeof company?.services === "string") {
-    return company.services.split(",").map((service) => service.trim()).filter(Boolean);
-  }
-  return [];
-};
-
 const getCompanyServiceAreas = (company) => {
   const areas = company?.serviceZipCodes || company?.serviceAreas || company?.serviceArea || [];
   if (Array.isArray(areas)) return areas.filter(Boolean);
@@ -237,7 +230,7 @@ const averageRating = (reviews) => {
 
 const CompanyPublicPreview = ({ company, reviews, loading, error, companyId }) => {
   const detailPath = companyId ? `/companies-detail/${companyId}` : "";
-  const services = getCompanyServices(company);
+  const services = getCompanyServiceLabels(company?.services);
   const serviceAreas = getCompanyServiceAreas(company);
   const rating = averageRating(reviews);
   const visibleReviews = reviews.slice(0, 3);

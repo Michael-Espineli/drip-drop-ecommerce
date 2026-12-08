@@ -22,6 +22,10 @@ const millis = value => value?.toMillis?.() ?? value?.getTime?.() ?? 0;
 const {invoiceCredits,invoiceDue} = require('./billingMath');
 const { assertCustomerBillingResetIdle } = require('./companyBillingResetState');
 const invoiceBalance = invoiceDue;
+const acceptsCards = account =>
+  account?.charges_enabled === true && (!account.capabilities?.card_payments || account.capabilities.card_payments === 'active');
+const acceptsBankDebits = account =>
+  account?.charges_enabled === true && account.capabilities?.us_bank_account_ach_payments === 'active';
 function canAccess(record, auth, token = '') {
   if (auth?.uid && record.customerUserId === auth.uid) return true;
   if (auth?.uid && auth.token?.email_verified === true && !record.customerUserId && normalized(auth.token.email) === normalized(record.email || record.customerEmail || record.billingEmail) && normalized(auth.token.email)) return true;
@@ -40,18 +44,50 @@ function returnUrl(value, origin) {
   return url;
 }
 function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
+  function authorizedInvoice(snapshot, request) {
+    if (!snapshot.exists) fail('not-found', 'Invoice not found.');
+    const invoice = snapshot.data();
+    if (!canAccess(invoice, request.auth, text(request.data?.accessToken))) {
+      fail('permission-denied', 'Open the invoice email link or sign in with the verified recipient account.');
+    }
+    return invoice;
+  }
+
+  async function availableAccount(invoice) {
+    const company = await db.collection('companies').doc(documentId(invoice.companyId, 'Company')).get();
+    const data = company.data() || {};
+    const connected = accountId(data);
+    if (!billingEnabled(data) || !connected) return null;
+    return { connected, account: await stripe.accounts.retrieve(connected) };
+  }
+
   async function startInvoiceCheckout(request) {
     const data = request.data || {},
       invoiceId = documentId(data.invoiceId, 'Invoice');
+    const invoiceRef = db.collection('salesInvoices').doc(invoiceId);
+    if (data.availabilityOnly === true) {
+      const invoice = authorizedInvoice(await invoiceRef.get(), request);
+      const provider = await availableAccount(invoice);
+      return {
+        cardAvailable: acceptsCards(provider?.account),
+        achAvailable: normalized(invoice.currency || 'usd') === 'usd' && acceptsBankDebits(provider?.account)
+      };
+    }
     const paymentMethodType=data.paymentMethodType || 'card';
     if(!['card','ach'].includes(paymentMethodType))fail('invalid-argument','Choose card or bank account payment.');
     const returnTo = returnUrl(data.returnUrl, request.rawRequest?.headers?.origin);
-    const invoiceRef = db.collection('salesInvoices').doc(invoiceId);
+    const requestedInvoice = authorizedInvoice(await invoiceRef.get(), request);
+    if (paymentMethodType === 'ach' && normalized(requestedInvoice.currency || 'usd') !== 'usd') {
+      fail('failed-precondition', 'Bank account payments require a USD invoice.');
+    }
+    const provider = await availableAccount(requestedInvoice);
+    if (!provider) fail('failed-precondition', 'This company is not accepting online invoice payments. Contact them for payment instructions.');
+    const supported = paymentMethodType === 'ach' ? acceptsBankDebits(provider.account) : acceptsCards(provider.account);
+    if (!supported) {
+      fail('failed-precondition', 'This payment method is unavailable for the company. Contact the company for payment instructions.');
+    }
     const draft = await db.runTransaction(async tx => {
-      const invoiceSnap = await tx.get(invoiceRef);
-      if (!invoiceSnap.exists) fail('not-found', 'Invoice not found.');
-      const invoice = invoiceSnap.data();
-      if (!canAccess(invoice, request.auth, text(data.accessToken))) fail('permission-denied', 'Open the invoice email link or sign in with the verified recipient account.');
+      const invoice = authorizedInvoice(await tx.get(invoiceRef), request);
       if (invoice.paymentReviewRequired) fail('failed-precondition','Contact your company while this payment adjustment is under review.');
       if (invoice.stripeInvoiceId || invoice.stripeHostedInvoiceUrl || invoice.stripeSubscriptionId) fail('failed-precondition', 'Pay this Stripe invoice through its existing hosted invoice page.');
       const staleMutation = invoice.billingMutation && millis(invoice.billingMutation.startedAt) + 120000 <= now().getTime();
@@ -65,6 +101,7 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
       await assertCustomerBillingResetIdle(db, tx, invoice.companyId);
       const connected = accountId(company.data() || {});
       if (!company.exists || !billingEnabled(company.data()) || !connected) fail('failed-precondition', 'This company is not accepting online invoice payments. Contact them for payment instructions.');
+      if (provider.connected !== connected) fail('aborted', 'The company payment account changed. Refresh the invoice and try again.');
       // A single outstanding balance owns one idempotent Checkout attempt, even across two browser tabs.
       const previousId = text(invoice.portalPaymentAttemptId);
       const previous = previousId ? await tx.get(invoiceRef.collection('portalPaymentAttempts').doc(previousId)) : null;
@@ -203,8 +240,6 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
       });
       return startInvoiceCheckout(request);
     }
-    const account = await stripe.accounts.retrieve(draft.attempt.connectedAccount);
-    if (!account.charges_enabled) fail('failed-precondition', 'The company payment account is not ready. Contact the company.');
     const session = await createSession();
     if (!session) return startInvoiceCheckout(request);
     const publish = await db.runTransaction(async tx => {

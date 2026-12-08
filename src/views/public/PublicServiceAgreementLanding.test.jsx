@@ -123,6 +123,17 @@ test('an unpublished agreement never appears on the guest page', async () => {
   expect(screen.queryByText('Weekly Pool Service')).not.toBeInTheDocument();
 });
 
+test('the guest sees selected billed and customer-supplied dosages before acceptance', async () => {
+  commands.getPublicServiceAgreement.mockResolvedValue({ data: { agreement: {
+    ...agreement, chemicalBillingMode: 'mixed', separatelyBilledChemicalNames: ['Liquid chlorine'],
+    customerPurchasedChemicalNames: ['Chlorine tablets'],
+  } } });
+  mount();
+  expect(await screen.findByText('Liquid chlorine')).toBeInTheDocument();
+  expect(screen.getByText('Chlorine tablets')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Accept Service Agreement' })).toBeInTheDocument();
+});
+
 test.each([['guest', privatePath, null, 'acceptPublicSalesServiceAgreement'], ['profile', profilePath, homeowner, 'acceptSalesServiceAgreement']])('the %s acceptance widget retains signature and confirmation behavior', async (_, path, user, callable) => {
   mount(path, user);
   const card = within(await screen.findByRole('region', { name: 'Acceptance' }));

@@ -30,13 +30,6 @@ import {
     todoUserIdSet,
 } from '../utils/models/TodoItem';
 import {
-    ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID,
-    alertBelongsToCompany,
-    alertNeedsAttention,
-    attachAlertNotificationSource,
-    mergeAlertNotifications,
-} from '../utils/models/AlertNotification';
-import {
     JOB_BILLING_STATUS,
     JOB_OPERATION_STATUS,
     isActionableOperationsJob,
@@ -109,7 +102,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
     const { role, recentlySelectedCompany, user, dataBaseUser, companyUserAccess, companyRoleLoading, companyRoleLoaded, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
     const { pathname } = useLocation();
     const [navItemsByCategory, setNavItemsByCategory] = useState({});
-    const [counts, setCounts] = useState({ leads: 0, messages: 0, notifications: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
+    const [counts, setCounts] = useState({ leads: 0, messages: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
     const [isNavigationEditorOpen, setIsNavigationEditorOpen] = useState(false);
     const [isAllTheRestOpen, setIsAllTheRestOpen] = useState(false);
     const { main: mainNavItemsByCategory, allTheRest: allTheRestItems } = splitSidebarNavigation(
@@ -202,7 +195,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
 
     useEffect(() => {
         if (!recentlySelectedCompany || !user || !companyRoleLoaded || companyRoleLoading) {
-            setCounts({ leads: 0, messages: 0, notifications: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, repairRequestSources: {}, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
+            setCounts({ leads: 0, messages: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, repairRequestSources: {}, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
             return;
         }
 
@@ -211,7 +204,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
         let clientStorageFailed = false;
         const deniedCounts = new Set();
 
-        setCounts({ leads: 0, messages: 0, notifications: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, repairRequestSources: {}, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
+        setCounts({ leads: 0, messages: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, repairRequestSources: {}, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
 
         const unsubscribePartApprovals = hasCompanyPermission("400") ? onSnapshot(
             query(
@@ -440,65 +433,6 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
             setCounts(prev => ({ ...prev, messages: 0 }));
         }
 
-        const alertsEnabled = featureFlagsLoaded && isFeatureEnabled(ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID);
-        const firebaseAuthUserId = String(user?.uid || "").trim();
-        let unsubscribeNotifications = () => {};
-        let unsubscribePersonalNotifications = () => {};
-
-        if (alertsEnabled) {
-            const notificationSources = { company: [], personal: [] };
-            const updateNotificationCount = (scope, nextAlerts) => {
-                notificationSources[scope] = nextAlerts;
-                const notifications = mergeAlertNotifications([
-                    ...notificationSources.personal,
-                    ...notificationSources.company,
-                ])
-                    .filter((alert) => alertBelongsToCompany(alert, recentlySelectedCompany))
-                    .filter(alertNeedsAttention)
-                    .length;
-
-                setCounts(prev => ({ ...prev, notifications }));
-            };
-
-            unsubscribeNotifications = onSnapshot(
-                collection(db, "companies", recentlySelectedCompany, "alerts"),
-                snapshot => {
-                    updateNotificationCount(
-                        "company",
-                        snapshot.docs.map((alertDoc) => attachAlertNotificationSource(alertDoc, "company"))
-                    );
-                },
-                error => {
-                    console.error("Error loading notification count:", error);
-                    updateNotificationCount("company", []);
-                }
-            );
-
-            if (firebaseAuthUserId) {
-                unsubscribePersonalNotifications = onSnapshot(
-                    collection(db, "users", firebaseAuthUserId, "alerts"),
-                    snapshot => {
-                        updateNotificationCount(
-                            "personal",
-                            snapshot.docs
-                                .map((alertDoc) => attachAlertNotificationSource(alertDoc, "personal"))
-                                .filter((alert) => alertBelongsToCompany(alert, recentlySelectedCompany))
-                        );
-                    },
-                    error => {
-                        if (!isFirestorePermissionDenied(error)) {
-                            console.error("Error loading personal notification count:", error);
-                        }
-                        updateNotificationCount("personal", []);
-                    }
-                );
-            } else {
-                updateNotificationCount("personal", []);
-            }
-        } else {
-            setCounts(prev => ({ ...prev, notifications: 0 }));
-        }
-
         const todoListEnabled = featureFlagsLoaded && isFeatureEnabled(TODO_LIST_FEATURE_FLAG_ID);
         const canViewAllTodoItems = companyRoleLoaded &&
             !companyRoleLoading &&
@@ -534,8 +468,6 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
             unsubscribePartApprovals();
             unsubscribeRepairRequests.forEach((unsubscribe) => unsubscribe());
             unsubscribeMessages();
-            unsubscribeNotifications();
-            unsubscribePersonalNotifications();
             unsubscribeTodos();
         };
     }, [recentlySelectedCompany, user, dataBaseUser, companyRoleLoaded, companyRoleLoading, companyUserAccess, featureFlagsLoaded, isFeatureEnabled, hasCompanyPermission]);
@@ -576,8 +508,6 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
                 ? counts.leads
                 : item.title === 'Messages'
                     ? counts.messages
-                    : item.title === 'Notifications'
-                        ? counts.notifications
                     : item.title === 'Todo List'
                         ? counts.todoItems
                         : item.title === 'Shopping List'
@@ -605,7 +535,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
                     <span className={`app-sidebar-icon flex h-6 w-6 shrink-0 items-center justify-center ${isActive ? 'app-sidebar-icon-active' : ''} [&>svg]:h-5 [&>svg]:w-5`}>{item.icon}</span>
                     <span className={isCollapsed ? 'lg:hidden' : ''}>{item.title}</span>
                     {count > 0 && (
-                        <span className={`app-sidebar-count ml-auto rounded-full px-2.5 py-0.5 text-xs font-semibold ${['Repair Requests', 'Equipment', 'Part Approvals'].includes(item.title) ? 'app-sidebar-count-attention' : ['Messages', 'Notifications'].includes(item.title) ? 'app-sidebar-count-unread' : ''} ${isCollapsed ? 'lg:absolute lg:-right-1 lg:-top-1 lg:ml-0 lg:flex lg:h-[1.125rem] lg:min-w-[1.125rem] lg:items-center lg:justify-center lg:px-1 lg:text-[0.625rem]' : ''}`}>
+                        <span className={`app-sidebar-count ml-auto rounded-full px-2.5 py-0.5 text-xs font-semibold ${['Repair Requests', 'Equipment', 'Part Approvals'].includes(item.title) ? 'app-sidebar-count-attention' : item.title === 'Messages' ? 'app-sidebar-count-unread' : ''} ${isCollapsed ? 'lg:absolute lg:-right-1 lg:-top-1 lg:ml-0 lg:flex lg:h-[1.125rem] lg:min-w-[1.125rem] lg:items-center lg:justify-center lg:px-1 lg:text-[0.625rem]' : ''}`}>
                             {count > 99 ? '99+' : count}
                         </span>
                     )}

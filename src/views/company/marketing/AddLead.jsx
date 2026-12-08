@@ -7,6 +7,9 @@ import toast from 'react-hot-toast';
 import { v4 as uuidv4 } from 'uuid';
 import AddressAutocomplete from '../../components/AddressAutocomplete';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import useLeadIntakeQuestions from '../../../hooks/useLeadIntakeQuestions';
+import { blankIntakeAnswers, emptyPrivateNotes, privateNotesChanges, readPrivateNotes } from '../../../utils/leads/leadIntake';
+import LeadPrivateNotesFields from './LeadPrivateNotesFields';
 import {
     DEFAULT_LEAD_SOURCES,
     leadSourceId,
@@ -30,20 +33,23 @@ const initialFormData = {
     longitude: null,
 };
 
-const AddLead = () => {
+const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }) => {
     const navigate = useNavigate();
-    const { leadId: routeLeadId } = useParams();
     const db = getFirestore();
-    const { recentlySelectedCompany, user, dataBaseUser } = useContext(Context);
     const { requirePermission } = useCompanyPermissions();
     const isEditing = Boolean(routeLeadId);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [loading, setLoading] = useState(isEditing);
+    const [loadError, setLoadError] = useState('');
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [deletingLead, setDeletingLead] = useState(false);
     const [leadSources, setLeadSources] = useState(DEFAULT_LEAD_SOURCES.map(normalizeLeadSourceItem));
     const [newLeadSource, setNewLeadSource] = useState("");
     const [privateNotesDocExists, setPrivateNotesDocExists] = useState(false);
+    const [savedPrivateNotes, setSavedPrivateNotes] = useState(emptyPrivateNotes);
+    const [intakeDraft, setIntakeDraft] = useState(null);
+    const { questions, loading: loadingQuestions, error: questionsError } = useLeadIntakeQuestions(db, recentlySelectedCompany);
+    const intakeAnswers = intakeDraft ?? (!isEditing && questions.length ? blankIntakeAnswers(questions) : null);
 
     const [formData, setFormData] = useState(initialFormData);
 
@@ -80,11 +86,13 @@ const AddLead = () => {
             return;
         }
 
+        let active = true;
         const fetchLead = async () => {
             setLoading(true);
             try {
                 const leadRef = doc(db, 'homeownerServiceRequests', routeLeadId);
                 const leadSnap = await getDoc(leadRef);
+                if (!active) return;
 
                 if (!leadSnap.exists() || leadSnap.data().companyId !== recentlySelectedCompany) {
                     toast.error('Lead not found or access denied.');
@@ -103,15 +111,18 @@ const AddLead = () => {
                         routeLeadId
                     )
                 );
+                if (!active) return;
                 setPrivateNotesDocExists(privateNotesSnap.exists());
-                const privateNotes = privateNotesSnap.exists() ? privateNotesSnap.data().notes || '' : '';
+                const privateNotes = readPrivateNotes(privateNotesSnap.data());
+                setSavedPrivateNotes(privateNotes);
+                setIntakeDraft(privateNotes.intakeAnswers);
 
                 setFormData({
                     homeownerName: lead.homeownerName || lead.customerName || '',
                     homeownerEmail: lead.homeownerEmail || '',
                     homeownerPhone: lead.homeownerPhone || '',
                     serviceName: lead.serviceName || '',
-                    privateNotes,
+                    privateNotes: privateNotes.notes,
                     serviceDescription: lead.serviceDescription || '',
                     leadSource: lead.leadSource || lead.marketingSource || lead.sourceLabel || lead.source || 'Manual',
                     streetAddress: address.streetAddress || '',
@@ -123,13 +134,14 @@ const AddLead = () => {
                 });
             } catch (error) {
                 console.error('Error loading lead:', error);
-                toast.error(userFacingErrorMessage(error, 'Failed to load lead.'));
+                if (active) setLoadError(userFacingErrorMessage(error, 'Failed to load lead.'));
             } finally {
-                setLoading(false);
+                if (active) setLoading(false);
             }
         };
 
         fetchLead();
+        return () => { active = false; };
     }, [db, isEditing, navigate, recentlySelectedCompany, routeLeadId]);
 
     const handleInputChange = (e) => {
@@ -196,8 +208,9 @@ const AddLead = () => {
             toast.error('Add a homeowner name and service name before saving the lead.');
             return;
         }
-        if (!isEditing && !formData.privateNotes.trim()) {
-            toast.error('Add company private notes before creating the lead.');
+        if (loadError || (!isEditing && loadingQuestions)) return;
+        if (!isEditing && !formData.privateNotes.trim() && !intakeAnswers?.some(({ answer }) => answer.trim())) {
+            toast.error(intakeAnswers ? 'Answer an intake question or add company private notes before creating the lead.' : 'Add company private notes before creating the lead.');
             return;
         }
 
@@ -210,12 +223,13 @@ const AddLead = () => {
             user?.displayName ||
             user?.email ||
             "";
-        const privateNotesPayload = (leadId, includeCreatedAt = false) => {
+        const notesChanges = privateNotesChanges(savedPrivateNotes, { notes: formData.privateNotes, intakeAnswers });
+        const privateNotesPayload = (leadId, fields, includeCreatedAt = false) => {
             const payload = {
                 id: leadId,
                 leadId,
                 companyId: recentlySelectedCompany,
-                notes: formData.privateNotes,
+                ...fields,
                 visibility: 'companyOnly',
                 updatedAt: serverTimestamp(),
             };
@@ -253,10 +267,10 @@ const AddLead = () => {
                     updatedAt: serverTimestamp(),
                 });
 
-                if (formData.privateNotes.trim() || privateNotesDocExists) {
+                if (Object.keys(notesChanges).length) {
                     batch.set(
                         doc(db, 'companies', recentlySelectedCompany, 'leadPrivateNotes', routeLeadId),
-                        privateNotesPayload(routeLeadId, !privateNotesDocExists),
+                        privateNotesPayload(routeLeadId, notesChanges, !privateNotesDocExists),
                         { merge: true }
                     );
                 }
@@ -294,7 +308,7 @@ const AddLead = () => {
             });
             batch.set(
                 doc(db, 'companies', recentlySelectedCompany, 'leadPrivateNotes', newLeadId),
-                privateNotesPayload(newLeadId, true),
+                privateNotesPayload(newLeadId, { notes: formData.privateNotes, ...notesChanges }, true),
                 { merge: true }
             );
             await batch.commit();
@@ -336,6 +350,15 @@ const AddLead = () => {
         );
     }
 
+    if (loadError) {
+        return (
+            <div className="min-h-screen space-y-3 bg-slate-50 p-8 text-slate-900">
+                <p role="alert">{loadError}</p>
+                <button type="button" onClick={() => navigate(returnPath)} className="font-semibold text-blue-700">Back to Lead</button>
+            </div>
+        );
+    }
+
     return (
         <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
             <div className="w-full space-y-6">
@@ -356,24 +379,28 @@ const AddLead = () => {
                     </div>
                 </section>
                 <form onSubmit={handleSubmit} className="grid min-h-[calc(100vh-13rem)] gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.65fr)]">
-                    <section className="flex min-h-[32rem] flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm xl:min-h-[calc(100vh-13rem)]">
+                    <section className="flex min-h-[32rem] min-w-0 flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm xl:min-h-[calc(100vh-13rem)]">
                         <div className="mb-3 flex flex-wrap items-center gap-2">
-                            <label htmlFor="privateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>
+                            {intakeAnswers
+                                ? <h2 className="text-lg font-bold text-slate-950">Company Private Notes</h2>
+                                : <label htmlFor="privateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>}
                             <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-xs font-semibold text-amber-700">
                                 Company only
                             </span>
                         </div>
-                        <textarea
-                            name="privateNotes"
+                        {!isEditing && recentlySelectedCompany && loadingQuestions && <p role="status" className="mb-3 text-sm text-slate-600">Loading intake questions…</p>}
+                        {questionsError && !intakeAnswers && <p role="status" className="mb-3 text-sm text-amber-800">Could not load intake questions. You can still add private notes.</p>}
+                        <LeadPrivateNotesFields
                             id="privateNotes"
-                            value={formData.privateNotes}
-                            onChange={handleInputChange}
-                            rows={24}
-                            className="min-h-[28rem] flex-1 resize-none rounded-md border border-amber-300 bg-white px-4 py-3 text-base leading-7 text-slate-900 shadow-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-100 xl:min-h-0"
-                            placeholder="Add internal lead notes for your team."
-                            required={!isEditing}
+                            notes={formData.privateNotes}
+                            onNotesChange={(notes) => setFormData((previous) => ({ ...previous, privateNotes: notes }))}
+                            intakeAnswers={intakeAnswers}
+                            onIntakeAnswersChange={setIntakeDraft}
+                            onAddQuestions={isEditing && !intakeAnswers && questions.length ? () => setIntakeDraft(blankIntakeAnswers(questions)) : undefined}
+                            disabled={isSubmitting}
                             autoFocus={!isEditing}
-                        ></textarea>
+                            required={!isEditing && !intakeAnswers}
+                        />
                     </section>
 
                     <div className="space-y-6">
@@ -470,7 +497,7 @@ const AddLead = () => {
                             ) : <span />}
                             <div className="flex justify-end gap-3">
                                 <button type="button" onClick={() => navigate(returnPath)} className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50">Cancel</button>
-                                <button type="submit" disabled={isSubmitting || deletingLead} className="inline-flex justify-center rounded-md border border-transparent bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:opacity-50">
+                                <button type="submit" disabled={isSubmitting || deletingLead || (!isEditing && recentlySelectedCompany && loadingQuestions)} className="inline-flex justify-center rounded-md border border-transparent bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:opacity-50">
                                     {isSubmitting ? (isEditing ? 'Saving Lead...' : 'Adding Lead...') : (isEditing ? 'Save Lead' : 'Add Lead')}
                                 </button>
                             </div>
@@ -511,4 +538,16 @@ const AddLead = () => {
     );
 };
 
-export default AddLead;
+export default function AddLead() {
+    const { leadId } = useParams();
+    const { recentlySelectedCompany, user, dataBaseUser } = useContext(Context);
+    return (
+        <LeadEditor
+            key={`${recentlySelectedCompany}:${leadId}`}
+            routeLeadId={leadId}
+            recentlySelectedCompany={recentlySelectedCompany}
+            user={user}
+            dataBaseUser={dataBaseUser}
+        />
+    );
+}

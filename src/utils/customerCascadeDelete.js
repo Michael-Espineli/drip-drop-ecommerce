@@ -236,9 +236,10 @@ export const previewCustomerCascadeDelete = async ({ db, companyId, customerId }
     return { targets: [], contacts: 0, totalReferences: 0 };
   }
 
-  const [targetResults, contactsSnapshot] = await Promise.all([
+  const [targetResults, contactsSnapshot, attachmentsSnapshot] = await Promise.all([
     getDeleteTargetDocs(db, companyId, customerId),
     getCustomerContacts(db, companyId, customerId),
+    getDocs(collection(db, "companies", companyId, "customers", customerId, "attachments")),
   ]);
   const targets = targetResults
     .map(({ target, docs }) => ({
@@ -247,6 +248,9 @@ export const previewCustomerCascadeDelete = async ({ db, companyId, customerId }
       count: docs.length,
     }))
     .filter((item) => item.count > 0);
+  if (attachmentsSnapshot.size) {
+    targets.push({ label: "Attachment links", collectionName: "attachments", count: attachmentsSnapshot.size });
+  }
 
   return {
     targets,
@@ -331,6 +335,7 @@ export const deleteCustomerCascade = async ({ db, companyId, customerId }) => {
     if (deleted) deletedSuggestedWorkDocs += 1;
   }
 
+  deletedSubcollectionDocs += await deleteSubcollections(writer, customerSnapshot, ["attachments"]);
   await writer.delete(customerRef);
   const writeCount = await writer.commit();
   const deletedTargetDocs = targetCounts.reduce((total, item) => total + item.count, 0);

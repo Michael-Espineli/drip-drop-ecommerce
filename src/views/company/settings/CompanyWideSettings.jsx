@@ -16,7 +16,7 @@ import {
   EnvelopeIcon,
   MapIcon,
 } from "@heroicons/react/24/outline";
-import { collection, doc, getCountFromServer, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
+import { collection, doc, getCountFromServer, getDoc, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
 import toast from "react-hot-toast";
 import { Context } from "../../../context/AuthContext";
 import { db } from "../../../utils/config";
@@ -301,7 +301,7 @@ const CompanyWideSettings = () => {
     featureFlagsLoaded,
     isFeatureEnabled,
   } = useContext(Context);
-  const { requirePermission } = useCompanyPermissions();
+  const { requirePermission, can } = useCompanyPermissions();
   const testerStripsEnabled = featureFlagsLoaded && isFeatureEnabled(TESTER_STRIPS_FEATURE_FLAG_ID);
   const currentCompanyId = useRef(recentlySelectedCompany);
   currentCompanyId.current = recentlySelectedCompany;
@@ -698,6 +698,9 @@ const CompanyWideSettings = () => {
                         onChange={(value) => updateSetting(item.key, value)}
                       />
                     ))}
+                    {section.title === "Billing" && recentlySelectedCompany && can("404") && (
+                      <ChemicalBillingSetting key={recentlySelectedCompany} companyId={recentlySelectedCompany} />
+                    )}
                   </div>
                 </section>
               );
@@ -705,6 +708,52 @@ const CompanyWideSettings = () => {
           </div>
         )}
       </div>
+    </div>
+  );
+};
+
+const ChemicalBillingSetting = ({ companyId }) => {
+  const [enabled, setEnabled] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    getDoc(doc(db, "chemicalBillingPolicies", companyId)).then(snapshot => {
+      if (active) setEnabled(snapshot.data()?.enabled === true);
+    }).catch(() => {
+      if (active) setLoadError(true);
+    });
+    return () => { active = false; };
+  }, [companyId]);
+
+  const change = async () => {
+    if (enabled === null || saving) return;
+    setSaving(true);
+    try {
+      const next = !enabled;
+      await setDoc(doc(db, "chemicalBillingPolicies", companyId), {
+        enabled: next,
+        enabledAt: next ? serverTimestamp() : null,
+      });
+      setEnabled(next);
+      toast.success(next ? "Automatic chemical billing enabled." : "Automatic chemical billing disabled.");
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, "Unable to update automatic chemical billing."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 px-5 py-4">
+      <p className="text-sm font-semibold text-slate-900">Add chemical usage to recurring invoices</p>
+      <p className="text-xs text-slate-600">Bills separately charged dosages from stops completed after you enable this setting. Set the customer price per unit in Dosages. Bills with variable chemical charges require customer payment.</p>
+      {loadError ? <p role="alert" className="text-xs text-rose-700">Could not load the chemical billing setting.</p> : (
+        <button type="button" onClick={change} disabled={saving || enabled === null}
+          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-800 disabled:opacity-50">
+          {saving ? "Saving…" : enabled === null ? "Loading…" : enabled ? "Disable chemical billing" : "Enable chemical billing"}
+        </button>
+      )}
     </div>
   );
 };

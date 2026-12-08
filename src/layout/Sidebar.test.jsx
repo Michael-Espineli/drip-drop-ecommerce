@@ -1,12 +1,18 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { getDocs, onSnapshot } from 'firebase/firestore';
 import { getFilteredDocsCount, getServerCount, sumServerCounts, listenForForegroundRefresh } from '../utils/firestoreCounts';
 import { signOut } from 'firebase/auth';
 import { Context } from '../context/AuthContext';
+import MainLayout from './MainLayout';
 import Sidebar from './Sidebar';
 
+jest.mock('./Header', () => ({ showSidebar, setShowSidebar }) => (
+  <button type="button" aria-expanded={showSidebar} onClick={() => setShowSidebar(!showSidebar)}>
+    Open navigation
+  </button>
+));
 jest.mock('../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../utils/config', () => ({ db: {} }));
 jest.mock('firebase/auth', () => ({ getAuth: jest.fn(), signOut: jest.fn() }));
@@ -74,6 +80,42 @@ const renderSidebar = async (value, props) => {
   await act(async () => { await Promise.resolve(); });
   return view;
 };
+
+test('choosing a mobile sidebar link closes the drawer, even on the current page', async () => {
+  const value = {
+    ...context,
+    accountType: 'Company',
+    dataBaseUser: { settings: { companyNavigationAllTheRest: ['/company/part-approvals'] } },
+  };
+
+  render(
+    <MemoryRouter initialEntries={['/company/repair-requests']}>
+      <Context.Provider value={value}>
+        <Routes>
+          <Route element={<MainLayout />}>
+            <Route path="/company/repair-requests" element={<h1>Repair Requests page</h1>} />
+            <Route path="/company/part-approvals" element={<h1>Part Approvals page</h1>} />
+          </Route>
+        </Routes>
+      </Context.Provider>
+    </MemoryRouter>
+  );
+  await act(async () => { await Promise.resolve(); });
+
+  const openNavigation = screen.getByRole('button', { name: 'Open navigation' });
+  fireEvent.click(openNavigation);
+  fireEvent.click(screen.getByRole('button', { name: 'All the rest', expanded: false }));
+  expect(openNavigation).toHaveAttribute('aria-expanded', 'true');
+
+  fireEvent.click(screen.getByRole('link', { name: 'Part Approvals' }));
+  expect(await screen.findByRole('heading', { name: 'Part Approvals page' })).toBeInTheDocument();
+  expect(openNavigation).toHaveAttribute('aria-expanded', 'false');
+
+  fireEvent.click(openNavigation);
+  expect(openNavigation).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(screen.getByRole('link', { name: 'Part Approvals' }));
+  expect(openNavigation).toHaveAttribute('aria-expanded', 'false');
+});
 
 test('the company-scoped badge counts pending approvals and updates as responses arrive', async () => {
   await renderSidebar();

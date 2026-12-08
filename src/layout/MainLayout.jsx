@@ -19,6 +19,11 @@ const MainLayout = () => {
     const { accountType, recentlySelectedCompany } = useContext(Context);
     const location = useLocation();
 
+    // Selecting the current page also creates a new location key.
+    useEffect(() => {
+        setShowSidebar(false);
+    }, [location.key]);
+
     useEffect(() => {
         window.localStorage.setItem('companySidebarCollapsed', String(isCompanySidebarCollapsed));
     }, [isCompanySidebarCollapsed]);

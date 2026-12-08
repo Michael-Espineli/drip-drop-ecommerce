@@ -26,6 +26,7 @@ import {
     WrenchScrewdriverIcon,
 } from '@heroicons/react/24/outline';
 import { functions } from '../../utils/config';
+import { getCompanyServiceLabels } from '../../utils/companyServices';
 import AddressAutocomplete from '../components/AddressAutocomplete';
 import EquipmentCatalogPicker from '../components/equipment/EquipmentCatalogPicker';
 
@@ -273,7 +274,7 @@ const CompanyHeader = ({ company, intakeUrl, onCopy }) => {
                                 <p className="mt-2 max-w-3xl text-sm text-slate-600">{company.bio}</p>
                             )}
                             <div className="mt-3 flex flex-wrap gap-2">
-                                {company.services?.slice(0, 5).map((service) => (
+                                {getCompanyServiceLabels(company.services).slice(0, 5).map((service) => (
                                     <span key={service} className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700">
                                         {service}
                                     </span>

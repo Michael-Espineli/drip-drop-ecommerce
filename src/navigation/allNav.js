@@ -91,7 +91,7 @@ export const allNav = [
     { id: 118, title: 'Pipeline', icon: <FaProjectDiagram />, role: 'Company', path: '/company/pipeline', category: 'NA', permissionId: '630' },
     { id: 38, title: 'Todo List', icon: <FaClipboardList />, role: 'Company', path: '/company/todo-list', category: 'NA', featureFlagId: 'feature_flag_010' },
     { id: 80, title: 'Messages', icon: <MdEmail />, role: 'Company', path: '/company/messages', category: 'NA', featureFlagId: 'feature_flag_001' },
-    { id: 82, title: 'Notifications', icon: <FaBell />, role: 'Company', path: '/company/alerts', category: 'NA', featureFlagId: 'feature_flag_011' },
+    { id: 82, title: 'Notifications', icon: <FaBell />, role: 'Company', path: '/company/alerts', category: 'NA', featureFlagId: 'feature_flag_011', hideFromSidebar: true },
     { id: 81, title: 'Setup Guide', icon: <FaClipboardQuestion />, role: 'Company', path: '/company/setup-guide', category: 'NA', permissionId: '900' },
     //Marketting 
     { id: 64, title: 'Leads', icon: <IoIosPeople />, role: 'Company', path: '/company/leads', category: 'Marketing', permissionId: '610', featureFlagId: 'feature_flag_007' },
@@ -134,7 +134,7 @@ export const allNav = [
     { id: 4, title: 'Equipment', icon: <GiBugNet />, role: 'Client', path: '/client/equipment', category: 'NA' },
     { id: 5, title: 'Companies', icon: <FaRegBuilding />, role: 'Client', path: '/companies', category: 'NA' },
     { id: 6, title: 'Messages', icon: <IoIosChatbubbles />, role: 'Client', path: '/client/chat', category: 'NA', featureFlagId: 'feature_flag_001' },
-    { id: 11, title: 'Notifications', icon: <FaBell />, role: 'Client', path: '/client/notifications', category: 'NA', featureFlagId: 'feature_flag_011' },
+    { id: 11, title: 'Notifications', icon: <FaBell />, role: 'Client', path: '/client/notifications', category: 'NA', featureFlagId: 'feature_flag_011', hideFromSidebar: true },
     { id: 7, title: 'Contracts', icon: <IoDocumentTextOutline />, role: 'Client', path: '/client/service-agreements', category: 'NA' },
     { id: 8, title: 'Part Approvals', icon: <FaClipboardList />, role: 'Client', path: '/client/part-approvals', category: 'NA' },
     { id: 10, title: 'Settings', icon: <FaUserCog />, role: 'Client', path: '/client/settings', category: 'NA' },

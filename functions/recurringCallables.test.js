@@ -7,7 +7,13 @@ admin.initializeApp({ projectId: 'demo-recurring-operations' });
 const realDb = admin.firestore();
 let memory;
 realDb.collection = (...args) => memory.collection(...args);
+realDb.doc = (...args) => memory.doc(...args);
 realDb.runTransaction = (...args) => memory.runTransaction(...args);
+realDb.recursiveDelete = async (ref) => {
+  for (const path of memory.records.keys()) {
+    if (path === ref.path || path.startsWith(`${ref.path}/`)) memory.records.delete(path);
+  }
+};
 realDb.batch = () => {
   const operations = [];
   return { set: (ref, data, options) => operations.push(() => memory.set(ref.path, data, options)),
@@ -72,6 +78,110 @@ test('actual v2 create and retained legacy create accept owner requests and gene
     assert.equal([...memory.records].filter(([path, value]) => path.startsWith(c + '/serviceStops/') && value.recurringServiceStopId === 'new-rss').length, 5);
     assert.equal(memory.records.get(c + '/recurringServiceStop/new-rss').tech, 'Tech');
   }
+});
+
+test('adding to a selected route preserves ordered and ID-only members and never modifies a sibling', async () => {
+  fixture();
+  const preceding = { id: 'first', recurringServiceStopId: 'rss', order: 4 };
+  memory.set(c + '/recurringRoutes/route', { day: 'Monday', techId: 'tech',
+    recurringRouteOrder: [preceding], rssIds: ['original-id-only'] });
+  const sibling = { day: 'Monday', techId: 'tech', order: [], rssIds: [] };
+  memory.set(c + '/recurringRoutes/sibling', sibling);
+  const payload = id => request({ recurringServiceStop: { ...rss, id }, destinationRouteId: 'route' }, 'owner');
+  const results = await Promise.all([general.createFirstRecurringServiceStop2.run(payload('new-a')),
+    general.createFirstRecurringServiceStop2.run(payload('new-b'))]);
+  assert.ok(results.every(result => result.destinationRouteId === 'route'));
+  const route = routeRecord('recurringRoutes', 'route');
+  assert.deepEqual(route.rssIds.slice(0, 2), ['rss', 'original-id-only']);
+  assert.deepEqual(new Set(route.rssIds.slice(2)), new Set(['new-a', 'new-b']));
+  assert.deepEqual(route.order.map(item => item.recurringServiceStopId), route.rssIds);
+  assert.deepEqual(route.order.map(item => item.order), [1, 2, 3, 4]);
+  assert.deepEqual(route.order, route.recurringRouteOrder);
+  assert.deepEqual(routeRecord('recurringRoutes', 'sibling'), sibling);
+  assert.equal(routeRecord('recurringServiceStop', 'new-a').plannedRouteId, 'route');
+  const visits = [...memory.records.values()].filter(stop => stop.recurringServiceStopId === 'new-a' && stop.serviceDate);
+  assert.equal(visits.length, 5);
+  assert.ok(visits.every(stop => stop.plannedRouteId === 'route'));
+  const saved = [...memory.records];
+  assert.equal((await general.createFirstRecurringServiceStop2.run(payload('new-a'))).rssId, 'new-a');
+  assert.deepEqual([...memory.records], saved);
+});
+
+test('a changed destination or failed commit leaves no template, visits, or counters', async () => {
+  fixture();
+  const stop = { ...rss, id: 'new-rss' };
+  const before = [...memory.records];
+  await assert.rejects(general.createFirstRecurringServiceStop2.run(request({
+    recurringServiceStop: { ...stop, day: 'Wednesday' }, destinationRouteId: 'route',
+  }, 'owner')), { code: 'failed-precondition' });
+  assert.deepEqual([...memory.records], before);
+
+  const payload = request({ recurringServiceStop: stop, destinationRouteId: 'route' }, 'owner');
+  const deniedCommit = new (require('./appErrors').HttpsError)('aborted', 'Test commit rejection');
+  memory.commitError = deniedCommit;
+  await assert.rejects(general.createFirstRecurringServiceStop2.run(payload), deniedCommit);
+  assert.deepEqual([...memory.records], before);
+  memory.commitError = null;
+  assert.equal((await general.createFirstRecurringServiceStop2.run(payload)).rssId, 'new-rss');
+});
+
+test('creation without a chosen route never adds a stop to ambiguous or explicitly untouched routes', async () => {
+  fixture();
+  const run = (id, params) => general.createFirstRecurringServiceStop2.run(request({
+    recurringServiceStop: { ...rss, id }, ...params,
+  }, 'owner'));
+  const original = routeRecord('recurringRoutes', 'route');
+  assert.equal((await run('web-create', { syncRoute: false })).destinationRouteId, '');
+  assert.deepEqual(routeRecord('recurringRoutes', 'route'), original);
+  memory.set(c + '/recurringRoutes/sibling', original);
+  await run('legacy-create');
+  assert.deepEqual(routeRecord('recurringRoutes', 'route'), original);
+  assert.deepEqual(routeRecord('recurringRoutes', 'sibling'), original);
+});
+
+test('an existing route using the technician document ID accepts the same canonical technician', async () => {
+  fixture();
+  memory.records.delete(c + '/companyUsers/tech');
+  memory.set(c + '/companyUsers/employee-doc', { userId: 'tech', userName: 'Tech', status: 'Active' });
+  memory.set(c + '/recurringRoutes/route', { techId: 'employee-doc', day: 'Monday' });
+  const result = await general.createFirstRecurringServiceStop2.run(request({
+    recurringServiceStop: { ...rss, id: 'new-rss' }, destinationRouteId: 'route',
+  }, 'owner'));
+  assert.equal(result.destinationRouteId, 'route');
+  assert.equal(routeRecord('recurringRoutes', 'route').techId, 'employee-doc');
+  assert.equal(routeRecord('recurringServiceStop', 'new-rss').techId, 'tech');
+  await timed.onRssCreated.run({ params: { companyId: 'company', rssId: 'new-rss' } });
+  assert.equal(routeRecord('recurringRoutes', 'route').isValid, true);
+});
+
+test('a route listener preserves concurrent additions and older ID-only members', async () => {
+  fixture();
+  const routePath = c + '/recurringRoutes/route';
+  const first = { id: 'original-order', recurringServiceStopId: 'rss', order: 1 };
+  memory.set(routePath, { day: 'Monday', techId: 'tech', order: [first], rssIds: ['legacy'] });
+  memory.set(c + '/recurringServiceStop/legacy', { ...rss, id: 'legacy' });
+  memory.set(c + '/recurringServiceStop/concurrent', { ...rss, id: 'concurrent' });
+  memory.beforeCommit = () => memory.set(routePath, {
+    order: [first, { id: 'added', recurringServiceStopId: 'concurrent', order: 2 }],
+  }, { merge: true });
+  await timed.onRssCreated.run({ params: { companyId: 'company', rssId: 'rss' } });
+  const route = routeRecord('recurringRoutes', 'route');
+  assert.deepEqual(route.rssIds, ['rss', 'concurrent', 'legacy']);
+  assert.deepEqual(route.order.map(item => item.recurringServiceStopId), route.rssIds);
+  assert.deepEqual(route.recurringRouteOrder, route.order);
+});
+
+test('removing the last old stop keeps a stop added while the removal is in progress', async () => {
+  fixture();
+  const routePath = c + '/recurringRoutes/route';
+  const first = { id: 'original-order', recurringServiceStopId: 'rss', order: 1 };
+  memory.set(routePath, { day: 'Monday', techId: 'tech', order: [first], rssIds: ['rss'] });
+  memory.beforeCommit = () => memory.set(routePath, {
+    order: [first, { id: 'added', recurringServiceStopId: 'concurrent', order: 2 }],
+  }, { merge: true });
+  await general.deleteRecurringServiceStop.run(request({ stopId: 'rss' }, 'owner'));
+  assert.deepEqual(routeRecord('recurringRoutes', 'route').rssIds, ['concurrent']);
+  assert.equal(routeRecord('recurringServiceStop', 'rss'), undefined);
 });
 test('actual v2 edit accepts nested iOS-compatible data without allowing pay injection', async () => {
   fixture();

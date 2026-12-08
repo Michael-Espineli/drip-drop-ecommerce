@@ -219,6 +219,9 @@ const queryTargetDocs = async (db, companyId, target, duplicateCustomerId) => {
 const getCustomerContacts = (db, companyId, customerId) =>
   getDocs(collection(db, "companies", companyId, "customers", customerId, "contacts"));
 
+const getCustomerAttachments = (db, companyId, customerId) =>
+  getDocs(collection(db, "companies", companyId, "customers", customerId, "attachments"));
+
 const getMergeReferenceDocs = async (db, companyId, duplicateCustomerId) =>
   Promise.all(referenceTargets.map((target) => queryTargetDocs(db, companyId, target, duplicateCustomerId)));
 
@@ -340,9 +343,10 @@ export const previewCustomerMerge = async ({ db, companyId, duplicateCustomerId 
     return { targets: [], contacts: 0, totalReferences: 0 };
   }
 
-  const [targetResults, contactsSnapshot] = await Promise.all([
+  const [targetResults, contactsSnapshot, attachmentsSnapshot] = await Promise.all([
     getMergeReferenceDocs(db, companyId, duplicateCustomerId),
     getCustomerContacts(db, companyId, duplicateCustomerId),
+    getCustomerAttachments(db, companyId, duplicateCustomerId),
   ]);
   const targets = targetResults
     .map(({ target, docs }) => ({
@@ -351,6 +355,9 @@ export const previewCustomerMerge = async ({ db, companyId, duplicateCustomerId 
       count: docs.length,
     }))
     .filter((item) => item.count > 0);
+  if (attachmentsSnapshot.size) {
+    targets.push({ label: "Attachment links", collectionName: "attachments", count: attachmentsSnapshot.size });
+  }
 
   return {
     targets,
@@ -375,11 +382,12 @@ export const mergeDuplicateCustomers = async ({
 
   const primaryRef = doc(db, "companies", companyId, "customers", primaryCustomerId);
   const duplicateRef = doc(db, "companies", companyId, "customers", duplicateCustomerId);
-  const [primarySnapshot, duplicateSnapshot, targetResults, contactsSnapshot] = await Promise.all([
+  const [primarySnapshot, duplicateSnapshot, targetResults, contactsSnapshot, attachmentsSnapshot] = await Promise.all([
     getDoc(primaryRef),
     getDoc(duplicateRef),
     getMergeReferenceDocs(db, companyId, duplicateCustomerId),
     getCustomerContacts(db, companyId, duplicateCustomerId),
+    getCustomerAttachments(db, companyId, duplicateCustomerId),
   ]);
 
   if (!primarySnapshot.exists()) {
@@ -433,6 +441,11 @@ export const mergeDuplicateCustomers = async ({
     await writer.delete(contactSnapshot.ref);
   }
 
+  for (const attachment of attachmentsSnapshot.docs) {
+    await writer.set(doc(primaryRef, "attachments", attachment.id), attachment.data());
+    await writer.delete(attachment.ref);
+  }
+
   await writer.set(
     doc(db, "companies", companyId, "mergedCustomers", duplicateCustomerId),
     {
@@ -452,6 +465,9 @@ export const mergeDuplicateCustomers = async ({
   const targetCounts = targetResults
     .map(({ target, docs }) => ({ label: target.label, count: docs.length }))
     .filter((item) => item.count > 0);
+  if (attachmentsSnapshot.size) {
+    targetCounts.push({ label: "Attachment links", count: attachmentsSnapshot.size });
+  }
 
   return {
     mergeId,

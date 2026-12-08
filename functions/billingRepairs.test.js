@@ -12,7 +12,7 @@ const plan=()=>({companyId:'company',customerId:'customer',customerUserId:'home'
 function fixture(){
  const db=new MemoryFirestore({'companies/company':{ownerId:'owner',stripeConnectedAccountId:'acct_pool',customerBillingEnabled:true},'salesBillingSubscriptions/sub':plan()});
  const sessions=new Map(),subs=new Map(),calls=[];
- const stripe={accounts:{retrieve:async()=>({charges_enabled:true})},customers:{retrieve:async()=>({id:'cus_pool'}),create:async()=>({id:'cus_pool'})},
+ const stripe={accounts:{retrieve:async()=>({charges_enabled:true,capabilities:{us_bank_account_ach_payments:'active'}})},customers:{retrieve:async()=>({id:'cus_pool'}),create:async()=>({id:'cus_pool'})},
   checkout:{sessions:{create:async(params,options)=>{calls.push(['create',options]);if(!sessions.has(options.idempotencyKey))sessions.set(options.idempotencyKey,{...params,id:`cs_${sessions.size}`,status:'open',url:'https://checkout.stripe.com/example',amount_total:params.line_items[0].price_data.unit_amount,currency:'usd',payment_intent:'pi_payment'});return sessions.get(options.idempotencyKey);},retrieve:async id=>[...sessions.values()].find(s=>s.id===id),expire:async id=>{const session=[...sessions.values()].find(s=>s.id===id);calls.push(['expire',id]);session.status='expired';return session;}}},
   subscriptions:{list:async()=>({data:[...subs.values()],has_more:false}),retrieve:async id=>structuredClone(subs.get(id)),cancel:async id=>{calls.push(['cancel',id]);subs.get(id).status='canceled';return structuredClone(subs.get(id));},update:async(id,patch)=>{calls.push(['update',id,patch]);Object.assign(subs.get(id),patch);return structuredClone(subs.get(id));}},
   paymentIntents:{retrieve:async()=>({latest_charge:{id:'ch_payment'}})}};

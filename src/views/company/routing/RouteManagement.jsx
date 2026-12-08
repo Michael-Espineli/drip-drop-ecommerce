@@ -490,7 +490,7 @@ const RouteManagement = () => {
     const unsubscribeRoutes = onSnapshot(
       query(routesRef),
       (routesSnapshot) => {
-        setAllRoutes(routesSnapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
+        setAllRoutes(routesSnapshot.docs.map((docSnap) => ({ ...docSnap.data(), id: docSnap.id })));
         completeInitialLoad("routes");
       },
       handleSnapshotError
@@ -520,7 +520,7 @@ const RouteManagement = () => {
     const unsubscribeRecurringStops = onSnapshot(
       query(recurringStopsRef),
       (recurringStopsSnapshot) => {
-        setRecurringStops(recurringStopsSnapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
+        setRecurringStops(recurringStopsSnapshot.docs.map((docSnap) => ({ ...docSnap.data(), id: docSnap.id })));
         completeInitialLoad("recurringStops");
       },
       handleSnapshotError

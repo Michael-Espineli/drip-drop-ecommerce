@@ -8,6 +8,7 @@ import {
     GlobeAltIcon,
     PhoneIcon,
 } from '@heroicons/react/24/outline';
+import { getCompanyServiceLabels } from '../../../utils/companyServices';
 
 const profilePathFor = (companyId = '') => `/client/companies/profile/${companyId}`;
 
@@ -51,7 +52,8 @@ const CompanySummaryCard = ({ company, companyId, compact = false }) => {
         id: company?.id || companyId || company?.companyId || '',
     });
     const profilePath = summary.id ? profilePathFor(summary.id) : '';
-    const visibleServices = summary.services.slice(0, compact ? 2 : 4);
+    const serviceLabels = getCompanyServiceLabels(summary.services);
+    const visibleServices = serviceLabels.slice(0, compact ? 2 : 4);
     const websiteHref = safeExternalHref(summary.websiteURL);
 
     return (
@@ -128,9 +130,9 @@ const CompanySummaryCard = ({ company, companyId, compact = false }) => {
                             {service}
                         </span>
                     ))}
-                    {summary.services.length > visibleServices.length && (
+                    {serviceLabels.length > visibleServices.length && (
                         <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-semibold text-gray-500">
-                            +{summary.services.length - visibleServices.length} more
+                            +{serviceLabels.length - visibleServices.length} more
                         </span>
                     )}
                 </div>

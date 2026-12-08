@@ -1,3 +1,4 @@
+import FieldSurveyDetails from "../../../components/fieldSurvey/FieldSurveyDetails";
 import { displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
@@ -1142,6 +1143,7 @@ const ServiceStopDetails = () => {
                         defaultWorkTypeIds: Array.isArray(rawStopData.defaultWorkTypeIds)
                             ? rawStopData.defaultWorkTypeIds
                             : [],
+                        fieldSurvey: rawStopData.fieldSurvey || null,
                         photoUrls: Array.isArray(rawStopData.photoUrls)
                             ? rawStopData.photoUrls
                             : mappedStopData.photoUrls,
@@ -1649,6 +1651,7 @@ const ServiceStopDetails = () => {
     const serviceStopBucket = useMemo(() => getServiceStopBucket(serviceStop), [serviceStop]);
     const serviceStopDeleteLocked = isServiceStopFinished(serviceStop);
     const isServiceAgreementEstimate = serviceStopBucket.id === SERVICE_STOP_TYPE_USE_CASES.serviceAgreementEstimate;
+    const fieldSurvey = serviceStop?.fieldSurvey || null;
     const isJobEstimateStop = serviceStopBucket.id === SERVICE_STOP_TYPE_USE_CASES.jobEstimate;
     const initialSurveyRecommendation = serviceStop?.fieldEstimateWorkflow?.initialSurveyRecommendation || {};
     const savedServiceAgreementPriceCents = Number(
@@ -4457,12 +4460,14 @@ const ServiceStopDetails = () => {
 
                                 <div className="mt-5 grid grid-cols-1 gap-4 border-y border-slate-200 py-4 md:grid-cols-3">
                                     <Field label="Location Name" value={serviceLocation?.nickName || serviceLocation?.name || serviceStop.customerName} />
-                                    <Field label="Gate Code" value={serviceLocation?.gateCode || serviceLocation?.accessCode} />
+                                    <Field label="Gate Code" value={serviceLocation?.fieldSurveyAccess?.gate === "N/A" ? "N/A" : serviceLocation?.gateCode || serviceLocation?.accessCode} />
                                     <Field label="Technician" value={serviceStop.tech} />
                                     <Field label="Survey Date" value={formatDateText(serviceStop.serviceDate)} />
                                     <Field label="Customer" value={serviceStop.customerName} />
                                     <Field label="Address" value={`${serviceStop.address?.streetAddress || ""}${serviceStop.address?.city ? `, ${serviceStop.address.city}` : ""}${serviceStop.address?.state ? `, ${serviceStop.address.state}` : ""}`} />
                                 </div>
+
+                                <FieldSurveyDetails survey={fieldSurvey} location={serviceLocation} />
 
                                 <div className="mt-5">
                                     <h4 className="text-sm font-bold uppercase tracking-wide text-slate-500">Technician Service Notes</h4>

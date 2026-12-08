@@ -1,3 +1,4 @@
+import { SurveyEquipmentAudit, SurveyPropertyAccess, SurveyWaterFeatures } from "../../../components/fieldSurvey/FieldSurveyDetails";
 import { displayReferenceValue } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
@@ -39,6 +40,7 @@ import { loadCustomerTimeline } from '../../../utils/customerTimeline';
 import { deleteCustomerCascade } from '../../../utils/customerCascadeDelete';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import CustomerTimelineGraph from './CustomerTimelineGraph';
+import CustomerAttachments from './CustomerAttachments';
 import { salesCollectionNames } from '../../../utils/models/Sales';
 import PartApprovalCreateModal from '../partApprovals/PartApprovalCreateModal';
 import AddressAutocomplete from '../../components/AddressAutocomplete';
@@ -96,7 +98,7 @@ import {
 } from '../../../utils/companyPermissions';
 
 const customerSections = [
-    { id: 'profile', label: 'Profile', helper: 'Contact, billing, notes, and account status' },
+    { id: 'profile', label: 'Profile', helper: 'Contact, attachments, billing, and account status' },
     { id: 'locations', label: 'Service Locations', helper: 'Properties, bodies of water, equipment, and recent stops' },
     { id: 'operations', label: 'Operations', helper: 'Jobs, repair requests, recurring service, and part approvals' },
     { id: 'history', label: 'History', helper: 'Service, job, lead, chemistry, equipment, and notes timeline' },
@@ -1001,6 +1003,9 @@ const TimelineEventTable = ({ events }) => (
 // Profile Tab
 const ProfileTab = ({
     customer,
+    db,
+    companyId,
+    canEditAttachments,
     isEditing,
     formData = customer,
     newTag,
@@ -1033,6 +1038,13 @@ const ProfileTab = ({
                             </dl>
                         )}
                     </InfoCard>
+                    <CustomerAttachments
+                        key={`${companyId}/${customer.id}`}
+                        db={db}
+                        companyId={companyId}
+                        customerId={customer.id}
+                        canEdit={canEditAttachments}
+                    />
                     <InfoCard title="Notes">
                         <textarea name="notes" value={isEditing ? formData.notes : customer.notes} onChange={onInputChange} rows="6" className="w-full px-3 py-2 border rounded-md" readOnly={!isEditing}></textarea>
                     </InfoCard>
@@ -2079,7 +2091,7 @@ const ServiceLocationsTab = ({ customer }) => {
                                         <p className="mb-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                                             Gate Code
                                         </p>
-                                        <p className="text-sm text-slate-900">{selectedLocation.gateCode || "—"}</p>
+                                        <p className="text-sm text-slate-900">{selectedLocation.fieldSurveyAccess?.gate === "N/A" ? "N/A" : selectedLocation.gateCode || "—"}</p>
                                     </div>
 
                                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
@@ -2092,6 +2104,12 @@ const ServiceLocationsTab = ({ customer }) => {
                                     </div>
                                 </div>
 
+
+                                {selectedLocation.fieldSurveyAccess && (
+                                    <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
+                                        <SurveyPropertyAccess access={selectedLocation.fieldSurveyAccess} showLockboxCode />
+                                    </div>
+                                )}
 
                                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
                                     <div className="rounded-lg border border-slate-200 bg-white p-3">
@@ -3003,6 +3021,11 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
                                     </div>
                                 </div>
 
+                                {bow.fieldSurveyProfile && (
+                                    <div className="mt-3">
+                                        <SurveyWaterFeatures profile={bow.fieldSurveyProfile} />
+                                    </div>
+                                )}
                                 <div className="mt-3">
                                     <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
                                         Notes
@@ -3125,6 +3148,7 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
                                         )}
                                     </div>
 
+                                    <SurveyEquipmentAudit audit={eq.fieldSurveyAudit} />
                                     {eq.notes && (
                                         <p className="mt-2 line-clamp-2 text-xs text-slate-500">
                                             {eq.notes}
@@ -6021,6 +6045,9 @@ export default function CustomerDetails() {
                         {activeTab === 'profile' && (
                             <ProfileTab
                                 customer={customer}
+                                db={db}
+                                companyId={recentlySelectedCompany}
+                                canEditAttachments={can('14')}
                                 isEditing={isProfileEditing}
                                 formData={profileFormData || customer}
                                 newTag={profileNewTag}

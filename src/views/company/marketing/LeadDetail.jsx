@@ -30,6 +30,8 @@ import {
     FaFileSignature,
 } from 'react-icons/fa';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import useLeadIntakeQuestions from '../../../hooks/useLeadIntakeQuestions';
+import { blankIntakeAnswers, emptyPrivateNotes, privateNotesChanges, readPrivateNotes } from '../../../utils/leads/leadIntake';
 import { SERVICE_STOP_TYPE_USE_CASES } from '../../../utils/serviceStopTypes/serviceStopTypeResolver';
 import {
     DEFAULT_LEAD_SOURCES,
@@ -39,6 +41,7 @@ import {
     pipelineLeadSourcesRef,
 } from '../../../utils/customerPipeline';
 import LeadCancellationDialog from './LeadCancellationDialog';
+import LeadPrivateNotesFields from './LeadPrivateNotesFields';
 import {
     cancelLeadWithOptions,
     normalizeLeadCancellationKey,
@@ -355,8 +358,20 @@ const getVisitBadge = (visit) => {
 
 export default function LeadDetail() {
     const { leadId } = useParams();
-    const navigate = useNavigate();
     const { recentlySelectedCompany, user, dataBaseUser } = useContext(Context);
+    return (
+        <LeadDetailView
+            key={`${recentlySelectedCompany}:${leadId}`}
+            leadId={leadId}
+            recentlySelectedCompany={recentlySelectedCompany}
+            user={user}
+            dataBaseUser={dataBaseUser}
+        />
+    );
+}
+
+function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser }) {
+    const navigate = useNavigate();
     const { can, requirePermission } = useCompanyPermissions();
     const db = getFirestore();
 
@@ -371,9 +386,15 @@ export default function LeadDetail() {
     const [savingDescription, setSavingDescription] = useState(false);
     const [descriptionDraft, setDescriptionDraft] = useState('');
     const [savingPrivateNotes, setSavingPrivateNotes] = useState(false);
-    const [privateNotesDraft, setPrivateNotesDraft] = useState('');
-    const [privateNotesSavedValue, setPrivateNotesSavedValue] = useState('');
+    const [privateNotesDraft, setPrivateNotesDraft] = useState(emptyPrivateNotes);
+    const [savedPrivateNotes, setSavedPrivateNotes] = useState(emptyPrivateNotes);
     const [privateNotesDocExists, setPrivateNotesDocExists] = useState(false);
+    const [privateNotesLoadError, setPrivateNotesLoadError] = useState('');
+    const { questions, error: questionsError } = useLeadIntakeQuestions(db, recentlySelectedCompany);
+    const notesChanges = privateNotesChanges(savedPrivateNotes, privateNotesDraft);
+    const notesChanged = Object.keys(notesChanges).length > 0;
+    const canEditPrivateNotes = can('614') && !privateNotesLoadError;
+    const canAddIntakeQuestions = canEditPrivateNotes && !privateNotesDraft.intakeAnswers && questions.length > 0;
     const [savingStatus, setSavingStatus] = useState(false);
     const [showCancelReason, setShowCancelReason] = useState(false);
     const [cancelReasonDraft, setCancelReasonDraft] = useState('');
@@ -419,6 +440,7 @@ export default function LeadDetail() {
             return;
         }
 
+        let active = true;
         const fetchLeadDetails = async () => {
             setLoading(true);
             setEstimate(null);
@@ -429,6 +451,7 @@ export default function LeadDetail() {
             try {
                 const leadRef = doc(db, 'homeownerServiceRequests', leadId);
                 const docSnap = await getDoc(leadRef);
+                if (!active) return;
 
                 if (docSnap.exists() && docSnap.data().companyId === recentlySelectedCompany) {
                     const leadData = docSnap.data();
@@ -446,19 +469,16 @@ export default function LeadDetail() {
                     setLeadSourceDraft(leadData.leadSource || leadData.marketingSource || leadData.sourceLabel || leadData.source || 'Manual');
                     setCancelReasonDraft(leadData.lostReason || leadData.cancelReason || leadData.statusChangeReason || '');
 
-                    const privateNotesSnap = await getDoc(
-                        doc(
-                            db,
-                            'companies',
-                            recentlySelectedCompany,
-                            'leadPrivateNotes',
-                            leadId
-                        )
-                    );
-                    setPrivateNotesDocExists(privateNotesSnap.exists());
-                    const privateNotes = privateNotesSnap.exists() ? privateNotesSnap.data().notes || '' : '';
-                    setPrivateNotesDraft(privateNotes);
-                    setPrivateNotesSavedValue(privateNotes);
+                    try {
+                        const privateNotesSnap = await getDoc(doc(db, 'companies', recentlySelectedCompany, 'leadPrivateNotes', leadId));
+                        if (!active) return;
+                        const privateNotes = readPrivateNotes(privateNotesSnap.data());
+                        setPrivateNotesDocExists(privateNotesSnap.exists());
+                        setPrivateNotesDraft(privateNotes);
+                        setSavedPrivateNotes(privateNotes);
+                    } catch (error) {
+                        if (active) setPrivateNotesLoadError(userFacingErrorMessage(error, 'Could not load private notes.'));
+                    }
 
                     if (leadData.estimateId) {
                         const estimateRef = doc(db, 'contracts', leadData.estimateId);
@@ -587,13 +607,14 @@ export default function LeadDetail() {
                 }
             } catch (error) {
                 console.error('Error fetching lead details:', error);
-                toast.error(userFacingErrorMessage(error, 'Failed to fetch lead details.'));
+                if (active) toast.error(userFacingErrorMessage(error, 'Failed to fetch lead details.'));
             } finally {
-                setLoading(false);
+                if (active) setLoading(false);
             }
         };
 
         fetchLeadDetails();
+        return () => { active = false; };
     }, [leadId, recentlySelectedCompany, db, navigate]);
 
     const actorName = `${dataBaseUser?.firstName || ''} ${dataBaseUser?.lastName || ''}`.trim() ||
@@ -1007,9 +1028,8 @@ export default function LeadDetail() {
     };
 
     const savePrivateNotes = async () => {
+        if (!lead || !recentlySelectedCompany || !notesChanged || savingPrivateNotes || privateNotesLoadError) return;
         if (!requirePermission("614", "update leads")) return;
-        if (!lead || !recentlySelectedCompany) return;
-        if (privateNotesDraft === privateNotesSavedValue) return;
 
         setSavingPrivateNotes(true);
         try {
@@ -1024,7 +1044,7 @@ export default function LeadDetail() {
                 id: leadId,
                 leadId,
                 companyId: recentlySelectedCompany,
-                notes: privateNotesDraft,
+                ...notesChanges,
                 visibility: 'companyOnly',
                 updatedAt: serverTimestamp(),
             };
@@ -1035,7 +1055,7 @@ export default function LeadDetail() {
 
             await setDoc(privateNotesRef, payload, { merge: true });
             setPrivateNotesDocExists(true);
-            setPrivateNotesSavedValue(privateNotesDraft);
+            setSavedPrivateNotes(privateNotesDraft);
             toast.success('Private notes saved.');
         } catch (error) {
             console.error('Error updating private lead notes:', error);
@@ -1437,39 +1457,47 @@ export default function LeadDetail() {
                 </section>
 
                 <div className="grid min-h-[calc(100vh-13rem)] gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.65fr)]">
-                    <section className="flex min-w-0 min-h-[32rem] flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm xl:min-h-[calc(100vh-13rem)]">
+                    <section
+                        className="flex min-w-0 min-h-[32rem] flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm xl:min-h-[calc(100vh-13rem)]"
+                        onBlur={(event) => {
+                            if (canEditPrivateNotes && !event.currentTarget.contains(event.relatedTarget)) savePrivateNotes();
+                        }}
+                    >
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                             <div className="flex flex-wrap items-center gap-2">
-                                <label htmlFor="leadPrivateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>
+                                {privateNotesLoadError || privateNotesDraft.intakeAnswers
+                                    ? <h2 className="text-lg font-bold text-slate-950">Company Private Notes</h2>
+                                    : <label htmlFor="leadPrivateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>}
                                 <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-xs font-semibold text-amber-700">
                                     Company only
                                 </span>
                             </div>
-                            {can("614") && (
+                            {canEditPrivateNotes && (
                                 <button
                                     type="button"
                                     onClick={savePrivateNotes}
-                                    disabled={savingPrivateNotes || privateNotesDraft === privateNotesSavedValue}
+                                    disabled={savingPrivateNotes || !notesChanged}
                                     className="rounded-md border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                     {savingPrivateNotes ? 'Saving...' : 'Save Notes'}
                                 </button>
                             )}
                         </div>
-                        <textarea
-                            id="leadPrivateNotes"
-                            rows={24}
-                            className="min-h-[28rem] w-full flex-1 resize-none rounded-md border border-amber-300 bg-white px-4 py-3 text-base leading-7 text-slate-900 shadow-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-100 xl:min-h-0"
-                            placeholder="Add internal lead notes for your team."
-                            value={privateNotesDraft}
-                            onChange={(event) => setPrivateNotesDraft(event.target.value)}
-                            readOnly={!can("614")}
-                            onBlur={() => {
-                                if (can("614") && !savingPrivateNotes && privateNotesDraft !== privateNotesSavedValue) {
-                                    savePrivateNotes();
-                                }
-                            }}
-                        />
+                        {privateNotesLoadError ? <p role="alert" className="text-sm text-rose-700">{privateNotesLoadError}</p> : (
+                            <>
+                                {questionsError && !privateNotesDraft.intakeAnswers && canEditPrivateNotes && <p role="status" className="mb-3 text-sm text-amber-800">Could not load intake questions. You can still add private notes.</p>}
+                                <LeadPrivateNotesFields
+                                    id="leadPrivateNotes"
+                                    notes={privateNotesDraft.notes}
+                                    onNotesChange={(notes) => setPrivateNotesDraft((previous) => ({ ...previous, notes }))}
+                                    intakeAnswers={privateNotesDraft.intakeAnswers}
+                                    onIntakeAnswersChange={(intakeAnswers) => setPrivateNotesDraft((previous) => ({ ...previous, intakeAnswers }))}
+                                    onAddQuestions={canAddIntakeQuestions
+                                        ? () => setPrivateNotesDraft((previous) => ({ ...previous, intakeAnswers: blankIntakeAnswers(questions) })) : undefined}
+                                    readOnly={!canEditPrivateNotes}
+                                />
+                            </>
+                        )}
                     </section>
 
                     <div className="min-w-0 space-y-6">

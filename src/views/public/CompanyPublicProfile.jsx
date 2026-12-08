@@ -16,6 +16,7 @@ import {
 } from '@heroicons/react/24/outline';
 import toast from 'react-hot-toast';
 import { functions } from '../../utils/config';
+import { getCompanyServiceLabels } from '../../utils/companyServices';
 
 const safeExternalHref = (value = '') => {
     const text = String(value || '').trim();
@@ -149,7 +150,7 @@ export default function CompanyPublicProfile() {
     }
 
     const websiteHref = safeExternalHref(company.website || company.websiteURL);
-    const services = Array.isArray(company.services) ? company.services : [];
+    const services = getCompanyServiceLabels(company.services);
     const serviceAreas = Array.isArray(company.serviceAreas) ? company.serviceAreas : [];
     const zipCodes = Array.isArray(company.serviceZipCodes) ? company.serviceZipCodes : [];
     const headerImageUrl = company.publicHeaderImageUrl || company.headerImageUrl || company.coverPhotoUrl || company.coverImageUrl || '';

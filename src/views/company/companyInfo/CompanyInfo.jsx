@@ -17,113 +17,11 @@ import {
   FaTrash,
 } from 'react-icons/fa';
 import { db } from '../../../utils/config';
+import { formatCompanyServiceLabel, getCompanyServiceOption, SERVICE_OPTIONS } from '../../../utils/companyServices';
 import { Context } from '../../../context/AuthContext';
 import { MultiLocationMap } from '../../components/MultiLocationMap';
 
 const GOOGLE_MAPS_GEOCODE_KEY = 'AIzaSyCeLjQNGFZ6W7pIYIXECBq7N47TBNKhivE';
-
-const SERVICE_OPTIONS = [
-  { value: 'pool_cleaning', label: 'Pool Cleaning' },
-  { value: 'equipment_repair', label: 'Equipment Repair' },
-  { value: 'chemical_balancing', label: 'Chemical Balancing' },
-  { value: 'leak_detection', label: 'Leak Detection' },
-  { value: 'pool_inspection', label: 'Pool Inspection' },
-  { value: 'filter_cleaning', label: 'Filter Cleaning' },
-  { value: 'cartridge_filter_replacement', label: 'Cartridge Filter Replacement' },
-  { value: 'de_filter_service', label: 'DE Filter Service' },
-  { value: 'sand_filter_service', label: 'Sand Filter Service' },
-  { value: 'pump_repair', label: 'Pump Repair' },
-  { value: 'pump_replacement', label: 'Pump Replacement' },
-  { value: 'variable_speed_pump_installation', label: 'Variable Speed Pump Installation' },
-  { value: 'motor_replacement', label: 'Motor Replacement' },
-  { value: 'heater_repair', label: 'Heater Repair' },
-  { value: 'heater_installation', label: 'Heater Installation' },
-  { value: 'heat_pump_service', label: 'Heat Pump Service' },
-  { value: 'automation_setup', label: 'Automation Setup' },
-  { value: 'automation_repair', label: 'Automation Repair' },
-  { value: 'salt_system_installation', label: 'Salt System Installation' },
-  { value: 'salt_cell_cleaning', label: 'Salt Cell Cleaning' },
-  { value: 'salt_cell_replacement', label: 'Salt Cell Replacement' },
-  { value: 'chlorine_generator_service', label: 'Chlorine Generator Service' },
-  { value: 'pool_opening', label: 'Pool Opening' },
-  { value: 'pool_closing', label: 'Pool Closing' },
-  { value: 'green_pool_cleanup', label: 'Green Pool Cleanup' },
-  { value: 'algae_treatment', label: 'Algae Treatment' },
-  { value: 'black_algae_treatment', label: 'Black Algae Treatment' },
-  { value: 'phosphate_treatment', label: 'Phosphate Treatment' },
-  { value: 'water_testing', label: 'Water Testing' },
-  { value: 'water_chemistry_startup', label: 'Water Chemistry Startup' },
-  { value: 'acid_wash', label: 'Acid Wash' },
-  { value: 'chlorine_wash', label: 'Chlorine Wash' },
-  { value: 'tile_cleaning', label: 'Tile Cleaning' },
-  { value: 'tile_repair', label: 'Tile Repair' },
-  { value: 'coping_repair', label: 'Coping Repair' },
-  { value: 'plaster_repair', label: 'Plaster Repair' },
-  { value: 'resurfacing_consultation', label: 'Resurfacing Consultation' },
-  { value: 'pool_remodeling_consultation', label: 'Pool Remodeling Consultation' },
-  { value: 'pool_light_repair', label: 'Pool Light Repair' },
-  { value: 'led_light_upgrade', label: 'LED Light Upgrade' },
-  { value: 'gfci_troubleshooting', label: 'GFCI Troubleshooting' },
-  { value: 'electrical_diagnostics', label: 'Electrical Diagnostics' },
-  { value: 'plumbing_leak_repair', label: 'Plumbing Leak Repair' },
-  { value: 'valve_repair', label: 'Valve Repair' },
-  { value: 'valve_replacement', label: 'Valve Replacement' },
-  { value: 'skimmer_repair', label: 'Skimmer Repair' },
-  { value: 'skimmer_replacement', label: 'Skimmer Replacement' },
-  { value: 'main_drain_service', label: 'Main Drain Service' },
-  { value: 'return_line_repair', label: 'Return Line Repair' },
-  { value: 'vacuum_line_repair', label: 'Vacuum Line Repair' },
-  { value: 'cleaner_repair', label: 'Cleaner Repair' },
-  { value: 'robotic_cleaner_setup', label: 'Robotic Cleaner Setup' },
-  { value: 'pressure_cleaner_service', label: 'Pressure Cleaner Service' },
-  { value: 'suction_cleaner_service', label: 'Suction Cleaner Service' },
-  { value: 'pool_cover_installation', label: 'Pool Cover Installation' },
-  { value: 'pool_cover_repair', label: 'Pool Cover Repair' },
-  { value: 'safety_cover_service', label: 'Safety Cover Service' },
-  { value: 'solar_cover_service', label: 'Solar Cover Service' },
-  { value: 'solar_heating_repair', label: 'Solar Heating Repair' },
-  { value: 'solar_heating_installation', label: 'Solar Heating Installation' },
-  { value: 'spa_cleaning', label: 'Spa Cleaning' },
-  { value: 'spa_chemical_service', label: 'Spa Chemical Service' },
-  { value: 'spa_heater_repair', label: 'Spa Heater Repair' },
-  { value: 'spa_jet_repair', label: 'Spa Jet Repair' },
-  { value: 'spa_drain_and_fill', label: 'Spa Drain and Fill' },
-  { value: 'water_feature_repair', label: 'Water Feature Repair' },
-  { value: 'fountain_service', label: 'Fountain Service' },
-  { value: 'waterfall_service', label: 'Waterfall Service' },
-  { value: 'deck_jet_repair', label: 'Deck Jet Repair' },
-  { value: 'autofill_repair', label: 'Autofill Repair' },
-  { value: 'autofill_installation', label: 'Autofill Installation' },
-  { value: 'pool_drain_and_refill', label: 'Pool Drain and Refill' },
-  { value: 'calcium_removal', label: 'Calcium Removal' },
-  { value: 'scale_treatment', label: 'Scale Treatment' },
-  { value: 'stain_treatment', label: 'Stain Treatment' },
-  { value: 'metal_sequestration', label: 'Metal Sequestration' },
-  { value: 'enzyme_treatment', label: 'Enzyme Treatment' },
-  { value: 'filter_pressure_diagnostics', label: 'Filter Pressure Diagnostics' },
-  { value: 'flow_issue_diagnostics', label: 'Flow Issue Diagnostics' },
-  { value: 'air_leak_diagnostics', label: 'Air Leak Diagnostics' },
-  { value: 'priming_issue_repair', label: 'Priming Issue Repair' },
-  { value: 'equipment_pad_inspection', label: 'Equipment Pad Inspection' },
-  { value: 'equipment_pad_plumbing', label: 'Equipment Pad Plumbing' },
-  { value: 'equipment_upgrade_consultation', label: 'Equipment Upgrade Consultation' },
-  { value: 'new_pool_startup', label: 'New Pool Startup' },
-  { value: 'pool_school_orientation', label: 'Pool School Orientation' },
-  { value: 'weekly_maintenance', label: 'Weekly Maintenance' },
-  { value: 'biweekly_maintenance', label: 'Biweekly Maintenance' },
-  { value: 'one_time_cleaning', label: 'One Time Cleaning' },
-  { value: 'vacation_pool_care', label: 'Vacation Pool Care' },
-  { value: 'storm_cleanup', label: 'Storm Cleanup' },
-  { value: 'debris_removal', label: 'Debris Removal' },
-  { value: 'fire_ash_cleanup', label: 'Fire Ash Cleanup' },
-  { value: 'hoa_pool_maintenance', label: 'HOA Pool Maintenance' },
-  { value: 'commercial_pool_maintenance', label: 'Commercial Pool Maintenance' },
-  { value: 'apartment_pool_service', label: 'Apartment Pool Service' },
-  { value: 'hotel_pool_service', label: 'Hotel Pool Service' },
-  { value: 'municipal_pool_service', label: 'Municipal Pool Service' },
-  { value: 'warranty_inspection', label: 'Warranty Inspection' },
-  { value: 'pre_purchase_pool_inspection', label: 'Pre-Purchase Pool Inspection' },
-];
 
 const toList = (value) => {
   if (Array.isArray(value)) {
@@ -139,35 +37,9 @@ const toList = (value) => {
 
 const listToText = (value, formatter = (item) => item) => toList(value).map(formatter).join(', ');
 
-const labelize = (value) => String(value || '')
-  .replace(/([A-Z])/g, ' $1')
-  .replace(/[_-]/g, ' ')
-  .trim()
-  .replace(/\b\w/g, (char) => char.toUpperCase());
-
-const formatOfferingLabel = (value) => {
-  const text = String(value || '').trim();
-  const option = SERVICE_OPTIONS.find((service) => (
-    service.value.toLowerCase() === text.toLowerCase()
-    || service.label.toLowerCase() === text.toLowerCase()
-  ));
-
-  return option?.label || labelize(text);
-};
-
-const getOfferingOption = (value) => {
-  const text = String(value || '').trim();
-  if (!text) return null;
-
-  return SERVICE_OPTIONS.find((service) => (
-    service.value.toLowerCase() === text.toLowerCase()
-    || service.label.toLowerCase() === text.toLowerCase()
-  )) || null;
-};
-
 const normalizeOfferingValue = (value) => {
   const text = String(value || '').trim();
-  const option = getOfferingOption(text);
+  const option = getCompanyServiceOption(text);
 
   return option?.value || text;
 };
@@ -373,7 +245,7 @@ const OfferingsField = ({
     () => new Set(selectedServices.map((service) => service.toLowerCase())),
     [selectedServices]
   );
-  const selectedCustomServices = selectedServices.filter((service) => !getOfferingOption(service));
+  const selectedCustomServices = selectedServices.filter((service) => !getCompanyServiceOption(service));
   const filteredOptions = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
     if (!query) return SERVICE_OPTIONS;
@@ -424,7 +296,7 @@ const OfferingsField = ({
       </div>
 
       {!editMode ? (
-        <BadgeList items={value} formatter={formatOfferingLabel} />
+        <BadgeList items={value} formatter={formatCompanyServiceLabel} />
       ) : (
         <div className="mt-2 space-y-3">
           <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
@@ -500,11 +372,11 @@ const OfferingsField = ({
                     key={service}
                     className="inline-flex items-center gap-2 rounded-full border border-blue-200 bg-white px-2.5 py-1 text-xs font-semibold text-blue-800"
                   >
-                    {formatOfferingLabel(service)}
+                    {formatCompanyServiceLabel(service)}
                     <button
                       type="button"
                       onClick={() => removeService(service)}
-                      aria-label={`Remove ${formatOfferingLabel(service)}`}
+                      aria-label={`Remove ${formatCompanyServiceLabel(service)}`}
                       className="rounded-full p-0.5 text-blue-500 hover:bg-blue-100 hover:text-blue-800"
                     >
                       <FaTrash className="text-[10px]" />
@@ -517,7 +389,7 @@ const OfferingsField = ({
 
           {selectedCustomServices.length > 0 && (
             <p className="text-xs text-slate-500">
-              Custom: {selectedCustomServices.map(formatOfferingLabel).join(', ')}
+              Custom: {selectedCustomServices.map(formatCompanyServiceLabel).join(', ')}
             </p>
           )}
 
@@ -797,7 +669,7 @@ const CompanyInfo = () => {
         <section className="grid gap-4 sm:grid-cols-3">
           <StatTile icon={FaMapMarkerAlt} label="Service ZIPs" value={summary.zipCount} helper={compactList(formData.serviceZipCodes, 3)} />
           <StatTile icon={FaGlobe} label="Service Areas" value={summary.areaCount} helper={compactList(formData.serviceAreas, 3)} />
-          <StatTile icon={FaBuilding} label="Offerings" value={summary.offeringCount} helper={compactList(formData.services, 3, formatOfferingLabel)} />
+          <StatTile icon={FaBuilding} label="Offerings" value={summary.offeringCount} helper={compactList(formData.services, 3, formatCompanyServiceLabel)} />
         </section>
 
         <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">

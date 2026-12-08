@@ -201,11 +201,15 @@ service cloud.firestore {
     function canManageCompanyBilling(companyId) { return companyBillingPermission(companyId, ["404"]); }
     function canReadCompanyBilling(companyId) { return companyBillingPermission(companyId, ["400", "404"]); }
 
-    function preservesSalesIdentity() {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+    function salesIdentityFields() {
+      return [
         "id", "companyId", "customerId", "customerUserId", "relationshipId", "customerCompanyRelationshipId",
         "billingProfileId", "billingSubscriptionId", "agreementId", "jobId"
-      ]);
+      ];
+    }
+
+    function preservesSalesIdentity() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(salesIdentityFields());
     }
 
     function preservesStripeBillingFields() {
@@ -594,6 +598,14 @@ service cloud.firestore {
           "actualDuration", "completionDate", "completionSource", "completionRequestId", "timeLogIds"
         ]);
       }
+      function fieldSurveyUpdate() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(["fieldSurvey"])
+          && request.resource.data.get("fieldSurvey", null) is map
+          && (resource.data.get("serviceStopTypeUseCaseRawValue", "") in ["serviceAgreementEstimate", "serviceEstimate", "startup"]
+            || resource.data.get("category", "") == "Service Agreement Estimate"
+            || resource.data.get("typeId", "") == "system_service_agreement_estimate_service_stop"
+            || resource.data.get("type", "").lower().matches(".*(service agreement estimate|service estimate|startup|start up|survey).*"));
+      }
       function completionRequestFields() {
         return ["completionWorkStatus", "completionWorkRequestId", "completionWorkQueuedAt", "completionWorkQueuedByUserId", "completionWorkSendServiceReport"];
       }
@@ -666,8 +678,7 @@ service cloud.firestore {
           || (data.get("boardId", "") != "" && ownTodo(get(/databases/$(database)/documents/companies/$(companyId)/todoBoards/$(data.boardId)).data)))) || permitted("310");
       }
       function collectionPermission(name, action) {
-        return (name == "customers" && permitted(["10", "12", "14", "16"][action]))
-          || (name == "mergedCustomers" && permitted(["10", "12", "14", "16"][action]))
+        return (name == "mergedCustomers" && permitted(["10", "12", "14", "16"][action]))
           || (name == "serviceLocations" && permitted(["40", "42", "44", "46"][action]))
           || (name == "bodiesOfWater" && permitted(["50", "52", "54", "56"][action]))
           || (name == "equipment" && permitted(["60", "62", "64", "66"][action]))
@@ -1135,7 +1146,7 @@ service cloud.firestore {
         allow read: if permitted("240") || assignedStop(resource.data);
         allow create: if !request.resource.data.keys().hasAny(["employeePayBasis"]) && !request.resource.data.keys().hasAny(routeOccurrenceFields()) && ((request.resource.data.get("startTime", null) == null && request.resource.data.get("endTime", null) == null && request.resource.data.get("operationStatus", "") != "Finished") || onboardingStopReady(request.resource.data))
           && canCreateServiceStop(stopId, request.resource.data) && validStopPayCreate(request.resource.data);
-        allow update: if ((assignedStop(resource.data) && (executionUpdate() || stopCompletionUpdate())) || permitted("244")) && (preservesPayTerms() || canManagePay())
+        allow update: if ((assignedStop(resource.data) && (executionUpdate() || stopCompletionUpdate() || fieldSurveyUpdate())) || permitted("244")) && (preservesPayTerms() || canManagePay())
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(routeOccurrenceFields())
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["employeePayBasis"])
           && preservesCompletionResults() && onboardingExecutionAllowed(resource.data, request.resource.data)
@@ -1205,6 +1216,36 @@ service cloud.firestore {
         allow update: if canManageCompanyBilling(companyId)
           && request.resource.data.get("companyId", "") == companyId;
         allow delete: if canManageCompanyBilling(companyId);
+      }
+      match /customers/{customerId} {
+        allow read: if permitted("10");
+        allow create: if permitted("12") && !request.resource.data.keys().hasAny(["serviceOnboarding", "firstServiceCompletedAt"]);
+        allow update: if permitted("14") && preservesOnboardingRecord("customers");
+        allow delete: if permitted("16");
+
+        match /{subcollection}/{document=**} {
+          allow read: if subcollection != "attachments" && permitted("10");
+          allow create: if subcollection != "attachments" && permitted("12")
+            && !request.resource.data.keys().hasAny(["serviceOnboarding", "firstServiceCompletedAt"]);
+          allow update: if subcollection != "attachments" && permitted("14") && preservesOnboardingRecord("customers");
+          allow delete: if subcollection != "attachments" && permitted("16");
+        }
+
+        match /attachments/{attachmentId} {
+          function customerPath() {
+            return /databases/$(database)/documents/companies/$(companyId)/customers/$(customerId);
+          }
+          function validAttachment(data) {
+            return data.keys().hasOnly(["name", "url", "description"])
+              && data.name is string && !data.name.matches("\\s*") && data.name.size() <= 120
+              && data.url is string && data.url.size() <= 2048 && data.url.matches("(?i)https?://[^/\\s?#@]+([/?#][^\\s]*)?")
+              && !data.url.matches(".*\\\\.*")
+              && data.description is string && data.description.size() <= 1000;
+          }
+          allow read: if permitted("10") && exists(customerPath());
+          allow create, update: if permitted("14") && existsAfter(customerPath()) && validAttachment(request.resource.data);
+          allow delete: if permitted("14") || permitted("16");
+        }
       }
       match /{companyCollection}/{document=**} {
         allow read: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 0);
@@ -1359,9 +1400,26 @@ service cloud.firestore {
     }
 
     match /salesAgreements/{agreementId} {
+      function attachesInitialBillingSubscription() {
+        let companyId = resource.data.companyId;
+        let subscriptionId = "sbs_" + agreementId;
+        let company = get(companyPath(companyId)).data;
+        let subscription = getAfter(/databases/$(database)/documents/salesBillingSubscriptions/$(subscriptionId)).data;
+        return canManageCompanyBilling(companyId)
+          && company.get("customerBillingEnabled", company.get("salesBillingEnabled", company.get("salesBillingAutomationEnabled", false))) == true
+          && resource.data.get("onboardingWorkflowVersion", 0) != 1
+          && request.resource.data.get("status", "") == "accepted"
+          && resource.data.get("billingSubscriptionId", "") in ["", null]
+          && request.resource.data.get("billingSubscriptionId", "") == subscriptionId
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(salesIdentityFields().removeAll(["billingSubscriptionId"]))
+          && subscription.companyId == companyId
+          && subscription.customerId == resource.data.customerId
+          && subscription.agreementId == agreementId;
+      }
       allow read: if canReadSalesAgreementRecord(resource.data);
       allow create: if canCreateSalesAgreementRecord(request.resource.data) && !request.resource.data.keys().hasAny(["onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt"]);
-      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(["onboardingWorkflowVersion", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt"]) && canUpdateSalesAgreementRecord(resource.data) && preservesSalesIdentity();
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(["onboardingWorkflowVersion", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt"]) && canUpdateSalesAgreementRecord(resource.data)
+        && (preservesSalesIdentity() || attachesInitialBillingSubscription());
       allow delete: if canDeleteSalesAgreementRecord(resource.data);
     }
 
@@ -1418,6 +1476,26 @@ service cloud.firestore {
 
     match /recurringPartCharges/{chargeId} {
       allow read: if canReadSalesRecord(resource.data);
+      allow write: if false;
+    }
+
+    match /chemicalBillingPolicies/{companyId} {
+      allow read: if canReadCompanyBilling(companyId);
+      allow create, update: if canManageCompanyBilling(companyId)
+        && request.resource.data.keys().hasOnly(["enabled", "enabledAt"])
+        && ((request.resource.data.enabled == true && request.resource.data.enabledAt == request.time
+          && (resource == null || resource.data.enabled == false))
+          || (request.resource.data.enabled == false && request.resource.data.enabledAt == null));
+      allow delete: if false;
+    }
+
+    match /recurringChemicalCharges/{chargeId} {
+      allow read: if canReadCompanyBilling(resource.data.companyId);
+      allow write: if false;
+    }
+
+    match /recurringChemicalInvoiceBatches/{batchId} {
+      allow read: if canReadCompanyBilling(resource.data.companyId);
       allow write: if false;
     }
 
@@ -1518,7 +1596,7 @@ service cloud.firestore {
 
     match /{document=**} {
       allow read: if isSuperMaster();
-      allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets"])
+      allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets"])
         && !(request.path[3] == "companies" && request.path == companyPath(request.path[4]) && !preservesStripeBillingFields())
         && !(request.path[3] == "companies" && request.path != companyPath(request.path[4]) && request.path[5] in ["subscriptions", "checkoutAttempts", "stripePayouts", "stripeBalanceTransactions"]);
     }

@@ -34,9 +34,9 @@ const lead = (homeownerName, status, dateCompleted) => ({
     data: () => ({ homeownerName, status, dateCompleted, createdAt: subDays(now, 90) }),
 });
 
-const openLeads = () => render(
+const openLeads = (permissions = []) => render(
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <Context.Provider value={{ recentlySelectedCompany: 'company' }}>
+        <Context.Provider value={{ recentlySelectedCompany: 'company', companyRoleLoaded: true, hasCompanyPermission: (id) => permissions.includes(id) }}>
             <Leads />
         </Context.Provider>
     </MemoryRouter>
@@ -57,8 +57,14 @@ beforeEach(() => {
 
 afterEach(() => jest.useRealTimers());
 
+test('links company configuration users to Lead Settings', () => {
+    openLeads(['900']);
+    expect(screen.getByRole('link', { name: 'Lead Settings' })).toHaveAttribute('href', '/company/leads/settings');
+});
+
 test('counts and lists current completions by completion date, including under All statuses', () => {
     openLeads();
+    expect(screen.queryByRole('link', { name: 'Lead Settings' })).not.toBeInTheDocument();
     const completedCard = screen.getByRole('button', { name: 'Show Completed (last 30 days) leads' });
     expect(within(completedCard).getByText('2')).toBeInTheDocument();
 

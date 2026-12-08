@@ -77,7 +77,7 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
     const match = matches.find((snap) => active(snap.data()) && (!snap.data().companyId || snap.data().companyId === companyId));
     if (!match) fail('failed-precondition', 'Select an active technician in this company.');
     const data = match.data();
-    return { userId: id, id, userName: data.userName || [data.firstName, data.lastName].filter(Boolean).join(' ') || data.name || id };
+    return { userId: id, id, companyUserId: match.id, userName: data.userName || [data.firstName, data.lastName].filter(Boolean).join(' ') || data.name || id };
   }
   async function sourceCompany(companyId, rss) {
     const source = identifier(rss.mainCompanyId || (rss.otherCompany ? rss.contractedCompanyId : '') || companyId, 'Source company');
@@ -102,11 +102,11 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
     }
     return { ...data, id: snap.id };
   }
-  async function template(companyId, incoming, create, actor) {
+  async function template(companyId, incoming, create, actor, explicitSeed) {
     const id = identifier(incoming.id, 'Recurring service stop');
     const snap = await company(companyId).collection('recurringServiceStop').doc(id).get();
     if (!create && !snap.exists) fail('not-found', 'Recurring service stop was not found.');
-    if (create && snap.exists && !actor.administrator && !actor.permissions.includes('244')) {
+    if (create && snap.exists && !explicitSeed && !actor.administrator && !actor.permissions.includes('244')) {
       fail('permission-denied', 'Updating an existing recurring service stop requires update permission.');
     }
     const previous = snap.data() || {};
@@ -139,7 +139,10 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
     if (!result.customerName) result.customerName = 'Customer';
     if (source !== companyId) result.mainCompanyId = source;
     else { result.mainCompanyId = companyId; result.otherCompany = false; }
-    return Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined));
+    return {
+      data: Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined)),
+      technicianDocumentId: worker.companyUserId,
+    };
   }
   async function orderItems(companyId, items) {
     if (!Array.isArray(items)) return [];
@@ -168,7 +171,13 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
       if (!permitted) fail('permission-denied', 'Your role cannot perform this recurring work action.');
       let clean = { companyId };
       if (action === 'create' || action === 'update') {
-        clean.recurringServiceStop = await template(companyId, record(payload.recurringServiceStop), action === 'create', actor);
+        if (action === 'create' && payload.destinationRouteId != null) {
+          clean.destinationRouteId = identifier(payload.destinationRouteId, 'Destination route');
+        }
+        const explicitSeed = action === 'create' && (clean.destinationRouteId || payload.syncRoute === false);
+        const stop = await template(companyId, record(payload.recurringServiceStop), action === 'create', actor, explicitSeed);
+        clean.recurringServiceStop = stop.data;
+        if (clean.destinationRouteId) clean.technicianDocumentId = stop.technicianDocumentId;
         Object.assign(clean, pick(payload, ['syncRoute', 'futureServiceStopsStartAt']));
       }
       if (['update', 'routeAssignment'].includes(action) && payload.destinationRouteId) {

@@ -192,3 +192,32 @@ test.each([
   expect(screen.queryByTestId('job-destination')).not.toBeInTheDocument();
   expect(updateDoc).not.toHaveBeenCalledWith('companies/company/serviceStops/visit', expect.objectContaining({ operationStatus: 'Finished' }));
 });
+
+test('shows the saved paper survey details by body of water on the service agreement estimate', async () => {
+  const survey = {
+    routeStop: 'Route 12',
+    photoChecklist: { 'Street View': 'Taken', 'Booster Pump': 'N/A' },
+    waters: {
+      pool: { name: 'Main Pool', tested: 'Yes', readings: { freeChlorine: { reading: '0' } }, condition: '4 – Good' },
+      spa: { name: 'Hot Spa', recommendDraining: 'Yes', drainReason: 'Visible staining', readings: { salt: { applicability: 'N/A' } } },
+    },
+    equipment: { pump: { name: 'Booster Pump', alreadyRecorded: true, audit: { recommendReplacement: 'Yes' } } },
+    findings: [{ id: 'finding', title: 'Replace booster pump', estimatedAmountCents: 12500 }],
+    followUp: { owner: 'Office team', customerConversation: 'Call after the site manager returns.' },
+  };
+  getDoc.mockImplementation(async (path) => snapshot(path.split('/').pop(),
+    path.endsWith('/serviceStops/visit')
+      ? { ...stop, jobId: '', type: 'Service Agreement Estimate', fieldSurvey: survey }
+      : null
+  ));
+  renderStop();
+  expect(await screen.findByRole('heading', { name: 'Service Agreement Survey Report' })).toBeInTheDocument();
+  expect(screen.getByText('Route 12')).toBeInTheDocument();
+  expect(screen.getByText('Street View')).toBeInTheDocument();
+  expect(within(screen.getByRole('heading', { name: 'Main Pool' }).closest('section')).getByText('0')).toBeInTheDocument();
+  const spa = within(screen.getByRole('heading', { name: 'Hot Spa' }).closest('section'));
+  expect(spa.getByText('Visible staining')).toBeInTheDocument();
+  expect(spa.getByText('N/A')).toBeInTheDocument();
+  expect(screen.getByText('$125.00')).toBeInTheDocument();
+  expect(screen.getByText('Call after the site manager returns.')).toBeInTheDocument();
+});

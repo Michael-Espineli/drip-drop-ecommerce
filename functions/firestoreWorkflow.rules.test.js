@@ -93,3 +93,19 @@ test('payroll run records and reserved earnings are controlled by server command
  await denied(() => setDoc(doc(manager, p + 'technicianPayLineItems/forged-export'), { technicianId: 'tech', exportBatchId: 'payrollRun_period' }));
 });
 after(async()=>{for(const item of clients){await terminate(item.firestore);await deleteApp(item.app);}await admin.app().delete();});
+
+test('an assigned technician can save a service agreement survey without broader stop edit rights', async () => {
+  await seeded;
+  const surveyPath = p + 'serviceStops/survey';
+  const otherPath = p + 'serviceStops/other-survey';
+  await Promise.all([
+    db.doc(surveyPath).set({ techId: 'tech', serviceStopTypeUseCaseRawValue: 'serviceAgreementEstimate', operationStatus: 'Not Finished' }),
+    db.doc(otherPath).set({ techId: 'other', type: 'Service Agreement Estimate', operationStatus: 'Not Finished' }),
+  ]);
+  const fieldSurvey = { photoChecklist: { Gate: 'Taken' }, waters: { spa: { condition: '4 – Good' } } };
+  await updateDoc(doc(tech, surveyPath), { fieldSurvey });
+  assert.deepEqual((await getDoc(doc(tech, surveyPath))).data().fieldSurvey, fieldSurvey);
+  await denied(() => updateDoc(doc(tech, otherPath), { fieldSurvey }));
+  await denied(() => updateDoc(doc(tech, p + 'serviceStops/stop'), { fieldSurvey }));
+  await denied(() => updateDoc(doc(tech, surveyPath), { fieldSurvey, techId: 'other' }));
+});

@@ -1,7 +1,8 @@
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
+import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useState, useEffect, useContext, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { getFirestore, collection, query, where, onSnapshot } from 'firebase/firestore';
 import { subDays } from 'date-fns';
 import { Context } from '../../../context/AuthContext'; // Adjust path if necessary
@@ -13,6 +14,7 @@ import {
     CheckCircleIcon,
     ClipboardDocumentIcon,
     ClockIcon,
+    Cog6ToothIcon,
     DocumentTextIcon,
     NoSymbolIcon,
     UserPlusIcon,
@@ -440,6 +442,12 @@ export default function Leads() {
                   eyebrow="Company sales"
                   description="Manage and track all incoming homeowner service requests."
                   actions={<>
+                    {can('900') && (
+                        <Link to="/company/leads/settings" className={workspaceButtonClass({ tone: 'slate' })}>
+                            <Cog6ToothIcon className="h-4 w-4" aria-hidden="true" />
+                            Lead Settings
+                        </Link>
+                    )}
                     <button
                         type="button"
                         onClick={copyPublicLeadLink}

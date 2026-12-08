@@ -2364,8 +2364,6 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
         includedChemicalIds: keepIncludedSelections ? current.includedChemicalIds : [],
         separatelyBilledChemicalKeywords: keepSeparatelyBilledSelections ? current.separatelyBilledChemicalKeywords : [],
         separatelyBilledChemicalIds: keepSeparatelyBilledSelections ? current.separatelyBilledChemicalIds : [],
-        customerPurchasedChemicalKeywords: [],
-        customerPurchasedChemicalIds: [],
       };
     });
   };
@@ -2389,8 +2387,6 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
         separatelyBilledChemicalIds: value === ChemicalBillingMixedSelectionMode.separatelyBilled
           ? current.separatelyBilledChemicalIds
           : [],
-        customerPurchasedChemicalKeywords: [],
-        customerPurchasedChemicalIds: [],
       };
     });
   };
@@ -2736,8 +2732,8 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
         separatelyBilledChemicalIds: shouldPersistSeparatelyBilledChemicalSelections
           ? normalizeCommaList(editDraft.separatelyBilledChemicalIds)
           : [],
-        customerPurchasedChemicalKeywords: [],
-        customerPurchasedChemicalIds: [],
+        customerPurchasedChemicalKeywords: normalizeCommaList(editDraft.customerPurchasedChemicalKeywords),
+        customerPurchasedChemicalIds: normalizeCommaList(editDraft.customerPurchasedChemicalIds),
         chemicalBillingNotes: editDraft.chemicalBillingNotes.trim(),
       };
       const pnlReportingFields = {
@@ -4597,6 +4593,18 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                             onChange={(nextIds) => updateEditField('separatelyBilledChemicalIds', nextIds)}
                           />
                         )}
+                      </div>
+                    )}
+                    {editChemicalBillingMode !== SalesAgreementChemicalBillingMode.includedAll && (
+                      <div className="mt-3">
+                        <ChemicalDosagePicker
+                          id="agreementCustomerPurchasedChemicalIds"
+                          label="Customer-Supplied Dosages"
+                          selectedIds={editDraft.customerPurchasedChemicalIds}
+                          dosageTemplates={dosageTemplates}
+                          loading={loadingDosageTemplates}
+                          onChange={(nextIds) => updateEditField('customerPurchasedChemicalIds', nextIds)}
+                        />
                       </div>
                     )}
                   </div>
