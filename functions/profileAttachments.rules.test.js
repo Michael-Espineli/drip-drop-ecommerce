@@ -15,6 +15,9 @@ const company = 'companies/pool-company';
 const customer = `${company}/customers/current`;
 const missingCustomer = `${company}/customers/missing`;
 const link = { name: 'Pool contract', url: 'https://drive.google.com/file/d/example/view?usp=sharing', description: 'Signed copy' };
+const member = `${company}/companyUsers/membership-1`;
+const secondMember = `${company}/companyUsers/membership-2`;
+const trainingLink = { ...link, name: 'Training certificate', description: '' };
 
 function client(uid) {
   const app = initializeApp({ projectId, apiKey: 'emulator-key' }, uid);
@@ -32,6 +35,10 @@ const creator = client('creator');
 const remover = client('remover');
 const homeowner = client('homeowner');
 const otherCompanyOwner = client('other-owner');
+const memberUser = client('member-auth-id');
+const directoryEditor = client('directory-editor');
+const personnelReader = client('personnel-reader');
+const personnelEditor = client('personnel-editor');
 const denied = (action) => assert.rejects(action, (error) => error.code === 'permission-denied');
 
 before(async () => {
@@ -40,7 +47,13 @@ before(async () => {
   batch.set(db.doc('companies/other'), { ownerId: 'other-owner' });
   batch.set(db.doc(customer), { firstName: 'Sam', linkedCustomerIds: ['homeowner'] });
   batch.set(db.doc(`${customer}/attachments/contract`), link);
-  const roles = { editor: ['10', '14'], reader: ['10'], creator: ['10', '12'], remover: ['10', '16'] };
+  batch.set(db.doc(member), { userId: 'member-auth-id', userName: 'Sam' });
+  batch.set(db.doc(secondMember), { userId: 'other-auth-id', userName: 'Casey' });
+  batch.set(db.doc(`${member}/attachments/certificate`), trainingLink);
+  const roles = {
+    editor: ['10', '14'], reader: ['10'], creator: ['10', '12'], remover: ['10', '16'],
+    'member-auth-id': [], 'directory-editor': ['260', '264'], 'personnel-reader': ['268'], 'personnel-editor': ['274'],
+  };
   for (const [role, permissionIdList] of Object.entries(roles)) {
     batch.set(db.doc(`users/${role}/userAccess/pool-company`), { roleId: role });
     batch.set(db.doc(`${company}/roles/${role}`), { permissionIdList });
@@ -111,6 +124,32 @@ test('the owner can move a saved link to the retained customer in the same batch
 
   assert.deepEqual((await getDoc(doc(reader, retainedLink))).data(), link);
   assert.equal((await db.doc(oldLink).get()).exists, false);
+});
+
+test('personnel links require private file access even when the underlying profile is readable', async () => {
+  const attachments = `${member}/attachments`;
+  assert.equal((await getDoc(doc(memberUser, member))).exists(), true);
+  assert.equal((await getDoc(doc(directoryEditor, member))).exists(), true);
+  await denied(() => getDocs(collection(memberUser, attachments)));
+  await denied(() => getDocs(collection(directoryEditor, attachments)));
+  await denied(() => getDoc(doc(otherCompanyOwner, `${attachments}/certificate`)));
+  assert.deepEqual((await getDocs(collection(personnelReader, attachments))).docs.map((snapshot) => snapshot.data()), [trainingLink]);
+  await denied(() => setDoc(doc(directoryEditor, `${attachments}/another`), trainingLink));
+  await denied(() => deleteDoc(doc(personnelReader, `${attachments}/certificate`)));
+});
+
+test('personnel editors can manage valid links on the selected membership only', async () => {
+  const reference = doc(personnelEditor, `${secondMember}/attachments/certificate`);
+  await setDoc(reference, { ...trainingLink, name: 'Second certificate' });
+  await updateDoc(reference, { description: 'Renewed' });
+  assert.equal((await getDoc(reference)).data().description, 'Renewed');
+  assert.deepEqual((await getDoc(doc(personnelEditor, `${member}/attachments/certificate`))).data(), trainingLink);
+  await denied(() => updateDoc(reference, { url: 'file:///certificate.pdf' }));
+  await denied(() => updateDoc(reference, { fileBytes: 'unsupported field' }));
+  await denied(() => setDoc(doc(personnelEditor, `${member}/attachments/certificate/other/invalid`), trainingLink));
+  await denied(() => setDoc(doc(personnelEditor, `${company}/companyUsers/member-auth-id/attachments/orphan`), trainingLink));
+  await deleteDoc(reference);
+  assert.equal((await getDoc(reference)).exists(), false);
 });
 
 after(async () => {

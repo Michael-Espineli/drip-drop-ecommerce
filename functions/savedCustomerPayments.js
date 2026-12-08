@@ -4,6 +4,7 @@ const {billingActor}=require('./billingAccess');
 const {documentId,fail}=require('./companyActor');
 const {id,hash,millis,invoiceDue}=require('./billingMath');
 const {createStripeProxy}=require('./stripe/stripeClient');
+const {customerPaymentFeeCents}=require('./stripe/applicationFee');
 const {HttpsError}=require('./appErrors');
 const {assertCustomerBillingResetIdle}=require('./companyBillingResetState');
 const text=value=>String(value ?? '').trim();
@@ -202,7 +203,7 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
      if(mandate?.status!=='active'||id(mandate.payment_method)!==methodId)fail('failed-precondition','The bank authorization is no longer active. Collect a new authorization.');
     }
     const params={customer:reserved.customer,payment_method:methodId,payment_method_types:[reserved.methodType],amount:reserved.amountCents,currency:reserved.currency,confirm:true,off_session:true,
-     application_fee_amount:Math.round(reserved.amountCents*(reserved.methodType==='us_bank_account'?0.19:0.08)/100),
+     application_fee_amount:customerPaymentFeeCents(reserved.amountCents,reserved.methodType,reserved.currency),
      ...(reserved.mandateId?{mandate:reserved.mandateId}:{}),metadata:{flow:'office_invoice_payment',companyId:ctx.companyId,salesInvoiceId:ctx.invoiceId,paymentAttemptId:commandId,salesPaymentProfileId:ctx.profileId}};
     await db.runTransaction(async tx=>{await paymentContext(tx);const current=await tx.get(ctx.invoiceRef),command=await tx.get(commandRef);if(current.data()?.officePaymentAttemptId!==commandId||command.data()?.status==='rejected')fail('aborted','The invoice payment reservation changed.');tx.set(commandRef,{stripeParams:params,processorStartedAt:now()},{merge:true});});
    }catch(error){

@@ -3,7 +3,7 @@ import React, { useCallback, useContext, useEffect, useMemo, useState } from "re
 import { Link } from "react-router-dom";
 import * as XLSX from "xlsx";
 import toast from "react-hot-toast";
-import { collection, doc, getDocs, query, where, writeBatch } from "firebase/firestore";
+import { collection, doc, getDocs, getDocsFromServer, query, where, writeBatch } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import { db } from "../../../utils/config";
 import {
@@ -19,6 +19,7 @@ import {
   summarizeCustomerExportRecords,
 } from "./customerExportImportUtils";
 import { appConfirm, appPrompt } from "../../../utils/appDialog";
+import { COMPANY_SETUP_GUIDE_PATH } from "../setup/companyStartupOptions";
 
 const MAX_WRITES_PER_BATCH = 450;
 
@@ -54,11 +55,13 @@ const statusToneClasses = {
 };
 
 const importModeStatusSets = {
+  newOnly: ["missing"],
   missing: ["missing", "imported"],
   migrationRefresh: ["missing", "imported"],
 };
 
 const importModeLabels = {
+  newOnly: "New customer rows only",
   missing: "Missing + imported refresh",
   migrationRefresh: "Missing + prior migration refresh",
   all: "All parsed rows",
@@ -261,8 +264,7 @@ const buildDiagnosticRecord = ({
   };
 };
 
-function CustomerExportImport() {
-  const { recentlySelectedCompany } = useContext(Context);
+function CustomerExportImport({ recentlySelectedCompany, fromSetupGuide }) {
   const [records, setRecords] = useState([]);
   const [parseIssues, setParseIssues] = useState([]);
   const [skippedRows, setSkippedRows] = useState([]);
@@ -271,7 +273,8 @@ function CustomerExportImport() {
   const [sheetName, setSheetName] = useState("");
   const [tagInput, setTagInput] = useState("");
   const [importTags, setImportTags] = useState(["Imported Customer Export"]);
-  const [importMode, setImportMode] = useState("migrationRefresh");
+  const [importMode, setImportMode] = useState(fromSetupGuide ? "newOnly" : "migrationRefresh");
+  const [parsing, setParsing] = useState(false);
   const [previewSearch, setPreviewSearch] = useState("");
   const [expandedPreviewCustomerIds, setExpandedPreviewCustomerIds] = useState([]);
   const [uploading, setUploading] = useState(false);
@@ -281,7 +284,7 @@ function CustomerExportImport() {
   const [lastImportSummary, setLastImportSummary] = useState(null);
   const [diagnosticText, setDiagnosticText] = useState("");
   const [existingData, setExistingData] = useState({
-    loading: false,
+    loading: Boolean(recentlySelectedCompany),
     customers: [],
     serviceLocations: [],
     bodiesOfWater: [],
@@ -299,19 +302,21 @@ function CustomerExportImport() {
     setExistingData((current) => ({ ...current, loading: true, error: "" }));
 
     try {
+      const readDocs = fromSetupGuide ? getDocsFromServer : getDocs;
+      const readCompanyRecords = (name) => readDocs(collection(db, "companies", recentlySelectedCompany, name));
       const [customerSnapshot, serviceLocationSnapshot, bodyOfWaterSnapshot, equipmentSnapshot] = await Promise.all([
-        getDocs(collection(db, "companies", recentlySelectedCompany, "customers")),
-        getDocs(collection(db, "companies", recentlySelectedCompany, "serviceLocations")),
-        getDocs(collection(db, "companies", recentlySelectedCompany, "bodiesOfWater")),
-        getDocs(collection(db, "companies", recentlySelectedCompany, "equipment")),
+        readCompanyRecords("customers"),
+        readCompanyRecords("serviceLocations"),
+        fromSetupGuide ? null : readCompanyRecords("bodiesOfWater"),
+        fromSetupGuide ? null : readCompanyRecords("equipment"),
       ]);
 
       const nextData = {
         loading: false,
         customers: customerSnapshot.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })),
         serviceLocations: serviceLocationSnapshot.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })),
-        bodiesOfWater: bodyOfWaterSnapshot.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })),
-        equipment: equipmentSnapshot.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })),
+        bodiesOfWater: bodyOfWaterSnapshot?.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })) || [],
+        equipment: equipmentSnapshot?.docs.map((snapshot) => ({ id: snapshot.id, ...snapshot.data() })) || [],
         error: "",
       };
 
@@ -325,13 +330,13 @@ function CustomerExportImport() {
         serviceLocations: [],
         bodiesOfWater: [],
         equipment: [],
-        error: "Could not load existing customers, service locations, pools, and equipment for comparison.",
+        error: "Could not load existing company records for comparison.",
       };
 
       setExistingData(errorData);
       return errorData;
     }
-  }, [recentlySelectedCompany]);
+  }, [fromSetupGuide, recentlySelectedCompany]);
 
   useEffect(() => {
     loadExistingCompanyData();
@@ -408,7 +413,7 @@ function CustomerExportImport() {
   const excludedPreviewRecords = useMemo(() => excludedImportRecords.slice(0, 80), [excludedImportRecords]);
   const expectedColumns = CUSTOMER_EXPORT_EXPECTED_COLUMNS.join(", ");
 
-  const handleFileChange = (event) => {
+  const handleFileChange = async (event) => {
     const selectedFile = event.target.files?.[0];
     setLastImportSummary(null);
 
@@ -424,42 +429,42 @@ function CustomerExportImport() {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = (loadEvent) => {
-      try {
-        const workbook = XLSX.read(loadEvent.target.result, { type: "binary" });
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
-        const rows = XLSX.utils.sheet_to_json(worksheet, { defval: "" });
-        const parsed = parseCustomerExportRows(rows);
+    setParsing(true);
+    try {
+      const workbook = XLSX.read(await selectedFile.arrayBuffer(), { type: "array", raw: fromSetupGuide, codepage: 65001 });
+      const firstSheetName = workbook.SheetNames[0];
+      const worksheet = workbook.Sheets[firstSheetName];
+      const rows = XLSX.utils.sheet_to_json(worksheet, fromSetupGuide ? { defval: "", raw: false } : { defval: "" });
+      const parsed = parseCustomerExportRows(rows, { includePoolDefaults: !fromSetupGuide });
 
-        setFileName(selectedFile.name);
-        setSheetName(firstSheetName);
-        setRecords(parsed.records);
-        setParseIssues(parsed.issues);
-        setSkippedRows(parsed.skippedRows || []);
-        setManualSkippedRecordIds([]);
-        setExpandedPreviewCustomerIds([]);
-        setDiagnosticText("");
+      setFileName(selectedFile.name);
+      setSheetName(firstSheetName);
+      setRecords(parsed.records);
+      setParseIssues(parsed.issues);
+      setSkippedRows(parsed.skippedRows || []);
+      setManualSkippedRecordIds([]);
+      setExpandedPreviewCustomerIds([]);
+      setDiagnosticText("");
 
-        if (parsed.records.length > 0) {
-          toast.success(`Parsed ${parsed.records.length} customer location rows.`);
-        } else {
-          toast.error("No importable customer rows were found.");
-        }
-      } catch (error) {
-        console.error("Failed to parse customer export workbook:", error);
-        setRecords([]);
-        setParseIssues(["The selected file could not be parsed as a customer export workbook."]);
-        setSkippedRows([]);
-        setManualSkippedRecordIds([]);
-        setExpandedPreviewCustomerIds([]);
-        setDiagnosticText("");
-        toast.error(userFacingErrorMessage(error, "Could not parse this workbook."));
+      if (parsed.records.length > 0) {
+        toast.success(`Parsed ${parsed.records.length} customer location rows.`);
+      } else {
+        toast.error("No importable customer rows were found.");
       }
-    };
-
-    reader.readAsBinaryString(selectedFile);
+    } catch (error) {
+      console.error("Failed to parse customer export workbook:", error);
+      setRecords([]);
+      setParseIssues(["The selected file could not be parsed as a customer export workbook."]);
+      setSkippedRows([]);
+      setManualSkippedRecordIds([]);
+      setExpandedPreviewCustomerIds([]);
+      setDiagnosticText("");
+      setFileName("");
+      setSheetName("");
+      toast.error(userFacingErrorMessage(error, "Could not read this customer file."));
+    } finally {
+      setParsing(false);
+    }
   };
 
   const addTag = () => {
@@ -554,6 +559,11 @@ function CustomerExportImport() {
       return;
     }
 
+    if (parsing || existingData.loading || existingData.error) {
+      toast.error("Load the file and finish comparing company records before importing.");
+      return;
+    }
+
     if (records.length === 0) {
       toast.error("Upload a customer export workbook first.");
       return;
@@ -571,7 +581,9 @@ function CustomerExportImport() {
 
     const confirmed = await appConfirm({
       title: "Import Customer Export",
-      message: `Import ${importableRecords.length} export rows for ${importableSummary.customers} customers, ${importableSummary.serviceLocations} service locations, ${importableSummary.bodiesOfWater} pools, and ${importableSummary.equipment} default equipment records into this company?\n\n${manuallySkippedSelectedRecords.length} selected row(s) will be skipped manually.`,
+      message: fromSetupGuide
+        ? `Import ${importableSummary.customers} customers and ${importableSummary.serviceLocations} service locations into this company?`
+        : `Import ${importableRecords.length} export rows for ${importableSummary.customers} customers, ${importableSummary.serviceLocations} service locations, ${importableSummary.bodiesOfWater} pools, and ${importableSummary.equipment} default equipment records into this company?\n\n${manuallySkippedSelectedRecords.length} selected row(s) will be skipped manually.`,
       confirmLabel: "Import Rows",
     });
     if (!confirmed) return;
@@ -602,7 +614,7 @@ function CustomerExportImport() {
         });
         const writesNeeded =
           (customerIdsWritten.has(docs.customer.id) ? 0 : 1) +
-          2 +
+          1 + Number(Boolean(docs.bodyOfWater)) +
           docs.equipment.length +
           docs.equipmentParts.length;
 
@@ -626,31 +638,33 @@ function CustomerExportImport() {
           docs.serviceLocation,
           { merge: true }
         );
-        batchState.batch.set(
-          doc(db, "companies", recentlySelectedCompany, "bodiesOfWater", docs.bodyOfWater.id),
-          docs.bodyOfWater,
-          { merge: true }
-        );
+        if (docs.bodyOfWater) {
+          batchState.batch.set(
+            doc(db, "companies", recentlySelectedCompany, "bodiesOfWater", docs.bodyOfWater.id),
+            docs.bodyOfWater,
+            { merge: true }
+          );
+        }
 
-        docs.equipment.forEach((equipment) => {
+        for (const equipment of docs.equipment) {
           batchState.batch.set(
             doc(db, "companies", recentlySelectedCompany, "equipment", equipment.id),
             equipment,
             { merge: true }
           );
           writtenEquipment += 1;
-        });
+        }
 
-        docs.equipmentParts.forEach((part) => {
+        for (const part of docs.equipmentParts) {
           batchState.batch.set(
             doc(db, "companies", recentlySelectedCompany, "equipment", part.equipmentId, "parts", part.id),
             part,
             { merge: true }
           );
           writtenEquipmentParts += 1;
-        });
+        }
 
-        batchState.writeCount += 2 + docs.equipment.length + docs.equipmentParts.length;
+        batchState.writeCount += 1 + Number(Boolean(docs.bodyOfWater)) + docs.equipment.length + docs.equipmentParts.length;
         processedLocations += 1;
 
         if (processedLocations % 50 === 0) {
@@ -668,17 +682,18 @@ function CustomerExportImport() {
         manualSkippedRows: manuallySkippedSelectedRecords.length,
         customers: writtenCustomers,
         serviceLocations: importableRecords.length,
-        bodiesOfWater: importableRecords.length,
+        bodiesOfWater: importableSummary.bodiesOfWater,
         equipment: writtenEquipment,
         equipmentParts: writtenEquipmentParts,
       });
       await loadExistingCompanyData();
-      toast.success(
-        `Imported ${writtenCustomers} customers, ${importableRecords.length} service locations, and ${writtenEquipment} equipment records.`
-      );
+      toast.success(fromSetupGuide
+        ? `Imported ${writtenCustomers} customers and ${importableRecords.length} service locations.`
+        : `Imported ${writtenCustomers} customers, ${importableRecords.length} service locations, and ${writtenEquipment} equipment records.`);
     } catch (error) {
       console.error("Failed to import customer export:", error);
       toast.error(userFacingErrorMessage(error, "Import failed before all records were saved."));
+      await loadExistingCompanyData();
     } finally {
       setUploading(false);
     }
@@ -895,15 +910,17 @@ function CustomerExportImport() {
       <div className="w-full space-y-5">
         <div className="flex flex-col gap-3 border-b border-slate-200 px-4 pb-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Migration</p>
-            <h1 className="text-2xl font-bold text-slate-950">Customer Export Import</h1>
+            {fromSetupGuide ? <Link to={COMPANY_SETUP_GUIDE_PATH} className="text-sm font-medium text-blue-700 hover:underline">Back to Company Setup Guide</Link> : <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Migration</p>}
+            <h1 className="text-2xl font-bold text-slate-950">{fromSetupGuide ? "Import customers" : "Customer Export Import"}</h1>
             <p className="mt-1 max-w-3xl text-sm text-slate-600">
-              Upload the old customer export, compare it to existing Drip Drop records, and import only what still needs to move.
+              {fromSetupGuide
+                ? "Upload a compatible customer export or a spreadsheet. Preview new customers and their service locations before you import."
+                : "Upload the old customer export, compare it to existing Drip Drop records, and import only what still needs to move."}
             </p>
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <Link
+            {!fromSetupGuide && <><Link
               to="/company/pipeline"
               className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50"
             >
@@ -926,11 +943,11 @@ function CustomerExportImport() {
               className="inline-flex items-center justify-center rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-semibold text-blue-700 shadow-sm transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-300"
             >
               Copy Diagnostic Report
-            </button>
+            </button></>}
             <button
               type="button"
               onClick={handleUpload}
-              disabled={uploading || deletingMigration || records.length === 0 || importableRecords.length === 0}
+              disabled={parsing || uploading || deletingMigration || existingData.loading || Boolean(existingData.error) || importableRecords.length === 0 || importCustomerIdCollisions.length > 0}
               className="inline-flex items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {uploading ? `Importing ${uploadProgress.current}/${uploadProgress.total}` : "Import Selected Rows"}
@@ -942,10 +959,11 @@ function CustomerExportImport() {
           <section className="border border-slate-200 bg-white p-4 shadow-sm">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(260px,360px)]">
               <label className="block">
-                <span className="text-sm font-semibold text-slate-700">Customer export workbook</span>
+                <span className="text-sm font-semibold text-slate-700">{fromSetupGuide ? "Customer file (CSV or Excel)" : "Customer export workbook"}</span>
                 <input
                   type="file"
-                  accept=".xlsx,.xls"
+                  accept={fromSetupGuide ? ".csv,.xlsx,.xls" : ".xlsx,.xls"}
+                  disabled={parsing || uploading || deletingMigration}
                   onChange={handleFileChange}
                   className="mt-2 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 file:mr-4 file:rounded-md file:border-0 file:bg-slate-900 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-white hover:file:bg-slate-700"
                 />
@@ -989,6 +1007,7 @@ function CustomerExportImport() {
                 </div>
               </div>
             </div>
+            {parsing ? <p role="status" className="mt-3 text-sm text-slate-600">Reading customer file…</p> : null}
 
             <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-6">
               <div className="border border-slate-200 bg-slate-50 p-3">
@@ -999,14 +1018,14 @@ function CustomerExportImport() {
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Locations</p>
                 <p className="text-2xl font-bold text-slate-950">{summary.serviceLocations}</p>
               </div>
-              <div className="border border-slate-200 bg-slate-50 p-3">
+              {!fromSetupGuide && <><div className="border border-slate-200 bg-slate-50 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Pools</p>
                 <p className="text-2xl font-bold text-slate-950">{summary.bodiesOfWater}</p>
               </div>
               <div className="border border-slate-200 bg-slate-50 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Equipment</p>
                 <p className="text-2xl font-bold text-slate-950">{summary.equipment}</p>
-              </div>
+              </div></>}
               <div className="border border-emerald-200 bg-emerald-50 p-3">
                 <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Active</p>
                 <p className="text-2xl font-bold text-emerald-700">{summary.activeLocations}</p>
@@ -1044,7 +1063,13 @@ function CustomerExportImport() {
           </section>
 
           <aside className="border border-slate-200 bg-white p-4 shadow-sm">
-            <p className="text-sm font-semibold text-slate-900">Workbook</p>
+            <p className="text-sm font-semibold text-slate-900">{fromSetupGuide ? "File format" : "Workbook"}</p>
+            {fromSetupGuide ? (
+              <div className="mt-2 text-sm text-slate-600">
+                <p>Put headers in the first row and customer data on the first sheet. Include a customer name and service street address for each row. Common headers such as Name, Email, and Service Address are supported.</p>
+                <a download="drip-drop-customers.csv" href={`data:text/csv;charset=utf-8,${encodeURIComponent(CUSTOMER_EXPORT_EXPECTED_COLUMNS.join(",") + "\r\n")}`} className="mt-2 inline-block font-semibold text-blue-700 hover:underline">Download CSV template</a>
+              </div>
+            ) : null}
             <dl className="mt-3 space-y-2 text-sm">
               <div>
                 <dt className="text-slate-500">File</dt>
@@ -1061,7 +1086,10 @@ function CustomerExportImport() {
             </dl>
 
             <div className="mt-4 border-t border-slate-200 pt-4">
-              <p className="text-sm font-semibold text-slate-900">Import mode</p>
+              <p className="text-sm font-semibold text-slate-900">{fromSetupGuide ? "New customer rows only" : "Import mode"}</p>
+              {fromSetupGuide ? (
+                <p className="mt-1 text-xs leading-5 text-slate-600">Exact matches and rows needing review stay out of this import. Add pools and equipment through the Setup Guide after importing.</p>
+              ) : (
               <div className="mt-2 grid grid-cols-1 gap-2">
                 <button
                   type="button"
@@ -1105,10 +1133,10 @@ function CustomerExportImport() {
                     Use only when rebuilding a migration batch.
                   </span>
                 </button>
-              </div>
+              </div>)}
               <p className="mt-3 text-xs text-slate-500">
                 Next import target: {importableRecords.length} rows, {importableSummary.customers} customers,{" "}
-                {importableSummary.serviceLocations} locations, {importableSummary.equipment} equipment records.
+                {importableSummary.serviceLocations} locations{fromSetupGuide ? "." : `, ${importableSummary.equipment} equipment records.`}
               </p>
               <p className="mt-1 text-xs text-slate-500">
                 Manual skips: {manuallySkippedRecords.length} rows across {manuallySkippedCustomerCount} customers.
@@ -1150,6 +1178,7 @@ function CustomerExportImport() {
         {existingData.error && (
           <div className="mx-4 border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             {existingData.error}
+            <button type="button" onClick={loadExistingCompanyData} className="ml-3 font-semibold underline">Retry comparison</button>
           </div>
         )}
 
@@ -1157,13 +1186,12 @@ function CustomerExportImport() {
           <div className="mx-4 border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
             <p className="font-semibold">Last import complete</p>
             <p className="mt-1">
-              {lastImportSummary.rows} rows using{" "}
-              {lastImportSummary.importMode}, {lastImportSummary.customers} customers,{" "}
-              {lastImportSummary.serviceLocations} service locations, {lastImportSummary.bodiesOfWater} pools,{" "}
-              {lastImportSummary.equipment || 0} equipment records, and {lastImportSummary.equipmentParts || 0} equipment parts.
+              {lastImportSummary.customers} customers and {lastImportSummary.serviceLocations} service locations imported.
+              {!fromSetupGuide && ` ${lastImportSummary.bodiesOfWater} pools, ${lastImportSummary.equipment || 0} equipment records, and ${lastImportSummary.equipmentParts || 0} equipment parts imported.`}
               {lastImportSummary.excludedRows > 0 ? ` ${lastImportSummary.excludedRows} rows were not selected by this mode.` : ""}
               {lastImportSummary.manualSkippedRows > 0 ? ` ${lastImportSummary.manualSkippedRows} selected rows were manually skipped.` : ""}
             </p>
+            {fromSetupGuide && <Link to={COMPANY_SETUP_GUIDE_PATH} className="mt-2 inline-block font-semibold underline">Continue setup</Link>}
           </div>
         )}
 
@@ -1461,7 +1489,7 @@ function CustomerExportImport() {
 
           {records.length === 0 ? (
             <div className="px-4 py-10 text-center text-sm text-slate-500">
-              Upload a customer export workbook to preview the migration records.
+              {fromSetupGuide ? "Upload a customer file to preview the rows." : "Upload a customer export workbook to preview the migration records."}
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
@@ -1503,7 +1531,7 @@ function CustomerExportImport() {
                             </div>
                             <div className="mt-2 grid gap-2 text-xs text-slate-600 sm:grid-cols-2 xl:grid-cols-4">
                               <span>{group.locationCount} location{group.locationCount === 1 ? "" : "s"}</span>
-                              <span>{group.equipmentCount} equipment / {group.equipmentPartsCount} parts</span>
+                              {!fromSetupGuide && <span>{group.equipmentCount} equipment / {group.equipmentPartsCount} parts</span>}
                               <span>{group.activeLocationCount} active / {group.inactiveLocationCount} inactive</span>
                               <span>{group.sourcePhones[0] || group.sourceEmails[0] || "No contact in export"}</span>
                             </div>
@@ -1662,4 +1690,7 @@ function CustomerExportImport() {
   );
 }
 
-export default CustomerExportImport;
+export default function CustomerExportImportPage({ fromSetupGuide = false }) {
+  const { recentlySelectedCompany } = useContext(Context);
+  return <CustomerExportImport key={`${recentlySelectedCompany}:${fromSetupGuide}`} recentlySelectedCompany={recentlySelectedCompany} fromSetupGuide={fromSetupGuide} />;
+}

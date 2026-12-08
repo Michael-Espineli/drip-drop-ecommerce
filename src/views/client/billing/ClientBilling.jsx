@@ -16,6 +16,7 @@ import {
 import PaymentMethodSelector from '../../../components/sales/PaymentMethodSelector';
 import { Context } from '../../../context/AuthContext';
 import { getCallableAuthPayload } from '../../../utils/callableAuth';
+import { listenClientRecords } from '../../../utils/clientRecords';
 import { db, functions } from '../../../utils/config';
 import {
   SalesInvoiceStatus,
@@ -161,9 +162,10 @@ const ClientBilling = () => {
       payments: new Map(),
       subscriptions: new Map(),
     };
-    let firstSnapshotsRemaining = 3;
+    const initialized = new Set();
 
     const publish = (key) => (snapshot) => {
+      maps[key].clear();
       snapshot.docs.forEach((recordDoc) => {
         maps[key].set(recordDoc.id, { id: recordDoc.id, ...recordDoc.data() });
       });
@@ -171,8 +173,8 @@ const ClientBilling = () => {
       setInvoices(sortByFreshest(Array.from(maps.invoices.values())));
       setPayments(sortByFreshest(Array.from(maps.payments.values())));
       setSubscriptions(sortByFreshest(Array.from(maps.subscriptions.values())));
-      firstSnapshotsRemaining -= 1;
-      if (firstSnapshotsRemaining <= 0) setLoading(false);
+      initialized.add(key);
+      if (initialized.size === 3) setLoading(false);
     };
 
     const onError = (snapshotError) => {
@@ -182,8 +184,8 @@ const ClientBilling = () => {
     };
 
     const unsubscribes = [
-      onSnapshot(
-        query(collection(db, salesCollectionNames.invoices), where('customerUserId', '==', user.uid)),
+      listenClientRecords(
+        { db, user, collectionName: salesCollectionNames.invoices },
         publish('invoices'),
         onError
       ),

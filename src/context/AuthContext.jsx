@@ -1,6 +1,6 @@
 import { createContext, useState, useEffect, useCallback } from "react";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
-import { db } from "../utils/config";
+import { db, firebaseEnvironment, useFirebaseEmulators } from "../utils/config";
 import { getDoc, doc, getDocs, where, query, collection, onSnapshot } from "firebase/firestore";
 import { roleHasCompanyPermission } from "../utils/companyPermissionAccess";
 import { normalizeEmail } from "../utils/email";
@@ -8,7 +8,7 @@ import { isCompanyAccessInactive } from "../utils/invites";
 import { FIREBASE_NETWORK_FALLBACK_MS, isFirebaseNetworkError } from "../utils/firebaseNetwork";
 import { normalizeCustomerTag } from "../utils/customerTags";
 import { normalizeAccountType } from "../utils/accountTypes";
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
 import {
     isCustomerBillingEnabled,
     isSalesBillingAutomationEnabled,
@@ -30,7 +30,7 @@ const getCompanyDisplayName = (companyData = {}) => (
     String(companyData.name || companyData.companyName || companyData.displayName || companyData.businessName || "").trim() || null
 );
 
-const FEATURE_FLAGS_CACHE_KEY = "dripdrop.featureFlags.v1";
+const FEATURE_FLAGS_CACHE_KEY = `dripdrop.featureFlags.v1.${useFirebaseEmulators ? 'emulator' : firebaseEnvironment}`;
 const CUSTOMER_REGION_FILTER_PREFIX = "dripdrop.customerRegionFilter";
 
 const readCachedFeatureFlags = () => {
@@ -455,7 +455,7 @@ export function AuthContext({ children }) {
     }, [companyRole, companyUserAccess, companyOwnerId, user?.uid, companyRoleLoading, companyRoleLoaded]);
 
     const isFeatureEnabled = useCallback((featureFlagId) => {
-        if (featureFlagId === TESTER_STRIPS_FEATURE_FLAG_ID || featureFlagId === ACCOUNTING_MODE_FEATURE_FLAG_ID) {
+        if (featureFlagId === TESTER_STRIPS_FEATURE_FLAG_ID || featureFlagId === ACCOUNTING_MODE_FEATURE_FLAG_ID || featureFlagId === QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID) {
             return featureFlags[featureFlagId]?.enabled === true;
         }
 

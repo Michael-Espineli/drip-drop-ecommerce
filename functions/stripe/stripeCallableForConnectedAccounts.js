@@ -20,6 +20,8 @@ const {
   getStripeApiKey,
 } = require("./stripeClient");
 
+const { CUSTOMER_PAYMENT_FEE_POLICY } = require("./applicationFee");
+
 const stripe = createStripeProxy();
 
 const salesCollectionNames = {
@@ -155,99 +157,6 @@ const getCompanyConnectedAccountId = (companyData = {}) => (
   normalizeStripeAccountId(companyData.stripeConnectedAccountId) ||
   normalizeStripeAccountId(companyData.stripeConnectAccountId)
 );
-
-const normalizeApplicationFeePercent = (value) => {
-  if (value === undefined || value === null || value === '') return null;
-
-  const percent = Number(value);
-  if (!Number.isFinite(percent) || percent <= 0) return null;
-
-  return Math.min(Math.round(percent * 100) / 100, 100);
-};
-
-const salesPaymentMethodFeePolicy = {
-  ach: {
-    paymentMethodType: 'ach',
-    stripePaymentMethodType: 'us_bank_account',
-    stripePaymentMethodTypes: ['us_bank_account'],
-    applicationFeePercent: 0.19,
-    source: 'dripDropAchPlatformFee',
-    label: 'Bank account (ACH)',
-  },
-  card: {
-    paymentMethodType: 'card',
-    stripePaymentMethodType: 'card',
-    stripePaymentMethodTypes: ['card'],
-    applicationFeePercent: 0.08,
-    source: 'dripDropCardPlatformFee',
-    label: 'Card',
-  },
-};
-
-const normalizeSalesPaymentMethodType = (value) => {
-  const normalized = String(value || '').trim().toLowerCase();
-  if (['ach', 'bank', 'bank_account', 'us_bank_account'].includes(normalized)) return 'ach';
-  if (['card', 'credit_card', 'debit_card'].includes(normalized)) return 'card';
-  return 'card';
-};
-
-const resolveSalesPaymentMethodFeePolicy = (value) => {
-  const paymentMethodType = normalizeSalesPaymentMethodType(value);
-  return salesPaymentMethodFeePolicy[paymentMethodType] || salesPaymentMethodFeePolicy.card;
-};
-
-const resolveApplicationFee = (subscription = {}, companyData = {}, paymentMethodType = '') => {
-  if (paymentMethodType) {
-    const policy = resolveSalesPaymentMethodFeePolicy(paymentMethodType);
-    return {
-      percent: policy.applicationFeePercent,
-      source: policy.source,
-      paymentMethodType: policy.paymentMethodType,
-      stripePaymentMethodType: policy.stripePaymentMethodType,
-      stripePaymentMethodTypes: policy.stripePaymentMethodTypes,
-      label: policy.label,
-    };
-  }
-
-  const candidates = [
-    { source: 'subscriptionApplicationFeePercent', value: subscription.applicationFeePercent },
-    { source: 'subscriptionPlatformFeePercent', value: subscription.platformFeePercent },
-    { source: 'companyStripeApplicationFeePercent', value: companyData.stripeApplicationFeePercent },
-    { source: 'companyApplicationFeePercent', value: companyData.applicationFeePercent },
-    { source: 'environmentStripeApplicationFeePercent', value: process.env.STRIPE_APPLICATION_FEE_PERCENT },
-  ];
-
-  for (const candidate of candidates) {
-    const percent = normalizeApplicationFeePercent(candidate.value);
-    if (percent !== null) {
-      const policy = resolveSalesPaymentMethodFeePolicy(
-        subscription.paymentMethodType ||
-        subscription.preferredPaymentMethodType ||
-        companyData.defaultSalesPaymentMethodType ||
-        ''
-      );
-
-      return {
-        percent,
-        source: candidate.source,
-        paymentMethodType: policy.paymentMethodType,
-        stripePaymentMethodType: policy.stripePaymentMethodType,
-        stripePaymentMethodTypes: policy.stripePaymentMethodTypes,
-        label: policy.label,
-      };
-    }
-  }
-
-  const fallbackPolicy = resolveSalesPaymentMethodFeePolicy(subscription.paymentMethodType || subscription.preferredPaymentMethodType || companyData.defaultSalesPaymentMethodType || 'card');
-  return {
-    percent: null,
-    source: 'none',
-    paymentMethodType: fallbackPolicy.paymentMethodType,
-    stripePaymentMethodType: fallbackPolicy.stripePaymentMethodType,
-    stripePaymentMethodTypes: fallbackPolicy.stripePaymentMethodTypes,
-    label: fallbackPolicy.label,
-  };
-};
 
 const stripeWebhookSecretConfigured = () => (
   String(`${process.env.STRIPE_WEBHOOK_SECRET || ''},${process.env.STRIPE_WEBHOOK_SECRETS || ''}`)
@@ -3067,7 +2976,6 @@ exports.verifyConnectedAccountBillingReadiness = legacyCallable(async(data, cont
       const canTransferFunds = transfersCapability === 'active';
       const hasBlockingRequirements = currentlyDue.length > 0 || pastDue.length > 0 || errors.length > 0;
       const canBillCustomers = canCreateCharges && canProcessCardPayments && !hasBlockingRequirements;
-      const applicationFee = resolveApplicationFee({}, companyData);
       const canRunLiveBilling = (
         liveMode &&
         canBillCustomers &&
@@ -3109,8 +3017,8 @@ exports.verifyConnectedAccountBillingReadiness = legacyCallable(async(data, cont
         platform: {
           webhookSigningSecretConfigured: stripeWebhookSecretConfigured(),
           stripeApiKeyConfigured: Boolean(process.env.STRIPE_API_KEY || process.env.STRIPE_SECRET_KEY || process.env.stripe_secret_key),
-          applicationFeePercent: applicationFee.percent,
-          applicationFeeSource: applicationFee.source,
+          applicationFeePolicy: CUSTOMER_PAYMENT_FEE_POLICY,
+          applicationFeeSource: 'dripDropPlatformPolicy',
         },
         businessProfile: {
           name: account.business_profile?.name || '',

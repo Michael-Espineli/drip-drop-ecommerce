@@ -13,6 +13,17 @@ test('one job invoice retains both products and services from its accepted plan'
  f.db.set('salesAgreements/agreement',{acceptedPlanId:'accepted',planOptions:[{id:'accepted',lineItems:lines,totalAmountCents:28800},{id:'other',lineItems:[],totalAmountCents:1}]},{merge:true});
  const result=await f.worker.create(request());assert.equal(result.billingScope,'job');assert.equal(result.totalAmountCents,28800);assert.deepEqual(result.lineItems.map(l=>l.type),['service','material']);assert.equal(result.lineItems[1].quantity,8);assert.equal((await f.db.collection('salesInvoices').get()).size,1);
 });
+
+test('creating a total-only job invoice preserves the accepted pricing and the invoice identity on retry', async () => {
+  const { worker } = setup();
+  const invoice = await worker.create(request({ customerPresentation: 'totalOnly' }));
+  const retry = await worker.create(request());
+  assert.equal(invoice.customerPresentation, 'totalOnly');
+  assert.equal(retry.id, invoice.id);
+  assert.equal(retry.customerPresentation, 'totalOnly');
+  assert.equal(retry.lineItems[0].name, 'Job');
+  assert.equal(retry.acceptedPricingSnapshot.totalAmountCents, 10000);
+});
 test('a saved job estimate snapshot preserves combined scope without a Sales agreement',async()=>{
  const f=setup();f.db.set('companies/company/workOrders/job',{rate:10000,estimateLineItems:[{name:'Service',quantity:1,unitAmountCents:7000,totalAmountCents:7000,type:'service'},{name:'Part',quantity:3,unitAmountCents:1000,totalAmountCents:3000,type:'material'}]},{merge:true});
  const result=await f.worker.create(request({agreementId:'',contractId:'',invoiceDraft:{lineItems:[{name:'Wrong',quantity:1,unitAmountCents:10000,totalAmountCents:10000}]}}));assert.equal(result.lineItems.length,2);assert.equal(result.lineItems[1].name,'Part');

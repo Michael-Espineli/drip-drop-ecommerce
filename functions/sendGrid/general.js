@@ -15,6 +15,8 @@ const sgMail = require("@sendgrid/mail");
 const { ensureCustomerAccountInvite } = require("../customerAccountInvites");
 const { linkedId } = require("../homeownerServicePublishing");
 const { hasDraftTaskCharges, draftTaskChargeMessage } = require("../jobScopePricing");
+const { parseCustomerPresentation, supportsTotalOnly } = require("../invoicePresentation");
+const { documentId } = require("../companyActor");
 const {
     resolveEmailDeliveryRecipient,
     resolveCompanyEmailDeliveryRecipient,
@@ -1181,68 +1183,77 @@ const invoiceBalanceCents = (invoice = {}) => {
         return Number(invoice.amountDueCents) || 0;
     }
 
-    const total = Number(invoice.totalAmountCents || invoice.totalCents || 0);
+    const total = Number(invoice.totalAmountCents ?? invoice.totalCents ?? 0);
     const paid = Number(invoice.amountPaidCents || 0);
     const writtenOff = Number(invoice.writeOffAmountCents || 0);
 
     return Math.max(total - paid - writtenOff, 0);
 };
 
-const publicSalesInvoiceSnapshot = (invoice = {}, options = {}) => {
-    const invoiceEmail = invoice.email || invoice.customerEmail || invoice.billingEmail || "";
-    const accessToken = options.accessToken || invoice.emailDelivery?.reviewAccessToken || "";
+const salesInvoiceSummary = (invoice) => ({
+    id: invoice.id || "",
+    companyId: invoice.companyId || "",
+    companyName: invoice.companyName || "",
+    customerId: invoice.customerId || "",
+    customerName: invoice.customerName || "",
+    email: invoice.email || invoice.customerEmail || invoice.billingEmail || "",
+    invoiceNumber: invoice.invoiceNumber || invoice.id || "",
+    status: invoice.status || "",
+    totalAmountCents: Number(invoice.totalAmountCents ?? invoice.totalCents ?? 0),
+    amountPaidCents: Number(invoice.amountPaidCents || 0),
+    amountDueCents: invoiceBalanceCents(invoice),
+    currency: invoice.currency || "usd",
+    dueDate: serializeDateValue(invoice.dueDate),
+    sentAt: serializeDateValue(invoice.sentAt),
+    createdAt: serializeDateValue(invoice.createdAt),
+    updatedAt: serializeDateValue(invoice.updatedAt),
+    paidAt: serializeDateValue(invoice.paidAt),
+});
 
+const publicSalesInvoiceSnapshot = (invoice, options = {}) => {
+    const summary = salesInvoiceSummary(invoice);
+    const totalOnly = invoice.customerPresentation === "totalOnly";
     return {
-        id: invoice.id || "",
-        companyId: invoice.companyId || "",
-        companyName: invoice.companyName || "",
-        customerId: invoice.customerId || "",
-        customerName: invoice.customerName || "",
-        email: invoiceEmail,
-        title: invoice.title || "Invoice",
-        invoiceNumber: invoice.invoiceNumber || invoice.id || "",
-        status: invoice.status || "",
+        ...summary,
+        customerPresentation: totalOnly ? "totalOnly" : "itemized",
+        title: totalOnly ? "Invoice" : invoice.title || "Invoice",
         type: invoice.type || "",
         sourceType: invoice.sourceType || "",
-        lineItems: Array.isArray(invoice.lineItems) ? invoice.lineItems : [],
-        serviceLocationIds: Array.isArray(invoice.serviceLocationIds) ? invoice.serviceLocationIds : [],
-        serviceLocationSnapshots: Array.isArray(invoice.serviceLocationSnapshots) ? invoice.serviceLocationSnapshots : [],
-        subtotalAmountCents: Number(invoice.subtotalAmountCents || 0),
-        discountAmountCents: Number(invoice.discountAmountCents || 0),
-        taxAmountCents: Number(invoice.taxAmountCents || 0),
-        totalAmountCents: Number(invoice.totalAmountCents || invoice.totalCents || 0),
-        amountPaidCents: Number(invoice.amountPaidCents || 0),
+        ...(!totalOnly && {
+            lineItems: Array.isArray(invoice.lineItems) ? invoice.lineItems : [],
+            serviceLocationIds: Array.isArray(invoice.serviceLocationIds) ? invoice.serviceLocationIds : [],
+            serviceLocationSnapshots: Array.isArray(invoice.serviceLocationSnapshots) ? invoice.serviceLocationSnapshots : [],
+            subtotalAmountCents: Number(invoice.subtotalAmountCents || 0),
+            discountAmountCents: Number(invoice.discountAmountCents || 0),
+            taxAmountCents: Number(invoice.taxAmountCents || 0),
+            memo: invoice.memo || "",
+            stripeHostedInvoiceUrl: invoice.stripeHostedInvoiceUrl || "",
+            stripeInvoicePdfUrl: invoice.stripeInvoicePdfUrl || "",
+            receiptUrl: invoice.receiptUrl || "",
+            paymentReviewReason: invoice.paymentReviewReason || "",
+        }),
         grossAmountPaidCents: Number(invoice.grossAmountPaidCents ?? invoice.amountPaidCents ?? 0),
         amountRefundedCents: Number(invoice.amountRefundedCents || 0),
         amountReversedCents: Number(invoice.amountReversedCents || 0),
         creditAmountCents: Number(invoice.creditAmountCents || 0),
         refundCreditCents: Number(invoice.refundCreditCents || 0),
         paymentReviewRequired: invoice.paymentReviewRequired === true,
-        paymentReviewReason: invoice.paymentReviewReason || '',
-        amountDueCents: invoiceBalanceCents(invoice),
-        balanceCents: invoiceBalanceCents(invoice),
-        currency: invoice.currency || "usd",
+        paymentProcessing: Boolean(invoice.paymentProcessing),
+        balanceCents: summary.amountDueCents,
         paymentTerms: invoice.paymentTerms || "",
-        memo: invoice.memo || "",
         billingSubscriptionId: invoice.billingSubscriptionId || "",
         agreementId: invoice.agreementId || "",
-        stripeHostedInvoiceUrl: invoice.stripeHostedInvoiceUrl || "",
-        stripeInvoicePdfUrl: invoice.stripeInvoicePdfUrl || "",
-        receiptUrl: invoice.receiptUrl || "",
         receiptDeliveryMethod: invoice.receiptDeliveryMethod || invoice.deliveryMethod || "",
-        dueDate: serializeDateValue(invoice.dueDate),
-        sentAt: serializeDateValue(invoice.sentAt),
-        createdAt: serializeDateValue(invoice.createdAt),
-        updatedAt: serializeDateValue(invoice.updatedAt),
-        paidAt: serializeDateValue(invoice.paidAt),
         lastPaymentAt: serializeDateValue(invoice.lastPaymentAt),
         emailDelivery: {
             lastSentAt: serializeDateValue(invoice.emailDelivery?.lastSentAt),
-            intendedTo: invoice.emailDelivery?.intendedTo || invoiceEmail,
+            intendedTo: invoice.emailDelivery?.intendedTo || summary.email,
         },
-        invoiceUrl: buildUrl(options.baseUrl || "", `/customer/invoices/${invoice.id || ""}`, {
-            email: invoiceEmail,
-            accessToken,
+        ...(options.accessToken && {
+            invoiceUrl: buildUrl(options.baseUrl || "", `/customer/invoices/${summary.id}`, {
+                email: summary.email,
+                accessToken: options.accessToken,
+            }),
         }),
     };
 };
@@ -1522,6 +1533,40 @@ exports.getPublicServiceAgreementInspectionReport = legacyCallable(async (data) 
         status: 200,
         report: await buildPublicInspectionReportSnapshot(agreement),
     };
+});
+
+exports.getCustomerSalesInvoices = onCall(async (request) => {
+    const { auth, data = {} } = request;
+    if (!auth?.uid) throw new HttpsError("unauthenticated", "Sign in to view your invoices.");
+
+    const invoices = db.collection("salesInvoices");
+    const email = auth.token?.email_verified === true ? auth.token.email : "";
+    const emailFields = ["email", "customerEmail", "billingEmail"];
+    const belongsToCustomer = (invoice) => invoice.customerUserId === auth.uid ||
+        (!invoice.customerUserId && email && emailFields.some((field) => invoice[field] === email));
+
+    if (data.invoiceId !== undefined) {
+        const snap = await invoices.doc(documentId(data.invoiceId, "Invoice")).get();
+        if (!snap.exists || !belongsToCustomer(snap.data())) {
+            throw new HttpsError("permission-denied", "This invoice is unavailable for your account.");
+        }
+        return { invoice: publicSalesInvoiceSnapshot({ ...snap.data(), id: snap.id }) };
+    }
+
+    const queries = [invoices.where("customerUserId", "==", auth.uid)];
+    if (email) queries.push(...emailFields.map((field) => invoices.where(field, "==", email)));
+    const snapshots = await Promise.all(queries.map((query) => query.get()));
+    const summaries = new Map();
+    for (const snapshot of snapshots) {
+        for (const doc of snapshot.docs) {
+            const invoice = doc.data();
+            if (belongsToCustomer(invoice)) summaries.set(doc.id, {
+                ...salesInvoiceSummary({ ...invoice, id: doc.id }),
+                customerUserId: invoice.customerUserId || "",
+            });
+        }
+    }
+    return { invoices: [...summaries.values()] };
 });
 
 exports.getPublicSalesInvoice = legacyCallable(async (data) => {
@@ -1846,6 +1891,8 @@ const buildSalesInvoiceTemplateData = ({
     customerAccess = {},
 }) => {
     const companyName = invoice.companyName || companyData.name || companyData.companyName || "Your Pool Company";
+    const totalOnly = invoice.customerPresentation === "totalOnly";
+    const totalAmount = invoice.totalAmountCents ?? invoice.totalCents ?? 0;
     const lineItems = Array.isArray(invoice.lineItems) ? invoice.lineItems : [];
     const locations = Array.isArray(invoice.serviceLocationSnapshots) ? invoice.serviceLocationSnapshots : [];
     const firstLocation = locations[0] || {};
@@ -1855,7 +1902,7 @@ const buildSalesInvoiceTemplateData = ({
         preHeader: "Your pool service invoice is ready to review.",
         customer: invoice.customerName || "Customer",
         companyName,
-        invoiceTitle: invoice.title || "Invoice",
+        invoiceTitle: totalOnly ? "Invoice" : invoice.title || "Invoice",
         invoiceNumber: invoice.invoiceNumber || invoice.id || "",
         invoiceStatus: labelize(invoice.status || "open"),
         invoiceUrl,
@@ -1867,14 +1914,14 @@ const buildSalesInvoiceTemplateData = ({
         city: firstLocation.city || "",
         state: firstLocation.state || "",
         zip: firstLocation.zip || "",
-        subtotalAmount: formatCurrency(invoice.subtotalAmountCents),
-        discountAmount: formatCurrency(invoice.discountAmountCents),
-        taxAmount: formatCurrency(invoice.taxAmountCents),
-        totalAmount: formatCurrency(invoice.totalAmountCents),
+        subtotalAmount: totalOnly ? "" : formatCurrency(invoice.subtotalAmountCents),
+        discountAmount: totalOnly ? "" : formatCurrency(invoice.discountAmountCents),
+        taxAmount: totalOnly ? "" : formatCurrency(invoice.taxAmountCents),
+        totalAmount: formatCurrency(totalAmount),
         amountPaid: formatCurrency(invoice.amountPaidCents),
-        amountDue: formatCurrency(invoice.amountDueCents ?? invoice.totalAmountCents),
-        memo: invoice.memo || "",
-        lineItems: lineItems.map((item) => ({
+        amountDue: formatCurrency(invoiceBalanceCents(invoice)),
+        memo: totalOnly ? "" : invoice.memo || "",
+        lineItems: totalOnly ? [] : lineItems.map((item) => ({
             name: item.name || item.description || "Service",
             description: item.description || "",
             quantity: String(item.quantity || 1),
@@ -1893,7 +1940,7 @@ const buildSalesInvoiceFallbackText = (templateData) => {
     const lines = [
         `${templateData.companyName} sent you ${templateData.invoiceTitle || "an invoice"}.`,
         `Invoice: ${templateData.invoiceNumber}`,
-        `Total: ${templateData.totalAmount}`,
+        templateData.totalAmount !== templateData.amountDue ? `Invoice total: ${templateData.totalAmount}` : "",
         `Amount due: ${templateData.amountDue}`,
         templateData.dueDate ? `Due date: ${templateData.dueDate}` : "",
         "",
@@ -1928,6 +1975,7 @@ const buildSalesInvoiceFallbackHtml = (templateData) => {
                     <div style="display:block;background:#f1f5f9;border-radius:8px;padding:16px;margin-bottom:20px;">
                         <div style="font-size:13px;color:#64748b;">Amount due</div>
                         <div style="font-size:28px;font-weight:700;margin-top:2px;">${escapeHtml(templateData.amountDue)}</div>
+                        ${templateData.totalAmount !== templateData.amountDue ? `<div style="font-size:13px;color:#64748b;margin-top:6px;">Invoice total ${escapeHtml(templateData.totalAmount)}</div>` : ""}
                         ${templateData.dueDate ? `<div style="font-size:13px;color:#64748b;margin-top:6px;">Due ${escapeHtml(templateData.dueDate)}</div>` : ""}
                     </div>
                     ${rows ? `
@@ -1956,10 +2004,9 @@ const sendSalesInvoiceEmailCore = async ({
     companyId,
     invoiceId,
     automationDeliveryKey = "",
+    customerPresentation,
     invoiceBaseUrl = process.env.SALES_INVOICE_BASE_URL || process.env.APP_BASE_URL || "",
 }) => {
-    const templateId = process.env.SEND_GRID_SALES_INVOICE_TEMPLATE_ID || process.env.SENDGRID_SALES_INVOICE_TEMPLATE_ID || "";
-
     if (!companyId) {
         throw new HttpsError("invalid-argument", "Missing companyId.");
     }
@@ -1991,6 +2038,15 @@ const sendSalesInvoiceEmailCore = async ({
     if (invoice.companyId !== companyId) {
         throw new HttpsError("permission-denied", "Invoice does not belong to the selected company.");
     }
+
+    const presentation = parseCustomerPresentation(customerPresentation) ??
+        (invoice.customerPresentation === "totalOnly" ? "totalOnly" : "itemized");
+    if (presentation === "totalOnly" && !supportsTotalOnly(invoice)) {
+        throw new HttpsError("failed-precondition", "Total only is available for one-time Drip Drop invoices.");
+    }
+    // The configured template can have a published layout that always shows an item table.
+    const templateId = presentation === "totalOnly" ? "" :
+        process.env.SEND_GRID_SALES_INVOICE_TEMPLATE_ID || process.env.SENDGRID_SALES_INVOICE_TEMPLATE_ID || "";
 
     if (hasDraftTaskCharges(invoice)) {
         throw new HttpsError("failed-precondition", draftTaskChargeMessage);
@@ -2059,7 +2115,7 @@ const sendSalesInvoiceEmailCore = async ({
     });
     const emailDelivery = await resolveEmailDeliveryRecipient(invoice.email);
     const dynamicTemplateData = buildSalesInvoiceTemplateData({
-        invoice,
+        invoice: { ...invoice, customerPresentation: presentation },
         companyData,
         invoiceUrl,
         customerAccess,
@@ -2082,60 +2138,88 @@ const sendSalesInvoiceEmailCore = async ({
         html: buildSalesInvoiceFallbackHtml(invoiceTemplateData)
     };
 
-    let manualPartClaim = false;
-    if (invoice.billingScope === "approvedPart" && !automationDeliveryKey) {
+    const deliveryKey = automationDeliveryKey || `manual_${uuidv4()}`;
+    if (!automationDeliveryKey) {
         const { hash, millis } = require("../billingMath");
-        const manualDeliveryKey = `manual_${uuidv4()}`;
         await db.runTransaction(async transaction => {
-            const current = (await transaction.get(invoiceRef)).data() || {};
+            const current = (await transaction.get(invoiceRef)).data();
+            if (!current || current.companyId !== companyId) {
+                throw new HttpsError("failed-precondition", "This invoice changed. Reload it before sending.");
+            }
             if (current.automationEmailStatus === "sending" && Date.now() - millis(current.automationEmailStartedAt) < 300000) {
                 throw new HttpsError("failed-precondition", "An invoice email is already being sent. Wait for its result.");
             }
-            if (current.billingMutation || current.paymentProcessing || current.status !== invoice.status || current.totalAmountCents !== invoice.totalAmountCents || current.email !== invoice.email || JSON.stringify(current.lineItems) !== JSON.stringify(invoice.lineItems)) {
+            if (current.billingMutation || current.paymentProcessing || current.paymentReviewRequired ||
+                current.status !== invoice.status || current.totalAmountCents !== invoice.totalAmountCents ||
+                current.amountDueCents !== invoice.amountDueCents || current.email !== invoice.email ||
+                millis(current.updatedAt) !== millis(invoice.updatedAt) ||
+                current.customerPresentation !== invoice.customerPresentation ||
+                (presentation === "totalOnly" && !supportsTotalOnly(current)) ||
+                JSON.stringify(current.lineItems) !== JSON.stringify(invoice.lineItems)) {
                 throw new HttpsError("failed-precondition", "This invoice changed. Reload it before sending.");
             }
-            transaction.set(invoiceRef, { automationEmailStatus: "sending", automationDeliveryKey: manualDeliveryKey, automationEmailStartedAt: new Date() }, { merge: true });
-            transaction.set(db.collection("billingEmailQueue").doc(`part_${hash(invoiceId)}`), { companyId, invoiceId, source: "partApproval", status: "manualHandling", updatedAt: new Date() }, { merge: true });
+            transaction.set(invoiceRef, {
+                automationEmailStatus: "sending",
+                automationDeliveryKey: deliveryKey,
+                automationEmailStartedAt: new Date(),
+                ...(presentation === "totalOnly" && { customerPresentation: presentation }),
+            }, { merge: true });
+            if (invoice.billingScope === "approvedPart") {
+                transaction.set(db.collection("billingEmailQueue").doc(`part_${hash(invoiceId)}`), { companyId, invoiceId, source: "partApproval", status: "manualHandling", updatedAt: new Date() }, { merge: true });
+            }
         });
-        manualPartClaim = true;
     }
     const sendResult = await sgMail.send(msg).catch(async error => {
-        if (manualPartClaim) await invoiceRef.set({ automationEmailStatus: "needsReview", automationEmailError: "Invoice email failed or delivery is uncertain. Review before sending again." }, { merge: true });
+        if (!automationDeliveryKey) {
+            await db.runTransaction(async transaction => {
+                const current = (await transaction.get(invoiceRef)).data();
+                if (current?.automationDeliveryKey === deliveryKey) {
+                    transaction.set(invoiceRef, { automationEmailStatus: "needsReview", automationEmailError: "Invoice email failed or delivery is uncertain. Review before sending again." }, { merge: true });
+                }
+            });
+        }
         throw error;
     });
     const messageId = sendResult?.[0]?.headers?.["x-message-id"] || "";
 
-    await invoiceRef.set({
-        status: invoice.status === "paid" ? "paid" : "open",
-        customerUserId: invoice.customerUserId || customerAccess.customerUserId || null,
-        relationshipId: invoice.relationshipId || customerAccess.relationshipId || "",
-        customerCompanyRelationshipId: invoice.customerCompanyRelationshipId || customerAccess.customerCompanyRelationshipId || "",
-        automationEmailStatus: "sent",
-        automationEmailError: "",
-        sentAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        emailDelivery: {
-            provider: "sendGrid",
-            templateId: templateId || "fallback-html",
-            templateMode,
-            to: emailDelivery.actualTo,
-            intendedTo: emailDelivery.intendedTo,
-            from: fromEmail,
-            replyTo: replyToEmail,
-            messageId,
-            invoiceUrl,
-            reviewAccessToken,
-            reviewAccessTokenCreatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            customerActionUrl: customerAccess.customerActionUrl,
-            customerPortalUrl: customerAccess.customerPortalUrl,
-            claimAccountUrl: customerAccess.claimAccountUrl,
-            hasLinkedCustomerAccount: customerAccess.hasLinkedCustomerAccount,
-            testMode: emailDelivery.testMode,
-            realEmailsFeatureFlagId: emailDelivery.realEmailsFeatureFlagId,
-            realEmailsEnabled: emailDelivery.realEmailsEnabled,
-            lastSentAt: admin.firestore.FieldValue.serverTimestamp(),
+    await db.runTransaction(async transaction => {
+        const current = (await transaction.get(invoiceRef)).data();
+        if (!current || current.companyId !== companyId || current.automationDeliveryKey !== deliveryKey) {
+            throw new HttpsError("failed-precondition", "Invoice delivery could not be recorded. Review the invoice before sending again.");
         }
-    }, { merge: true });
+        transaction.set(invoiceRef, {
+            status: !current.status || current.status === "draft" ? "open" : current.status,
+            customerPresentation: presentation,
+            customerUserId: current.customerUserId || customerAccess.customerUserId || null,
+            relationshipId: current.relationshipId || customerAccess.relationshipId || "",
+            customerCompanyRelationshipId: current.customerCompanyRelationshipId || customerAccess.customerCompanyRelationshipId || "",
+            automationEmailStatus: "sent",
+            automationEmailError: "",
+            sentAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            emailDelivery: {
+                provider: "sendGrid",
+                templateId: templateId || "fallback-html",
+                templateMode,
+                to: emailDelivery.actualTo,
+                intendedTo: emailDelivery.intendedTo,
+                from: fromEmail,
+                replyTo: replyToEmail,
+                messageId,
+                invoiceUrl,
+                reviewAccessToken,
+                reviewAccessTokenCreatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                customerActionUrl: customerAccess.customerActionUrl,
+                customerPortalUrl: customerAccess.customerPortalUrl,
+                claimAccountUrl: customerAccess.claimAccountUrl,
+                hasLinkedCustomerAccount: customerAccess.hasLinkedCustomerAccount,
+                testMode: emailDelivery.testMode,
+                realEmailsFeatureFlagId: emailDelivery.realEmailsFeatureFlagId,
+                realEmailsEnabled: emailDelivery.realEmailsEnabled,
+                lastSentAt: admin.firestore.FieldValue.serverTimestamp(),
+            }
+        }, { merge: true });
+    });
 
     return {
         status: 200,
@@ -2179,7 +2263,8 @@ exports.sendSalesInvoiceEmail = legacyCallable(async (data, context) => {
         throw new HttpsError("permission-denied", "You do not have access to send email for this company.");
     }
 
-    return sendSalesInvoiceEmailCore({ companyId, invoiceId, invoiceBaseUrl });
+    const customerPresentation = parseCustomerPresentation(payload.customerPresentation);
+    return sendSalesInvoiceEmailCore({ companyId, invoiceId, invoiceBaseUrl, customerPresentation });
 });
 
 const sendServiceReportOnFinishCore = async (payload = {}) => {

@@ -7,6 +7,7 @@ import SalesPaymentReceiptButton from '../../../components/billing/SalesPaymentR
 import StripePaymentRefresh from '../../../components/billing/StripePaymentRefresh';
 import InvoiceAdjustments from '../../../components/billing/InvoiceAdjustments';
 import JobInvoiceReissue from '../../../components/billing/JobInvoiceReissue';
+import InvoiceEmailDialog, { canSendTotalOnly } from '../../../components/billing/InvoiceEmailDialog';
 import { netPaymentCents } from '../../../utils/sales/financialMetrics';
 import PaymentAdjustmentNote from '../../../components/billing/PaymentAdjustmentNote';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
@@ -729,6 +730,7 @@ const SalesInvoiceDetail = () => {
   const [paymentsLoaded, setPaymentsLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
+  const [invoiceEmailOpen, setInvoiceEmailOpen] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
@@ -1053,7 +1055,7 @@ const SalesInvoiceDetail = () => {
     }
   };
 
-  const sendInvoiceEmail = async () => {
+  const sendInvoiceEmail = async (customerPresentation) => {
     if (!canSend) return;
 
     setSending(true);
@@ -1065,9 +1067,11 @@ const SalesInvoiceDetail = () => {
         companyId: invoice.companyId,
         invoiceId: invoice.id,
         invoiceBaseUrl: window.location.origin,
+        customerPresentation,
         ...authPayload,
       });
 
+      setInvoiceEmailOpen(false);
       if (result.data?.testMode) {
         toast.success(`Test invoice email sent to ${result.data.to}. Customer email saved as ${result.data.intendedTo}.`);
       } else {
@@ -1229,7 +1233,7 @@ const SalesInvoiceDetail = () => {
               </button>
               <button
                 type="button"
-                onClick={sendInvoiceEmail}
+                onClick={() => canSendTotalOnly(invoice) ? setInvoiceEmailOpen(true) : sendInvoiceEmail('itemized')}
                 disabled={!canSend}
                 className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -1593,6 +1597,10 @@ const SalesInvoiceDetail = () => {
         )}
       </div>
 
+      {invoiceEmailOpen && invoice && !companyMismatch && (
+        <InvoiceEmailDialog invoice={invoice} sending={sending}
+          onClose={() => setInvoiceEmailOpen(false)} onSend={sendInvoiceEmail} />
+      )}
       {paymentModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <form onSubmit={handleRecordPayment} className="w-full max-w-lg rounded-lg bg-white p-6 shadow-2xl">

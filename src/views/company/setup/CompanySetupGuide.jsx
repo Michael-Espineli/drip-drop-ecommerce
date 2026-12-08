@@ -22,6 +22,7 @@ import { db } from "../../../utils/config";
 import { salesCollectionNames } from "../../../utils/models/Sales";
 import BillingReadinessCard from "../sales/components/BillingReadinessCard";
 import { appConfirm } from "../../../utils/appDialog";
+import { COMPANY_SETUP_IMPORT_PATH, companyStarterOptions } from "./companyStartupOptions";
 
 const emptyCounts = {
   companyUsers: 0,
@@ -30,6 +31,7 @@ const emptyCounts = {
   bodiesOfWater: 0,
   equipment: 0,
   taskGroups: 0,
+  weeklyServiceTasks: 0,
   jobTemplates: 0,
   recurringServiceStops: 0,
   routes: 0,
@@ -48,6 +50,7 @@ const emptyCounts = {
 };
 
 const STARTUP_GUIDE_TEMPLATE_VERSION = 1;
+const WEEKLY_SERVICE_GROUP_ID = "com_set_tg_recurring_service_stops";
 const STARTUP_GUIDE_STATUS = {
   active: "active",
   skipped: "skipped",
@@ -67,15 +70,6 @@ const safeGetDoc = async (ref, label) => {
   } catch (err) {
     console.debug(`Unable to load setup document for ${label}:`, err);
     return null;
-  }
-};
-
-const safeGetDocs = async (ref, label) => {
-  try {
-    return await getDocs(ref);
-  } catch (err) {
-    console.debug(`Unable to load setup collection for ${label}:`, err);
-    return { docs: [] };
   }
 };
 
@@ -244,11 +238,11 @@ const CompanySetupGuide = () => {
   const {
     recentlySelectedCompany,
     recentlySelectedCompanyName,
-    stripeConnectedAccountId,
+    isFeatureEnabled,
     user: authUser,
     dataBaseUser,
   } = useContext(Context);
-  const { requirePermission } = useCompanyPermissions();
+  const { can, requirePermission } = useCompanyPermissions();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [company, setCompany] = useState(null);
@@ -259,6 +253,10 @@ const CompanySetupGuide = () => {
   const [guideSaving, setGuideSaving] = useState(false);
   const [guideSyncing, setGuideSyncing] = useState(false);
   const guideSyncInFlight = useRef(false);
+  const startupOptions = startupGuide?.startupOptions;
+  const canImport = can("910");
+  const salesAvailable = isFeatureEnabled?.("feature_flag_004") === true;
+  const migrationAvailable = isFeatureEnabled?.("feature_flag_008") === true;
 
   useEffect(() => {
     if (!recentlySelectedCompany) {
@@ -288,6 +286,7 @@ const CompanySetupGuide = () => {
           bodiesOfWater,
           equipment,
           taskGroups,
+          weeklyServiceTasks,
           jobTemplates,
           recurringServiceStops,
           routes,
@@ -303,16 +302,17 @@ const CompanySetupGuide = () => {
           customerPipelineRows,
           customerMigrationRows,
         ] = await Promise.all([
-          safeGetDoc(doc(db, "companies", companyId), "company"),
+          getDoc(doc(db, "companies", companyId)),
           safeGetDoc(doc(db, "companies", companyId, "settings", "emailConfiguration"), "email configuration"),
-          safeGetDoc(startupGuideDocRef(companyId), "startup guide"),
-          safeGetDocs(query(startupGuideItemsRef(companyId), orderBy("sortOrder", "asc")), "startup guide items"),
+          getDoc(startupGuideDocRef(companyId)),
+          getDocs(query(startupGuideItemsRef(companyId), orderBy("sortOrder", "asc"))),
           countSnapshot(collection(db, "companies", companyId, "companyUsers"), "company users"),
           countSnapshot(collection(db, "companies", companyId, "customers"), "customers"),
           countSnapshot(collection(db, "companies", companyId, "serviceLocations"), "service locations"),
           countSnapshot(collection(db, "companies", companyId, "bodiesOfWater"), "bodies of water"),
           countSnapshot(collection(db, "companies", companyId, "equipment"), "equipment"),
           countSnapshot(collection(db, "companies", companyId, "settings", "taskGroup", "taskGroup"), "task groups"),
+          countSnapshot(collection(db, "companies", companyId, "settings", "taskGroup", "taskGroup", WEEKLY_SERVICE_GROUP_ID, "taskItems"), "weekly service tasks"),
           countSnapshot(collection(db, "companies", companyId, "jobTemplates"), "job templates"),
           countSnapshot(collection(db, "companies", companyId, "recurringServiceStop"), "recurring service stops"),
           countSnapshot(collection(db, "companies", companyId, "routes"), "routes"),
@@ -329,7 +329,8 @@ const CompanySetupGuide = () => {
           countSnapshot(collection(db, "companies", companyId, "customerMigrationTracker"), "customer migration tracker"),
         ]);
 
-        setCompany(companySnap?.exists?.() ? { id: companySnap.id, ...companySnap.data() } : null);
+        if (!companySnap.exists()) throw new Error("Company profile unavailable.");
+        setCompany({ id: companySnap.id, ...companySnap.data() });
         setEmailConfig(emailConfigSnap?.exists?.() ? { id: emailConfigSnap.id, ...emailConfigSnap.data() } : null);
         setStartupGuide(guideSnap?.exists?.() ? { id: guideSnap.id, ...guideSnap.data() } : null);
         setStoredStartupItems(
@@ -342,6 +343,7 @@ const CompanySetupGuide = () => {
           bodiesOfWater,
           equipment,
           taskGroups,
+          weeklyServiceTasks,
           jobTemplates,
           recurringServiceStops,
           routes,
@@ -370,11 +372,12 @@ const CompanySetupGuide = () => {
   }, [recentlySelectedCompany]);
 
   const setupSections = useMemo(() => {
-    const companyName = getString(company?.companyName, company?.name, recentlySelectedCompanyName);
+    const companyName = getString(company?.companyName, company?.name);
     const companyContact = getString(company?.email, company?.phoneNumber, company?.phone, company?.streetAddress, company?.address?.streetAddress);
-    const connectedAccountId = getString(stripeConnectedAccountId, company?.stripeConnectedAccountId, company?.stripeAccountId, company?.stripeConnectedAccount?.id);
-    const hasStripeAccount = !!connectedAccountId;
+    const connectedAccountId = getString(company?.stripeConnectedAccountId, company?.stripeConnectAccountId, company?.stripeAccountId, company?.stripeConnectedAccount?.id);
+    const stripeReady = Boolean(connectedAccountId && normalizeStatus(company?.stripeConnectedAccountStatus || company?.stripeConnectAccountStatus) === "ready");
     const emailReady = !!emailConfig && emailConfig.emailIsOn !== false;
+    const needsWeeklyServiceTasks = startupOptions?.defaults?.weeklyService === false && counts.weeklyServiceTasks === 0;
 
     return [
       {
@@ -502,10 +505,10 @@ const CompanySetupGuide = () => {
             sortOrder: 210,
             title: "Task groups",
             description: "Create reusable service task lists so recurring stops and jobs stay consistent.",
-            completed: counts.taskGroups > 0,
-            metric: `${counts.taskGroups} task groups`,
-            to: "/company/taskGroups",
-            actionLabel: "Task groups",
+            completed: counts.taskGroups > 0 && !needsWeeklyServiceTasks,
+            metric: needsWeeklyServiceTasks ? "Add your Weekly Service tasks" : `${counts.taskGroups} task groups`,
+            to: needsWeeklyServiceTasks ? `/company/taskGroups/details/${WEEKLY_SERVICE_GROUP_ID}` : "/company/taskGroups",
+            actionLabel: needsWeeklyServiceTasks ? "Edit Weekly Service" : "Task groups",
           },
           {
             id: "job_templates",
@@ -582,8 +585,9 @@ const CompanySetupGuide = () => {
             sortOrder: 330,
             title: "Stripe billing readiness",
             description: "Connect and verify the company Stripe account before collecting online payments.",
-            completed: hasStripeAccount,
-            metric: hasStripeAccount ? "Connected account found" : "Stripe setup needed",
+            completed: stripeReady,
+            requiresCurrentEvidence: true,
+            metric: stripeReady ? "Stripe ready" : "Stripe verification needed",
             to: "/company/sales/subscriptions",
             actionLabel: "Billing",
           },
@@ -613,8 +617,8 @@ const CompanySetupGuide = () => {
           },
         ],
       },
-    ];
-  }, [company, counts, emailConfig, recentlySelectedCompanyName, stripeConnectedAccountId]);
+    ].filter((section) => section.id !== "sales_billing" || salesAvailable);
+  }, [company, counts, emailConfig, salesAvailable, startupOptions]);
 
   const templateItems = useMemo(() => setupSections.flatMap((section) => section.items), [setupSections]);
   const storedItemsById = useMemo(() => {
@@ -630,7 +634,7 @@ const CompanySetupGuide = () => {
       ...section,
       items: section.items.map((item) => {
         const storedItem = storedItemsById.get(item.id);
-        const complete = storedItem?.status === STARTUP_ITEM_STATUS.complete || item.completed;
+        const complete = item.completed || (!item.requiresCurrentEvidence && storedItem?.status === STARTUP_ITEM_STATUS.complete);
         return {
           ...item,
           status: complete ? STARTUP_ITEM_STATUS.complete : STARTUP_ITEM_STATUS.open,
@@ -646,6 +650,7 @@ const CompanySetupGuide = () => {
   const completedCount = allItems.filter((item) => item.completed).length;
   const progress = allItems.length ? Math.round((completedCount / allItems.length) * 100) : 0;
   const guideSkipped = startupGuide?.status === STARTUP_GUIDE_STATUS.skipped;
+  const prioritizeImport = startupOptions?.mode === "import" && counts.customers === 0 && canImport;
   const guideComplete = !guideSkipped && allItems.length > 0 && completedCount === allItems.length;
   const nextItem = guideSkipped ? null : allItems.find((item) => !item.completed);
   const guideStatusLabel = guideSkipped ? "Skipped" : guideComplete ? "Complete" : "Active";
@@ -655,14 +660,14 @@ const CompanySetupGuide = () => {
       ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
       : "bg-blue-50 text-blue-700 ring-blue-200";
   const setupStripeConnectedAccountId = getString(
-    stripeConnectedAccountId,
     company?.stripeConnectedAccountId,
+    company?.stripeConnectAccountId,
     company?.stripeAccountId,
     company?.stripeConnectedAccount?.id
   );
 
   useEffect(() => {
-    if (!recentlySelectedCompany || loading || guideSyncInFlight.current || templateItems.length === 0) return;
+    if (!recentlySelectedCompany || loading || error || guideSyncInFlight.current || templateItems.length === 0) return;
     if (startupGuide?.status === STARTUP_GUIDE_STATUS.skipped) return;
 
     let cancelled = false;
@@ -682,6 +687,7 @@ const CompanySetupGuide = () => {
           const itemDocRef = doc(itemRef, item.id);
           const basePayload = buildStartupItemPayload(item);
           const shouldComplete = item.completed && storedItem?.status !== STARTUP_ITEM_STATUS.complete;
+          const shouldReopen = item.requiresCurrentEvidence && !item.completed && storedItem?.status === STARTUP_ITEM_STATUS.complete;
 
           if (!storedItem) {
             const payload = {
@@ -701,21 +707,21 @@ const CompanySetupGuide = () => {
               lastEvidence: { satisfied: !!item.completed, metric: item.metric, checkedAt: localNow },
             }));
             writeCount += 1;
-          } else if (shouldComplete) {
+          } else if (shouldComplete || shouldReopen) {
             const payload = {
               ...basePayload,
-              status: STARTUP_ITEM_STATUS.complete,
-              completedAt: serverTimestamp(),
-              completedByUserId: "system",
-              completedByName: "Startup Guide",
-              completionReason: "live_data_match",
+              status: shouldComplete ? STARTUP_ITEM_STATUS.complete : STARTUP_ITEM_STATUS.open,
+              completedAt: shouldComplete ? serverTimestamp() : null,
+              completedByUserId: shouldComplete ? "system" : "",
+              completedByName: shouldComplete ? "Startup Guide" : "",
+              completionReason: shouldComplete ? "live_data_match" : "",
             };
             batch.set(itemDocRef, payload, { merge: true });
             nextItemsById.set(item.id, normalizeStoredStartupItem({
               ...storedItem,
               ...payload,
-              completedAt: localNow,
-              lastEvidence: { satisfied: true, metric: item.metric, checkedAt: localNow },
+              completedAt: shouldComplete ? localNow : null,
+              lastEvidence: { satisfied: shouldComplete, metric: item.metric, checkedAt: localNow },
             }));
             writeCount += 1;
           }
@@ -774,7 +780,7 @@ const CompanySetupGuide = () => {
     return () => {
       cancelled = true;
     };
-  }, [loading, progress, recentlySelectedCompany, startupGuide, storedItemsById, templateItems]);
+  }, [error, loading, progress, recentlySelectedCompany, startupGuide, storedItemsById, templateItems]);
 
   const handleSkipGuide = async () => {
     if (!requirePermission("800", "skip the startup guide")) return;
@@ -934,13 +940,13 @@ const CompanySetupGuide = () => {
                 </span>
               ) : null}
             </div>
-            <h1 className="mt-1 text-2xl font-semibold text-slate-950">{recentlySelectedCompanyName || company?.name || "Startup Guide"}</h1>
+            <h1 className="mt-1 text-2xl font-semibold text-slate-950">{company?.name || recentlySelectedCompanyName || "Startup Guide"}</h1>
             <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-500">
               Work through the app from company basics to customers, service, routing, agreements, subscriptions, invoices, and payments.
             </p>
           </div>
 
-          <div className="min-w-[280px] space-y-3">
+          <div className="space-y-3 lg:min-w-[280px]">
             <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold text-slate-700">Startup progress</span>
@@ -956,7 +962,7 @@ const CompanySetupGuide = () => {
                 <button
                   type="button"
                   onClick={handleSkipGuide}
-                  disabled={guideSaving || guideSyncing || loading}
+                  disabled={guideSaving || guideSyncing || loading || Boolean(error)}
                   className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <FaFastForward className="h-3.5 w-3.5" />
@@ -966,7 +972,7 @@ const CompanySetupGuide = () => {
               <button
                 type="button"
                 onClick={handleRestartGuide}
-                disabled={guideSaving || guideSyncing || loading}
+                disabled={guideSaving || guideSyncing || loading || Boolean(error)}
                 className={`inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                   guideSkipped
                     ? "bg-slate-950 text-white hover:bg-slate-800"
@@ -997,7 +1003,42 @@ const CompanySetupGuide = () => {
         </div>
       ) : null}
 
-      {nextItem && !loading ? (
+      {!loading && !error && !guideSkipped && (startupOptions || canImport) ? (
+        <section className="mb-5 grid gap-4 rounded-md border border-slate-200 bg-white p-5 shadow-sm md:grid-cols-2" aria-label="Getting started">
+          {startupOptions ? (
+            <div>
+              <h2 className="text-base font-semibold text-slate-950">Prebuilt options selected at startup</h2>
+              {companyStarterOptions.some(({ id }) => startupOptions.defaults?.[id]) ? (
+                <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-slate-600">
+                  {companyStarterOptions.filter(({ id }) => startupOptions.defaults?.[id]).map(({ id, label }) => (
+                    <li key={id}>{label}</li>
+                  ))}
+                </ul>
+              ) : <p className="mt-2 text-sm text-slate-600">You chose to set up templates manually.</p>}
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm font-medium text-blue-700">
+                <Link to="/company/settings/user-onboarding-checklist" className="hover:underline">Team checklist</Link>
+                <Link to="/company/readingsAndDosages" className="hover:underline">Readings and dosages</Link>
+                <Link to="/company/settings/company-wide" className="hover:underline">Payroll settings</Link>
+              </div>
+            </div>
+          ) : null}
+          {canImport ? (
+            <div>
+              <h2 className="text-base font-semibold text-slate-950">{prioritizeImport ? "Start by importing customers" : "Import customer data"}</h2>
+              <p className="mt-1 text-sm leading-5 text-slate-600">Preview a compatible app export or a CSV or Excel spreadsheet before adding customer records and service locations.</p>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <Link to={COMPANY_SETUP_IMPORT_PATH} className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">Import customers</Link>
+                {prioritizeImport ? <Link to="/company/customers" className="text-sm font-medium text-blue-700 hover:underline">Add customers manually</Link> : null}
+                {migrationAvailable && counts.serviceLocations > 0 ? (
+                  <Link to="/company/migration/equipment-import" className="text-sm font-medium text-blue-700 hover:underline">Import equipment</Link>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {nextItem && !loading && !error && !prioritizeImport ? (
         <div className="mb-5 flex flex-col gap-3 rounded-md border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Next recommended step</p>
@@ -1062,10 +1103,10 @@ const CompanySetupGuide = () => {
           <span className="inline-flex items-center gap-2"><FaMapMarkedAlt /> Operations dashboard</span>
           <FaArrowRight className="h-3 w-3" />
         </Link>
-        <Link to="/company/sales" className="flex items-center justify-between rounded-md border border-slate-200 bg-white p-4 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-50">
+        {salesAvailable ? <Link to="/company/sales" className="flex items-center justify-between rounded-md border border-slate-200 bg-white p-4 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-50">
           <span className="inline-flex items-center gap-2"><MdOutlineLocalOffer /> Sales dashboard</span>
           <FaArrowRight className="h-3 w-3" />
-        </Link>
+        </Link> : null}
         <Link to="/Company/EmailConfiguration" className="flex items-center justify-between rounded-md border border-slate-200 bg-white p-4 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-50">
           <span className="inline-flex items-center gap-2"><MdEmail /> Email setup</span>
           <FaArrowRight className="h-3 w-3" />
@@ -1075,4 +1116,7 @@ const CompanySetupGuide = () => {
   );
 };
 
-export default CompanySetupGuide;
+export default function CompanySetupGuidePage() {
+  const { recentlySelectedCompany } = useContext(Context);
+  return <CompanySetupGuide key={recentlySelectedCompany} />;
+}

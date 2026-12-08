@@ -1,228 +1,232 @@
-import { userFacingErrorMessage } from '../../../utils/permissionErrors';
-
-import React, { useState, useContext } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { getFunctions, httpsCallable } from 'firebase/functions';
-import { doc, updateDoc } from 'firebase/firestore';
-import { db } from '../../../utils/config';
-import { Context } from '../../../context/AuthContext';
-import { BuildingOffice2Icon, PhoneIcon, EnvelopeIcon, GlobeAltIcon, MapPinIcon, LinkIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline';
-import AddressAutocomplete from '../../components/AddressAutocomplete';
-import Select from 'react-select';
-import useFeatureFlagDocument from '../../../hooks/useFeatureFlagDocument';
-import { APP_LIVE_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
-import AppLaunchCountdown from '../../components/AppLaunchCountdown';
+import React, { useContext, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { getFunctions, httpsCallable } from "firebase/functions";
+import Select from "react-select";
+import { Context } from "../../../context/AuthContext";
+import useFeatureFlagDocument from "../../../hooks/useFeatureFlagDocument";
+import { APP_LIVE_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
+import { userFacingErrorMessage } from "../../../utils/permissionErrors";
+import AddressAutocomplete from "../../components/AddressAutocomplete";
+import AppLaunchCountdown from "../../components/AppLaunchCountdown";
+import {
+  COMPANY_SETUP_GUIDE_PATH,
+  companyStarterOptions,
+  defaultCompanyStarterOptions,
+} from "../setup/companyStartupOptions";
 
 const availableServices = [
-    { value: 'pool_cleaning', label: 'Pool Cleaning' },
-    { value: 'equipment_repair', label: 'Equipment Repair' },
-    { value: 'chemical_balancing', label: 'Chemical Balancing' },
-    { value: 'leak_detection', label: 'Leak Detection' },
-    { value: 'pool_inspection', label: 'Pool Inspection' },
+  { value: "pool_cleaning", label: "Pool Cleaning" },
+  { value: "equipment_repair", label: "Equipment Repair" },
+  { value: "chemical_balancing", label: "Chemical Balancing" },
+  { value: "leak_detection", label: "Leak Detection" },
+  { value: "pool_inspection", label: "Pool Inspection" },
 ];
 
-const CreateNewCompany = () => {
-    const { user,setRecentlySelectedCompany, dataBaseUser } = useContext(Context);
-    const navigate = useNavigate();
-    const {
-        loaded: appLaunchLoaded,
-        enabled: appIsLive,
-        releaseDate: appReleaseDate,
-    } = useFeatureFlagDocument(APP_LIVE_FEATURE_FLAG_ID);
-    const companyCreationOpen = appLaunchLoaded && appIsLive;
+const setupPaths = [
+  { id: "defaults", label: "Start with prebuilt options", description: "Use Drip Drop templates and add customers as you go." },
+  { id: "import", label: "Import existing data", description: "Start with a customer export or a spreadsheet. Review the rows in the Setup Guide before importing." },
+];
 
-    const [formData, setFormData] = useState({
-        name: '',
-        address: null,
-        phoneNumber: '',
-        email: '',
-        websiteURL: '',
-        yelpURL: '',
-        serviceZipCodes: '',
-        services: [],
-    });
-    
-    const [error, setError] = useState('');
-    const [loading, setLoading] = useState(false);
+const inputClass = "mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200";
+const emptyAddress = { streetAddress: "", city: "", state: "", zipCode: "" };
 
-    const handleInputChange = (e) => {
-        const { name, value } = e.target;
-        setFormData(prev => ({ ...prev, [name]: value }));
-    };
+function CompanyField({ label, name, value, onChange, ...inputProps }) {
+  return (
+    <label className="block text-sm font-medium text-slate-700">
+      {label}
+      <input {...inputProps} name={name} value={value} onChange={onChange} className={inputClass} />
+    </label>
+  );
+}
 
-    const handleServicesChange = (selectedOptions) => {
-        setFormData(prev => ({ ...prev, services: selectedOptions || [] }));
-    };
+export default function CreateNewCompany() {
+  const { user, dataBaseUser, setRecentlySelectedCompany, setRecentlySelectedCompanyName } = useContext(Context);
+  const navigate = useNavigate();
+  const { loaded, enabled, releaseDate } = useFeatureFlagDocument(APP_LIVE_FEATURE_FLAG_ID);
 
-    const handleUseUserEmail = () => {
-        if (user && user.email) {
-            setFormData(prev => ({ ...prev, email: user.email }));
-        }
-    };
+  const [profile, setProfile] = useState({
+    name: "", phoneNumber: "", email: user?.email || "", websiteURL: "", yelpURL: "", serviceZipCodes: "",
+  });
+  const [services, setServices] = useState([]);
+  const [selectedAddress, setSelectedAddress] = useState(null);
+  const [manualAddress, setManualAddress] = useState(emptyAddress);
+  const [useManualAddress, setUseManualAddress] = useState(false);
+  const [mode, setMode] = useState("defaults");
+  const [defaults, setDefaults] = useState(defaultCompanyStarterOptions);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const previousAttempt = useRef(null);
+  const submitting = useRef(false);
 
-    const handlePaste = async (fieldName) => {
-        try {
-            const text = await navigator.clipboard.readText();
-            setFormData(prev => ({ ...prev, [fieldName]: text }));
-        } catch (err) {
-            console.error('Failed to read clipboard contents: ', err);
-            setError(userFacingErrorMessage(err, 'Could not paste from clipboard. Please check your browser permissions.'))
-        }
-    };
+  const updateProfile = ({ target: { name, value } }) => {
+    setProfile((current) => ({ ...current, [name]: value }));
+  };
 
-    const handleSubmit = async (e) => {
-        e.preventDefault();
-        if (!companyCreationOpen) {
-            setError('Company creation is not open yet.');
-            return;
-        }
+  const updateManualAddress = ({ target: { name, value } }) => {
+    setManualAddress((current) => ({ ...current, [name]: value }));
+  };
 
-        if (!formData.name || !formData.address) {
-            setError('Company Name and Address are required.');
-            return;
-        }
-        setLoading(true);
-        setError('');
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (submitting.current || !loaded || !enabled) return;
 
-        try {
-            const functions = getFunctions();
-            const createCompany = httpsCallable(functions, 'createCompanyAfterSignUp');
-
-            const result = await createCompany({
-                ownerId: user.uid,
-                ownerName: (dataBaseUser.firstName + " " + dataBaseUser.lastName) || 'N/A',
-                companyName: formData.name,
-                address: formData.address,
-                email: formData.email,
-                phoneNumber: formData.phoneNumber,
-                zipCodes: formData.serviceZipCodes.split(',').map(zip => zip.trim()).filter(zip => zip),
-                services: formData.services.map(s => s.value),
-                websiteURL: formData.websiteURL,
-                yelpURL: formData.yelpURL,
-            });
-            
-            const companyId = result.data.companyId;
-
-            if (companyId) {
-                const userDocRef = doc(db, "users", user.uid);
-                await updateDoc(userDocRef, {
-                    recentlySelectedCompany: companyId,
-                });
-                setRecentlySelectedCompany(companyId)
-                navigate('/company/dashboard');
-            } else {
-                throw new Error('Company ID not returned from function.');
-            }
-            
-        } catch (err) {
-            if (err.code === 'functions/failed-precondition') {
-                setError(userFacingErrorMessage(err, 'Company creation is not open yet.'));
-            } else {
-                setError(userFacingErrorMessage(err, 'Failed to create company. Please try again.'));
-            }
-            console.error("Function call error:", err);
-        } finally {
-            setLoading(false);
-        }
-    };
-    
-    const inputIconClasses = "absolute left-3 top-1/2 transform -translate-y-1/2 h-5 w-5 text-gray-400";
-    const inputClasses = "w-full pl-10 pr-3 py-2 border border-gray-300 rounded-md placeholder-gray-500 text-gray-900 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm";
-    const secondaryButtonClasses = "p-2 border border-gray-300 rounded-md text-gray-700 bg-gray-50 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500";
-
-    if (!companyCreationOpen) {
-        return (
-            <div className="flex min-h-screen items-center justify-center bg-gray-50 px-4 py-12 sm:px-6 lg:px-8">
-                <div className="w-full max-w-2xl">
-                    <AppLaunchCountdown
-                        loading={!appLaunchLoaded}
-                        releaseDate={appReleaseDate}
-                        title="Company creation opens soon"
-                        body="New company setup is paused until Drip Drop goes live. You can still select an existing company or redeem an invite."
-                    />
-                </div>
-            </div>
-        );
+    const companyName = profile.name.trim();
+    const address = useManualAddress
+      ? Object.fromEntries(Object.entries(manualAddress).map(([key, value]) => [key, value.trim()]))
+      : selectedAddress;
+    if (!companyName || !address?.streetAddress || !address.city || !address.state || !address.zipCode) {
+      setError("Enter a company name and a complete address. You can select an address suggestion or enter it manually.");
+      return;
     }
 
+    submitting.current = true;
+    setLoading(true);
+    setError("");
+    try {
+      const payload = {
+        ownerId: user.uid,
+        ownerName: [dataBaseUser?.firstName, dataBaseUser?.lastName].filter(Boolean).join(" "),
+        companyName,
+        address,
+        email: profile.email.trim(),
+        phoneNumber: profile.phoneNumber.trim(),
+        zipCodes: profile.serviceZipCodes.split(",").map((zip) => zip.trim()).filter(Boolean),
+        services: services.map(({ value }) => value),
+        websiteURL: profile.websiteURL.trim(),
+        yelpURL: profile.yelpURL.trim(),
+        startupOptions: { mode, defaults },
+      };
+      const signature = JSON.stringify(payload);
+      if (previousAttempt.current?.signature !== signature) {
+        previousAttempt.current = { signature, requestId: crypto.randomUUID() };
+      }
+      const createCompany = httpsCallable(getFunctions(), "createCompanyAfterSignUp");
+      const result = await createCompany({ ...payload, requestId: previousAttempt.current.requestId });
+      const companyId = result?.data?.companyId;
+      if (!companyId) throw new Error("Company ID was not returned.");
+
+      setRecentlySelectedCompanyName(companyName);
+      setRecentlySelectedCompany(companyId);
+      navigate(COMPANY_SETUP_GUIDE_PATH, { replace: true });
+    } catch (err) {
+      const canShowDetails = ["functions/invalid-argument", "functions/failed-precondition"].includes(err.code);
+      setError(userFacingErrorMessage(err, canShowDetails ? err.message : "Could not finish creating your company. Please try again."));
+    } finally {
+      submitting.current = false;
+      setLoading(false);
+    }
+  };
+
+  if (!loaded || !enabled) {
     return (
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
-            <div className="max-w-2xl w-full space-y-8 p-10 bg-white shadow-lg rounded-xl">
-                <div>
-                    <h2 className="mt-6 text-center text-3xl font-extrabold text-gray-900">Create Your Company</h2>
-                    <p className="mt-2 text-center text-sm text-gray-600">All companies start on our Free plan. Fill in the details below to get set up.</p>
-                </div>
-                <form className="mt-8 space-y-6" onSubmit={handleSubmit}>
-                    {error && <p className="text-red-500 text-sm text-center bg-red-50 p-3 rounded-md">{error}</p>}
-                    
-                    <div className="relative">
-                        <label htmlFor="name" className="sr-only">Company Name</label>
-                        <BuildingOffice2Icon className={inputIconClasses} />
-                        <input id="name" name="name" type="text" required className={inputClasses} placeholder="Company Name" value={formData.name} onChange={handleInputChange} />
-                    </div>
-
-                    <div className="relative">
-                        <label htmlFor="address" className="sr-only">Company Address</label>
-                         <AddressAutocomplete onAddressSelect={(address) => setFormData(prev => ({...prev, address: address}))} placeholder={"Company Address"} customClasses={inputClasses} />
-                    </div>
-
-                    <div className="relative">
-                        <label htmlFor="phoneNumber" className="sr-only">Phone Number</label>
-                        <PhoneIcon className={inputIconClasses} />
-                        <input id="phoneNumber" name="phoneNumber" type="tel" required className={inputClasses} placeholder="Phone Number" value={formData.phoneNumber} onChange={handleInputChange} />
-                    </div>
-
-                     <div className="flex items-center space-x-2">
-                        <div className="relative flex-grow">
-                            <label htmlFor="email" className="sr-only">Email Address</label>
-                            <EnvelopeIcon className={inputIconClasses} />
-                            <input id="email" name="email" type="email" required className={inputClasses} placeholder="Email Address" value={formData.email} onChange={handleInputChange} />
-                        </div>
-                        <button type="button" onClick={handleUseUserEmail} className={`${secondaryButtonClasses} text-sm`}>Use My Email</button>
-                    </div>
-
-                    <div className="flex items-center space-x-2">
-                        <div className="relative flex-grow">
-                            <label htmlFor="websiteURL" className="sr-only">Website URL</label>
-                            <GlobeAltIcon className={inputIconClasses} />
-                            <input id="websiteURL" name="websiteURL" type="url" className={inputClasses} placeholder="Website URL (Optional)" value={formData.websiteURL} onChange={handleInputChange} />
-                        </div>
-                         <button type="button" onClick={() => handlePaste('websiteURL')} className={secondaryButtonClasses} aria-label="Paste Website URL">
-                            <ClipboardDocumentIcon className="h-5 w-5" />
-                        </button>
-                    </div>
-                    
-                    <div className="flex items-center space-x-2">
-                        <div className="relative flex-grow">
-                            <label htmlFor="yelpURL" className="sr-only">Yelp URL</label>
-                            <LinkIcon className={inputIconClasses} />
-                            <input id="yelpURL" name="yelpURL" type="url" className={inputClasses} placeholder="Yelp URL (Optional)" value={formData.yelpURL} onChange={handleInputChange} />
-                        </div>
-                        <button type="button" onClick={() => handlePaste('yelpURL')} className={secondaryButtonClasses} aria-label="Paste Yelp URL">
-                            <ClipboardDocumentIcon className="h-5 w-5" />
-                        </button>
-                    </div>
-
-                    <div className="relative">
-                        <label htmlFor="serviceZipCodes" className="block text-sm font-medium text-gray-700 mb-1">Service Zip Codes (Seperate with commas)</label>
-                         <MapPinIcon className={inputIconClasses} />
-                        <input id="serviceZipCodes" name="serviceZipCodes" type="text" className={inputClasses} placeholder="e.g., 90210, 10001" value={formData.serviceZipCodes} onChange={handleInputChange} />
-                    </div>
-                    
-                    <div className="relative">
-                        <label htmlFor="services" className="block text-sm font-medium text-gray-700 mb-1">Services Offered</label>
-                        <Select isMulti name="services" options={availableServices} className="basic-multi-select" classNamePrefix="select" value={formData.services} onChange={handleServicesChange} placeholder="Select services..." />
-                    </div>
-
-                    <div>
-                        <button type="submit" disabled={loading} className="group relative w-full flex justify-center py-3 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:bg-indigo-400">
-                            {loading ? 'Creating Company...' : 'Create Company'}
-                        </button>
-                    </div>
-                </form>
-            </div>
-        </div>
+      <main className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
+        <AppLaunchCountdown
+          loading={!loaded}
+          releaseDate={releaseDate}
+          title="Company creation opens soon"
+          body="New company setup is paused until Drip Drop goes live. You can still select an existing company or redeem an invite."
+        />
+      </main>
     );
-};
+  }
 
-export default CreateNewCompany;
+  return (
+    <main className="min-h-screen bg-slate-50 px-4 py-8 sm:px-6 sm:py-12">
+      <div className="mx-auto max-w-5xl">
+        <Link to="/company/selector" className="text-sm font-medium text-blue-700 hover:underline">Back to company selection</Link>
+        <h1 className="mt-4 text-3xl font-semibold tracking-tight text-slate-950">Create your company</h1>
+        <p className="mt-2 text-sm text-slate-600">Your company starts on the Free plan. Continue in the Company Setup Guide after creation.</p>
+
+        <form onSubmit={handleSubmit} className="mt-6">
+          <fieldset disabled={loading} className="grid min-w-0 items-start gap-5 lg:grid-cols-2">
+            <section aria-labelledby="company-profile-title" className="min-w-0 rounded-lg border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+              <h2 id="company-profile-title" className="text-lg font-semibold text-slate-950">Company profile</h2>
+              <div className="mt-4 space-y-4">
+                <CompanyField label="Company name" name="name" value={profile.name} onChange={updateProfile} required autoComplete="organization" />
+                <div>
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <label htmlFor="company-address" className="font-medium text-slate-700">Company address</label>
+                    <button
+                      type="button"
+                      onClick={() => { setUseManualAddress(!useManualAddress); setSelectedAddress(null); }}
+                      className="font-medium text-blue-700 hover:underline"
+                    >
+                      {useManualAddress ? "Search for an address" : "Enter address manually"}
+                    </button>
+                  </div>
+                  {useManualAddress ? (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="sm:col-span-2">
+                        <CompanyField label="Street address" name="streetAddress" id="company-address" value={manualAddress.streetAddress} onChange={updateManualAddress} required autoComplete="street-address" />
+                      </div>
+                      <CompanyField label="City" name="city" value={manualAddress.city} onChange={updateManualAddress} required autoComplete="address-level2" />
+                      <CompanyField label="State" name="state" value={manualAddress.state} onChange={updateManualAddress} required autoComplete="address-level1" />
+                      <CompanyField label="ZIP code" name="zipCode" value={manualAddress.zipCode} onChange={updateManualAddress} required autoComplete="postal-code" />
+                    </div>
+                  ) : (
+                    <AddressAutocomplete inputId="company-address" onAddressSelect={setSelectedAddress} onAddressEdit={() => setSelectedAddress(null)} placeholder="Search for a street address" customClasses={`${inputClass} pl-10`} />
+                  )}
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <CompanyField label="Phone number" type="tel" name="phoneNumber" value={profile.phoneNumber} onChange={updateProfile} required autoComplete="tel" />
+                  <CompanyField label="Business email" type="email" name="email" value={profile.email} onChange={updateProfile} required autoComplete="email" />
+                </div>
+                <details className="rounded-md border border-slate-200 px-3 py-2.5">
+                  <summary className="cursor-pointer text-sm font-medium text-slate-700">Website, service area, and services</summary>
+                  <div className="mt-3 space-y-3">
+                    <CompanyField label="Website URL" type="url" name="websiteURL" value={profile.websiteURL} onChange={updateProfile} />
+                    <CompanyField label="Yelp URL" type="url" name="yelpURL" value={profile.yelpURL} onChange={updateProfile} />
+                    <CompanyField label="Service ZIP codes (comma-separated)" name="serviceZipCodes" value={profile.serviceZipCodes} onChange={updateProfile} />
+                    <div>
+                      <label htmlFor="company-services" className="block text-sm font-medium text-slate-700">Services offered</label>
+                      <Select inputId="company-services" isMulti options={availableServices} value={services} onChange={(value) => setServices(value || [])} className="mt-1 text-sm" />
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </section>
+
+            <section aria-labelledby="startup-options-title" className="min-w-0 rounded-lg border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+              <h2 id="startup-options-title" className="text-lg font-semibold text-slate-950">How do you want to get started?</h2>
+              <div role="radiogroup" aria-labelledby="startup-options-title" className="mt-4 grid gap-2">
+                {setupPaths.map(({ id, label, description }) => (
+                  <label key={id} className={`flex cursor-pointer items-start gap-3 rounded-md border p-3 ${mode === id ? "border-blue-500 bg-blue-50" : "border-slate-200"}`}>
+                    <input type="radio" name="setup-mode" value={id} checked={mode === id} onChange={() => setMode(id)} className="mt-0.5 h-4 w-4 accent-blue-700" />
+                    <span>
+                      <span className="block text-sm font-semibold text-slate-950">{label}</span>
+                      <span className="mt-0.5 block text-sm leading-5 text-slate-600">{description}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <h3 id="prebuilt-options-title" className="mt-5 text-sm font-semibold text-slate-950">Prebuilt options to include</h3>
+              <div role="group" aria-labelledby="prebuilt-options-title" className="mt-2 divide-y divide-slate-100">
+                {companyStarterOptions.map(({ id, label, description }) => (
+                  <label key={id} className="flex cursor-pointer items-start gap-3 py-2.5">
+                    <input type="checkbox" checked={defaults[id]} onChange={(event) => {
+                      const checked = event.target.checked;
+                      setDefaults((current) => ({ ...current, [id]: checked }));
+                    }} className="mt-0.5 h-4 w-4 accent-blue-700" />
+                    <span>
+                      <span className="block text-sm font-medium text-slate-900">{label}</span>
+                      <span className="mt-0.5 block text-xs leading-5 text-slate-600">{description}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <p className="mt-3 border-t border-slate-200 pt-3 text-xs leading-5 text-slate-600">
+                Every workspace includes an owner account, team roles, a customer pipeline, and service report settings. The Setup Guide covers customer records, routing, and billing.
+              </p>
+            </section>
+          </fieldset>
+          <div className="mt-5 flex flex-col items-start gap-3 sm:items-end">
+            {error && <p role="alert" className="rounded-md bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>}
+            <button type="submit" disabled={loading} className="w-full rounded-md bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 sm:w-auto">
+              {loading ? "Creating company…" : "Create company and open guide"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </main>
+  );
+}

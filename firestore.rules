@@ -589,6 +589,13 @@ service cloud.firestore {
       }
 
       function permitted(id) { return companyPermission(companyId, id); }
+      function validProfileAttachment(data) {
+        return data.keys().hasOnly(["name", "url", "description"])
+          && data.name is string && !data.name.matches("\\s*") && data.name.size() <= 120
+          && data.url is string && data.url.size() <= 2048 && data.url.matches("(?i)https?://[^/\\s?#@]+([/?#][^\\s]*)?")
+          && !data.url.matches(".*\\\\.*")
+          && data.description is string && data.description.size() <= 1000;
+      }
       function assignedStop(stop) { return hasCompanyAccess(companyId) && stop.get("techId", "") == request.auth.uid; }
       function canEditJob(job) { return permitted("24") || (job != null && job.get("sourceTemplateId", "") != "" && permitted("28")); }
       function executionUpdate() {
@@ -1041,9 +1048,17 @@ service cloud.firestore {
             ])
             && request.resource.data.get("notes", "") is string && validCompletionChange();
         }
+        match /attachments/{attachmentId} {
+          function profilePath() {
+            return /databases/$(database)/documents/companies/$(companyId)/companyUsers/$(companyUserId);
+          }
+          allow read: if (permitted("268") || permitted("274")) && exists(profilePath());
+          allow create, update: if permitted("274") && existsAfter(profilePath()) && validProfileAttachment(request.resource.data);
+          allow delete: if permitted("274");
+        }
         match /{subcollection}/{nested=**} {
-          allow read: if subcollection != "onboardingChecklist" && permitted("268");
-          allow write: if subcollection != "onboardingChecklist" && permitted("274");
+          allow read: if !(subcollection in ["onboardingChecklist", "attachments"]) && permitted("268");
+          allow write: if !(subcollection in ["onboardingChecklist", "attachments"]) && permitted("274");
         }
       }
       match /stopData/{readingId} {
@@ -1235,15 +1250,8 @@ service cloud.firestore {
           function customerPath() {
             return /databases/$(database)/documents/companies/$(companyId)/customers/$(customerId);
           }
-          function validAttachment(data) {
-            return data.keys().hasOnly(["name", "url", "description"])
-              && data.name is string && !data.name.matches("\\s*") && data.name.size() <= 120
-              && data.url is string && data.url.size() <= 2048 && data.url.matches("(?i)https?://[^/\\s?#@]+([/?#][^\\s]*)?")
-              && !data.url.matches(".*\\\\.*")
-              && data.description is string && data.description.size() <= 1000;
-          }
           allow read: if permitted("10") && exists(customerPath());
-          allow create, update: if permitted("14") && existsAfter(customerPath()) && validAttachment(request.resource.data);
+          allow create, update: if permitted("14") && existsAfter(customerPath()) && validProfileAttachment(request.resource.data);
           allow delete: if permitted("14") || permitted("16");
         }
       }
@@ -1448,8 +1456,10 @@ service cloud.firestore {
     }
 
     match /salesInvoices/{invoiceId} {
-      allow read: if canReadSalesRecord(resource.data);
-      allow create: if canCompanyWriteSalesRecord(request.resource.data) && validUnpaidSalesInvoice(request.resource.data, invoiceId);
+      allow read: if canReadCompanyBilling(resource.data.companyId);
+      allow create: if canCompanyWriteSalesRecord(request.resource.data)
+        && !request.resource.data.keys().hasAny(["customerPresentation"])
+        && validUnpaidSalesInvoice(request.resource.data, invoiceId);
       allow update, delete: if false;
     }
 
@@ -1595,8 +1605,8 @@ service cloud.firestore {
     }
 
     match /{document=**} {
-      allow read: if isSuperMaster();
-      allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets"])
+      allow read: if isSuperMaster() && !(request.path[3] in ["quickBooksSandboxConnections", "quickBooksSandboxOAuthStates"]);
+      allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets", "quickBooksSandboxConnections", "quickBooksSandboxOAuthStates"])
         && !(request.path[3] == "companies" && request.path == companyPath(request.path[4]) && !preservesStripeBillingFields())
         && !(request.path[3] == "companies" && request.path != companyPath(request.path[4]) && request.path[5] in ["subscriptions", "checkoutAttempts", "stripePayouts", "stripeBalanceTransactions"]);
     }

@@ -1,5 +1,6 @@
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { CUSTOMER_VISIBLE_AGREEMENT_STATUSES, isCustomerVisibleAgreement } from './sales/customerAgreementVisibility';
+import { watchCustomerSalesInvoices } from './sales/customerInvoices';
 
 // Before account linking finishes, verified recipients can still find emailed records.
 export function listenClientRecords({
@@ -13,6 +14,12 @@ export function listenClientRecords({
       docs: []
     });
     return () => {};
+  }
+  if (collectionName === 'salesInvoices') {
+    return watchCustomerSalesInvoices({}, ({ invoices = [] }) => {
+      const docs = invoices.map((invoice) => ({ id: invoice.id, data: () => invoice }));
+      onChange({ docs, empty: !docs.length, size: docs.length, ready: true });
+    }, onError);
   }
   const fields = emailFields || (collectionName === 'customerPartApprovals' ? ['customerEmail', 'email'] : ['email']);
   const isAgreement = collectionName === 'salesAgreements';

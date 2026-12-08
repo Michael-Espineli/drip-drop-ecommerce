@@ -7,6 +7,8 @@ export const PNL_VIEWER_FEATURE_FLAG_ID = 'feature_flag_016';
 export const EMPLOYEE_PAYROLL_FEATURE_FLAG_ID = 'feature_flag_017';
 export const TESTER_STRIPS_FEATURE_FLAG_ID = 'feature_flag_018';
 export const ACCOUNTING_MODE_FEATURE_FLAG_ID = 'feature_flag_019';
+export const QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID = 'feature_flag_020';
+export const MAX_FEATURE_FLAG_INDEX = 100;
 
 export class FeatureFlag {
   constructor({
@@ -58,6 +60,7 @@ export class FeatureFlag {
         17: 'Employee Payroll and Automation',
         18: 'Tester Strips',
         19: 'Accounting Mode',
+        20: 'QuickBooks Sandbox Preview',
       }[index] || ''
     );
   }
@@ -85,11 +88,12 @@ export class FeatureFlag {
         17: 'Enables employee pay settings, payroll period reports, and scheduled payroll exports.',
         18: 'Enables tester strip setup, service-stop photo scanning and reading autofill, and review of saved strip photos.',
         19: 'Enables the company Accounting workspace when Sales is enabled.',
+        20: 'Enables read-only QuickBooks Online sandbox previews and invoice backfill review in development.',
       }[index] || ''
     );
   }
 
-  static seedPayload(index, timestamp) {
+  static seedPayload(index, timestamp, enabled = false) {
     const id = FeatureFlag.documentId(index);
 
     return {
@@ -97,7 +101,7 @@ export class FeatureFlag {
       key: id,
       name: FeatureFlag.defaultName(index),
       description: FeatureFlag.defaultDescription(index),
-      enabled: false,
+      enabled,
       releaseDate: null,
       index,
       createdAt: timestamp,

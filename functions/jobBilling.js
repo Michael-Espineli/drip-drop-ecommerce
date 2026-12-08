@@ -7,10 +7,12 @@ const {assertApprovedJobPartsCovered}=require('./jobMaterialInvoice');
 const {isTaskChargeLine,hasDraftTaskCharges,draftTaskChargeMessage}=require('./jobScopePricing');
 const {dayStart,addInterval}=require('./billingCalendar');
 const {assertCustomerBillingResetIdle}=require('./companyBillingResetState');
+const {parseCustomerPresentation}=require('./invoicePresentation');
 
 function createJobBilling(db,now=()=>new Date()){
   async function create(request){
     const data=request.data||{},companyId=documentId(data.companyId,'Company'),jobId=documentId(data.jobId,'Job');
+    const customerPresentation = parseCustomerPresentation(data.customerPresentation);
     const draft=data.invoiceDraft||{},agreementId=data.agreementId?documentId(data.agreementId,'Agreement'):'',contractId=data.contractId?documentId(data.contractId,'Contract'):'';
     return db.runTransaction(async tx=>{
       const actor=await billingActor(db,tx,companyId,request.auth?.uid);
@@ -89,6 +91,7 @@ function createJobBilling(db,now=()=>new Date()){
         amountPaidCents:0,amountDueCents:price.totalAmountCents,writeOffAmountCents:0,creditAmountCents:0,memo:source.description||source.termsSummary||source.notes||job.description||'',
         acceptedPricingSnapshotHash:snapshotHash,acceptedPricingSnapshot:{agreementId,contractId,revisionNumber:source.revisionNumber||0,...price},billingRevision:0,
         serviceLocationSnapshots:job.serviceLocationSnapshots||draft.serviceLocationSnapshots||[],createdAt:now(),updatedAt:now(),createdByUserId:actor.uid};
+      if (customerPresentation) fields.customerPresentation = customerPresentation;
       if(revision)Object.assign(fields,{replacesInvoiceId:current.id,reissueReason:String(data.reason).trim(),reissuedByUserId:actor.uid});
       tx.set(ref,fields);tx.set(jobRef,{salesInvoiceId:invoiceId,invoiceRef:invoiceId,invoiceType:'salesInvoice',invoiceDate:now()},{merge:true});
       if(contract?.exists)tx.set(contract.ref,{salesInvoiceId:invoiceId,updatedAt:now()},{merge:true});

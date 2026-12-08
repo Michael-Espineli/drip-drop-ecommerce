@@ -1,10 +1,10 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowTopRightOnSquareIcon, PaperClipIcon, PlusIcon } from '@heroicons/react/24/outline';
 import { collection, deleteDoc, doc, onSnapshot, orderBy, query, setDoc, updateDoc } from 'firebase/firestore';
-import WorkspaceSectionHeader from '../../../components/workspace/WorkspaceSectionHeader';
-import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
-import { appConfirm } from '../../../utils/appDialog';
-import { userFacingErrorMessage } from '../../../utils/permissionErrors';
+import WorkspaceSectionHeader from './WorkspaceSectionHeader';
+import { workspaceButtonClass } from './workspaceStyles';
+import { appConfirm } from '../../utils/appDialog';
+import { userFacingErrorMessage } from '../../utils/permissionErrors';
 
 const emptyLink = { name: '', url: '', description: '' };
 const fieldClass = 'mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900';
@@ -21,25 +21,29 @@ const attachmentUrl = (value) => {
     }
 };
 
-export default function CustomerAttachments({ db, companyId, customerId, canEdit }) {
+export default function ProfileAttachments({ db, companyId, profileCollection, profileId, canEdit }) {
     const headingId = useId();
     const [links, setLinks] = useState(null);
     const [loadError, setLoadError] = useState('');
     const [operationError, setOperationError] = useState('');
     const [draft, setDraft] = useState(null);
     const [busy, setBusy] = useState(false);
+    const attachments = useMemo(
+        () => collection(db, 'companies', companyId, profileCollection, profileId, 'attachments'),
+        [db, companyId, profileCollection, profileId],
+    );
 
     useEffect(() => onSnapshot(
-        query(collection(db, 'companies', companyId, 'customers', customerId, 'attachments'), orderBy('name')),
+        query(attachments, orderBy('name')),
         (snapshot) => setLinks(snapshot.docs.map((item) => ({ ...item.data(), id: item.id }))),
         (error) => setLoadError(userFacingErrorMessage(error, 'Could not load attachments.')),
-    ), [db, companyId, customerId]);
+    ), [attachments]);
 
     const startDraft = (link = null) => {
         setOperationError('');
         setDraft(link ? { ...link, isNew: false } : {
             ...emptyLink,
-            id: doc(collection(db, 'companies', companyId, 'customers', customerId, 'attachments')).id,
+            id: doc(attachments).id,
             isNew: true,
         });
     };
@@ -58,7 +62,7 @@ export default function CustomerAttachments({ db, companyId, customerId, canEdit
         setBusy(true);
         setOperationError('');
         try {
-            const reference = doc(db, 'companies', companyId, 'customers', customerId, 'attachments', draft.id);
+            const reference = doc(attachments, draft.id);
             const fields = { name, url, description: draft.description.trim() };
             await (draft.isNew ? setDoc(reference, fields) : updateDoc(reference, fields));
             setDraft(null);
@@ -74,8 +78,8 @@ export default function CustomerAttachments({ db, companyId, customerId, canEdit
         setBusy(true);
         setOperationError('');
         try {
-            if (await appConfirm(`Remove “${link.name}” from this customer profile?`)) {
-                await deleteDoc(doc(db, 'companies', companyId, 'customers', customerId, 'attachments', link.id));
+            if (await appConfirm(`Remove “${link.name}” from this profile?`)) {
+                await deleteDoc(doc(attachments, link.id));
             }
         } catch (error) {
             setOperationError(userFacingErrorMessage(error, 'Could not remove this link.'));

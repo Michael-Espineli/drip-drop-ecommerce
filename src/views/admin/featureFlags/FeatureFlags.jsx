@@ -13,15 +13,15 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import toast from 'react-hot-toast';
-import { db } from '../../../utils/config';
-import { APP_LIVE_FEATURE_FLAG_ID, FeatureFlag } from '../../../utils/models/FeatureFlag';
+import { db, firebaseEnvironment } from '../../../utils/config';
+import { APP_LIVE_FEATURE_FLAG_ID, FeatureFlag, MAX_FEATURE_FLAG_INDEX, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
 
-const MAX_FLAG_INDEX = 100;
 const ADMIN_YELLOW = '#efb12f';
 const REAL_EMAILS_FLAG_ID = 'feature_flag_012';
 const LEGACY_REAL_EMAILS_FLAG_ID = 'feature_flag_005';
 const LEGACY_REAL_EMAILS_NAME = 'Turn on real emails';
 const LEGACY_REAL_EMAILS_DESCRIPTION = 'When off, service agreement and invoice emails are routed to the internal test inbox instead of homeowners.';
+const developmentFlags = firebaseEnvironment === 'development';
 
 function toDate(value) {
   if (!value) return null;
@@ -75,14 +75,15 @@ function FeatureFlags() {
       );
       const writes = [];
 
-      Array.from({ length: MAX_FLAG_INDEX + 1 }, (_, index) => index).forEach((index) => {
+      Array.from({ length: MAX_FEATURE_FLAG_INDEX + 1 }, (_, index) => index).forEach((index) => {
         const flagId = FeatureFlag.documentId(index);
         const existingFlag = existingFlagsById.get(flagId);
-        const defaultName = FeatureFlag.defaultName(index);
-        const defaultDescription = FeatureFlag.defaultDescription(index);
+        const sandboxOnly = flagId === QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID && !developmentFlags;
+        const defaultName = sandboxOnly ? '' : FeatureFlag.defaultName(index);
+        const defaultDescription = sandboxOnly ? '' : FeatureFlag.defaultDescription(index);
 
         if (!existingFlag) {
-          writes.push({ type: 'create', index, flagId });
+          writes.push({ type: 'create', index, flagId, name: defaultName, description: defaultDescription });
           return;
         }
 
@@ -123,7 +124,7 @@ function FeatureFlags() {
         if (write.type === 'create') {
           batch.set(
             doc(flagsRef, write.flagId),
-            FeatureFlag.seedPayload(write.index, timestamp),
+            { ...FeatureFlag.seedPayload(write.index, timestamp, developmentFlags), name: write.name, description: write.description },
             { merge: true }
           );
           return;

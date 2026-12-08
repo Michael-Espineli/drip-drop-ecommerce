@@ -68,10 +68,10 @@ jest.mock("firebase/firestore", () => {
 });
 
 const snapshot = (id, data) => ({ id, ref: id, exists: () => Boolean(data), data: () => data });
-const openJob = async (initialEntry = "/company/jobs/detail/job-1/overview") => {
+const openJob = async (initialEntry = "/company/jobs/detail/job-1/overview", context = {}) => {
   await act(async () => { render(
     <MemoryRouter initialEntries={[initialEntry]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <Context.Provider value={{ recentlySelectedCompany: "company-1", user: { uid: "user-1" } }}>
+      <Context.Provider value={{ recentlySelectedCompany: "company-1", user: { uid: "user-1" }, ...context }}>
         <Routes>
           <Route path="/company/jobs/detail/:jobId/:section?" element={<JobDetailView />} />
           <Route path="/company/serviceStops/createNew/:jobId" element={<CreateNewServiceStop />} />
@@ -650,6 +650,40 @@ test("delete-only roles can open the popup while finished jobs stay protected", 
   expect(within(dialog).getByRole("button", { name: /^Delete Job/ })).toBeDisabled();
 });
 
+test("Jobs emails a total-only invoice from its accepted estimate without rewriting the estimate", async () => {
+  Object.assign(mockJob, { salesAgreementId: "accepted", customerEmail: "customer@example.test" });
+  const lineItems = [{ id: "service", name: "Filter cleaning", quantity: 1, unitAmountCents: 10000, totalAmountCents: 10000 }];
+  const savedInvoice = { companyId: "company-1", jobId: "job-1", status: "open", customerPresentation: "totalOnly", lineItems };
+  const originalGetDoc = getDoc.getMockImplementation();
+  getDoc.mockImplementation(async path => {
+    if (path === "salesAgreements/accepted") return snapshot("accepted", {
+      companyId: "company-1", jobId: "job-1", customerId: "customer-1", sourceType: "oneOffJob", status: "accepted", lineItems,
+    });
+    if (path === "salesInvoices/job-invoice") return snapshot("job-invoice", savedInvoice);
+    return originalGetDoc(path);
+  });
+  const createInvoice = jest.fn().mockResolvedValue({ data: { id: "job-invoice" } });
+  const sendInvoice = jest.fn().mockResolvedValue({ data: {} });
+  const originalCallable = httpsCallable.getMockImplementation();
+  httpsCallable.mockImplementation((target, name) => {
+    if (name === "createJobSalesInvoice") return createInvoice;
+    if (name === "sendSalesInvoiceEmail") return sendInvoice;
+    return originalCallable(target, name);
+  });
+  await openJob(undefined, { isFeatureEnabled: flag => flag === "feature_flag_004" });
+  openActions();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Email Invoice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Email invoice" });
+  fireEvent.click(within(dialog).getByRole("radio", { name: /Total only/ }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Send email" }));
+  await waitFor(() => expect(sendInvoice).toHaveBeenCalledWith(expect.objectContaining({
+    invoiceId: "job-invoice", customerPresentation: "totalOnly",
+  })));
+  expect(createInvoice).toHaveBeenCalledWith(expect.objectContaining({
+    agreementId: "accepted", customerPresentation: "totalOnly",
+  }));
+  expect(setDoc.mock.calls.some(([path]) => path === "salesAgreements/accepted")).toBe(false);
+});
 
 test("a site that no longer belongs to the customer cannot be saved", async () => {
   await openJob();

@@ -11,7 +11,8 @@ const FEE_MODEL = {
   stripeAchCap: 5,
   quickBooksCardPercent: 2.99,
   quickBooksAchPercent: 1,
-  platformCardPercent: 0.08,
+  platformCardFeeCents: 5,
+  minimumCardSavingsCents: 1,
   platformAchPercent: 0.19,
 };
 
@@ -48,11 +49,12 @@ const DEFAULT_FIREBASE_INPUTS = {
   hostingStorageGb: 1,
   hostingTransferGb: 25,
   otherMonthlyCost: 0,
-  cardVolume: 10000,
+  eligibleCardPayments: 25,
   achVolume: 10000,
 };
 
 const parsePercent = (percent) => percent / 100;
+const percentageFeeCents = (amountCents, percent) => Math.round(amountCents * Math.round(percent * 100) / 10_000);
 
 const formatMoney = (value) => (
   Number(value || 0).toLocaleString('en-US', {
@@ -79,37 +81,33 @@ const getEffectivePercent = (fee, amount) => {
 };
 
 const calculateFees = (amount) => {
-  const stripeCardFee =
-    amount * parsePercent(FEE_MODEL.stripeCardPercent) + FEE_MODEL.stripeCardFixed;
-  const stripeAchFee = Math.min(
-    amount * parsePercent(FEE_MODEL.stripeAchPercent),
-    FEE_MODEL.stripeAchCap
-  );
-  const quickBooksCardFee = amount * parsePercent(FEE_MODEL.quickBooksCardPercent);
-  const quickBooksAchFee = amount * parsePercent(FEE_MODEL.quickBooksAchPercent);
-  const platformCardFee = amount * parsePercent(FEE_MODEL.platformCardPercent);
-  const platformAchFee = amount * parsePercent(FEE_MODEL.platformAchPercent);
-  const dripDropCardFee = stripeCardFee + platformCardFee;
-  const dripDropAchFee = stripeAchFee + platformAchFee;
+  const amountCents = Math.round(amount * 100);
+  const stripeCardFeeCents = percentageFeeCents(amountCents, FEE_MODEL.stripeCardPercent) + Math.round(FEE_MODEL.stripeCardFixed * 100);
+  const stripeAchFeeCents = Math.min(percentageFeeCents(amountCents, FEE_MODEL.stripeAchPercent), FEE_MODEL.stripeAchCap * 100);
+  const quickBooksCardFeeCents = percentageFeeCents(amountCents, FEE_MODEL.quickBooksCardPercent);
+  const quickBooksAchFeeCents = percentageFeeCents(amountCents, FEE_MODEL.quickBooksAchPercent);
+  const remainingSavingsCents = quickBooksCardFeeCents - stripeCardFeeCents - FEE_MODEL.platformCardFeeCents;
+  const platformCardFeeCents = remainingSavingsCents >= FEE_MODEL.minimumCardSavingsCents ? FEE_MODEL.platformCardFeeCents : 0;
+  const platformAchFeeCents = percentageFeeCents(amountCents, FEE_MODEL.platformAchPercent);
 
   return [
     {
       provider: 'Just Stripe',
-      cardFee: stripeCardFee,
-      achFee: stripeAchFee,
+      cardFee: stripeCardFeeCents / 100,
+      achFee: stripeAchFeeCents / 100,
       notes: 'Processor only',
     },
     {
       provider: 'Just QuickBooks',
-      cardFee: quickBooksCardFee,
-      achFee: quickBooksAchFee,
+      cardFee: quickBooksCardFeeCents / 100,
+      achFee: quickBooksAchFeeCents / 100,
       notes: 'Published online rates',
     },
     {
       provider: 'Stripe + Drip Drop',
-      cardFee: dripDropCardFee,
-      achFee: dripDropAchFee,
-      notes: `${formatPercent(FEE_MODEL.platformCardPercent)} card, ${formatPercent(FEE_MODEL.platformAchPercent)} ACH platform fee`,
+      cardFee: (stripeCardFeeCents + platformCardFeeCents) / 100,
+      achFee: (stripeAchFeeCents + platformAchFeeCents) / 100,
+      notes: `${platformCardFeeCents}¢ card, ${formatPercent(FEE_MODEL.platformAchPercent)} ACH platform fee`,
     },
   ].map((row) => ({
     ...row,
@@ -141,7 +139,7 @@ const calculateFirebaseEstimate = (inputs) => {
   const hostingStorageGb = parseNumberInput(inputs.hostingStorageGb);
   const hostingTransferGb = parseNumberInput(inputs.hostingTransferGb);
   const otherMonthlyCost = parseNumberInput(inputs.otherMonthlyCost);
-  const cardVolume = parseNumberInput(inputs.cardVolume);
+  const eligibleCardPayments = Math.floor(parseNumberInput(inputs.eligibleCardPayments));
   const achVolume = parseNumberInput(inputs.achVolume);
 
   const monthlyFreeReads = FIREBASE_MODEL.firestoreReadFreePerDay * DAYS_IN_MONTH;
@@ -225,7 +223,7 @@ const calculateFirebaseEstimate = (inputs) => {
 
   const totalCost = lineItems.reduce((total, item) => total + item.cost, 0);
   const platformRevenue =
-    cardVolume * parsePercent(FEE_MODEL.platformCardPercent) +
+    eligibleCardPayments * FEE_MODEL.platformCardFeeCents / 100 +
     achVolume * parsePercent(FEE_MODEL.platformAchPercent);
 
   return {
@@ -233,7 +231,7 @@ const calculateFirebaseEstimate = (inputs) => {
     totalCost,
     platformRevenue,
     netAfterFirebase: platformRevenue - totalCost,
-    cardVolumeToCover: totalCost / parsePercent(FEE_MODEL.platformCardPercent),
+    eligibleCardPaymentsToCover: Math.ceil(totalCost * 100 / FEE_MODEL.platformCardFeeCents),
     achVolumeToCover: totalCost / parsePercent(FEE_MODEL.platformAchPercent),
   };
 };
@@ -399,10 +397,6 @@ const BillingFeeCalculator = () => {
     [firebaseInputs]
   );
 
-  const breakEvenAmount =
-    FEE_MODEL.stripeCardFixed /
-    parsePercent(FEE_MODEL.quickBooksCardPercent - FEE_MODEL.stripeCardPercent - FEE_MODEL.platformCardPercent);
-
   const updateFirebaseInput = (key, value) => {
     setFirebaseInputs((current) => ({
       ...current,
@@ -418,14 +412,14 @@ const BillingFeeCalculator = () => {
             Billing Fee Calculator
           </h1>
           <p className="mt-1 max-w-3xl text-sm text-slate-400">
-            Compare Stripe, QuickBooks, and Drip Drop payment pricing using the current platform fee model.
+            Compare published U.S. rates for one-time online payments. Stripe Billing and Connect fees are separate.
           </p>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div className="rounded-lg bg-slate-950 px-3 py-2 text-center ring-1 ring-slate-800/80">
             <p className="text-xs font-semibold uppercase text-slate-500">Card</p>
             <p className="text-lg font-extrabold text-[#efb12f]">
-              {formatPercent(FEE_MODEL.platformCardPercent)}
+              Up to {FEE_MODEL.platformCardFeeCents}¢
             </p>
           </div>
           <div className="rounded-lg bg-slate-950 px-3 py-2 text-center ring-1 ring-slate-800/80">
@@ -474,7 +468,7 @@ const BillingFeeCalculator = () => {
               <h2 className="font-extrabold text-slate-100">Card Math</h2>
               <p className="mt-1 text-sm text-slate-400">
                 Stripe card fee is amount x {formatPercent(FEE_MODEL.stripeCardPercent)} plus 30c.
-                Drip Drop adds amount x {formatPercent(FEE_MODEL.platformCardPercent)}.
+                Drip Drop adds {FEE_MODEL.platformCardFeeCents}¢ only if the rounded total stays at least {FEE_MODEL.minimumCardSavingsCents}¢ below QuickBooks.
               </p>
             </div>
           </div>
@@ -501,10 +495,9 @@ const BillingFeeCalculator = () => {
               <MdOutlinePayments />
             </div>
             <div>
-              <h2 className="font-extrabold text-slate-100">Card Break-Even</h2>
+              <h2 className="font-extrabold text-slate-100">Card eligibility</h2>
               <p className="mt-1 text-sm text-slate-400">
-                Drip Drop card pricing matches QuickBooks around {formatMoney(breakEvenAmount)}.
-                ACH stays under QuickBooks until Stripe's ACH cap starts helping larger invoices.
+                The calculator checks both providers’ rounded fees for each payment amount.
               </p>
             </div>
           </div>
@@ -650,10 +643,10 @@ const BillingFeeCalculator = () => {
             suffix="USD"
           />
           <EstimateInput
-            label="Card billing volume"
-            value={firebaseInputs.cardVolume}
-            onChange={(value) => updateFirebaseInput('cardVolume', value)}
-            suffix="USD/mo"
+            label="Eligible card payments"
+            value={firebaseInputs.eligibleCardPayments}
+            onChange={(value) => updateFirebaseInput('eligibleCardPayments', value)}
+            suffix="payments/mo"
           />
           <EstimateInput
             label="ACH billing volume"
@@ -674,12 +667,12 @@ const BillingFeeCalculator = () => {
             </p>
           </div>
           <div className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4">
-            <p className="text-sm font-semibold text-slate-300">Card volume to cover Firebase</p>
+            <p className="text-sm font-semibold text-slate-300">Eligible card payments to cover Firebase</p>
             <p className="mt-2 text-2xl font-extrabold text-[#efb12f]">
-              {formatMoney(firebaseEstimate.cardVolumeToCover)}
+              {formatNumber(firebaseEstimate.eligibleCardPaymentsToCover)}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Based on {formatPercent(FEE_MODEL.platformCardPercent)} platform fee.
+              Based on {FEE_MODEL.platformCardFeeCents}¢ per eligible payment.
             </p>
           </div>
           <div className="rounded-lg border border-slate-800/60 bg-slate-900/40 p-4">

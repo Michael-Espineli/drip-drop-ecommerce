@@ -70,3 +70,15 @@ test.each([
   mount({ path, routeConfig, enabledFlags, permissions, content: 'Accounting workspace' });
   expect(screen.getByText(allowed ? 'Accounting workspace' : 'Dashboard')).toBeInTheDocument();
 });
+
+test.each([
+  [[], ['404'], false],
+  [['feature_flag_020'], ['400'], false],
+  [['feature_flag_020'], ['404'], true],
+])('QuickBooks Sandbox requires flag 20 and billing management access (%j, %j)', (enabledFlags, permissions, allowed) => {
+  const path = '/company/accounting/quickbooks';
+  const routeConfig = sellerRoutes.find(route => route.path === path);
+  expect(routeConfig).toBeDefined();
+  mount({ path, routeConfig, enabledFlags, permissions, content: 'QuickBooks Sandbox preview' });
+  expect(screen.getByText(allowed ? 'QuickBooks Sandbox preview' : 'Dashboard')).toBeInTheDocument();
+});

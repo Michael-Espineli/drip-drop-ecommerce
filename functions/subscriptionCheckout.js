@@ -3,6 +3,7 @@ const {documentId,fail}=require('./companyActor');
 const {id,key,hash,millis,pricing,liveSubscription}=require('./billingMath');
 const {agreementTerms,readAgreement}=require('./billingAgreementTerms');
 const {assertCustomerBillingResetIdle}=require('./companyBillingResetState');
+const {stripeSubscriptionApplicationFeePercent}=require('./stripe/applicationFee');
 const allowedOrigins=new Set(['https://dripdrop-poolapp.com','https://www.dripdrop-poolapp.com','https://the-pool-app-dev.web.app','https://the-pool-app-dev.firebaseapp.com','https://the-pool-app-3e652.web.app','https://the-pool-app-3e652.firebaseapp.com']);
 function redirect(value){let url;try{url=new URL(value);}catch(_){fail('invalid-argument','Choose a valid DripDrop return URL.');}const local=['localhost','127.0.0.1'].includes(url.hostname)&&process.env.FUNCTIONS_EMULATOR==='true';if((!allowedOrigins.has(url.origin)&&!local)||url.username||url.password)fail('invalid-argument','Return to the DripDrop app after billing setup.');return url.toString();}
 function createSubscriptionCheckout(db,stripe,now=()=>new Date()){
@@ -50,13 +51,19 @@ function createSubscriptionCheckout(db,stripe,now=()=>new Date()){
     return {ref,record,company,connected,attempt:{...legacy,id:legacyId},retire:true};
    }
    const fingerprint=hash({connected,method:platform?'card':method,total:price?.totalAmountCents,currency:price?.currency,interval:record.interval,intervalCount:record.intervalCount,plan:plan?.stripePriceId,startAt,successUrl,cancelUrl});
-   if(old&&!['expired','failed'].includes(old.status))return {ref,record,company,connected,attempt:{...old,id:previous.id},retire:old.fingerprint!==fingerprint || millis(old.expiresAt)<=now().getTime()};
+   const applicationFeePercent=stripeSubscriptionApplicationFeePercent(method);
+   const feeChanged=!platform && old && old.params?.subscription_data?.application_fee_percent!==applicationFeePercent;
+   if(old&&!['expired','failed'].includes(old.status))return {ref,record,company,connected,attempt:{...old,id:previous.id},retire:feeChanged || old.fingerprint!==fingerprint || millis(old.expiresAt)<=now().getTime()};
    const version=Number(record.checkoutVersion || 0)+1,attemptId=`checkout_${hash(`${ref.path}:${version}`)}`;
    const metadata=platform?{flow:'dripdrop_platform_subscription',companyId,userId:uid,paymentAttemptId:attemptId}:{flow:'sales_billing_subscription',companyId,salesBillingSubscriptionId:subscriptionId,salesAgreementId:record.agreementId || '',salesCustomerId:record.customerId || '',createdByUserId:uid,stripeConnectedAccountId:connected,paymentMethodType:method,paymentAttemptId:attemptId,pricingSnapshotHash:hash(price)};
    const interval=String(record.interval || 'month').replace(/ly$/,'');if(!platform&&!['day','week','month','year'].includes(interval))fail('failed-precondition','Choose a valid recurring billing interval.');
    const intervalCount=Number(record.intervalCount ?? 1);if(!Number.isInteger(intervalCount)||intervalCount<1)fail('failed-precondition','Choose a valid billing interval count.');
    const params={mode:'subscription',payment_method_types:[platform||method==='card'?'card':'us_bank_account'],line_items:platform?[{price:plan.stripePriceId,quantity:1}]:[{price_data:{currency:price.currency,unit_amount:price.totalAmountCents,recurring:{interval,interval_count:intervalCount},product_data:{name:record.agreementSnapshot?.title || 'Pool service',metadata:{salesAgreementId:record.agreementId || '',pricingSnapshotHash:hash(price)}}},quantity:1}],client_reference_id:platform?companyId:subscriptionId,metadata,subscription_data:{metadata},success_url:successUrl,cancel_url:cancelUrl,expires_at:Math.floor(now().getTime()/1000)+1860};
-   if(!platform){params.subscription_data.application_fee_percent=method==='ach'?0.19:0.08;if(startAt>now().getTime()+172800000)params.subscription_data.trial_end=Math.floor(startAt/1000);else if(startAt>now().getTime()+60000){params.subscription_data.billing_cycle_anchor=Math.floor(startAt/1000);params.subscription_data.proration_behavior='none';}}
+   if(!platform){
+    params.subscription_data.application_fee_percent=applicationFeePercent;
+    if(startAt>now().getTime()+172800000)params.subscription_data.trial_end=Math.floor(startAt/1000);
+    else if(startAt>now().getTime()+60000){params.subscription_data.billing_cycle_anchor=Math.floor(startAt/1000);params.subscription_data.proration_behavior='none';}
+   }
    const customerData=record.checkoutCustomerData || {name:record.customerName || company.name || undefined,email:record.email || company.email || undefined,metadata:{companyId,...(!platform?{salesCustomerId:record.customerId || '',salesBillingSubscriptionId:subscriptionId}:{})}};
    // Firestore does not accept undefined, even in a frozen Stripe request.
    const clean=JSON.parse(JSON.stringify({fingerprint,params,customerData,connected,status:'creating',expiresAt:new Date(params.expires_at*1000),createdAt:now(),startAt,platform}));clean.expiresAt=new Date(clean.expiresAt);clean.createdAt=new Date(clean.createdAt);

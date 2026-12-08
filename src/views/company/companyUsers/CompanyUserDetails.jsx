@@ -64,6 +64,7 @@ import {
 import { getCompanyUserDisplayName, sortCompanyUsersByName } from "../../../utils/companyUsers";
 import { CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import WorkspaceRecordHeader from "../../../components/workspace/WorkspaceRecordHeader";
+import ProfileAttachments from "../../../components/workspace/ProfileAttachments";
 import { workspaceButtonClass } from "../../../components/workspace/workspaceStyles";
 import PerformanceDownloadDialog from "./PerformanceDownloadDialog";
 import CompanyUserOnboarding from "./CompanyUserOnboarding";
@@ -1418,6 +1419,8 @@ const CompanyUserDetails = () => {
     const canViewPerformanceReviews = can("260");
     const canEditPerformanceReviews = can("264");
     const canEditUserFiles = can("264");
+    const canManageProfileLinks = can("274");
+    const canViewProfileLinks = can("268") || canManageProfileLinks;
     const customerAreaFilteringEnabled = featureFlagsLoaded && isFeatureEnabled(CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID);
 
     useEffect(() => {
@@ -3851,6 +3854,16 @@ const CompanyUserDetails = () => {
 
     const renderFilesTab = () => (
         <div className="space-y-4">
+            {canViewProfileLinks && (
+                <ProfileAttachments
+                    key={profileScope}
+                    db={db}
+                    companyId={recentlySelectedCompany}
+                    profileCollection="companyUsers"
+                    profileId={user.id}
+                    canEdit={canManageProfileLinks}
+                />
+            )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <StatTile
                     icon={PaperClipIcon}

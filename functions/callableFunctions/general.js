@@ -5,6 +5,7 @@ const functions = require("firebase-functions");
 const functions1 = require('firebase-functions/v1');
 const { getFirestore } = require("firebase-admin/firestore");
 const { v4: uuidv4 } = require('uuid');
+const { createHash } = require('node:crypto');
 const { Timestamp } = require('firebase-admin/firestore');
 // The Firebase Admin SDK to access Firestore.
 const admin = require("firebase-admin");
@@ -23,7 +24,7 @@ const { sendCompanyUserInviteEmailInternal } = require("../sendGrid/general");
 const { publicMeasurements, publicPhotos } = require('../homeownerServicePublishing');
 const db = admin.firestore();
 const { weeklyServiceDates } = require("../recurringSchedule");
-const { ensureCompanyOnboardingChecklistTemplates, copyOnboardingChecklistToCompanyUser } = require("../companyUserOnboarding");
+const { writeNewCompanyOnboardingTemplate, copyOnboardingChecklistToCompanyUser } = require("../companyUserOnboarding");
 const { reviewCurrentWeekRouteMove } = require("../currentWeekRouteMove");
 const { DEFAULT_RECURRING_TASK_GROUP_ID, loadTaskGroupItems, seedDefaultRecurringTaskGroup } = require("../taskGroupStorage");
 const recurringAccess = require("../recurringAccess").createRecurringAccess(db, {
@@ -264,7 +265,7 @@ const pipelineStatusFromLead = (lead = {}) => {
   return "active";
 };
 
-const ensureCompanyCustomerPipelineTemplates = async ({ firestore, companyId, now }) => {
+const ensureCompanyCustomerPipelineTemplates = async ({ firestore, companyId, now, companyCreationBatch }) => {
   if (!firestore || !companyId) return { itemCount: 0, sourceCount: 0 };
 
   const [itemSnap, sourceSnap] = await Promise.all([
@@ -272,7 +273,7 @@ const ensureCompanyCustomerPipelineTemplates = async ({ firestore, companyId, no
     pipelineLeadSourcesRef(firestore, companyId).limit(1).get(),
   ]);
 
-  const batch = firestore.batch();
+  const batch = companyCreationBatch || firestore.batch();
   let writes = 0;
   let itemCount = 0;
   let sourceCount = 0;
@@ -312,7 +313,7 @@ const ensureCompanyCustomerPipelineTemplates = async ({ firestore, companyId, no
     });
   }
 
-  if (writes > 0) await batch.commit();
+  if (writes > 0 && !companyCreationBatch) await batch.commit();
   return { itemCount, sourceCount };
 };
 
@@ -633,7 +634,7 @@ const ensureUniversalReadingAndDosageDefaults = async () => {
   ]);
 };
 
-const copyUniversalReadingTemplatesToCompany = async (companyId) => {
+const copyUniversalReadingTemplatesToCompany = async (companyId, batch) => {
   const querySnapshot = await getFirestore()
     .collection("universal")
     .doc("settings")
@@ -662,19 +663,19 @@ const copyUniversalReadingTemplatesToCompany = async (companyId) => {
           lowWarning: documentData.lowWarning ?? 0,
         };
 
-        return getFirestore()
+        const ref = getFirestore()
           .collection("companies")
           .doc(companyId)
           .collection("settings")
           .doc("readings")
           .collection("readings")
-          .doc(readingsTemplate.id)
-          .set(readingsTemplate);
+          .doc(readingsTemplate.id);
+        return batch ? batch.set(ref, readingsTemplate) : ref.set(readingsTemplate);
       })
   );
 };
 
-const copyUniversalDosageTemplatesToCompany = async (companyId) => {
+const copyUniversalDosageTemplatesToCompany = async (companyId, batch) => {
   const querySnapshot = await getFirestore()
     .collection("universal")
     .doc("settings")
@@ -709,23 +710,23 @@ const copyUniversalDosageTemplatesToCompany = async (companyId) => {
           order: documentData.order || 0,
         };
 
-        return getFirestore()
+        const ref = getFirestore()
           .collection("companies")
           .doc(companyId)
           .collection("settings")
           .doc("dosages")
           .collection("dosages")
-          .doc(dosageTemplate.id)
-          .set(dosageTemplate);
+          .doc(dosageTemplate.id);
+        return batch ? batch.set(ref, dosageTemplate) : ref.set(dosageTemplate);
       })
   );
 };
 
-const copyUniversalReadingAndDosageTemplatesToCompany = async (companyId) => {
+const copyUniversalReadingAndDosageTemplatesToCompany = async (companyId, batch) => {
   await ensureUniversalReadingAndDosageDefaults();
   await Promise.all([
-    copyUniversalReadingTemplatesToCompany(companyId),
-    copyUniversalDosageTemplatesToCompany(companyId),
+    copyUniversalReadingTemplatesToCompany(companyId, batch),
+    copyUniversalDosageTemplatesToCompany(companyId, batch),
   ]);
 };
 
@@ -2819,125 +2820,140 @@ exports.deleteUser = functions.https.onCall(async (data, context) => {
   }
 })
 
-exports.createCompanyAfterSignUp = functions.https.onCall(async (data, context) => {
-  /*
-  Should Receive User Id, Company Name, Owner Name
-  */
+const companyStarterOptionKeys = ["userOnboarding", "weeklyService", "waterChemistry", "payroll"];
 
-  console.log('Creating All functions for company')
-  let receivedData = data.data || data || {}
-  console.log("Received Data")
-  console.log(receivedData)
-  const authUserId = context.auth?.uid;
-  if (!authUserId) {
-    throw new HttpsError(
-      "unauthenticated",
-      "You must be signed in to create a company."
-    );
+const parseCompanyStartupOptions = (options) => {
+  if (options == null) return null;
+  if (
+    !["defaults", "import"].includes(options.mode) ||
+    !companyStarterOptionKeys.every((key) => typeof options.defaults?.[key] === "boolean")
+  ) {
+    throw new HttpsError("invalid-argument", "Select a setup path and review the prebuilt options.");
+  }
+  return {
+    mode: options.mode,
+    defaults: Object.fromEntries(companyStarterOptionKeys.map((key) => [key, options.defaults[key]])),
+  };
+};
+
+exports.createCompanyAfterSignUp = onCall(async (request) => {
+  const input = getCallablePayload(request.data);
+  const ownerId = request.auth?.uid;
+  if (!ownerId) throw new HttpsError("unauthenticated", "You must be signed in to create a company.");
+  if (input.ownerId && input.ownerId !== ownerId) {
+    throw new HttpsError("permission-denied", "You can only create a company for your own user account.");
   }
 
-  let ownerId = receivedData.ownerId || authUserId
-  if (ownerId !== authUserId) {
-    throw new HttpsError(
-      "permission-denied",
-      "You can only create a company for your own user account."
-    );
+  const companyName = typeof input.companyName === "string" ? input.companyName.trim() : "";
+  if (!companyName) throw new HttpsError("invalid-argument", "Enter a company name.");
+  const startupOptions = parseCompanyStartupOptions(input.startupOptions);
+  const requestId = input.requestId;
+  if (requestId != null && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) {
+    throw new HttpsError("invalid-argument", "Invalid company creation request ID.");
   }
 
-  let ownerName = receivedData.ownerName || context.auth.token?.name || ""
-  let companyName = receivedData.companyName
-  let email = receivedData.email || context.auth.token?.email || ""
-  let phoneNumber = receivedData.phoneNumber || ""
-  let zipCodes = Array.isArray(receivedData.zipCodes) ? receivedData.zipCodes : []
-  let services = Array.isArray(receivedData.services) ? receivedData.services : []
-  let address = receivedData.address || null
-  let websiteURL = receivedData.websiteURL || ""
-  let yelpURL = receivedData.yelpURL || ""
+  const companyId = "com_" + (requestId
+    ? createHash("sha256").update(JSON.stringify([ownerId, requestId])).digest("hex").slice(0, 32)
+    : uuidv4());
+  const firestore = getFirestore();
+  const companyRef = firestore.collection("companies").doc(companyId);
+  const settings = companyRef.collection("settings");
+  const userRef = firestore.collection("users").doc(ownerId);
+  const result = { status: "success", statusCode: 200, companyId };
 
-  if (!(await isCompanyCreationEnabled())) {
-    throw new HttpsError(
-      "failed-precondition",
-      "Company creation is not available until Drip Drop is live."
-    );
-  }
-
-  const companyId = 'com_' + uuidv4()
   try {
-    //Body Of function
+    const isCreated = async () => requestId && (await companyRef.get()).data()?.ownerId === ownerId;
+    if (await isCreated()) return result;
 
-    //Create Company
-    let company = {
-      id: companyId,
-      ownerId: ownerId,
-      ownerName: ownerName,
-      name: companyName,
-      photoUrl: null,
-      dateCreated: new Date(),
-      email: email,
-      phoneNumber: phoneNumber,
-      verified: false,
-      hideFromBrowse: false,
-      address: address,
-      serviceZipCodes: zipCodes,
-      services: services,
-      accountType: "Free",
-      paidUntil: new Date(),
-      status: "Free",
-      stripeConnectedAccountId: "",
-      stripeConnectedAccountStatus: "Not Started",
-      stripeConnectAccountId: "",
-      stripeConnectAccountStatus: "Not Started",
-      yelpURL: yelpURL,
-      websiteURL: websiteURL
-
+    if (!(await isCompanyCreationEnabled())) {
+      throw new HttpsError("failed-precondition", "Company creation is not available until Drip Drop is live.");
     }
-    await getFirestore()
-      .collection("companies").doc(companyId)
-      .set(company);
-    console.log("Finished Creating Company")
 
-    await ensureCompanyOnboardingChecklistTemplates({
-      firestore: getFirestore(),
-      companyId,
-      now: admin.firestore.FieldValue.serverTimestamp(),
+    const ownerName = cleanAlertString(input.ownerName) || request.auth.token?.name || "";
+    const email = cleanAlertString(input.email) || request.auth.token?.email || "";
+    const phoneNumber = cleanAlertString(input.phoneNumber);
+    const websiteURL = cleanAlertString(input.websiteURL);
+    const yelpURL = cleanAlertString(input.yelpURL);
+    const address = input.address || null;
+    if (startupOptions && (!address?.streetAddress || !address.city || !address.state || !address.zipCode || !phoneNumber || !email)) {
+      throw new HttpsError("invalid-argument", "Enter a complete company address, phone number, and email.");
+    }
+
+    const [owner, freePlan] = await Promise.all([
+      userRef.get(),
+      firestore.collection("subscriptions").where("name", "==", "Free").limit(1).get(),
+    ]);
+    if (!owner.exists) throw new HttpsError("failed-precondition", "Finish setting up your user profile first.");
+
+    const included = startupOptions?.defaults ?? {
+      userOnboarding: true, weeklyService: true, waterChemistry: true, payroll: true,
+    };
+    const batch = firestore.batch();
+    const dateCreated = new Date();
+    const now = admin.firestore.FieldValue.serverTimestamp();
+    const companyUserId = "com_cu" + uuidv4();
+
+    writeNewCompanyOnboardingTemplate(batch, firestore, companyId, now, included.userOnboarding);
+    await ensureCompanyCustomerPipelineTemplates({ firestore, companyId, now, companyCreationBatch: batch });
+
+    if (included.waterChemistry) {
+      await copyUniversalReadingAndDosageTemplatesToCompany(companyId, batch);
+    }
+
+    const weeklyServiceTasks = included.weeklyService ? [
+      ["Brush", "Brush pool surface"],
+      ["Skim", "Skim pool surface"],
+      ["Vacuum", "Vacuum pool surface"],
+      ["Empty Baskets", "Empty skimmer and pump baskets"],
+      ["Check Equipment", "Check equipment"],
+    ].map(([name, description]) => ({
+      id: "com_set_tg_tas_" + uuidv4(),
+      name,
+      description,
+      typeId: "univ_tt_XN5ZMDfEiqGfFiCYoZWr",
+      type: "Clean",
+      estimatedTime: 0,
+    })) : [];
+    await seedDefaultRecurringTaskGroup(firestore, companyId, weeklyServiceTasks, {
+      createdAt: Timestamp.now(),
+      createdByUserId: ownerId,
+      batch,
     });
 
-    //Create First Company User
-    const companyUserId = 'com_cu' + uuidv4()
-    let companyUser = {
-      id: companyUserId,
-      userId: ownerId,
-      userName: ownerName,
-      roleId: "1",
-      roleName: "Owner",
-      dateCreated: new Date(),
-      status: "Active",
-      workerType: "Employee"
-    }
-    await getFirestore()
-      .collection("companies").doc(companyId).collection("companyUsers").doc(companyUserId)
-      .set(companyUser);
-    console.log("Finished Creating Company User")
-
-    await ensureCompanyCustomerPipelineTemplates({
-      firestore: getFirestore(),
-      companyId,
-      now: admin.firestore.FieldValue.serverTimestamp(),
+    batch.set(companyRef.collection("companyUsers").doc(companyUserId), {
+      id: companyUserId, userId: ownerId, userName: ownerName, roleId: "1", roleName: "Owner",
+      dateCreated, status: "Active", workerType: "Employee",
     });
-    console.log("Finished Creating Customer Pipeline Defaults")
 
-    //Create Company Settings
-    //Pay Statements
-    const PayStatementsIncrement = { category: "payStatements", increment: 0 }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("payStatements").set(PayStatementsIncrement);
-    //Pay Line Items
-    const PayLineItemsIncrement = { category: "payLineItems", increment: 0 }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("payLineItems").set(PayLineItemsIncrement);
-    //Payroll Settings
-    const CompanyPaySettings = defaultPaySettings(companyId);
-    await getFirestore().collection("companies").doc(companyId).collection("paySettings").doc("main").set(CompanyPaySettings);
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("companyWide").set({
-      payrollEnabled: true,
+    const { seedPermissions } = require("../companyRoleSeeds");
+    const roles = [
+      ["Owner", "All Permissions Enabled"],
+      ["Tech", "Basic Permissions For Techs"],
+      ["Manager", "Basic Permissions For Manager"],
+      ["Admin", "Basic Permissions For Admin"],
+      ["Office", "Basic Permissions For Office Personnel"],
+    ];
+    for (const [name, description] of roles) {
+      const id = name === "Owner" ? "1" : "comp_role_" + uuidv4();
+      batch.set(companyRef.collection("roles").doc(id), {
+        id, name, description, color: "red", listOfUserIdsToManage: [], permissionIdList: seedPermissions(name),
+      });
+    }
+
+    const counterSettings = [
+      "payStatements", "payLineItems", "workOrders", "serviceStops",
+      "receipts", "recurringServiceStops", "vendors", "toDos",
+    ];
+    for (const category of counterSettings) {
+      batch.set(settings.doc(category), { category, increment: 0 });
+    }
+
+    batch.set(companyRef.collection("paySettings").doc("main"), {
+      ...defaultPaySettings(companyId),
+      payrollEnabled: included.payroll,
+    });
+    batch.set(settings.doc("companyWide"), {
+      payrollEnabled: included.payroll,
       customerBillingEnabled: false,
       salesCreateBillingSubscriptionOnAcceptanceDefault: true,
       workOffersGoLiveByDefault: true,
@@ -2950,316 +2966,116 @@ exports.createCompanyAfterSignUp = functions.https.onCall(async (data, context) 
       technicianCanOfferRecurringWork: false,
       managementCanOfferAnyWork: true,
       workOfferIncentivesCreatePayrollLines: true,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    }, { merge: true });
-    const payTypesRef = getFirestore().collection("companies").doc(companyId).collection("companyPayTypes");
-    await Promise.all(DEFAULT_COMPANY_PAY_TYPES.map((payType, index) =>
-      payTypesRef.doc(payType.id).set({
-        ...payType,
-        imageName: payType.iconName,
-        companyId,
-        isActive: true,
-        sortOrder: index,
-        payTypeModelVersion: 1,
-        createdAt: new Date(),
-        createdByUserId: ownerId,
-      }, { merge: true })
-    ));
-    //WO
-    const WOIncrement = { category: "workOrders", increment: 0 }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("workOrders").set(WOIncrement);
-
-    //SS
-    const SSIncrement = { category: "serviceStops", increment: 0 }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("serviceStops").set(SSIncrement);
-
-    //RSS
-    const RIncrement = { category: "receipts", increment: 0 }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("receipts").set(RIncrement);
-
-    //Route
-    const RountIncrement = { category: "recurringServiceStops", increment: 0 }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("recurringServiceStops").set(RountIncrement);
-
-    // Vendor
-    const StoreIncrement = { category: "vendors", increment: 0 }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("vendors").set(StoreIncrement);
-
-    //To Do
-    const ToDoIncrement = { category: "toDos", increment: 0 }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("toDos").set(ToDoIncrement);
-    console.log("Finished Creating Company Settings")
-
-    // Create initial work-order settings, readings, and dosages.
-    // Reusable job templates live at companies/{companyId}/jobTemplates.
-    // Internal work-order identifiers/increments live under settings/workOrders.
-
-    //Initial Service Stops 
-    // "companies/\(companyId)/settings/serviceStops/serviceStops"
-
-    await copyUniversalReadingAndDosageTemplatesToCompany(companyId);
-    console.log("Initial reading and dosage templates created")
-
-    //Create Generic Billing Templates
-    //Create Generic Training Templates
-
-    //Creat first set of task groups
-    console.log("Initial Task Group Created")
-    const taskList = [
-      {
-        id: 'com_set_tg_tas_' + uuidv4(),
-        name: "Brush",
-        description: "Brush pool surface",
-        typeId: "univ_tt_XN5ZMDfEiqGfFiCYoZWr",
-        type: "Clean",
-        estimatedTime: 0,
-      }
-      ,
-      {
-        id: 'com_set_tg_tas_' + uuidv4(),
-        name: "Skim",
-        description: "Skim pool surface",
-        typeId: "univ_tt_XN5ZMDfEiqGfFiCYoZWr",
-        type: "Clean",
-        estimatedTime: 0,
-      }
-      ,
-      {
-        id: 'com_set_tg_tas_' + uuidv4(),
-        name: "Vacuum",
-        description: "Vacuum pool surface",
-        typeId: "univ_tt_XN5ZMDfEiqGfFiCYoZWr",
-        type: "Clean",
-        estimatedTime: 0,
-      }
-      ,
-      {
-        id: 'com_set_tg_tas_' + uuidv4(),
-        name: "Empty Baskets",
-        description: "Empty skimmer and pump baskets",
-        typeId: "univ_tt_XN5ZMDfEiqGfFiCYoZWr",
-        type: "Clean",
-        estimatedTime: 0,
-      }
-      ,
-      {
-        id: 'com_set_tg_tas_' + uuidv4(),
-        name: "Check Equipment",
-        description: "Check equipment",
-        typeId: "univ_tt_XN5ZMDfEiqGfFiCYoZWr",
-        type: "Clean",
-        estimatedTime: 0,
-      }
-    ]
-
-    console.log("Number of tasks: ", taskList.length)
-    await seedDefaultRecurringTaskGroup(getFirestore(), companyId, taskList, {
-      createdAt: Timestamp.now(), createdByUserId: ownerId,
+      createdAt: now,
+      updatedAt: now,
     });
-    //Create Generic Roles
-
-    let ownerRole = {
-      id: "1",
-      name: "Owner",
-      permissionIdList: require("../companyRoleSeeds").seedPermissions("Owner"),
-      listOfUserIdsToManage: [],
-      color: "red",
-      description: "All Permissions Enabled"
+    if (included.payroll) {
+      for (const [index, payType] of DEFAULT_COMPANY_PAY_TYPES.entries()) {
+        batch.set(companyRef.collection("companyPayTypes").doc(payType.id), {
+          ...payType,
+          imageName: payType.iconName,
+          companyId,
+          isActive: true,
+          sortOrder: index,
+          payTypeModelVersion: 1,
+          createdAt: dateCreated,
+          createdByUserId: ownerId,
+        });
+      }
     }
-    await getFirestore().collection("companies").doc(companyId).collection("roles").doc(ownerRole.id).set(ownerRole);
-    console.log("Role Created =>", ownerRole)
 
-    let techRole = {
-      id: "comp_role_" + uuidv4(),
-      name: "Tech",
-      permissionIdList: require("../companyRoleSeeds").seedPermissions("Tech"),
-      listOfUserIdsToManage: [],
-      color: "red",
-      description: "Basic Permissions For Techs"
-    }
-    await getFirestore().collection("companies").doc(companyId).collection("roles").doc(techRole.id).set(techRole);
-    console.log("Role Created =>", techRole)
-
-    let managerRole = {
-      id: "comp_role_" + uuidv4(),
-      name: "Manager",
-      permissionIdList: require("../companyRoleSeeds").seedPermissions("Manager"),
-      listOfUserIdsToManage: [],
-      color: "red",
-      description: "Basic Permissions For Manager"
-    }
-    await getFirestore().collection("companies").doc(companyId).collection("roles").doc(managerRole.id).set(managerRole);
-    console.log("Role Created =>", managerRole)
-
-    let adminRole = {
-      id: "comp_role_" + uuidv4(),
-      name: "Admin",
-      permissionIdList: require("../companyRoleSeeds").seedPermissions("Admin"),
-      listOfUserIdsToManage: [],
-      color: "red",
-      description: "Basic Permissions For Admin"
-    }
-    await getFirestore().collection("companies").doc(companyId).collection("roles").doc(adminRole.id).set(adminRole);
-    console.log("Role Created =>", adminRole)
-
-    let officeRole = {
-      id: "comp_role_" + uuidv4(),
-      name: "Office",
-      permissionIdList: require("../companyRoleSeeds").seedPermissions("Office"),
-      listOfUserIdsToManage: [],
-      color: "red",
-      description: "Basic Permissions For Office Personal"
-    }
-    await getFirestore().collection("companies").doc(companyId).collection("roles").doc(officeRole.id).set(officeRole);
-    console.log("Role Created =>", officeRole)
-
-    //Create User Access
-    let userAccess = {
-      id: companyId,
-      companyId: companyId,
-      companyName: companyName,
-      roleId: "1",
-      roleName: "Owner",
-      dateCreated: new Date()
-    }
-    await getFirestore().collection("users").doc(ownerId).collection("userAccess").doc(userAccess.id).set(userAccess);
-
-    //Set Up Company Email COnfiguration
-    let emailConfiguration = {
+    batch.set(settings.doc("emailConfiguration"), {
       id: uuidv4(),
       emailIsOn: false,
       emailBody: "Thank you For letting " + companyName + " service your pool",
       requirePhoto: false,
-      serviceStopCategorySettings: defaultServiceStopCategoryEmailSettings(companyName)
+      serviceStopCategorySettings: defaultServiceStopCategoryEmailSettings(companyName),
+    });
+
+    if (startupOptions) {
+      batch.set(settings.doc("startupGuide"), {
+        id: "startupGuide", companyId, status: "active", startupOptions, createdAt: now, updatedAt: now,
+      });
     }
-    await getFirestore().collection("companies").doc(companyId).collection("settings").doc("emailConfiguration").set(emailConfiguration);
-    console.log("Set Up email Confirmation")
-    // Moves to stripe function that does on user create. 
 
-    // //Create Stripe Customer. Check out createStripeCustomer for refrence
-    // 1. Create a customer in Stripe
     const customer = await stripe.customers.create({
-      email: email,
-      name: ownerName,
-      metadata: {
-        userId: ownerId,
-        companyId,
-      },
-    });
-
-    const compDocRef2 = db.collection('companies').doc(companyId);
-    const userDocRef = db.collection('users').doc(ownerId);
-    await Promise.all([
-      userDocRef.set({
-        stripeId: customer.id,
-        stripeCustomerId: customer.id,
-      }, { merge: true }),
-      compDocRef2.set({
-        stripeId: customer.id,
-        stripeCustomerId: customer.id,
-      }, { merge: true }),
-    ]);
-
-    console.log(`Successfully Created Stripe customer: ${customer.id}`);
-    //2. Create Connected Account. Check out createNewStripeAccount for refrence
+      email, name: ownerName, metadata: { userId: ownerId, companyId },
+    }, { idempotencyKey: "new-company-customer-" + companyId });
     const account = await stripe.accounts.create({
-      type: 'express', // or 'standard', 'custom'
-      country: 'US', // or the relevant country
-      email: email, // Collect email from your React app
-      capabilities: {
-        card_payments: { requested: true },
-        transfers: { requested: true },
-      },
-      business_profile: {
-        name: companyName || undefined,
-        url: websiteURL || undefined,
-      },
-      metadata: {
-        companyId,
-        ownerId,
-      },
-    });
-    console.log('account: ', account)
+      type: "express",
+      country: "US",
+      email,
+      capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
+      business_profile: { name: companyName, url: websiteURL || undefined },
+      metadata: { companyId, ownerId },
+    }, { idempotencyKey: "new-company-account-" + companyId });
 
-    console.log('Successfully Created New Stripe Connected Account: ', account.id)
-    // 3. Save the Stripe customer ID to the user's document in Firestore
-    await compDocRef2.set({
+    batch.create(companyRef, {
+      id: companyId,
+      ownerId,
+      ownerName,
+      name: companyName,
+      photoUrl: null,
+      dateCreated,
+      email,
+      phoneNumber,
+      verified: false,
+      hideFromBrowse: false,
+      address,
+      serviceZipCodes: Array.isArray(input.zipCodes) ? input.zipCodes : [],
+      services: Array.isArray(input.services) ? input.services : [],
+      accountType: "Free",
+      paidUntil: dateCreated,
+      status: "Free",
+      payrollEnabled: included.payroll,
+      stripeId: customer.id,
+      stripeCustomerId: customer.id,
       stripeConnectedAccountId: account.id,
       stripeConnectedAccountStatus: "Not Started",
       stripeConnectAccountId: account.id,
       stripeConnectAccountStatus: "Not Started",
       stripeConnectedAccountOwnerId: ownerId,
-      stripeConnectedAccountCreatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    }, { merge: true });
+      stripeConnectedAccountCreatedAt: now,
+      yelpURL,
+      websiteURL,
+    });
+    const subscriptionRef = companyRef.collection("subscriptions").doc("com_s_" + uuidv4());
+    batch.set(subscriptionRef, {
+      id: subscriptionRef.id,
+      currentPeriodEnd: null,
+      currentPeriodStart: dateCreated,
+      description: "",
+      dripDropSubscriptionId: freePlan.docs[0]?.data().id || freePlan.docs[0]?.id || "",
+      lastPaid: null,
+      name: "Free",
+      status: "active",
+      price: 0,
+      started: dateCreated,
+      stripeCustomerId: customer.id,
+      stripePriceId: "",
+      stripeProductId: "",
+      stripeSubscriptionId: "",
+      userId: ownerId,
+    });
+    batch.set(userRef.collection("userAccess").doc(companyId), {
+      id: companyId, companyId, companyName, roleId: "1", roleName: "Owner", dateCreated,
+    });
+    batch.update(userRef, {
+      stripeId: customer.id,
+      stripeCustomerId: customer.id,
+      ...(startupOptions ? { recentlySelectedCompany: companyId } : {}),
+    });
 
-    console.log(`Stripe customer ID ${customer.id} saved for user ${ownerId}`);
-
-    //Get Subscriptions Start Company With Basic 
-    await getFirestore()
-      .collection("subscriptions")
-      .where("name", "==", "Free")
-      .limit(1)
-      .get().then((querySnapshot) => {
-        querySnapshot.forEach(async (doc) => {
-          console.log("SubscriptionData:", doc.id, " => ", doc.data());
-
-          let documentData = doc.data()
-          //Then Make local reaings
-          let startingSubscription = {
-            currentPeriodEnd: null,
-            currentPeriodStart: new Date(),
-            description: "",
-            dripDropSubscriptionId: documentData.id,
-            id: 'com_s_' + uuidv4(),
-            lastPaid: null,
-            name: "Free",
-            status: "active",
-            price: 0,
-            started: new Date(),
-            status: "active",
-            stripeCustomerId: customer.id,
-            stripePriceId: "",
-            stripeProductId: "",
-            stripeSubscriptionId: "",
-            userId: ownerId,
-          }
-          //companies/\(companyId)/settings/readings/readings
-          await getFirestore().collection("companies").doc(companyId).collection("subscriptions").doc(startingSubscription.id).set(startingSubscription);
-          console.log("Sucessfully Created first Subscription")
-
-        });
-      })
-      .catch((error) => {
-        console.log("Error getting Universal Readings documents: ", error);
-      });
-    console.log("Sucessfully Created Company")
-
-    return {
-      status: "success",
-      statusCode: 200,
-      companyId: companyId
-    };
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (!(await isCreated())) throw error;
+    }
+    return result;
   } catch (error) {
-
-    console.error(
-      "An error occurred when calling the Create Company After Sign up Stop API: Deleting Company",
-    );
-
-    console.error(
-      error
-    );
-
-    //Delete Company
-    await getFirestore()
-      .collection("companies")
-      .doc(companyId)
-      .delete()
-
-    return {
-      status: 500,
-      error: error.message
-    };
+    if (error instanceof HttpsError) throw error;
+    console.error("Company creation failed", { companyId, code: error.code, type: error.type });
+    throw new HttpsError("internal", "Could not finish creating the company. Please retry.");
   }
 });
 

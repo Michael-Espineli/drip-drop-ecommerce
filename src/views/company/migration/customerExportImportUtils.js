@@ -38,6 +38,29 @@ export const normalizeText = (value) =>
     .replace(/&/g, "and")
     .replace(/[^a-z0-9]/g, "");
 
+const startupCustomerHeaderAliases = {
+  FullName: ["Customer Name", "Name"],
+  CompanyName: ["Business Name", "Company"],
+  Email1: ["Email", "Email Address"],
+  MobilePhone1: ["Phone", "Phone Number", "Mobile Phone"],
+  LocationAddress: ["Service Address", "Street Address", "Address"],
+  LocationCity: ["Service City", "City"],
+  LocationState: ["Service State", "State"],
+  LocationZip: ["Service ZIP", "Postal Code", "ZIP Code", "ZIP"],
+  BillingZip: ["Billing ZIP Code", "Billing Postal Code"],
+};
+
+const normalizeStartupCustomerRow = (row) => {
+  const cellsByHeader = new Map(Object.entries(row).map(([header, value]) => [normalizeText(header), value]));
+  const normalized = { ...row };
+  for (const column of CUSTOMER_EXPORT_EXPECTED_COLUMNS) {
+    const headers = [column, ...(startupCustomerHeaderAliases[column] || [])];
+    normalized[column] = headers.map((header) => cellsByHeader.get(normalizeText(header)))
+      .find((value) => cleanString(value)) ?? "";
+  }
+  return normalized;
+};
+
 export const hashString = (source) => {
   let hash = 2166136261;
   const text = String(source || "");
@@ -290,7 +313,7 @@ const buildDefaultEquipmentParts = (equipment = []) =>
     }))
   );
 
-export const parseCustomerExportRows = (rows = []) => {
+export const parseCustomerExportRows = (rows = [], { includePoolDefaults = true } = {}) => {
   const issues = [];
   const skippedRows = [];
   const records = [];
@@ -313,7 +336,8 @@ export const parseCustomerExportRows = (rows = []) => {
     });
   };
 
-  rows.forEach((row, index) => {
+  rows.forEach((inputRow, index) => {
+    const row = includePoolDefaults ? inputRow : normalizeStartupCustomerRow(inputRow);
     const rowNumber = index + 2;
     const fullName = cleanString(row.FullName);
     const displayName = cleanString(row.FullNameOrCompanyDisplay);
@@ -324,7 +348,7 @@ export const parseCustomerExportRows = (rows = []) => {
     const lastName = sourceLastName || splitName.lastName;
     const companyName = cleanString(row.CompanyName);
     const hasPersonName = Boolean(firstName || lastName || fullName || displayName);
-    const displayAsCompany = Boolean(companyName && !hasPersonName);
+    const displayAsCompany = Boolean(companyName && (!hasPersonName || (!includePoolDefaults && toBoolean(row.DisplayAsCompany))));
     const customerName = buildCustomerName({
       displayAsCompany,
       companyName,
@@ -357,7 +381,7 @@ export const parseCustomerExportRows = (rows = []) => {
       zip: firstNonEmpty(row.LocationZip, row.BillingZip),
     });
 
-    if (!formatAddress(locationAddress)) {
+    if (!formatAddress(locationAddress) || (!includePoolDefaults && !locationAddress.streetAddress)) {
       addSkippedRow({
         rowNumber,
         customerName,
@@ -410,7 +434,7 @@ export const parseCustomerExportRows = (rows = []) => {
       sourceRowNumber: rowNumber,
       originalStatus: status,
     };
-    const equipment = buildDefaultEquipment({
+    const equipment = includePoolDefaults ? buildDefaultEquipment({
       bodyOfWaterId,
       customerId,
       customerName,
@@ -418,7 +442,7 @@ export const parseCustomerExportRows = (rows = []) => {
       active,
       installedAt: createdAt,
       migrationSource,
-    });
+    }) : [];
     const equipmentParts = buildDefaultEquipmentParts(equipment);
 
     records.push({
@@ -486,7 +510,7 @@ export const parseCustomerExportRows = (rows = []) => {
           notes: "",
         },
         notes: locationNotes,
-        bodiesOfWaterId: [bodyOfWaterId],
+        bodiesOfWaterId: includePoolDefaults ? [bodyOfWaterId] : [],
         rateType: cleanString(row.RateType),
         laborType: cleanString(row.LaborCostType),
         chemicalCost: "",
@@ -500,7 +524,7 @@ export const parseCustomerExportRows = (rows = []) => {
         isActive: active,
         migrationSource,
       },
-      bodyOfWater: {
+      bodyOfWater: includePoolDefaults ? {
         id: bodyOfWaterId,
         name: "Main",
         gallons: "16000",
@@ -512,7 +536,7 @@ export const parseCustomerExportRows = (rows = []) => {
         photoUrls: [],
         isActive: active,
         migrationSource,
-      },
+      } : null,
       equipment,
       equipmentParts,
     });
@@ -545,7 +569,7 @@ export const summarizeCustomerExportRecords = (records = []) => {
   return {
     customers: customerIds.size,
     serviceLocations: records.length,
-    bodiesOfWater: records.length,
+    bodiesOfWater: records.filter((record) => record.bodyOfWater).length,
     equipment: records.reduce((count, record) => count + (record.equipment?.length || 0), 0),
     equipmentParts: records.reduce((count, record) => count + (record.equipmentParts?.length || 0), 0),
     activeLocations: activeCount,
@@ -772,10 +796,10 @@ export const applyImportMetadata = (record, { fileName = "", importBatchId = "",
       ...record.serviceLocation,
       migrationSource,
     },
-    bodyOfWater: {
+    bodyOfWater: record.bodyOfWater ? {
       ...record.bodyOfWater,
       migrationSource,
-    },
+    } : null,
     equipment: (record.equipment || []).map((equipment) => ({
       ...equipment,
       migrationSource: {

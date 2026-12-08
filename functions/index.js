@@ -15,6 +15,11 @@ const sgMail = require("@sendgrid/mail");
 admin.initializeApp();
 const db = admin.firestore();
 
+const firebaseProject = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
+if (firebaseProject === 'the-pool-app-dev') {
+  Object.assign(exports, require('./quickBooksSandbox').createQuickBooksSandboxFunctions(db, firebaseProject));
+}
+
 const { onAgreementWritten, writeCompanyWorkflowAlert, salesWorkflowFirstText } =
   require('./salesAgreementNotifications').createSalesAgreementNotifications(db);
 
@@ -169,6 +174,7 @@ exports.sendServiceAgreementEmail = sendGridGeneral.sendServiceAgreementEmail;
 exports.getPublicServiceAgreement = sendGridGeneral.getPublicServiceAgreement;
 exports.getPublicServiceAgreementInspectionReport = sendGridGeneral.getPublicServiceAgreementInspectionReport;
 exports.getPublicSalesInvoice = sendGridGeneral.getPublicSalesInvoice;
+exports.getCustomerSalesInvoices = sendGridGeneral.getCustomerSalesInvoices;
 exports.sendServiceReportOnFinish = sendGridGeneral.sendServiceReportOnFinish;
 exports.sendJobEstimateEmail = sendGridGeneral.sendJobEstimateEmail;
 exports.sendInvoiceEmail = sendGridGeneral.sendInvoiceEmail;

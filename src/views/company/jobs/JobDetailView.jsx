@@ -137,6 +137,7 @@ import {
   normalizeJobPlanStatus,
 } from "../../../utils/models/JobPlan";
 import { appConfirm, appPrompt } from "../../../utils/appDialog";
+import InvoiceEmailDialog from "../../../components/billing/InvoiceEmailDialog";
 import {
   TermsTemplateUseCase,
   termsTemplateUseCaseLabel,
@@ -1570,6 +1571,8 @@ const JobDetailView = () => {
   const [cancelingJob, setCancelingJob] = useState(false);
   const [linkedSalesAgreement, setLinkedSalesAgreement] = useState(null);
   const [linkedSalesInvoice, setLinkedSalesInvoice] = useState(null);
+  const [invoiceEmailOptions, setInvoiceEmailOptions] = useState(null);
+  const [loadingInvoiceEmailOptions, setLoadingInvoiceEmailOptions] = useState(false);
   const [jobHistory, setJobHistory] = useState([]);
   const [jobHistoryLoading, setJobHistoryLoading] = useState(true);
   const [changeOrders, setChangeOrders] = useState([]);
@@ -7114,7 +7117,7 @@ const JobDetailView = () => {
   };
 
   const ensureJobSalesInvoice = async (agreementInput = "", options = {}) => {
-    const { requireEmail = true } = options;
+    const { requireEmail = true, customerPresentation } = options;
     const email = getCustomerEmail();
     if (requireEmail && !email) throw new Error("Customer email is required before sending an invoice.");
 
@@ -7204,7 +7207,7 @@ const JobDetailView = () => {
     const result = await httpsCallable(functions, 'createJobSalesInvoice')({
       ...(await getCallableAuthPayload()), companyId: recentlySelectedCompany, jobId,
       agreementId: payload.agreementId, contractId: payload.contractId,
-      requireEmail, invoiceDraft: {
+      requireEmail, customerPresentation, invoiceDraft: {
         invoiceNumber: payload.invoiceNumber, email: payload.email, companyName: payload.companyName,
         customerName: payload.customerName, lineItems: payload.lineItems,
         serviceLocationSnapshots: payload.serviceLocationSnapshots,
@@ -15920,7 +15923,20 @@ const JobDetailView = () => {
 
   };
 
-  const handleEmailInvoice = async () => {
+  const openInvoiceEmail = async () => {
+    if (loadingInvoiceEmailOptions || sendingInvoiceEmail || markingJobInvoiced) return;
+    setLoadingInvoiceEmailOptions(true);
+    try {
+      const invoice = await findLinkedSalesInvoice();
+      setInvoiceEmailOptions({ jobId, companyId: recentlySelectedCompany, invoice });
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, "Could not load the invoice format."));
+    } finally {
+      setLoadingInvoiceEmailOptions(false);
+    }
+  };
+
+  const handleEmailInvoice = async (customerPresentation) => {
     if (sendingInvoiceEmail) return;
 
     if (!salesWorkflowEnabled) return;
@@ -15929,16 +15945,18 @@ const JobDetailView = () => {
       if (!recentlySelectedCompany || !jobId) return;
 
       setSendingInvoiceEmail(true);
-      const salesAgreement = await ensureJobSalesAgreement();
-      const salesInvoice = await ensureJobSalesInvoice(salesAgreement, { requireEmail: true });
+      const salesAgreement = selectedSalesAgreement || await findLinkedSalesAgreement();
+      const salesInvoice = await ensureJobSalesInvoice(salesAgreement || "", { requireEmail: true, customerPresentation });
       const sendCallable = httpsCallable(functions, "sendSalesInvoiceEmail");
       const authPayload = await getCallableAuthPayload();
       const sendResult = await sendCallable({
         companyId: recentlySelectedCompany,
         invoiceId: salesInvoice.id,
         invoiceBaseUrl: window.location.origin,
+        customerPresentation,
         ...authPayload,
       });
+      setInvoiceEmailOptions(null);
 
       await markJobAndRelatedItemsInvoiced({
         salesAgreement,
@@ -15950,6 +15968,7 @@ const JobDetailView = () => {
           ? `Test email sent to ${sendResult.data.to}. Intended customer: ${sendResult.data.intendedTo}.`
           : `Invoice sent to ${sendResult.data?.to || getCustomerEmail()}.`,
         historyMetadata: {
+          customerPresentation,
           emailResult: sendResult.data || {},
           featureFlagId: "feature_flag_004",
           salesWorkflowFeatureFlagId: "feature_flag_004",
@@ -17499,11 +17518,11 @@ const JobDetailView = () => {
     },
     ...(salesWorkflowEnabled
       ? [{
-        label: sendingInvoiceEmail ? "Sending Invoice..." : "Email Invoice",
+        label: sendingInvoiceEmail ? "Sending Invoice..." : loadingInvoiceEmailOptions ? "Loading Invoice..." : "Email Invoice",
         icon: DocumentTextIcon,
         tone: "blue",
-        onClick: handleEmailInvoice,
-        disabled: sendingInvoiceEmail,
+        onClick: openInvoiceEmail,
+        disabled: loadingInvoiceEmailOptions || sendingInvoiceEmail || markingJobInvoiced,
       }]
       : []),
     {
@@ -21398,11 +21417,11 @@ const JobDetailView = () => {
                         </button>
                         {salesWorkflowEnabled && (
                           <button
-                            onClick={handleEmailInvoice}
-                            disabled={sendingInvoiceEmail}
+                            onClick={openInvoiceEmail}
+                            disabled={loadingInvoiceEmailOptions || sendingInvoiceEmail || markingJobInvoiced}
                             className="px-4 py-2 text-sm font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-xl hover:bg-blue-100 transition disabled:opacity-50"
                           >
-                            {sendingInvoiceEmail ? "Sending..." : "Email Invoice"}
+                            {sendingInvoiceEmail ? "Sending..." : loadingInvoiceEmailOptions ? "Loading..." : "Email Invoice"}
                           </button>
                         )}
                         <button
@@ -22195,6 +22214,10 @@ const JobDetailView = () => {
 	      {renderNewTaskModal()}
 	      {renderNewShoppingListModal()}
 	      {renderTaskEditModal()}
+      {invoiceEmailOptions?.jobId === jobId && invoiceEmailOptions?.companyId === recentlySelectedCompany && (
+        <InvoiceEmailDialog invoice={invoiceEmailOptions.invoice} sending={sendingInvoiceEmail}
+          onClose={() => setInvoiceEmailOptions(null)} onSend={handleEmailInvoice} />
+      )}
 	      {showCreateTemplateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl">

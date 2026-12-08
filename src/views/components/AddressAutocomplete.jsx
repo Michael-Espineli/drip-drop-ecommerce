@@ -3,6 +3,7 @@ import { MapPinIcon } from '@heroicons/react/24/outline';
 
 const AddressAutocomplete = ({
   onAddressSelect,
+  onAddressEdit,
   onInputChange,
   placeholder,
   initialValue,
@@ -110,6 +111,7 @@ const AddressAutocomplete = ({
           disabled={disabled}
           onChange={(e) => {
             setInputValue(e.target.value);
+            onAddressEdit?.();
             onInputChange?.(e.target.value);
           }}
           className={customClasses || "w-full p-1 bg-gray-700 rounded-md"}

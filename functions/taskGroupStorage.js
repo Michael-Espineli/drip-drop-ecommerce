@@ -19,17 +19,18 @@ async function loadTaskGroupItems(db, companyId, groupId = DEFAULT_RECURRING_TAS
   return [...tasks.values()];
 }
 
-async function seedDefaultRecurringTaskGroup(db, companyId, tasks, { createdAt, createdByUserId }) {
+async function seedDefaultRecurringTaskGroup(db, companyId, tasks, { createdAt, createdByUserId, batch }) {
   const groupId = DEFAULT_RECURRING_TASK_GROUP_ID;
   const group = db.collection('companies').doc(companyId).collection('settings')
     .doc('taskGroup').collection('taskGroup').doc(groupId);
-  await group.set({
+  const set = (ref, data) => batch ? batch.set(ref, data) : ref.set(data);
+  await set(group, {
     id: groupId, name: 'Weekly Service', description: 'Default tasks for recurring service stops',
     numberOfTasks: tasks.length, canDelete: false, isActive: true,
     estimatedMinutes: tasks.reduce((sum, task) => sum + Number(task.estimatedTime || 0), 0),
     createdAt, createdByUserId,
   });
-  for (const task of tasks) await group.collection('taskItems').doc(task.id).set(operationalTask(task));
+  for (const task of tasks) await set(group.collection('taskItems').doc(task.id), operationalTask(task));
 }
 
 module.exports = { DEFAULT_RECURRING_TASK_GROUP_ID, loadTaskGroupItems, seedDefaultRecurringTaskGroup };

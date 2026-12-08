@@ -1,4 +1,5 @@
 import { lazy } from "react";
+import { COMPANY_SETUP_GUIDE_PATH, COMPANY_SETUP_IMPORT_PATH } from "../../views/company/setup/companyStartupOptions";
 import { Navigate, useLocation } from "react-router-dom";
 import useCompanyPermissions from "../../hooks/useCompanyPermissions";
 import {
@@ -6,7 +7,7 @@ import {
     FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
     SERVICE_AGREEMENTS_PERMISSION_ID,
 } from "../../utils/companyPermissions";
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
 
 const Home = lazy(() => import("../../views/Home"))
 const ProfilePage = lazy(() => import("../../views/company/ProfilePage"))
@@ -186,6 +187,7 @@ const ScheduleEstimate = lazy(() => import('../../views/company/marketing/Schedu
 
 const Sales = lazy(() => import('../../views/company/sales/Sales'));
 const CompanyAccountingWorkspace = lazy(() => import('../../views/company/accounting/CompanyAccountingWorkspace'));
+const QuickBooksSandboxPreview = lazy(() => import('../../views/company/accounting/QuickBooksSandboxPreview'));
 const PnlViewer = lazy(() => import('../../views/company/sales/PnlViewer'));
 const SalesCatalogItems = lazy(() => import('../../views/company/sales/SalesCatalogItems'));
 const SalesAgreements = lazy(() => import('../../views/company/sales/SalesAgreements'));
@@ -275,11 +277,17 @@ export const sellerRoutes = [
         role: 'Company',
         permissionId: '900',
     }, {
-        path: '/company/setup-guide',
+        path: COMPANY_SETUP_GUIDE_PATH,
         element: <CompanySetupGuide />,
         ability: ['Admin', 'Seller'],
         role: 'Company',
         permissionId: '900',
+    }, {
+        path: COMPANY_SETUP_IMPORT_PATH,
+        element: <CustomerExportImport fromSetupGuide />,
+        role: 'Company',
+        ability: ['Admin', 'Seller'],
+        permissionId: '910',
     }, { //Basic Pages 
         path: '/company/selector',
         element: <CompanySelection />,
@@ -1521,6 +1529,12 @@ export const sellerRoutes = [
         permissionId: '400',
         featureFlagId: 'feature_flag_004',
         featureFlagIds: [ACCOUNTING_MODE_FEATURE_FLAG_ID],
+    }, {
+        path: '/company/accounting/quickbooks',
+        element: <QuickBooksSandboxPreview />,
+        role: 'Company',
+        permissionId: '404',
+        featureFlagId: QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID,
     }, {
         path: '/company/sales/pnl-viewer',
         element: <PnlViewer />,

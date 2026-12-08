@@ -8,7 +8,8 @@ import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import { Link } from "react-router-dom";
 import { Context } from "../../context/AuthContext";
 import { collection, doc, getDoc, getDocs, limit, orderBy, query, updateDoc, where } from "firebase/firestore";
-import { auth, db, functions, storage } from '../../utils/config';
+import { auth, db, functions, storage, firebaseEnvironment } from '../../utils/config';
+import { QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID } from '../../utils/models/FeatureFlag';
 import { FaExternalLinkAlt } from "react-icons/fa";
 import { HiOutlineUserCircle, HiOutlineBuildingOffice2, HiOutlineWallet, HiOutlineClock, HiOutlineCog6Tooth, HiOutlineLink } from "react-icons/hi2";
 
@@ -158,6 +159,9 @@ export default function ProfilePage() {
         companyOwnerId,
         companyRoleLoading,
         companyRoleLoaded,
+        featureFlagsLoaded,
+        isFeatureEnabled,
+        hasCompanyPermission,
     } = useContext(Context);
     const canViewPayrollInformation = canViewOwnPay({ user, recentlySelectedCompany, companyUserAccess, companyOwnerId, companyRoleLoading, companyRoleLoaded });
     const mileagePreference = useRouteMileagePreference();
@@ -767,7 +771,16 @@ export default function ProfilePage() {
                                         </button>
                                     )}
                                 </div>
-                                {/* Add QuickBooks connection here in the future */}
+                                {firebaseEnvironment === 'development' && recentlySelectedCompany && featureFlagsLoaded &&
+                                    isFeatureEnabled?.(QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID) && hasCompanyPermission?.('404') && (
+                                        <div className="profile-connection">
+                                            <div>
+                                                <p className="font-semibold text-theme">QuickBooks Sandbox</p>
+                                                <p className="text-sm text-theme-subtle">Preview records and review an invoice backfill.</p>
+                                            </div>
+                                            <Link to="/company/accounting/quickbooks" className={subtleButtonClass}>Open preview</Link>
+                                        </div>
+                                    )}
                             </div>
                         </ProfileCard>
                         <ProfileCard title="Settings" className="profile-settings">

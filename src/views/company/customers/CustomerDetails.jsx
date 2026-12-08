@@ -40,7 +40,7 @@ import { loadCustomerTimeline } from '../../../utils/customerTimeline';
 import { deleteCustomerCascade } from '../../../utils/customerCascadeDelete';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import CustomerTimelineGraph from './CustomerTimelineGraph';
-import CustomerAttachments from './CustomerAttachments';
+import ProfileAttachments from '../../../components/workspace/ProfileAttachments';
 import { salesCollectionNames } from '../../../utils/models/Sales';
 import PartApprovalCreateModal from '../partApprovals/PartApprovalCreateModal';
 import AddressAutocomplete from '../../components/AddressAutocomplete';
@@ -1038,11 +1038,12 @@ const ProfileTab = ({
                             </dl>
                         )}
                     </InfoCard>
-                    <CustomerAttachments
+                    <ProfileAttachments
                         key={`${companyId}/${customer.id}`}
                         db={db}
                         companyId={companyId}
-                        customerId={customer.id}
+                        profileCollection="customers"
+                        profileId={customer.id}
                         canEdit={canEditAttachments}
                     />
                     <InfoCard title="Notes">

@@ -38,6 +38,16 @@ const companyUserOnboardingItemsRef = (firestore, companyId, companyUserId) => (
   firestore.collection("companies").doc(companyId).collection("companyUsers").doc(companyUserId).collection("onboardingChecklist")
 );
 
+function writeNewCompanyOnboardingTemplate(writer, firestore, companyId, now, includeDefaults) {
+  const settings = onboardingTemplateRef(firestore, companyId);
+  if (includeDefaults) {
+    for (const item of DEFAULT_ONBOARDING_CHECKLIST_ITEMS) {
+      writer.set(settings.collection("items").doc(item.id), { ...item, active: true, createdAt: now, updatedAt: now });
+    }
+  }
+  writer.set(settings, { templateInitialized: true }, { merge: true });
+}
+
 async function ensureCompanyOnboardingChecklistTemplates({ firestore, companyId, now }) {
   const settings = onboardingTemplateRef(firestore, companyId);
   const template = settings.collection("items");
@@ -48,12 +58,7 @@ async function ensureCompanyOnboardingChecklistTemplates({ firestore, companyId,
     if (metadata.data()?.templateInitialized === true) return;
 
     const existing = await transaction.get(template.limit(1));
-    if (existing.empty) {
-      for (const item of DEFAULT_ONBOARDING_CHECKLIST_ITEMS) {
-        transaction.set(template.doc(item.id), { ...item, active: true, createdAt: now, updatedAt: now });
-      }
-    }
-    transaction.set(settings, { templateInitialized: true }, { merge: true });
+    writeNewCompanyOnboardingTemplate(transaction, firestore, companyId, now, existing.empty);
   });
 }
 
@@ -117,4 +122,4 @@ const copyOnboardingChecklistToCompanyUser = async ({
   return copiedCount;
 };
 
-module.exports = { ensureCompanyOnboardingChecklistTemplates, copyOnboardingChecklistToCompanyUser };
+module.exports = { writeNewCompanyOnboardingTemplate, ensureCompanyOnboardingChecklistTemplates, copyOnboardingChecklistToCompanyUser };

@@ -88,7 +88,7 @@ const normalizeApplicationFeePercent = (value) => {
     if (value === undefined || value === null || value === '') return null;
 
     const percent = Number(value);
-    if (!Number.isFinite(percent) || percent <= 0) return null;
+    if (!Number.isFinite(percent) || percent < 0) return null;
 
     return Math.min(Math.round(percent * 100) / 100, 100);
 };
@@ -315,8 +315,7 @@ const updateSalesBillingSubscriptionFromStripe = async ({ subscription, connecte
         ''
     );
     const applicationFeePercent = normalizeApplicationFeePercent(
-        metadata.applicationFeePercent ||
-        subscription.application_fee_percent
+        subscription.application_fee_percent ?? metadata.applicationFeePercent
     );
     const autopayIsActive = ['active', 'trialing'].includes(stripeStatus);
     const stripeManagedBilling = ['active', 'trialing', 'past_due', 'unpaid', 'paused'].includes(stripeStatus);

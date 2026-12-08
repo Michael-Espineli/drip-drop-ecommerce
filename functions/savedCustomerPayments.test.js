@@ -20,6 +20,7 @@ const request=extra=>({auth:{uid:'owner'},data:{companyId:'company',invoiceId:'i
 
 test('office payment uses the invoice balance, company account and authorization, and retries without double collection',async()=>{
  const f=fixture(),first=await f.worker.charge(request());assert.equal(first.status,'succeeded');assert.equal(f.calls[0].params.amount,10000);assert.equal(f.calls[0].options.stripeAccount,'acct_pool');assert.equal(f.calls[0].params.off_session,true);
+ assert.equal(f.calls[0].params.application_fee_amount,0);
  assert.equal(f.db.records.get('salesInvoices/invoice').amountDueCents,0);assert.equal(f.db.records.get('salesInvoices/invoice').paymentProcessing,false);
  assert.deepEqual(await f.worker.charge(request()),first);assert.equal(f.calls.length,1);
  assert.equal([...f.db.records.values()].find(v=>v.type==='officePaymentStatus').authorizationReference,'Signed service agreement 1234');
@@ -31,8 +32,17 @@ test('lost responses keep the balance reserved and reuse exactly the original St
  await assert.rejects(f.worker.charge(request({requestId:'second-charge'})),{code:'failed-precondition'});
  await f.worker.charge(request());assert.equal(f.intents.size,1);assert.deepEqual(f.calls[0],f.calls[1]);
 });
+test('an eligible saved card uses the flat fee and the exact retry preserves it',async()=>{
+ const f=fixture();
+ f.db.set('salesInvoices/invoice',{totalAmountCents:40000,amountDueCents:40000},{merge:true});
+ const result=await f.worker.charge(request());
+ assert.equal(f.calls[0].params.application_fee_amount,5);
+ assert.deepEqual(await f.worker.charge(request()),result);
+ assert.equal(f.calls.length,1);
+});
 test('ACH remains processing until confirmed and posts once despite duplicate callbacks',async()=>{
  const f=fixture('us_bank_account');f.result('processing');const first=await f.worker.charge(request());assert.equal(first.status,'processing');assert.equal(f.db.records.get('salesInvoices/invoice').amountPaidCents,0);assert.equal(f.db.records.get('salesInvoices/invoice').paymentProcessing,true);
+ assert.equal(f.calls[0].params.application_fee_amount,19);
  [...f.intents.values()][0].status='succeeded';await f.worker.syncPayment('pi_saved','acct_pool');await f.worker.syncPayment('pi_saved','acct_pool');
  assert.equal(f.db.records.get('salesInvoices/invoice').amountPaidCents,10000);assert.equal(f.db.records.get('salesInvoices/invoice').paymentProcessing,false);
  assert.equal([...f.db.records.values()].find(v=>v.stripePaymentIntentId==='pi_saved').method,'stripeAch');

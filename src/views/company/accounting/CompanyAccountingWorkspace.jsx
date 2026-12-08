@@ -38,8 +38,9 @@ import {
 } from "react-icons/fa6";
 import { Context } from "../../../context/AuthContext";
 import { useTheme } from "../../../context/ThemeContext";
-import { db, functions } from "../../../utils/config";
+import { db, functions, firebaseEnvironment } from "../../../utils/config";
 import { salesCollectionNames } from "../../../utils/models/Sales";
+import { QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { invoiceBalanceCents } from "../../../utils/sales/manualBilling";
 
 const currencyFormatter = new Intl.NumberFormat("en-US", {
@@ -295,6 +296,8 @@ const StripeRequirementList = ({ title, items = [], tone = "amber" }) => {
 const CompanyAccountingWorkspace = () => {
   const authContext = useContext(Context);
   const canManageBilling = canManageCustomerBilling(authContext);
+  const canPreviewQuickBooks = firebaseEnvironment === 'development' && authContext.featureFlagsLoaded &&
+    authContext.isFeatureEnabled?.(QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID) && authContext.hasCompanyPermission?.('404');
   const {
     recentlySelectedCompany,
     recentlySelectedCompanyName,
@@ -314,6 +317,7 @@ const CompanyAccountingWorkspace = () => {
   const [savingNote, setSavingNote] = useState(false);
   const [reconcilingPaymentId, setReconcilingPaymentId] = useState("");
   const [stripeReadiness, setStripeReadiness] = useState(null);
+  const applicationFeePolicy = stripeReadiness?.platform?.applicationFeePolicy;
   const [stripeReadinessLoading, setStripeReadinessLoading] = useState(false);
   const payoutDelayDays = stripeReadiness?.payoutsSchedule?.delayDays;
 
@@ -732,6 +736,7 @@ const CompanyAccountingWorkspace = () => {
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">Accounting Workspace</p>
                   <h1 className="mt-1 text-2xl font-bold text-slate-950">Review, reconcile, and close</h1>
+                  {canPreviewQuickBooks && <Link to="/company/accounting/quickbooks" className="mt-2 inline-block text-sm font-bold text-emerald-700 underline">QuickBooks Sandbox</Link>}
                 </div>
                 <div className="grid gap-2 text-sm sm:grid-cols-3">
                   <StatusPill tone="slate">{loading ? "Syncing" : "Current"}</StatusPill>
@@ -1033,8 +1038,10 @@ const CompanyAccountingWorkspace = () => {
                 />
                 <StripeInfoRow
                   label="Platform Fee"
-                  value={stripeReadiness?.platform?.applicationFeePercent ? `${stripeReadiness.platform.applicationFeePercent}%` : "Rail based"}
-                  status={stripeReadiness?.platform?.applicationFeeSource ? labelize(stripeReadiness.platform.applicationFeeSource) : "Card/ACH"}
+                  value={applicationFeePolicy
+                    ? `Up to ${applicationFeePolicy.cardFeeCents}¢ card · ${applicationFeePolicy.achFeePercent}% ACH`
+                    : Number.isFinite(stripeReadiness?.platform?.applicationFeePercent) ? `${stripeReadiness.platform.applicationFeePercent}%` : "Unchecked"}
+                  status="Card and ACH"
                 />
                 <StripeInfoRow label="Default Currency" value={String(stripeReadiness?.defaultCurrency || "usd").toUpperCase()} />
                 <StripeInfoRow label="Country" value={stripeReadiness?.country || "US"} />

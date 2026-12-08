@@ -9,13 +9,31 @@ function fixture(seed=base()){
  const stripe={accounts:{retrieve:async()=>({charges_enabled:true})},customers:{create:async(params,options)=>{if(!customers.has(options.idempotencyKey))customers.set(options.idempotencyKey,{...params,id:`cus_${customers.size+1}`});return customers.get(options.idempotencyKey);},retrieve:async id=>[...customers.values()].find(c=>c.id===id)||{id,metadata:{companyId:'company'}}},subscriptions:{list:async()=>({data:subscriptions,has_more:false})},checkout:{sessions:{create:async(params,options)=>{calls.push({params,options});if(!sessions.has(options.idempotencyKey))sessions.set(options.idempotencyKey,{...params,id:`cs_${sessions.size+1}`,status:'open',url:'https://checkout.stripe.com/local'});return sessions.get(options.idempotencyKey);},retrieve:async id=>[...sessions.values()].find(s=>s.id===id),expire:async id=>{const session=[...sessions.values()].find(s=>s.id===id);if(session.status==='complete')throw Error('Already complete');session.status='expired';return session;}}}};
  return {db,stripe,sessions,subscriptions,customers,calls,worker:createSubscriptionCheckout(db,stripe,()=>now)};
 }
-test('two recurring setup tabs reuse one customer/session and exact discounted price',async()=>{const f=fixture();await Promise.all([f.worker.start(request()),f.worker.start(request())]);assert.equal(f.sessions.size,1);assert.equal(f.customers.size,1);assert.equal(f.calls[0].params.line_items[0].price_data.unit_amount,8000);assert.equal(f.calls[0].params.subscription_data.application_fee_percent,0.08);});
+test('two recurring setup tabs reuse one customer/session and exact discounted price',async()=>{const f=fixture();await Promise.all([f.worker.start(request()),f.worker.start(request())]);assert.equal(f.sessions.size,1);assert.equal(f.customers.size,1);assert.equal(f.calls[0].params.line_items[0].price_data.unit_amount,8000);assert.equal(f.calls[0].params.subscription_data.application_fee_percent,0);});
 test('only a confirmed expired Checkout can release the manual-billing hold',async()=>{
  const f=fixture();await f.worker.start(request());const ref=f.db.doc('salesBillingSubscriptions/sub');
  assert.equal(await f.worker.releaseExpiredHold(ref),false);[...f.sessions.values()][0].status='expired';
  assert.equal(await f.worker.releaseExpiredHold(ref),true);assert.equal((await ref.get()).data().checkoutHold,false);
 });
 test('method/price changes expire the previous session and never create two payable sessions',async()=>{const f=fixture();await f.worker.start(request());await f.worker.start(request({paymentMethodType:'ach'}));assert.equal(f.sessions.size,2);assert.equal([...f.sessions.values()].filter(s=>s.status==='open').length,1);assert.deepEqual(f.calls.at(-1).params.payment_method_types,['us_bank_account']);assert.equal(f.calls.at(-1).params.subscription_data.application_fee_percent,0.19);});
+test('reopening recurring Checkout replaces a payable session that used the previous fee',async()=>{
+ const f=fixture();await f.worker.start(request());
+ const record=f.db.records.get('salesBillingSubscriptions/sub');
+ const attempt=f.db.records.get(`salesBillingSubscriptions/sub/checkoutAttempts/${record.checkoutAttemptId}`);
+ attempt.params.subscription_data.application_fee_percent=0.08;
+ await f.worker.start(request());
+ assert.equal([...f.sessions.values()][0].status,'expired');
+ assert.equal(f.sessions.size,2);
+ assert.equal(f.calls.at(-1).params.subscription_data.application_fee_percent,0);
+});
+test('Stripe Billing card subscriptions leave the fee at zero on larger invoices',async()=>{
+ const records=base();
+ records['salesBillingSubscriptions/sub'].amountCents=50000;
+ records['salesBillingSubscriptions/sub'].lineItems=[];
+ const f=fixture(records);
+ await f.worker.start(request());
+ assert.equal(f.calls[0].params.subscription_data.application_fee_percent,0);
+});
 test('a completed session or unsynchronized Stripe subscription cannot be duplicated',async()=>{const f=fixture();await f.worker.start(request());[...f.sessions.values()][0].status='complete';const result=await f.worker.start(request({paymentMethodType:'ach'}));assert.equal(result.status,'processing');assert.equal(f.sessions.size,1);f.subscriptions.push({id:'sub_existing',status:'past_due',metadata:{salesBillingSubscriptionId:'sub'}});const recovered=await f.worker.start(request());assert.equal(recovered.status,'already_active');assert.equal(f.sessions.size,1);});
 test('a saved unpaid/paused subscription must be managed, not replaced',async()=>{for(const stripeStatus of ['active','trialing','past_due','unpaid','paused','incomplete']){const seed=base();Object.assign(seed['salesBillingSubscriptions/sub'],{stripeSubscriptionId:'sub_existing',stripeStatus});const f=fixture(seed);assert.equal((await f.worker.start(request())).status,'already_active');assert.equal(f.calls.length,0);}});
 test('unsettled manual debt blocks autopay; paid service period and future start defer collection',async()=>{const seed=base();seed['salesInvoices/manual']={companyId:'company',billingSubscriptionId:'sub',status:'open',totalAmountCents:8000,amountDueCents:8000};const f=fixture(seed);await assert.rejects(f.worker.start(request()),{code:'failed-precondition'});f.db.set('salesInvoices/manual',{...seed['salesInvoices/manual'],status:'paid',amountDueCents:0,amountPaidCents:8000,billingPeriodEnd:new Date('2026-12-01T08:00:00Z')});await f.worker.start(request());assert.equal(f.calls[0].params.subscription_data.trial_end,Math.floor(Date.parse('2026-12-01T08:00:00Z')/1000));});

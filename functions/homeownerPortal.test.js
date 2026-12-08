@@ -101,7 +101,25 @@ test('an unsupported bank payment cannot replace an open card checkout',async()=
 });
 test('invoice checkout uses the trusted remaining balance, connected account and idempotent attempt',async()=>{
  const f=paymentFixture();await Promise.all([f.worker.startInvoiceCheckout(payRequest()),f.worker.startInvoiceCheckout(payRequest())]);assert.equal(f.sessions.size,1);
- const call=f.calls[0];assert.equal(call.params.line_items[0].price_data.unit_amount,15000);assert.equal(call.params.mode,'payment');assert.equal(call.options.stripeAccount,'acct_pool');assert.equal(call.params.payment_intent_data.application_fee_amount,12);assert.equal(call.params.metadata.flow,'customer_invoice_payment');
+ const call=f.calls[0];assert.equal(call.params.line_items[0].price_data.unit_amount,15000);assert.equal(call.params.mode,'payment');assert.equal(call.options.stripeAccount,'acct_pool');assert.equal(call.params.payment_intent_data.application_fee_amount,0);assert.equal(call.params.metadata.flow,'customer_invoice_payment');
+});
+test('card Checkout collects 5 cents only when the rounded payment fees save at least 1 cent',async()=>{
+ for (const [balanceCents,feeCents] of [[38889,0],[40000,5]]) {
+  const f=paymentFixture();
+  f.db.set('salesInvoices/invoice',{totalAmountCents:balanceCents+2500,amountDueCents:balanceCents},{merge:true});
+  await f.worker.startInvoiceCheckout(payRequest());
+  assert.equal(f.calls[0].params.payment_intent_data.application_fee_amount,feeCents);
+ }
+});
+test('reopening an invoice replaces a payable Checkout session that used the previous fee',async()=>{
+ const f=paymentFixture();await f.worker.startInvoiceCheckout(payRequest());
+ const invoice=f.db.records.get('salesInvoices/invoice');
+ const old=f.db.records.get(`salesInvoices/invoice/portalPaymentAttempts/${invoice.portalPaymentAttemptId}`);
+ old.params.payment_intent_data.application_fee_amount=12;
+ await f.worker.startInvoiceCheckout(payRequest());
+ assert.equal([...f.sessions.values()][0].status,'expired');
+ assert.equal(f.sessions.size,2);
+ assert.equal(f.calls.at(-1).params.payment_intent_data.application_fee_amount,0);
 });
 test('Checkout lets Stripe set its lifetime and saves the returned deadline',async()=>{
  const f=paymentFixture(),create=f.stripe.checkout.sessions.create;

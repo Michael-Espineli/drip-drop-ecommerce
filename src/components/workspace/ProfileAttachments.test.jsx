@@ -1,12 +1,12 @@
 import React, { act } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { deleteDoc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
-import { appConfirm } from '../../../utils/appDialog';
-import CustomerAttachments from './CustomerAttachments';
+import { appConfirm } from '../../utils/appDialog';
+import ProfileAttachments from './ProfileAttachments';
 
 jest.mock('firebase/firestore', () => ({
     collection: (_, ...path) => path.join('/'),
-    doc: (_, ...path) => path.length ? path.join('/') : { id: 'new-link' },
+    doc: (reference, id) => id ? `${reference}/${id}` : { id: 'new-link' },
     deleteDoc: jest.fn(),
     onSnapshot: jest.fn(),
     orderBy: jest.fn(),
@@ -14,9 +14,8 @@ jest.mock('firebase/firestore', () => ({
     setDoc: jest.fn(),
     updateDoc: jest.fn(),
 }));
-jest.mock('../../../utils/appDialog', () => ({ appConfirm: jest.fn() }));
+jest.mock('../../utils/appDialog', () => ({ appConfirm: jest.fn() }));
 
-const path = 'companies/company/customers/customer/attachments';
 const driveUrl = 'https://drive.google.com/file/d/example/view?usp=sharing';
 const unsubscribe = jest.fn();
 let receiveSnapshot;
@@ -30,8 +29,10 @@ beforeEach(() => {
     appConfirm.mockResolvedValue(true);
 });
 
-test('staff can save a named link, open it from the list, edit it, and remove it', async () => {
-    const { unmount } = render(<CustomerAttachments db={{}} companyId="company" customerId="customer" canEdit />);
+test.each(['customers', 'companyUsers'])('staff can add, open, edit, and remove links on %s profiles', async (profileCollection) => {
+    const path = `companies/company/${profileCollection}/profile/attachments`;
+    const { unmount } = render(<ProfileAttachments db={{}} companyId="company" profileCollection={profileCollection} profileId="profile" canEdit />);
+    expect(onSnapshot).toHaveBeenCalledWith(path, expect.any(Function), expect.any(Function));
     act(() => receiveSnapshot([]));
     expect(screen.getByText('No attachment links yet.')).toBeInTheDocument();
 
@@ -60,7 +61,7 @@ test('staff can save a named link, open it from the list, edit it, and remove it
 });
 
 test('view-only staff can open valid links, and unsupported stored URLs are inert', () => {
-    render(<CustomerAttachments db={{}} companyId="company" customerId="customer" canEdit={false} />);
+    render(<ProfileAttachments db={{}} companyId="company" profileCollection="companyUsers" profileId="profile" canEdit={false} />);
     act(() => receiveSnapshot([
         { id: 'valid', name: 'Contract', url: driveUrl, description: '' },
         { id: 'invalid', name: 'Old link', url: 'file:///contract.pdf', description: '' },

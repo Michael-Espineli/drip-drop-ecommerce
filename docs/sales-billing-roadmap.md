@@ -40,7 +40,7 @@ The Sales workflow now has enough structure to support a real billing rollout in
 - `src/views/company/sales/CreateSalesAgreement.jsx` and `src/views/company/sales/SalesAgreementDetail.jsx` support service agreement drafting, terms snapshots, pricing lines, internal manual acceptance, service agreement email send, and Stripe checkout handoff after acceptance.
 - `src/views/company/sales/CreateSalesInvoice.jsx` and `src/views/company/sales/SalesInvoiceDetail.jsx` support manual one-time invoices, editable invoice lines, customer email delivery, voiding, write-offs, and manual payment recording.
 - `src/views/company/sales/components/BillingReadinessCard.jsx` checks whether the selected company's connected Stripe account can bill customers and gives the company a setup link when action is needed.
-- `functions/stripe/stripeCallableForConnectedAccounts.js` can create sales billing subscription checkout sessions on the connected account, update Sales records, and apply configured platform fee percentages.
+- `functions/stripe/stripeCallableForConnectedAccounts.js` starts sales billing subscription Checkout on the connected account and reports the current Drip Drop fee policy.
 - `functions/stripe/stripeWebHooks.js` syncs Stripe subscription, invoice, payment, connected account, external account, and payout events back into DripDrop Sales and company records.
 - `src/views/company/settings/StripeBillingSnapshot.jsx` is a separate owner-only Stripe readiness page linked from company Settings.
 - `src/views/admin/billing/BillingFeeCalculator.jsx` gives admins payment-fee comparison tables, custom transaction testing, Firebase cost estimates, and platform-fee coverage estimates.
@@ -51,14 +51,11 @@ DripDrop owns the estimate and billing building blocks. Stripe is the payment ra
 
 Companies subscribe to DripDrop for the base web app. Customer payment processing happens through the pool company's Stripe connected account so the company can collect customer payments and receive payouts. DripDrop can collect a platform fee from connected-account Stripe billing to help cover Firebase, hosting, support, and billing workflow costs.
 
-Current working pricing assumptions:
+The December 8 policy charges **5¢ on a U.S. dollar card payment** when the rounded standard Stripe card fee plus 5¢ is at least **1¢ below the published QuickBooks fee**. Other card payments carry a **0¢ Drip Drop fee**. Invoice Checkout and saved-method collection use the same calculation, including Drip Drop’s recurring invoices collected by saved method. The ACH application fee is **0.19%**, rounded to the nearest cent.
 
-- Card platform fee target: `0.08%`.
-- ACH platform fee target: `0.19%`.
-- ACH is the strongest competitive path because Stripe ACH plus the DripDrop fee can stay around QuickBooks' public ACH rate while still creating platform margin.
-- Card fees are more sensitive because Stripe's fixed card fee affects smaller invoices. The admin Billing Calculator should be used before changing public pricing.
+Stripe Billing subscriptions use a 0% card application fee because the published Billing add-on leaves no room below the QuickBooks card benchmark. Their ACH application fee is 0.19%. Stripe processing, Billing, and Connect costs follow the applicable Stripe terms. The card comparison uses published domestic online rates before account-specific rates or extra processor charges.
 
-Important implementation note: Stripe subscription `application_fee_percent` is a single subscription-level percentage. If DripDrop truly needs different platform percentages for card vs ACH on the same subscription, that needs an explicit follow-up design instead of relying on one static `application_fee_percent`.
+At rollout, check live subscriptions and outstanding Checkout sessions for earlier fees stored at Stripe. Reopening through Drip Drop retires an open Checkout session with an old fee and creates a replacement. Already-created Stripe subscriptions store their own application fee percentage.
 
 ### Payment Collection Modes
 

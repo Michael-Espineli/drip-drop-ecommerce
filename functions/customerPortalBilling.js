@@ -20,6 +20,7 @@ const billingEnabled = company => company.customerBillingEnabled === true || com
 const accountId = company => text(company.stripeConnectedAccountId || company.stripeConnectAccountId);
 const millis = value => value?.toMillis?.() ?? value?.getTime?.() ?? 0;
 const {invoiceCredits,invoiceDue} = require('./billingMath');
+const { customerPaymentFeeCents } = require('./stripe/applicationFee');
 const { assertCustomerBillingResetIdle } = require('./companyBillingResetState');
 const invoiceBalance = invoiceDue;
 const acceptsCards = account =>
@@ -95,7 +96,8 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
       if (!['open', 'overdue', 'partiallypaid'].includes(normalized(invoice.status).replace(/[^a-z]/g, ''))) fail('failed-precondition', 'This invoice is not open for payment.');
       if (invoice.paymentProcessing) fail('failed-precondition', 'A payment is already processing for this invoice. Wait for confirmation before trying again.');
       const balance = invoiceBalance(invoice);
-      if(paymentMethodType==='ach' && normalized(invoice.currency || 'usd')!=='usd')fail('failed-precondition','Bank account payments require a USD invoice.');
+      const currency = normalized(invoice.currency || 'usd');
+      if(paymentMethodType==='ach' && currency!=='usd')fail('failed-precondition','Bank account payments require a USD invoice.');
       if (!Number.isSafeInteger(balance) || balance < 50) fail('failed-precondition', 'This invoice has no payable online balance. Contact the company for small balances.');
       const company = await tx.get(db.collection('companies').doc(documentId(invoice.companyId, 'Company')));
       await assertCustomerBillingResetIdle(db, tx, invoice.companyId);
@@ -107,7 +109,11 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
       const previous = previousId ? await tx.get(invoiceRef.collection('portalPaymentAttempts').doc(previousId)) : null;
       const old = previous?.data();
       if (staleMutation) tx.set(invoiceRef, {billingMutation:null}, {merge:true});
-      const reusable = old && old.balanceCents === balance && old.connectedAccount === connected && (old.paymentMethodType || 'card')===paymentMethodType && millis(old.expiresAt) > now().getTime() && !['failed', 'expired'].includes(old.status);
+      const applicationFeeCents = customerPaymentFeeCents(balance, paymentMethodType, currency);
+      const reusable = old && old.balanceCents === balance && old.connectedAccount === connected &&
+        (old.paymentMethodType || 'card') === paymentMethodType &&
+        old.params?.payment_intent_data?.application_fee_amount === applicationFeeCents &&
+        millis(old.expiresAt) > now().getTime() && !['failed', 'expired'].includes(old.status);
       if (reusable) return {
         invoice,
         attempt: old,
@@ -145,7 +151,7 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
         payment_method_types: [paymentMethodType==='ach'?'us_bank_account':'card'],
         line_items: [{
           price_data: {
-            currency: normalized(invoice.currency || 'usd'),
+            currency,
             unit_amount: balance,
             product_data: {
               name: `Invoice ${invoice.invoiceNumber || invoice.internalId || invoiceId}`
@@ -157,7 +163,7 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
         metadata,
         payment_intent_data: {
           metadata,
-          application_fee_amount: Math.round(balance * (paymentMethodType==='ach'?0.19:0.08) / 100)
+          application_fee_amount: applicationFeeCents
         },
         success_url: success.toString().replace(/%7BCHECKOUT_SESSION_ID%7D/gi, '{CHECKOUT_SESSION_ID}'),
         cancel_url: cancel.toString()

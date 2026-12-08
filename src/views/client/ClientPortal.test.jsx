@@ -61,7 +61,8 @@ test('repair submissions display a recipient and send the server-validated reque
  mount(<NewRepairRequest/>,'/client/repair-requests/new');await screen.findByRole('button',{name:'Send repair request'});await waitFor(()=>expect(screen.getByLabelText('Receiving company')).toHaveValue('company'));fireEvent.change(screen.getByLabelText('Describe the issue'),{target:{value:'The pump is loud'}});const form=screen.getByRole('button',{name:'Send repair request'}).closest('form');fireEvent.submit(form);fireEvent.submit(form);await waitFor(()=>expect(command).toHaveBeenCalledTimes(1));expect(httpsCallable).toHaveBeenCalledWith(expect.anything(),'submitHomeownerRepairRequest');expect(command.mock.calls[0][0]).toEqual(expect.objectContaining({companyId:'company',locationId:'site',description:'The pump is loud'}));await waitFor(()=>expect(screen.getByTestId('destination')).toHaveTextContent('/client/repair-requests/created-request'));
 });
 test('the mobile home shows next service and a direct payment action before long account details',async()=>{
- onSnapshot.mockImplementation((q,callback)=>{let rows=[];if(q.path==='homeownerServiceStops')rows=[{id:'next',serviceDate:new Date(Date.now()+86400000),status:'Scheduled',companyName:'Pool Company'}];if(q.path==='salesInvoices')rows=[{id:'invoice',customerUserId:'homeowner',status:'open',amountDueCents:17500,invoiceNumber:'1001'}];if(q.path==='customerCompanyRelationships')rows=[{id:'r',status:'active',companyName:'Pool Company'}];queueMicrotask(()=>callback(snapshot(rows)));return()=>{};});
+ command.mockResolvedValue({data:{invoices:[{id:'invoice',customerUserId:'homeowner',status:'open',amountDueCents:17500,invoiceNumber:'1001'}]}});
+ onSnapshot.mockImplementation((q,callback)=>{let rows=[];if(q.path==='homeownerServiceStops')rows=[{id:'next',serviceDate:new Date(Date.now()+86400000),status:'Scheduled',companyName:'Pool Company'}];if(q.path==='customerCompanyRelationships')rows=[{id:'r',status:'active',companyName:'Pool Company'}];queueMicrotask(()=>callback(snapshot(rows)));return()=>{};});
  mount(<ClientHome/>,'/client/dashboard');await screen.findAllByText('$175.00');expect(screen.getByRole('link',{name:'View & pay'})).toHaveAttribute('href','/client/billing/invoices/invoice');expect(screen.getByRole('link',{name:'Report a problem'})).toHaveAttribute('href','/client/repair-requests/new');expect(screen.queryByText('No visit scheduled')).not.toBeInTheDocument();
 });
 
@@ -134,17 +135,14 @@ test('My Pool displays a retry when pool data cannot load instead of suggesting 
 });
 
 test('Finance includes verified email invoices before linking and retains the correct open balance',async()=>{
- onSnapshot.mockImplementation((q,callback)=>{let rows=[];
-  if(q.path==='salesInvoices' && q.filters.some(filter=>filter[0]==='email')) rows=[{id:'unlinked',customerUserId:'',email:user.email,invoiceNumber:'EMAIL-100',status:'open',totalAmountCents:17500,amountDueCents:17500}];
-  queueMicrotask(()=>callback(snapshot(rows)));return()=>{};
- });
+ command.mockResolvedValue({data:{invoices:[{id:'unlinked',customerUserId:'',email:user.email,invoiceNumber:'EMAIL-100',status:'open',totalAmountCents:17500,amountDueCents:17500}]}});
  mount(<ClientFinance/>,'/client/finance');await screen.findAllByText('EMAIL-100');expect(screen.getAllByText('$175.00').length).toBeGreaterThan(0);expect(screen.queryByText('No invoices found.')).not.toBeInTheDocument();
 });
 
 test('Finance keeps loading until all five record types resolve despite multiple invoice emissions',async()=>{
  const callbacks=[];onSnapshot.mockImplementation((q,callback)=>{callbacks.push({q,callback});return()=>{};});
  mount(<ClientFinance/>,'/client/finance');
- await act(async()=>{callbacks.filter(({q})=>q.path==='salesInvoices').forEach(({callback})=>{for(let i=0;i<6;i++)callback(snapshot([]));});});
+ await act(async()=>{for(let i=0;i<6;i++)window.dispatchEvent(new Event('focus'));});
  expect(screen.getByText('Loading invoices...')).toBeInTheDocument();
  await act(async()=>{callbacks.forEach(({callback})=>callback(snapshot([])));});
  expect(await screen.findByText('No invoices found.')).toBeInTheDocument();

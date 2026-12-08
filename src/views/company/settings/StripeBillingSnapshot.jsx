@@ -158,7 +158,11 @@ const StripeBillingSnapshotPanel = ({
     const webhookConfigured = Boolean(readiness?.platform?.webhookSigningSecretConfigured);
     const transfersActive = readiness?.capabilities?.transfers === "active";
     const applicationFeePercent = readiness?.platform?.applicationFeePercent;
-    const applicationFeeSource = readiness?.platform?.applicationFeeSource;
+    const applicationFeePolicy = readiness?.platform?.applicationFeePolicy;
+    const feePolicyKnown = Boolean(applicationFeePolicy) || Number.isFinite(applicationFeePercent);
+    const feePolicyLabel = applicationFeePolicy
+        ? `Up to ${applicationFeePolicy.cardFeeCents}¢ card · ${applicationFeePolicy.achFeePercent}% ACH`
+        : feePolicyKnown ? `${applicationFeePercent}%` : "Unchecked";
 
     const checklist = [
         {
@@ -219,11 +223,9 @@ const StripeBillingSnapshotPanel = ({
             detail: "Create Service Catalog items and service agreement pricing before starting Checkout for a customer.",
         },
         {
-            complete: applicationFeePercent ? true : null,
+            complete: feePolicyKnown ? true : null,
             label: "Platform fee policy selected",
-            detail: applicationFeePercent
-                ? `Drip Drop will collect ${applicationFeePercent}% as the platform fee on Stripe subscriptions.`
-                : "No platform application fee is configured yet; billing can run, but Drip Drop will not take a payment fee.",
+            detail: feePolicyKnown ? feePolicyLabel : "Verify the connected account to check Drip Drop’s fee policy.",
         },
     ];
 
@@ -398,12 +400,11 @@ const StripeBillingSnapshotPanel = ({
                     />
                     <StripeStatusMetric
                         label="Platform fee"
-                        value={applicationFeePercent ? `${applicationFeePercent}%` : "None"}
-                        ready={Boolean(applicationFeePercent)}
-                        helper={applicationFeePercent
-                            ? `Collected from Stripe subscription invoices. Source: ${labelize(applicationFeeSource)}.`
-                            : "Optional Drip Drop fee collected from Stripe subscription invoices."
-                        }
+                        value={feePolicyLabel}
+                        ready={feePolicyKnown}
+                        helper={applicationFeePolicy
+                            ? `The card fee applies only when standard U.S. rates leave at least ${applicationFeePolicy.cardMinimumSavingsCents}¢ in merchant savings versus QuickBooks.`
+                            : "Drip Drop’s fee on customer payments. Stripe fees apply separately."}
                     />
                 </div>
 

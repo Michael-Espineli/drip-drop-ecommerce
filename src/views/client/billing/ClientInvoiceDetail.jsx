@@ -25,6 +25,7 @@ import {
   salesCollectionNames,
 } from '../../../utils/models/Sales';
 import { SalesPaymentMethodType } from '../../../utils/sales/paymentMethodFees';
+import { watchCustomerSalesInvoices } from '../../../utils/sales/customerInvoices';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -186,26 +187,21 @@ const ClientInvoiceDetail = () => {
       };
     }
 
-    return onSnapshot(
-      doc(db, salesCollectionNames.invoices, invoiceId),
-      (snapshot) => {
-        if (!snapshot.exists()) {
-          setInvoice(null);
-          setError('Invoice not found.');
-          setLoading(false);
-          return;
-        }
-
-        setInvoice({ ...snapshot.data(), id: snapshot.id });
+    return watchCustomerSalesInvoices(
+      { invoiceId },
+      ({ invoice: snapshot }) => {
+        setInvoice(snapshot || null);
+        setError(snapshot ? '' : 'Invoice not found.');
         setLoading(false);
       },
       (snapshotError) => {
         console.error('Unable to load invoice', snapshotError);
-        setError(snapshotError.message || 'Unable to load invoice.');
+        setInvoice(null);
+        setError(userFacingErrorMessage(snapshotError, 'Unable to load invoice.'));
         setLoading(false);
       }
     );
-  }, [accessToken, emailParam, invoiceId, isPublicInvoiceRoute, refreshTick]);
+  }, [accessToken, emailParam, invoiceId, isPublicInvoiceRoute, refreshTick, user?.uid, user?.emailVerified]);
 
   useEffect(() => {
     if (isPublicInvoiceRoute) return undefined;
@@ -269,17 +265,22 @@ const ClientInvoiceDetail = () => {
 
   useEffect(() => {
     const refresh = () => { if (!document.hidden) setRefreshTick(value => value + 1); };
-    window.addEventListener('focus',refresh); document.addEventListener('visibilitychange',refresh);
+    if (isPublicInvoiceRoute) {
+      window.addEventListener('focus', refresh);
+      document.addEventListener('visibilitychange', refresh);
+    }
     let count=0;
     const timer=queryParams.get('invoiceCheckout')==='returned' && invoice?.status!=='paid' ? window.setInterval(()=>{refresh();if(++count>=10)window.clearInterval(timer);},3000):null;
     return ()=>{window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);if(timer)window.clearInterval(timer);};
-  }, [queryParams,invoice?.status]);
+  }, [queryParams, invoice?.status, isPublicInvoiceRoute]);
 
   const lineItems = useMemo(
     () => (Array.isArray(invoice?.lineItems) ? invoice.lineItems : []),
     [invoice]
   );
   const balanceCents = invoice ? invoiceBalanceCents(invoice) : 0;
+  const totalOnly = invoice?.customerPresentation === 'totalOnly';
+  const invoiceTotalCents = Number(invoice?.totalAmountCents || 0);
   const invoiceReviewPath = `${location.pathname || `/customer/invoices/${invoiceId}`}${location.search || ''}`;
   const redirectParam = encodeURIComponent(invoiceReviewPath);
   const signInPath = `/homeownerSignIn?redirect=${redirectParam}`;
@@ -404,14 +405,18 @@ const ClientInvoiceDetail = () => {
         </WorkspaceRecordHeader>
 
       <section className="mb-5 rounded-xl border border-blue-200 bg-white p-5">
-        <p className="text-sm text-slate-500">Amount due</p>
+        <p className="text-sm text-slate-500">{totalOnly && balanceCents === invoiceTotalCents ? 'Invoice total' : 'Amount due'}</p>
         <p className="mt-1 break-words text-2xl font-bold leading-tight">{formatCurrency(balanceCents)}</p>
+        {totalOnly && balanceCents !== invoiceTotalCents && (
+          <p className="mt-1 text-sm text-slate-600">Invoice total {formatCurrency(invoiceTotalCents)}</p>
+        )}
+        {totalOnly && invoice.dueDate && <p className="mt-1 text-sm text-slate-600">Due {formatDate(invoice.dueDate)}</p>}
         <ClientInvoicePayment invoice={invoice} balanceCents={balanceCents} accessToken={accessToken} user={user}/>
         {(queryParams.get('invoiceCheckout')==='returned' || invoice.paymentProcessing) && balanceCents>0 && <p role="status" className="mt-3 text-sm text-slate-600">Payment confirmation may take a moment. Your balance updates when the payment is recorded.</p>}
         <button type="button" onClick={()=>setRefreshTick(value=>value+1)} className="mt-2 min-h-[44px] text-sm font-semibold text-blue-700">Refresh payment status</button>
       </section>
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="space-y-5">
+      <div className={`grid grid-cols-1 gap-5 ${totalOnly ? '' : 'xl:grid-cols-[minmax(0,1fr)_360px]'}`}>
+        {!totalOnly && <div className="space-y-5">
           <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-200 p-5">
               <div className="flex items-start justify-between gap-4">
@@ -451,7 +456,7 @@ const ClientInvoiceDetail = () => {
               <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{invoice.memo}</p>
             </section>
           )}
-        </div>
+        </div>}
 
         <aside className="space-y-5">
           <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
@@ -460,7 +465,7 @@ const ClientInvoiceDetail = () => {
               Payment
             </h2>
             <dl className="mt-5 space-y-4">
-              <Field label="Amount Due" value={formatCurrency(balanceCents)} />
+              {!totalOnly && <Field label="Amount Due" value={formatCurrency(balanceCents)} />}
               <Field label="Status" value={clientInvoiceStatus(invoice, balanceCents).label} />
               <Field label="Last Payment" value={formatDate(invoice.lastPaymentAt || invoice.paidAt)} />
             </dl>

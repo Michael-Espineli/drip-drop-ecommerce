@@ -1,5 +1,5 @@
 import React from 'react';
-import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter,Routes,Route} from 'react-router-dom';
 import {onSnapshot} from 'firebase/firestore';
 import {httpsCallable} from 'firebase/functions';
@@ -33,4 +33,19 @@ test('editing sends the original revision rather than a later subscription snaps
 });
 test('Stripe-backed invoices direct the company to Stripe and block local balance mutations',async()=>{
  row={...row,stripeInvoiceId:'in_live',stripeHostedInvoiceUrl:'https://invoice.stripe.com/example'};mount();await screen.findByRole('heading',{name:'INV-1',level:1});expect(screen.getByRole('link',{name:'Stripe'})).toHaveAttribute('href',row.stripeHostedInvoiceUrl);for(const name of ['Edit','Record Payment','Void Invoice'])expect(screen.getByRole('button',{name})).toBeDisabled();
+});
+
+test('Sales can email a total-only invoice and still see the company line items', async () => {
+  mount();
+  await screen.findByRole('heading', { name: 'INV-1', level: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Send Email' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Email invoice' });
+  expect(within(dialog).getByRole('radio', { name: /Itemized/ })).toBeChecked();
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Total only/ }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Send email' }));
+  await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({
+    invoiceId: 'invoice', customerPresentation: 'totalOnly',
+  })));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(screen.getAllByText('Pool service').length).toBeGreaterThan(0);
 });

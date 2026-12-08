@@ -1,7 +1,7 @@
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { getDoc, getDocs } from "firebase/firestore";
+import { getDoc, getDocs, onSnapshot } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import CompanyUserDetails from "./CompanyUserDetails";
 
@@ -12,18 +12,19 @@ jest.mock("firebase/functions", () => ({ httpsCallable: () => mockContact }));
 jest.mock("firebase/storage", () => ({ getDownloadURL: jest.fn(), ref: jest.fn(), uploadBytes: jest.fn() }));
 jest.mock("react-hot-toast", () => ({ error: jest.fn(), success: jest.fn() }));
 let mockCanView = true;
-const mockCan = (id) => id === "260" && mockCanView;
+let mockPersonnelPermission;
+const mockCan = (id) => (id === "260" && mockCanView) || id === mockPersonnelPermission;
 jest.mock("../../../hooks/useCompanyPermissions", () => () => ({ can: mockCan, requirePermission: mockCan, permissionsReady: true }));
 jest.mock("./PerformanceDownloadDialog", () => (props) => <div role="dialog" aria-label="Download settings">{props.companyId}/{props.companyUserId}/{props.technicianName}<button onClick={props.onClose}>Cancel Download</button></div>);
 jest.mock("firebase/firestore", () => ({
     collection: (_, ...parts) => parts.join("/"), doc: (_, ...parts) => parts.join("/"),
     query: (ref) => ref, where: jest.fn(), orderBy: jest.fn(), limit: jest.fn(),
     getDocs: jest.fn(), getDoc: jest.fn(), addDoc: jest.fn(), updateDoc: jest.fn(),
-    onSnapshot: (_, options, next) => {
+    onSnapshot: jest.fn((_, options, next) => {
         const listener = typeof options === "function" ? options : next;
         listener({ docs: [], metadata: { fromCache: false } });
         return () => {};
-    },
+    }),
     serverTimestamp: jest.fn(), Timestamp: { fromDate: (date) => date }, writeBatch: jest.fn(),
 }));
 const member = { id: "membership-1", data: () => ({ userId: "auth-tech-1", userName: "Taylor Technician" }), exists: () => true };
@@ -31,6 +32,7 @@ const snapshot = (docs = []) => ({ docs, empty: !docs.length, forEach: (callback
 beforeEach(() => {
     jest.clearAllMocks();
     mockCanView = true;
+    mockPersonnelPermission = null;
     mockContact.mockResolvedValue({ data: {} });
     getDocs.mockImplementation(async (ref) => snapshot(ref === "companies/company-1/companyUsers" ? [member] : []));
     getDoc.mockResolvedValue({ exists: () => false });
@@ -77,4 +79,19 @@ test("the profile header and sections render during the initial read and stay vi
     fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
     expect(screen.getByRole("heading", { name: "Taylor Technician" })).toBeInTheDocument();
     expect(getDocs.mock.calls.filter(([path]) => path === "companies/company-1/companyUsers")).toHaveLength(readsBeforeSwitch);
+});
+
+test.each([["268", false], ["274", true]])("the Files tab opens links by membership ID with permission %s", async (permission, canEdit) => {
+    mockPersonnelPermission = permission;
+    open("files");
+    expect(await screen.findByRole("heading", { name: "Attachments" })).toBeInTheDocument();
+    await waitFor(() => expect(onSnapshot).toHaveBeenCalledWith("companies/company-1/companyUsers/membership-1/attachments", expect.any(Function), expect.any(Function)));
+    expect(Boolean(screen.queryByRole("button", { name: "Add link" }))).toBe(canEdit);
+});
+
+test("directory access alone keeps private file links hidden", async () => {
+    open("files");
+    expect(await screen.findByRole("heading", { name: "Saved Files" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Attachments" })).not.toBeInTheDocument();
+    expect(onSnapshot).not.toHaveBeenCalledWith(expect.stringContaining("/attachments"), expect.anything(), expect.anything());
 });

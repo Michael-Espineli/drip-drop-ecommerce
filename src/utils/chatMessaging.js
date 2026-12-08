@@ -16,6 +16,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { salesCollectionNames } from './models/Sales';
 import { isFirebaseNetworkError } from './firebaseNetwork';
 import { sortCompanyUsersByName } from './companyUsers';
+import { getCustomerSalesInvoices } from './sales/customerInvoices';
 
 export const CHAT_VISIBILITY = {
   direct: 'direct',
@@ -897,8 +898,8 @@ const loadClientConversationLinkRecords = async ({ db, type, user, chat = {} }) 
   }
 
   if (type === CONVERSATION_LINK_TYPES.invoice) {
-    const records = await safeGetDocs(query(collection(db, salesCollectionNames.invoices), where('customerUserId', '==', uid)));
-    return records
+    const { invoices } = await getCustomerSalesInvoices();
+    return (invoices || [])
       .map((record) => buildPickerItem({
         type,
         record,

@@ -336,16 +336,10 @@ const BillingWidget = () => {
             return undefined;
         }
 
-        const invoiceMap = new Map();
-
         const publish = (snapshot) => {
-            snapshot.docs.forEach(doc => {
-                invoiceMap.set(doc.id, { id: doc.id, ...doc.data() });
-            });
-
-            const fetchedInvoices = Array.from(invoiceMap.values()).sort((left, right) => {
-                const rightMillis = right.updatedAt?.toMillis?.() || right.createdAt?.toMillis?.() || 0;
-                const leftMillis = left.updatedAt?.toMillis?.() || left.createdAt?.toMillis?.() || 0;
+            const fetchedInvoices = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })).sort((left, right) => {
+                const rightMillis = Date.parse(right.updatedAt || right.createdAt) || 0;
+                const leftMillis = Date.parse(left.updatedAt || left.createdAt) || 0;
                 return rightMillis - leftMillis;
             });
 
@@ -353,9 +347,8 @@ const BillingWidget = () => {
             setLoading(false);
         };
 
-        const invoicesRef = collection(db, salesCollectionNames.invoices);
-        return onSnapshot(
-            query(invoicesRef, where('customerUserId', '==', user.uid)),
+        return listenClientRecords(
+            { db, user, collectionName: salesCollectionNames.invoices },
             publish,
             () => setLoading(false)
         );
