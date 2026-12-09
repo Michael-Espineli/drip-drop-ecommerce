@@ -87,7 +87,7 @@ test("explicit statement preview generation shows daily totals beside work", asy
     line("Tuesday service", { source: "serviceStop", calculationStatus: "approved", completedDate: new Date(2026, 9, 27, 9), totalAmountCents: 8000, customerName: "Pine residence" })];
   await openPayroll();
   fireEvent.click(screen.getByRole("button", { name: "Statements" }));
-  fireEvent.click(screen.getByRole("button", { name: "Generate Previews" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Generate Previews" }));
   fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
   const preview = await screen.findByRole("dialog", { name: "Alex Statement Preview" });
   const sidebar = within(preview).getByRole("complementary", { name: "Pay by day" });

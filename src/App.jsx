@@ -9,6 +9,7 @@ import AppErrorBoundary from "./components/AppErrorBoundary";
 import AppErrorReporter from "./components/AppErrorReporter";
 import AppDialogProvider from "./components/AppDialogProvider";
 import { firebaseEnvironment } from "./firebase";
+import { POOL_HISTORY_PATH } from './utils/poolHistoryShare';
 
 // export default function App() {
 
@@ -53,6 +54,7 @@ const AppShell = () => {
   const errorContext = useMemo(() => {
     const companyId = recentlySelectedCompany?.id || recentlySelectedCompany || '';
     const pathname = location.pathname || '';
+    const isPoolHistory = pathname.replace(/\/$/, '').toLowerCase() === POOL_HISTORY_PATH;
     const appLocation = `${pathname}${location.search || ''}${location.hash || ''}`;
 
     return {
@@ -62,7 +64,7 @@ const AppShell = () => {
       companyId,
       companyName: recentlySelectedCompanyName || '',
       pathname,
-      location: typeof window === 'undefined' ? appLocation : window.location.href,
+      location: isPoolHistory ? POOL_HISTORY_PATH : typeof window === 'undefined' ? appLocation : window.location.href,
     };
   }, [
     accountType,

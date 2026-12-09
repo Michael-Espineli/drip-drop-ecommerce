@@ -32,7 +32,22 @@ test("a new customer with no preference record gets a report through the existin
   assert.equal(result.testMode, true);
   assert.equal(messages.length, 1);
   assert.equal(messages[0].to, "mespineli@dripdrop-poolapp.com");
+  assert.equal(messages[0].replyTo, "office@example.test");
   assert.equal(messages[0].dynamicTemplateData.intendedCustomerEmail, "customer@example.test");
+});
+test("service reports use the verified company sender and configured reply inbox", async (t) => {
+  const previous = process.env.SEND_GRID_COMPANY_FROM_EMAILS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SEND_GRID_COMPANY_FROM_EMAILS;
+    else process.env.SEND_GRID_COMPANY_FROM_EMAILS = previous;
+  });
+  process.env.SEND_GRID_COMPANY_FROM_EMAILS = JSON.stringify({ company: "service@example.test" });
+  fixture();
+  db.set(settings, { fromEmail: "service@example.test", replyToEmail: "dispatch@example.test" }, { merge: true });
+  assert.equal((await send()).status, 200);
+  assert.equal(messages[0].from, "service@example.test");
+  assert.equal(messages[0].replyTo, "dispatch@example.test");
+  assert.equal(messages[0].to, "mespineli@dripdrop-poolapp.com");
 });
 test("company-wide off blocks reports even when the category and customer are enabled", async () => {
   fixture({ [settings]: { emailIsOn: false, serviceStopCategorySettings: { Route: { sendEmailOnFinish: true } } }, [`${preferences}/customer`]: { customerId: "customer", emailIsOn: true } });

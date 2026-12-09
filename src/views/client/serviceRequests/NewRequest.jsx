@@ -20,7 +20,7 @@ const NewRequest = () => {
     const { companyId } = useParams();
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
-    const { user, dataBaseUser } = useContext(Context);
+    const { user, dataBaseUser, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
     const sourceChatId = searchParams.get('chatId') || '';
     const draftKey = `client-service-request:${user?.uid}:${companyId}`;
     const draft = readClientDraft(draftKey);
@@ -157,7 +157,7 @@ const NewRequest = () => {
             });
 
             clearClientDraft(draftKey);
-            if (sourceChatId) {
+            if (sourceChatId && featureFlagsLoaded && isFeatureEnabled('feature_flag_001')) {
                 try {
                     const chatSnap = await getDoc(doc(db, 'chats', sourceChatId));
                     if (chatSnap.exists()) {

@@ -72,14 +72,18 @@ test('actual acceptance ignores privileged profile fields and requires verified 
   store.records = new Map(Object.entries(base()));
   const created = await invite('owner'); assert.equal(created.status,200);
   const payload = {inviteId:created.inviteId,profile:{accountType:'Admin',email:'new@example.test'}};
+  assert.deepEqual(await callables.checkCompanyInviteCode.run({data:{inviteId:created.inviteId,email:'NEW@example.test'}}),{matched:true});
+  await assert.rejects(callables.checkCompanyInviteCode.run({data:{inviteId:created.inviteId,email:'other@example.test'}}),{code:'not-found'});
   const unverified = auth('new');unverified.token.email_verified=false;
-  assert.equal((await callables.acceptTechInvite.run(payload,{auth:unverified})).status,403);
-  const accepted = await callables.acceptTechInvite.run(payload,{auth:auth('new')});
+  assert.equal((await callables.acceptTechInvite.run({data:payload,auth:unverified})).status,403);
+  const accepted = await callables.acceptTechInvite.run({data:{...payload,selectCompany:true},auth:auth('new')});
   assert.equal(accepted.status,200); assert.equal(store.records.get('users/new').accountType,'Company');
   assert.equal(store.records.get('users/new/userAccess/company').roleName,'Viewer');
+  assert.equal(store.records.get('users/new').recentlySelectedCompany,'company');
+  await assert.rejects(callables.checkCompanyInviteCode.run({data:{inviteId:created.inviteId,email:'new@example.test'}}),{code:'not-found'});
   const second = await invite('tech',{email:'other@example.test'}); assert.equal(second.status,200);
   store.set('users/tech/userAccess/company',{active:false},{merge:true});
-  assert.equal((await callables.acceptTechInvite.run({inviteId:second.inviteId},{auth:auth('other')})).status,403);
+  assert.equal((await callables.acceptTechInvite.run({data:{inviteId:second.inviteId},auth:auth('other')})).status,403);
 });
 test('anonymous admin note writes are rejected before storage', async () => {
   const before = store.records.size;

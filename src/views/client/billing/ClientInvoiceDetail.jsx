@@ -393,7 +393,7 @@ const ClientInvoiceDetail = () => {
   return (
     <div className="client-theme workspace-screen min-h-screen min-w-0 bg-slate-50 p-4 sm:p-6 lg:p-8">
         <WorkspaceRecordHeader title={invoice.invoiceNumber || 'Invoice'} eyebrow="My billing"
-          description={`${invoice.companyName || 'Pool company'} sent this invoice to ${invoice.email || emailParam || user?.email || 'your account'}.`}>
+          description={`Invoice from ${invoice.companyName || 'your pool company'} for ${invoice.email || emailParam || user?.email || 'your account'}.`}>
           <div className="flex w-full flex-wrap items-center justify-between gap-3">
           <Link to={backPath} className="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold text-blue-700 hover:text-blue-900">
             <ArrowLeftIcon className="h-4 w-4" />

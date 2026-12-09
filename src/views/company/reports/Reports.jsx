@@ -4,7 +4,7 @@ import { individualReportDataForGroup, individualPerformanceNoteText, individual
 import { safeFilePart, reportFileName, reportRowsForExport, reportSummarySheetRows, csvCell, printableReportHtml } from "../../../utils/reports/reportExport";
 import { generateReport, loadReportSources, validateReportOptions } from "../../../utils/reports/reportRuntime";
 import { dateRangePresets, defaultDateRange, sanitizeDateRange, readingOperatorOptions, dateFromValue, formatDecimal, readingTemplateKey, readingTemplateLabel, sortReadingTemplates, defaultReadingHealthFilterFor, withReadingPerformanceStandardId, defaultReadingPerformanceStandardsFor, parseReadingNumber, activeReadingPerformanceStandards } from "../../../utils/reports/reportEngine";
-import { reportCategories, reportCatalog, fixedGroupingReportTypes, payrollOnlyReportTypes, readingPerformanceViewOptions, groupOptions } from "../../../utils/reports/reportCatalog";
+import { reportCategories, reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, readingPerformanceViewOptions, groupOptions } from "../../../utils/reports/reportCatalog";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, where } from "firebase/firestore";
@@ -175,11 +175,16 @@ const ReportTable = ({ columns: sourceColumns, rows, footerRow }) => {
       <tbody>
         {rows.length ? rows.map((row, index) => (
           <tr key={row.id || `${row.name || "row"}-${index}`} className="border-b border-slate-100 align-top last:border-0">
-            {columns.map((column) => (
-              <td key={column.key} className={`py-2 pr-4 ${column.align === "right" ? "text-right font-semibold text-slate-900" : "text-slate-700"}`}>
-                {reportDisplayValue(column.render ? column.render(row) : row[column.key] ?? "-", column.label || 'Record')}
-              </td>
-            ))}
+            {columns.map((column) => {
+              const value = reportDisplayValue(column.render ? column.render(row) : row[column.key] ?? "-", column.label || "Record");
+              return (
+                <td key={column.key} className={`py-2 pr-4 ${column.align === "right" ? "text-right font-semibold text-slate-900" : "text-slate-700"}`}>
+                  {row.href && row.linkColumn === column.key
+                    ? <Link to={row.href} className="font-semibold text-blue-700 hover:underline">{value}</Link>
+                    : value}
+                </td>
+              );
+            })}
           </tr>
         )) : (
           <tr>
@@ -444,7 +449,7 @@ const GeneratedReportView = ({ data }) => {
             ))}
           </div>
         ) : (
-          <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-500">No data found for this date range.</div>
+          <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-500">{data.emptyMessage || 'No data found for this date range.'}</div>
         )}
       </div>
     </section>
@@ -653,6 +658,9 @@ const Reports = () => {
   const canCreatePerformanceNotes = featureFlagsLoaded && isFeatureEnabled("feature_flag_003") && can("274");
   const canCopyCustomerNotes = canCreatePerformanceNotes && can("12");
   const canViewPayrollInformation = can("420");
+  const reportPermissionKey = reportSourcePermissions.filter((id) => can(id)).join(",");
+  const reportPermissions = useMemo(() => reportPermissionKey.split(",").filter(Boolean), [reportPermissionKey]);
+  const canUseReport = useCallback((type) => canRunReport(type, (id) => reportPermissions.includes(id)), [reportPermissions]);
   const customerAreaFilteringEnabled = featureFlagsLoaded && isFeatureEnabled(CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID);
   const [reportType, setReportType] = useState("readings");
   const [mode, setMode] = useState("summary");
@@ -679,7 +687,7 @@ const Reports = () => {
   const [copyPerformanceNotesToCustomerNotes, setCopyPerformanceNotesToCustomerNotes] = useState(false);
 
   const generationScope = JSON.stringify([recentlySelectedCompany, companyRole, companyUserAccess,
-    selectedCustomerRegionTag, customerAreaFilteringEnabled, permissionsReady, canViewReports, canViewPayrollInformation,
+    selectedCustomerRegionTag, customerAreaFilteringEnabled, permissionsReady, canViewReports, reportPermissions,
     reportType, mode, groupBy, dateRange, selectedCustomerTags, readingHealthFilters, readingPerformanceStandards, readingPerformanceView]);
   const generationScopeRef = useRef(generationScope);
   generationScopeRef.current = generationScope;
@@ -697,9 +705,7 @@ const Reports = () => {
   );
 
   const filteredReportCatalog = useMemo(() => {
-    const permittedReports = canViewPayrollInformation
-      ? reportCatalog
-      : reportCatalog.filter((report) => !payrollOnlyReportTypes.has(report.value));
+    const permittedReports = reportCatalog.filter((report) => canUseReport(report.value));
     const search = reportSearchTerm.trim().toLowerCase();
     if (!search) return permittedReports;
 
@@ -709,7 +715,7 @@ const Reports = () => {
         .filter(Boolean)
         .some((value) => value.toLowerCase().includes(search));
     });
-  }, [canViewPayrollInformation, reportSearchTerm]);
+  }, [canUseReport, reportSearchTerm]);
 
   const regionalTagAccess = useMemo(
     () => getCustomerRegionAccessTags({ userAccess: companyUserAccess, role: companyRole }),
@@ -736,8 +742,8 @@ const Reports = () => {
     const savedReportType = controls.reportType || customReport.reportType || "readings";
     const nextReportType = reportCatalog.some((report) => report.value === savedReportType) ? savedReportType : "readings";
 
-    if (payrollOnlyReportTypes.has(nextReportType) && !canViewPayrollInformation) {
-      toast.error("Drip Drop permission denied: Payroll reports require payroll information permission.");
+    if (!canUseReport(nextReportType)) {
+      toast.error("Your role does not have access to all required report data.");
       return false;
     }
 
@@ -771,7 +777,7 @@ const Reports = () => {
     setActiveCustomReportTitle(customReport.title || "Custom Report");
     setReportData(null);
     return true;
-  }, [canViewPayrollInformation, normalizeSavedReadingPerformanceStandards]);
+  }, [canUseReport, normalizeSavedReadingPerformanceStandards]);
 
   useEffect(() => {
     if (!customReportId) {
@@ -893,14 +899,14 @@ const Reports = () => {
   }, [recentlySelectedCompany]);
 
   useEffect(() => {
-    if (!canViewPayrollInformation && payrollOnlyReportTypes.has(reportType)) {
+    if (!canUseReport(reportType)) {
       setReportType("readings");
     }
-  }, [canViewPayrollInformation, reportType]);
+  }, [canUseReport, reportType]);
 
   const handleReportSelect = (value) => {
-    if (payrollOnlyReportTypes.has(value) && !canViewPayrollInformation) {
-      toast.error("Drip Drop permission denied: Payroll reports require payroll information permission.");
+    if (!canUseReport(value)) {
+      toast.error("Your role does not have access to all required report data.");
       return;
     }
 
@@ -1256,8 +1262,8 @@ const Reports = () => {
       return;
     }
 
-    if (payrollOnlyReportTypes.has(reportType) && !canViewPayrollInformation) {
-      toast.error("Drip Drop permission denied: Payroll reports require payroll information permission.");
+    if (!canUseReport(reportType)) {
+      toast.error("Your role does not have access to all required report data.");
       return;
     }
 
@@ -1300,7 +1306,7 @@ const Reports = () => {
     try {
       const options = {
         companyId: recentlySelectedCompany, reportType, mode, groupBy, dateRange,
-        canViewPayrollInformation, userAccess: companyUserAccess, role: companyRole,
+        canViewPayrollInformation, reportPermissions, asOf: new Date().toISOString(), userAccess: companyUserAccess, role: companyRole,
         selectedCustomerTags, selectedRegionTag: selectedCustomerRegionTag,
         regionalAccessEnabled: customerAreaFilteringEnabled,
         readingHealthFilters, readingPerformanceStandards, readingPerformanceView,

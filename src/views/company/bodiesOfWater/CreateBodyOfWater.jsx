@@ -9,8 +9,7 @@ import {
     getDocs,
     orderBy,
     query,
-    setDoc,
-    updateDoc,
+    runTransaction,
     where,
 } from 'firebase/firestore';
 import toast from 'react-hot-toast';
@@ -119,7 +118,7 @@ const Field = ({ label, children }) => (
 const CreateBodyOfWater = () => {
     const { customerId: customerIdParam, serviceLocationId: serviceLocationIdParam } = useParams();
     const { recentlySelectedCompany, recentlySelectedCompanyName, user } = useContext(Context);
-    const { requirePermission } = useCompanyPermissions();
+    const { can, requirePermission } = useCompanyPermissions();
     const navigate = useNavigate();
 
     const [customers, setCustomers] = useState([]);
@@ -140,6 +139,8 @@ const CreateBodyOfWater = () => {
     const [defaultEquipment, setDefaultEquipment] = useState(DEFAULT_EQUIPMENT);
     const [loading, setLoading] = useState(false);
     const [contextLoading, setContextLoading] = useState(true);
+    const canCreateEquipment = can('62');
+    const includeDefaultEquipment = canCreateEquipment && createDefaultEquipment;
 
     const customerName = useMemo(() => {
         if (selectedCustomer?.displayAsCompany) return selectedCustomer.companyName || 'Customer';
@@ -167,6 +168,7 @@ const CreateBodyOfWater = () => {
     }, [customerIdParam, recentlySelectedCompany]);
 
     useEffect(() => {
+        let active = true;
         const loadContext = async () => {
             if (!recentlySelectedCompany) return;
             setContextLoading(true);
@@ -174,7 +176,8 @@ const CreateBodyOfWater = () => {
             try {
                 if (selectedCustomerId) {
                     const customerSnap = await getDoc(doc(db, 'companies', recentlySelectedCompany, 'customers', selectedCustomerId));
-                    setSelectedCustomer(customerSnap.exists() ? { id: customerSnap.id, ...customerSnap.data() } : null);
+                    if (!active) return;
+                    setSelectedCustomer(customerSnap.exists() ? { ...customerSnap.data(), id: customerSnap.id } : null);
                 } else {
                     setSelectedCustomer(null);
                 }
@@ -185,36 +188,45 @@ const CreateBodyOfWater = () => {
                         where('customerId', '==', selectedCustomerId)
                     );
                     const snapshot = await getDocs(locationsQuery);
+                    if (!active) return;
                     const nextLocations = snapshot.docs.map((locationDoc) => ({
-                        id: locationDoc.id,
                         ...locationDoc.data(),
+                        id: locationDoc.id,
                     }));
                     setLocations(nextLocations);
 
                     if (!selectedLocationId && nextLocations.length > 0) {
                         setSelectedLocationId(nextLocations[0].id);
                     }
+                } else {
+                    setLocations([]);
                 }
 
                 if (selectedLocationId) {
                     const locationSnap = await getDoc(doc(db, 'companies', recentlySelectedCompany, 'serviceLocations', selectedLocationId));
-                    setSelectedLocation(locationSnap.exists() ? { id: locationSnap.id, ...locationSnap.data() } : null);
+                    if (!active) return;
+                    setSelectedLocation(locationSnap.exists() ? { ...locationSnap.data(), id: locationSnap.id } : null);
                 } else {
                     setSelectedLocation(null);
                 }
             } catch (error) {
+                if (!active) return;
+                setSelectedCustomer(null);
+                setSelectedLocation(null);
                 console.error(error);
                 toast.error(userFacingErrorMessage(error, 'Unable to load customer/location context.'));
             } finally {
-                setContextLoading(false);
+                if (active) setContextLoading(false);
             }
         };
 
         loadContext();
+        return () => { active = false; };
     }, [recentlySelectedCompany, selectedCustomerId, selectedLocationId, serviceLocationIdParam]);
 
     const handleCreate = async (e) => {
         e.preventDefault();
+        if (loading || contextLoading) return;
         if (!requirePermission('52', 'create bodies of water')) return;
 
         if (!recentlySelectedCompany) {
@@ -222,36 +234,15 @@ const CreateBodyOfWater = () => {
             return;
         }
 
-        if (!selectedCustomerId || !selectedLocationId) {
-            toast.error('Select a customer and service location.');
+        if (selectedCustomer?.id !== selectedCustomerId || selectedLocation?.id !== selectedLocationId
+            || selectedLocation?.customerId !== selectedCustomerId) {
+            toast.error('Select a valid service location for this customer.');
             return;
         }
 
         if (!name.trim()) {
             toast.error('Body of water name is required.');
             return;
-        }
-
-        if (createDefaultEquipment) {
-            for (const equipment of defaultEquipment) {
-                const finalNeedsService = !!equipment.needsService || equipmentDefaultsToNeedsService(equipment);
-                const lastServiceDate = finalNeedsService ? dateInputToLocalDate(equipment.lastServiceDate) : null;
-                const serviceFrequency = finalNeedsService ? Number(equipment.serviceFrequency) : null;
-                const serviceFrequencyEvery = finalNeedsService ? (equipment.serviceFrequencyEvery || 'Month') : null;
-                const calculatedNextServiceDate = finalNeedsService
-                    ? computeNextServiceDate(lastServiceDate, serviceFrequency, serviceFrequencyEvery)
-                    : null;
-
-                if (finalNeedsService && !lastServiceDate) {
-                    toast.error(`Add a last service date for ${equipment.name}.`);
-                    return;
-                }
-
-                if (finalNeedsService && (!Number.isFinite(serviceFrequency) || serviceFrequency <= 0 || !serviceFrequencyEvery || !calculatedNextServiceDate)) {
-                    toast.error(`Add a valid service frequency for ${equipment.name}.`);
-                    return;
-                }
-            }
         }
 
         setLoading(true);
@@ -276,71 +267,92 @@ const CreateBodyOfWater = () => {
                 isActive: true,
             };
 
-            await setDoc(
-                doc(db, 'companies', recentlySelectedCompany, 'bodiesOfWater', bodyOfWaterId),
-                bodyOfWater
-            );
+            const equipmentPayloads = [];
+            for (const equipment of includeDefaultEquipment ? defaultEquipment : []) {
+                const equipmentId = `com_equ_${uuidv4()}`;
+                const finalNeedsService = !!equipment.needsService || equipmentDefaultsToNeedsService(equipment);
+                const lastServiceDate = finalNeedsService ? dateInputToLocalDate(equipment.lastServiceDate) : null;
+                const serviceFrequency = finalNeedsService ? Number(equipment.serviceFrequency) : null;
+                const serviceFrequencyEvery = finalNeedsService ? (equipment.serviceFrequencyEvery || 'Month') : null;
+                const calculatedNextServiceDate = finalNeedsService
+                    ? computeNextServiceDate(lastServiceDate, serviceFrequency, serviceFrequencyEvery)
+                    : null;
 
-            await updateDoc(serviceLocationRef, {
-                bodiesOfWaterId: arrayUnion(bodyOfWaterId),
-            });
+                if (finalNeedsService && !lastServiceDate) {
+                    toast.error(`Add a last service date for ${equipment.name}.`, { id: toastId });
+                    return;
+                }
+                if (finalNeedsService && !calculatedNextServiceDate) {
+                    toast.error(`Add a valid service frequency for ${equipment.name}.`, { id: toastId });
+                    return;
+                }
 
-            if (createDefaultEquipment) {
-                await Promise.all(defaultEquipment.map(async (equipment) => {
-	                    const equipmentId = `com_equ_${uuidv4()}`;
-	                    const finalNeedsService = !!equipment.needsService || equipmentDefaultsToNeedsService(equipment);
-	                    const lastServiceDate = finalNeedsService ? dateInputToLocalDate(equipment.lastServiceDate) : null;
-	                    const serviceFrequency = finalNeedsService ? Number(equipment.serviceFrequency) : null;
-	                    const serviceFrequencyEvery = finalNeedsService ? (equipment.serviceFrequencyEvery || 'Month') : null;
-	                    const calculatedNextServiceDate = finalNeedsService
-	                        ? computeNextServiceDate(lastServiceDate, serviceFrequency, serviceFrequencyEvery)
-	                        : null;
-	                    const equipmentPayload = {
-                        id: equipmentId,
-                        name: equipment.name,
-                        type: equipment.type,
-                        typeId: equipment.typeId,
-                        make: equipment.make || '',
-                        makeId: equipment.makeId || '',
-                        model: equipment.model || '',
-                        modelId: equipment.modelId || equipment.universalEquipmentId || '',
-                        universalEquipmentId: equipment.universalEquipmentId || equipment.modelId || '',
-                        manualPdfLink: equipment.manualPdfLink || '',
-                        notes: '',
-                        customerId: selectedCustomerId,
-                        customerName,
-                        serviceLocationId: selectedLocationId,
-                        bodyOfWaterId,
-                        dateInstalled: new Date(),
-	                        active: true,
-	                        isActive: true,
-	                        needsService: finalNeedsService,
-	                        lastServiceDate,
-	                        nextServiceDate: calculatedNextServiceDate,
-	                        serviceFrequency,
-	                        serviceFrequencyEvery,
-                        cleanFilterPressure: null,
-                        currentPressure: null,
-                        status: 'Operational',
-                        verified: false,
-                    };
-
-                    await setDoc(doc(db, 'companies', recentlySelectedCompany, 'equipment', equipmentId), equipmentPayload);
-
-                    try {
-                        await queueUniversalEquipmentSuggestion({
-                            db,
-                            companyId: recentlySelectedCompany,
-                            companyName: recentlySelectedCompanyName || '',
-                            user,
-                            equipment: equipmentPayload,
-                            source: 'bodyOfWaterCreateEquipment',
-                        });
-                    } catch (suggestionError) {
-                        console.error('Error creating universal equipment suggestion:', suggestionError);
-                    }
-                }));
+                equipmentPayloads.push({
+                    id: equipmentId,
+                    name: equipment.name,
+                    type: equipment.type,
+                    typeId: equipment.typeId,
+                    make: equipment.make || '',
+                    makeId: equipment.makeId || '',
+                    model: equipment.model || '',
+                    modelId: equipment.modelId || equipment.universalEquipmentId || '',
+                    universalEquipmentId: equipment.universalEquipmentId || equipment.modelId || '',
+                    manualPdfLink: equipment.manualPdfLink || '',
+                    notes: '',
+                    customerId: selectedCustomerId,
+                    customerName,
+                    serviceLocationId: selectedLocationId,
+                    bodyOfWaterId,
+                    dateInstalled: new Date(),
+                    active: true,
+                    isActive: true,
+                    needsService: finalNeedsService,
+                    lastServiceDate,
+                    nextServiceDate: calculatedNextServiceDate,
+                    serviceFrequency,
+                    serviceFrequencyEvery,
+                    cleanFilterPressure: null,
+                    currentPressure: null,
+                    status: 'Operational',
+                    verified: false,
+                });
             }
+
+            const saved = await runTransaction(db, async (transaction) => {
+                const locationData = (await transaction.get(serviceLocationRef)).data();
+                if (locationData?.customerId !== selectedCustomerId) return false;
+
+                const existingBodyIds = locationData.bodiesOfWaterId;
+                transaction.update(serviceLocationRef, {
+                    bodiesOfWaterId: typeof existingBodyIds === 'string' && existingBodyIds
+                        ? [existingBodyIds, bodyOfWaterId]
+                        : arrayUnion(bodyOfWaterId),
+                });
+                transaction.set(doc(db, 'companies', recentlySelectedCompany, 'bodiesOfWater', bodyOfWaterId), bodyOfWater);
+                for (const equipment of equipmentPayloads) {
+                    transaction.set(doc(db, 'companies', recentlySelectedCompany, 'equipment', equipment.id), equipment);
+                }
+                return true;
+            });
+            if (!saved) {
+                toast.error('This service location is no longer available for this customer.', { id: toastId });
+                return;
+            }
+
+            await Promise.all(equipmentPayloads.map(async (equipment) => {
+                try {
+                    await queueUniversalEquipmentSuggestion({
+                        db,
+                        companyId: recentlySelectedCompany,
+                        companyName: recentlySelectedCompanyName || '',
+                        user,
+                        equipment,
+                        source: 'bodyOfWaterCreateEquipment',
+                    });
+                } catch (suggestionError) {
+                    console.error('Error creating universal equipment suggestion:', suggestionError);
+                }
+            }));
 
             toast.success('Body of water created.', { id: toastId });
             navigate(`/company/bodiesOfWater/detail/${bodyOfWaterId}`);
@@ -513,20 +525,18 @@ const CreateBodyOfWater = () => {
                     </div>
 
                     <aside className="space-y-6">
-                        <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                            <div className="mb-4 flex items-start justify-between gap-3">
-                                <div>
-                                    <h2 className="text-lg font-bold text-slate-950">Default Equipment</h2>
-                                </div>
+                        {canCreateEquipment && <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                            <label className="flex items-center justify-between gap-3 text-lg font-bold text-slate-950">
+                                Add default equipment
                                 <input
                                     type="checkbox"
-                                    checked={createDefaultEquipment}
+                                    checked={includeDefaultEquipment}
                                     onChange={(event) => setCreateDefaultEquipment(event.target.checked)}
-                                    className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                                 />
-                            </div>
+                            </label>
 
-                            <div className="space-y-3">
+                            {includeDefaultEquipment && <div className="mt-4 space-y-3">
                                 {defaultEquipment.map((equipment, index) => (
                                     <div key={`${equipment.type}-${index}`} className="rounded-lg border border-slate-200 bg-slate-50 p-4">
                                         <div className="flex items-start justify-between gap-3">
@@ -595,8 +605,8 @@ const CreateBodyOfWater = () => {
 	                                        )}
                                     </div>
                                 ))}
-                            </div>
-                        </section>
+                            </div>}
+                        </section>}
 
                         <button
                             type="submit"

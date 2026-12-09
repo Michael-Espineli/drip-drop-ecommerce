@@ -1,7 +1,7 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useState, useEffect, useContext } from 'react';
 import { Context } from "../../../context/AuthContext";
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { getAuth, sendEmailVerification } from "firebase/auth";
 import { query, collection, getDocs, updateDoc, doc } from "firebase/firestore";
 import { db } from "../../../utils/config";
@@ -12,6 +12,8 @@ import toast from 'react-hot-toast';
 
 export default function CompanySelection() {
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
+    const continueCompanySetup = searchParams.get('continue') === 'company-setup';
     const {
         user,
         setRecentlySelectedCompany,
@@ -25,6 +27,7 @@ export default function CompanySelection() {
     const [blockedCompany, setBlockedCompany] = useState(null);
 
     const confirmEmailOnInviteEnabled = featureFlagsLoaded && isFeatureEnabled(CONFIRM_USER_EMAIL_ON_INVITE_FEATURE_FLAG_ID);
+    const needsEmailVerification = confirmEmailOnInviteEnabled && !emailVerified;
 
     useEffect(() => {
         if (!user) return;
@@ -90,6 +93,8 @@ export default function CompanySelection() {
                     const nextCompany = blockedCompany;
                     setBlockedCompany(null);
                     await selectCompany(nextCompany);
+                } else if (continueCompanySetup) {
+                    navigate('/company/create-new', { replace: true });
                 }
             } else {
                 toast.error("Email is not verified yet.");
@@ -158,16 +163,16 @@ export default function CompanySelection() {
         <div className='w-full min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8'>
             <div className="w-full max-w-2xl">
                 <div className="text-center mb-12">
-                    <h1 className="text-4xl font-bold text-gray-800 mb-2">Select a Company</h1>
-                    <p className="text-lg text-gray-600">Choose which company dashboard you want to access or create a new one.</p>
+                    <h1 className="text-4xl font-bold text-gray-800 mb-2">{continueCompanySetup ? 'Continue company setup' : 'Select a Company'}</h1>
+                    <p className="text-lg text-gray-600">{continueCompanySetup ? 'Your Drip Drop account is ready. Next, set up your company.' : 'Choose which company dashboard you want to access or create a new one.'}</p>
                 </div>
 
                 <div className="bg-white shadow-lg rounded-lg p-8">
-                    {confirmEmailOnInviteEnabled && !emailVerified ? (
+                    {needsEmailVerification ? (
                         <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-900">
-                            <p className="font-semibold">Verify your email to access a company</p>
+                            <p className="font-semibold">{continueCompanySetup ? 'Verify your email to continue' : 'Verify your email to access a company'}</p>
                             <p className="mt-1 text-sm">
-                                We need to confirm {user?.email || "your signup email"} before opening a company dashboard.
+                                We need to confirm {user?.email || "your signup email"} {continueCompanySetup ? 'before you can set up your company.' : 'before opening a company dashboard.'}
                             </p>
                             <div className="mt-4 flex flex-col gap-2 sm:flex-row">
                                 <button
@@ -213,18 +218,18 @@ export default function CompanySelection() {
                         )}
                     </div>
 
-                    <div className="mt-6 pt-6 border-t border-gray-200">
-                        <button
-                            onClick={() => navigate('/company/create-info')}
+                    {(!continueCompanySetup || !needsEmailVerification) && <div className="mt-6 pt-6 border-t border-gray-200">
+                        <Link
+                            to={continueCompanySetup ? '/company/create-new' : '/company/create-info'}
                             className='w-full text-left p-4 bg-green-100 rounded-lg hover:bg-green-200 transition-colors duration-300 flex items-center'
                         >
                             <PlusIcon className="w-8 h-8 text-green-700 mr-4" />
                             <div>
-                                <p className="text-lg font-bold text-green-800">Create a New Company</p>
-                                <p className="text-sm text-green-700">Start a new business profile on Drip Drop.</p>
+                                <p className="text-lg font-bold text-green-800">{continueCompanySetup ? 'Enter company details' : 'Create a New Company'}</p>
+                                <p className="text-sm text-green-700">Set up your business profile on Drip Drop.</p>
                             </div>
-                        </button>
-                    </div>
+                        </Link>
+                    </div>}
                 </div>
                 <div className="mt-8 text-center">
                     <button 

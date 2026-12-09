@@ -115,6 +115,7 @@ export function AuthContext({ children }) {
     // Feature Flags
     const [featureFlags, setFeatureFlags] = useState(() => readCachedFeatureFlags());
     const [featureFlagsLoaded, setFeatureFlagsLoaded] = useState(() => hasCachedFeatureFlags(readCachedFeatureFlags()));
+    const [messagingFlagUserId, setMessagingFlagUserId] = useState(null);
     const [featureFlagsOfflineFallback, setFeatureFlagsOfflineFallback] = useState(false);
 
     useEffect(() => {
@@ -265,6 +266,7 @@ export function AuthContext({ children }) {
             return undefined;
         }
 
+        setMessagingFlagUserId(null);
         const cachedFlags = readCachedFeatureFlags();
         let featureFlagsResolved = false;
 
@@ -286,7 +288,9 @@ export function AuthContext({ children }) {
 
         const unsubscribe = onSnapshot(
             collection(db, "featureFlags"),
+            { includeMetadataChanges: true },
             (snapshot) => {
+                setMessagingFlagUserId(snapshot.metadata?.fromCache ? null : user.uid);
                 const nextFeatureFlags = snapshot.docs.reduce((acc, flagDoc) => {
                     acc[flagDoc.id] = {
                         id: flagDoc.id,
@@ -315,6 +319,7 @@ export function AuthContext({ children }) {
                 featureFlagsResolved = true;
                 window.clearTimeout(fallbackTimer);
 
+                setMessagingFlagUserId(null);
                 console.error("Error loading feature flags:", error);
                 const cachedFlags = readCachedFeatureFlags();
                 setFeatureFlags(cachedFlags);
@@ -455,6 +460,9 @@ export function AuthContext({ children }) {
     }, [companyRole, companyUserAccess, companyOwnerId, user?.uid, companyRoleLoading, companyRoleLoaded]);
 
     const isFeatureEnabled = useCallback((featureFlagId) => {
+        if (featureFlagId === "feature_flag_001") {
+            return Boolean(user?.uid && messagingFlagUserId === user.uid && featureFlags[featureFlagId]?.enabled === true);
+        }
         if (featureFlagId === TESTER_STRIPS_FEATURE_FLAG_ID || featureFlagId === ACCOUNTING_MODE_FEATURE_FLAG_ID || featureFlagId === QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID) {
             return featureFlags[featureFlagId]?.enabled === true;
         }
@@ -464,7 +472,7 @@ export function AuthContext({ children }) {
         }
 
         return Boolean(featureFlags[featureFlagId]?.enabled);
-    }, [featureFlags, featureFlagsOfflineFallback]);
+    }, [featureFlags, featureFlagsOfflineFallback, messagingFlagUserId, user?.uid]);
 
     const values = {
         user,

@@ -178,7 +178,7 @@ export default function SignIn() {
 
                         <div className="mt-6 text-center text-sm text-gray-600">
                             <p>
-                                Don't have a company account?{' '}
+                                New to Drip Drop?{' '}
                                 <Link to="/signUp" className="font-medium text-blue-600 hover:text-blue-500">
                                     Sign up
                                 </Link>

@@ -23,7 +23,7 @@ const formatReleaseDate = (value) => {
   }).format(date);
 };
 
-const getCountdownParts = (targetDate, now) => {
+export const getCountdownParts = (targetDate, now) => {
   if (!targetDate) return null;
 
   const remaining = Math.max(targetDate.getTime() - now, 0);

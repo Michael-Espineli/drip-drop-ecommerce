@@ -42,3 +42,18 @@ test('keeps the sales workflow together directly above the catalogs and payroll'
         'Product Catalog', 'Service Catalog', 'Payroll',
     ]);
 });
+
+test('lists Reports under Management for company users with Reports access', () => {
+    const path = '/company/reports';
+    const access = {
+        companyRoleLoading: false,
+        hasCompanyPermission: (id) => id === '870',
+        featureFlagsLoaded: true,
+        isFeatureEnabled: () => false,
+    };
+
+    expect(getNav('Company').Management).toContainEqual(expect.objectContaining({ title: 'Reports', path }));
+    expect(getCompanyNavigationCandidates(access).map((item) => item.path)).toContain(path);
+    expect(getCompanyNavigationCandidates({ ...access, hasCompanyPermission: (id) => id === '800' })
+        .map((item) => item.path)).not.toContain(path);
+});

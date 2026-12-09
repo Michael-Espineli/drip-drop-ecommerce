@@ -2,7 +2,7 @@ import React, { act } from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
-import { getDocs, getDoc, getCountFromServer, setDoc, runTransaction } from "firebase/firestore";
+import { getDocs, getDoc, getCountFromServer, query, where, setDoc, runTransaction, writeBatch } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import { appConfirm } from "../../../utils/appDialog";
@@ -18,7 +18,7 @@ jest.mock("../../../components/FeatureInfoButton", () => () => null);
 let mockManage;
 jest.mock("../../../hooks/useCompanyPermissions", () => () => ({ can: () => mockManage, permissionsReady: true }));
 jest.mock("firebase/firestore", () => ({
-  collection: (_, ...parts) => parts.join("/"), doc: (_, ...parts) => parts.join("/"), query: ref => ref,
+  collection: (_, ...parts) => parts.join("/"), doc: (_, ...parts) => parts.join("/"), query: jest.fn(),
   where: jest.fn(), orderBy: jest.fn(), startAfter: jest.fn(), limit: jest.fn(), documentId: jest.fn(),
   getDocs: jest.fn(), getDoc: jest.fn(), writeBatch: jest.fn(), updateDoc: jest.fn(), setDoc: jest.fn(), runTransaction: jest.fn(),
   getCountFromServer: jest.fn(),
@@ -29,23 +29,42 @@ const line = (id, extra = {}) => ({ id, source: "serviceStop", technicianId: "te
   completedDate: new Date(2026, 9, 27, 10).getTime(), totalAmountCents: 5000, calculationStatus: "approved", taskName: id, ...extra });
 const page = (items, extra = {}) => ({ lineItems: items, processedCount: items.length, skippedCount: 0, nextCursor: null, generatedAtMillis: generatedAt, ...extra });
 const docs = items => ({ docs: items.map(item => ({ id: item.id, data: () => item })) });
+const savedStatement = (id, status, startDate, endDate = startDate, extra = {}) => ({
+  id, status, startDate, endDate, technicianId: "tech", technicianName: "Alex", statementReference: id,
+  lineItemIds: [], totalCents: 5000, ...extra,
+});
+const statementQueries = () => query.mock.calls.filter(([ref]) => ref.endsWith("technicianPayStatements"))
+  .map(([, ...constraints]) => constraints.filter(Boolean));
 let mockStatements;
 beforeAll(() => { window.matchMedia = jest.fn(() => ({ matches: false })); });
 beforeEach(() => {
   jest.clearAllMocks();
   mockManage = true;
   mockStatements = [];
+  query.mockImplementation(ref => ref);
+  where.mockImplementation((...args) => args);
   getDoc.mockResolvedValue({ exists: () => false });
-  getDocs.mockImplementation(async ref => ref.endsWith("technicianPayStatements") ? docs(mockStatements)
-    : ref.endsWith("companyUsers") ? docs([{ id: "tech", userId: "tech", userName: "Alex" }]) : docs([]));
+  getDocs.mockImplementation(async ref => {
+    if (ref.endsWith("companyUsers")) return docs([{ id: "tech", userId: "tech", userName: "Alex" }]);
+    if (!ref.endsWith("technicianPayStatements")) return docs([]);
+    return docs(mockStatements.filter(statement => statementQueries().at(-1).every(([field, operator, value]) => {
+      if (operator === "in") return value.includes(statement[field]);
+      if (operator === "<") return statement[field] < value;
+      if (operator === ">=") return statement[field] >= value;
+      throw new Error(`Unexpected statement query operator ${operator}`);
+    })));
+  });
   appConfirm.mockResolvedValue(true);
   technicianWorkflow.mockResolvedValue(page([line("pay-one")]));
 });
 
-const openStatements = async () => {
-  render(<><MemoryRouter initialEntries={["/company/payroll"]}>
+const renderPayroll = (url = "/company/payroll") => {
+  render(<><MemoryRouter initialEntries={[url]}>
     <Context.Provider value={{ recentlySelectedCompany: "company", user: { uid: "owner" }, setPayrollEnabled: jest.fn() }}><Payroll /></Context.Provider>
   </MemoryRouter><Toaster /></>);
+};
+const openStatements = async () => {
+  renderPayroll();
   await screen.findByRole("heading", { name: "Statement Previews" });
 };
 const generate = async () => {
@@ -59,12 +78,13 @@ test("entry and date/filter changes fetch no pay-item candidates or payroll cata
   expect(getCountFromServer).not.toHaveBeenCalled();
   expect(getDocs.mock.calls.some(([ref]) => /technicianPayLineItems|technicianRates|companyPayTypes|companyStopPayBuckets/.test(ref))).toBe(false);
   expect(getDoc.mock.calls.filter(([ref]) => ref.endsWith("settings/payStatements"))).toHaveLength(1);
-  fireEvent.change(screen.getByLabelText("Payroll start date"), { target: { value: "2026-10-01" } });
-  fireEvent.change(screen.getByLabelText("Payroll end date"), { target: { value: "2026-10-31" } });
+  fireEvent.change(screen.getByLabelText("Preview start date"), { target: { value: "2026-10-01" } });
+  fireEvent.change(screen.getByLabelText("Preview end date"), { target: { value: "2026-10-31" } });
   await screen.findByRole("heading", { name: "Statement Previews" });
   fireEvent.change(screen.getByLabelText("Preview technician"), { target: { value: "tech" } });
   appConfirm.mockResolvedValueOnce(false);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Generate Previews" })));
+  fireEvent.click(screen.getByRole("button", { name: "Generate Previews" }));
+  await act(async () => { await appConfirm.mock.results.at(-1).value; });
   expect(appConfirm).toHaveBeenCalled();
   expect(technicianWorkflow).not.toHaveBeenCalled(); expect(setDoc).not.toHaveBeenCalled(); expect(runTransaction).not.toHaveBeenCalled();
   appConfirm.mockResolvedValueOnce(true);
@@ -98,7 +118,7 @@ test("manual generation waits for every page, reports completion, and invalidate
   const detail = await screen.findByRole("dialog", { name: "Alex Statement Preview" });
   expect(within(detail).getByText("last-line")).toBeInTheDocument();
   fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
-  fireEvent.change(screen.getByLabelText("Payroll start date"), { target: { value: "2026-09-01" } });
+  fireEvent.change(screen.getByLabelText("Preview start date"), { target: { value: "2026-09-01" } });
   await screen.findByRole("heading", { name: "Statement Previews" });
   expect(screen.queryByRole("button", { name: "Inspect" })).not.toBeInTheDocument();
   expect(technicianWorkflow).toHaveBeenCalledTimes(2);
@@ -136,7 +156,8 @@ test("creation requires its own confirmation and retries the same request after 
   await openStatements(); await generate();
   technicianWorkflow.mockRejectedValueOnce(new Error("Response lost"));
   appConfirm.mockResolvedValueOnce(false);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create" })));
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await act(async () => { await appConfirm.mock.results.at(-1).value; });
   expect(appConfirm).toHaveBeenCalledTimes(2);
   expect(technicianWorkflow).toHaveBeenCalledTimes(1);
   appConfirm.mockResolvedValueOnce(true);
@@ -160,9 +181,6 @@ test("saved statements load their complete linked items on inspection and preser
   const initial = getDocs.getMockImplementation();
   getDocs.mockImplementation(async ref => ref.endsWith("technicianPayLineItems") ? docs([line("positive"), line("zero", { totalAmountCents: 0 })]) : initial(ref));
   await openStatements();
-  // This historical statement must be inspected in its own period, regardless of today's date.
-  fireEvent.change(screen.getByLabelText("Payroll start date"), { target: { value: "2026-10-25" } });
-  fireEvent.change(screen.getByLabelText("Payroll end date"), { target: { value: "2026-10-31" } });
   fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
   const detail = await screen.findByRole("dialog", { name: "PS-000005" });
   await within(detail).findByText("positive");
@@ -211,7 +229,81 @@ test("large technician groups split without losing any earnings or deductions", 
   expect(statementPreviewSummary(items)).toEqual({ technicianCount: 1, totalAmountCents: 804 * 5000 - 500, stopCount: 1 });
 });
 
-test("payroll readers can inspect history but cannot generate previews", async () => {
+test("outstanding statements cover every date and preview dates do not reload the list", async () => {
+  const oldDate = new Date(2024, 3, 8);
+  mockStatements = [
+    savedStatement("PS-OLD-DRAFT", "draft", oldDate),
+    savedStatement("PS-OLD-APPROVED", "approved", oldDate),
+    savedStatement("PS-OLD-EXPORTED", "exported", oldDate),
+    savedStatement("PS-READY", "readyForReview", new Date()),
+    savedStatement("PS-PAID", "paid", oldDate),
+    savedStatement("PS-LEGACY-PAID", "approved", oldDate, oldDate, { paidAt: new Date() }),
+    savedStatement("PS-VOIDED", "voided", oldDate),
+  ];
+  await openStatements();
+  expect(screen.getByRole("heading", { name: "Outstanding Statements" })).toBeInTheDocument();
+  expect(screen.getByText("Showing 4 of 4 statements.")).toBeInTheDocument();
+  for (const reference of ["PS-OLD-DRAFT", "PS-OLD-APPROVED", "PS-OLD-EXPORTED", "PS-READY"]) {
+    expect(screen.getByText(reference)).toBeInTheDocument();
+  }
+  for (const reference of ["PS-PAID", "PS-LEGACY-PAID", "PS-VOIDED"]) {
+    expect(screen.queryByText(reference)).not.toBeInTheDocument();
+  }
+  fireEvent.change(screen.getByLabelText("Preview start date"), { target: { value: "2025-10-01" } });
+  fireEvent.change(screen.getByLabelText("Preview end date"), { target: { value: "2025-10-31" } });
+  expect(screen.getByText("PS-OLD-DRAFT")).toBeInTheDocument();
+  expect(statementQueries()).toEqual([[["status", "in", ["draft", "readyForReview", "approved", "exported"]]]]);
+  expect(screen.queryByRole("option", { name: "Paid" })).not.toBeInTheDocument();
+});
+
+test("statement history opens directly and filters paid statements by the overlapping pay period", async () => {
+  const october = new Date(2025, 9, 1);
+  const octoberEnd = new Date(2025, 9, 31, 23, 59, 59);
+  const november = new Date(2025, 10, 1);
+  const septemberEnd = new Date(2025, 8, 30);
+  mockStatements = [
+    savedStatement("PS-SPANS-BOUNDARY", "paid", septemberEnd, october),
+    savedStatement("PS-LEGACY-PAID", "approved", octoberEnd, octoberEnd, { paidAt: november }),
+    savedStatement("PS-NOVEMBER", "paid", november),
+    savedStatement("PS-SEPTEMBER", "paid", septemberEnd),
+    savedStatement("PS-OPEN", "approved", october),
+  ];
+  mockManage = false;
+  renderPayroll("/company/payroll?tab=statementHistory");
+  expect(screen.getByRole("heading", { name: "Statement History" })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Pay period from"), { target: { value: "2025-10-01" } });
+  fireEvent.change(screen.getByLabelText("Pay period through"), { target: { value: "2025-10-31" } });
+  expect(await screen.findByText("PS-SPANS-BOUNDARY")).toBeInTheDocument();
+  expect(screen.getByText("PS-LEGACY-PAID")).toBeInTheDocument();
+  for (const reference of ["PS-NOVEMBER", "PS-SEPTEMBER", "PS-OPEN"]) {
+    expect(screen.queryByText(reference)).not.toBeInTheDocument();
+  }
+  expect(statementQueries().at(-1)).toEqual([["startDate", "<", november], ["endDate", ">=", october]]);
+  expect(screen.queryByRole("button", { name: /Generate Previews|Mark Paid|Approve/ })).not.toBeInTheDocument();
+  fireEvent.click(within(screen.getByRole("row", { name: /PS-LEGACY-PAID/ })).getByRole("button", { name: "Inspect" }));
+  const detail = await screen.findByRole("dialog", { name: "PS-LEGACY-PAID" });
+  expect(within(detail).getByText("Paid")).toBeInTheDocument();
+  expect(within(detail).queryByRole("button", { name: /Approve|Mark Paid/ })).not.toBeInTheDocument();
+});
+
+test("recording payment removes a statement from outstanding and makes it available in history", async () => {
+  const now = new Date();
+  mockStatements = [savedStatement("PS-TO-PAY", "approved", now)];
+  const update = jest.fn();
+  writeBatch.mockReturnValueOnce({ update, commit: async () => {
+    const [, changes] = update.mock.calls[0];
+    mockStatements = [{ ...mockStatements[0], ...changes }];
+  } });
+  await openStatements();
+  fireEvent.click(within(screen.getByRole("row", { name: /PS-TO-PAY/ })).getByRole("button", { name: "Mark Paid" }));
+  fireEvent.click(within(screen.getByRole("form", { name: "Mark Paid" })).getByRole("button", { name: "Mark Paid" }));
+  expect(await screen.findByText("No outstanding statements.")).toBeInTheDocument();
+  expect(update).toHaveBeenCalledWith("companies/company/technicianPayStatements/PS-TO-PAY", expect.objectContaining({ status: "paid" }));
+  fireEvent.click(screen.getByRole("button", { name: "Statement History" }));
+  expect(await screen.findByText("PS-TO-PAY")).toBeInTheDocument();
+});
+
+test("payroll readers cannot generate previews", async () => {
   mockManage = false;
   await openStatements();
   expect(screen.getByRole("button", { name: "Generate Previews" })).toBeDisabled();

@@ -1,6 +1,9 @@
 // The hosts supply authenticated Firestore reads. This module never writes data.
 import * as engine from './reportEngine';
-import { reportCatalog, payrollOnlyReportTypes } from './reportCatalog';
+import { canRunReport, reportCatalog, payrollOnlyReportTypes, managementReportTypes } from './reportCatalog';
+import { managementReportFollowUp, managementReportSourcePlan } from './managementReportSources';
+import { buildRouteCompletionReport, buildEquipmentMaintenanceReport, buildLeadConversionReport } from './managementOperationsReports';
+import { buildUnbilledWorkReport, buildJobBudgetReport, buildCashCollectionsReport } from './managementFinancialReports';
 import { customerHasAnyTag, filterCustomersByRegionalAccess, filterRecordsByCustomerTags, getEffectiveCustomerRegionAccess } from '../customerTags';
 
 export const reportBuilders = {
@@ -10,6 +13,9 @@ export const reportBuilders = {
   payroll: engine.buildPayrollReport, futurePayroll: engine.buildFuturePayrollReport, users: engine.buildUsersReport,
   pipeline: engine.buildCustomerPipelineReport, pnlPerPool: engine.buildPnlPerPoolReport,
   pnl: engine.buildPnlReport, job: engine.buildJobReport, vehicle: engine.buildVehicleReport, tax: engine.buildTaxReport,
+  routeCompletion: buildRouteCompletionReport, unbilledWork: buildUnbilledWorkReport, jobBudget: buildJobBudgetReport,
+  cashCollections: buildCashCollectionsReport, equipmentMaintenance: buildEquipmentMaintenanceReport,
+  leadConversion: buildLeadConversionReport,
 };
 export const validateReportOptions = (options) => {
   if (!reportBuilders[options.reportType]) throw new Error('Select a supported report.');
@@ -18,9 +24,13 @@ export const validateReportOptions = (options) => {
   if (!validDate(start) || !validDate(end) || start > end) throw new Error('Choose valid dates with the start on or before the end.');
   if (!options.companyId || String(options.companyId).includes('/')) throw new Error('Please select a company.');
   if (payrollOnlyReportTypes.has(options.reportType) && !options.canViewPayrollInformation) throw new Error('Payroll reports require payroll information permission (420).');
+  if (managementReportTypes.has(options.reportType) && !canRunReport(options.reportType, (id) => options.reportPermissions?.includes(id))) {
+    throw new Error('Your role does not have access to all required report data.');
+  }
 };
 export const reportSourcePlan = (options) => {
   validateReportOptions(options);
+  if (managementReportTypes.has(options.reportType)) return managementReportSourcePlan(options);
   const { companyId, reportType: type, canViewPayrollInformation: payroll } = options;
   const plan = [];
   const has = (...types) => types.includes(type);
@@ -100,7 +110,18 @@ export const prepareReportContext = (options, sources = {}) => {
   if (options.reportType === 'pnl') context.jobs = context.jobs.filter((job) => !['draft', 'estimate', 'estimatepending', 'rejected', 'canceled', 'cancelled', 'void'].includes(engine.reportStatusKey(job.billingStatus)));
   return context;
 };
-export const generateReport = (options, sources) => {
+const withReportMetadata = (report, options) => ({
+  ...report, reportType: options.reportType, mode: options.mode === 'detail' ? 'detail' : 'summary',
+  description: reportCatalog.find((item) => item.value === options.reportType)?.source,
+  stats: [...(report.stats || []), { label: 'Date Range', value: engine.displayDateRange(options.dateRange) },
+    { label: 'Customer Tags', value: options.selectedCustomerTags?.join(', ') || options.selectedRegionTag || 'All permitted customers' }],
+});
+
+export const generateReport = (options, sources = {}) => {
+  if (managementReportTypes.has(options.reportType)) {
+    validateReportOptions(options);
+    return withReportMetadata(reportBuilders[options.reportType](options, sources), options);
+  }
   const context = prepareReportContext(options, sources);
   if (options.reportType === 'readingHealth' && (!context.readingTemplates.some((template) => engine.readingTemplateKey(template) === options.readingHealthFilters?.templateId) ||
       !Number.isFinite(engine.parseReadingNumber(options.readingHealthFilters?.threshold)))) throw new Error('Select a reading and enter a numeric threshold.');
@@ -119,12 +140,9 @@ export const generateReport = (options, sources) => {
     const formatted = typeof value === 'number' ? (/Cents$/.test(key) || key === 'spend' ? engine.moneyFromCents(value) : value.toLocaleString()) : value;
     return [label, formatted];
   })) }));
-  return { ...report, groups, reportType: options.reportType, mode: context.mode,
-    description: reportCatalog.find((item) => item.value === options.reportType)?.source, warnings,
+  return withReportMetadata({ ...report, groups, warnings,
     performanceView: options.reportType === 'readingPerformance' ? options.readingPerformanceView : report.performanceView,
-    stats: [...(report.stats || []), { label: 'Date Range', value: engine.displayDateRange(options.dateRange) },
-      { label: 'Customer Tags', value: options.selectedCustomerTags?.join(', ') || options.selectedRegionTag || 'All permitted customers' }],
-  };
+  }, options);
 };
 export const reportTaskStops = (options, sources) => {
   if (!options.canViewPayrollInformation || !['futurePayroll', 'pnlPerPool'].includes(options.reportType)) return [];
@@ -145,6 +163,18 @@ export const loadReportSources = async (options, readSource) => {
     catch (error) { error.message = `Could not read ${source.key}: ${error.message}`; throw error; }
   }));
   const sources = Object.fromEntries(entries);
+  const followUp = managementReportFollowUp(options, sources);
+  for (let index = 0; index < followUp.length; index += 12) {
+    await Promise.all(followUp.slice(index, index + 12).map(async (source) => {
+      try {
+        const value = await readSource(source);
+        sources[source.key] ||= Object.create(null);
+        sources[source.key][source.parentId] = value;
+      } catch (error) {
+        throw new Error(`Could not read ${source.key}: ${error.message}`);
+      }
+    }));
+  }
   if (options.canViewPayrollInformation && ['futurePayroll', 'pnlPerPool'].includes(options.reportType)) {
     const stops = reportTaskStops(options, sources);
     sources.serviceStopTasksById = {};

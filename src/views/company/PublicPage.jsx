@@ -6,7 +6,6 @@ import toast from 'react-hot-toast';
 import {
     ArrowTopRightOnSquareIcon,
     BuildingOffice2Icon,
-    CheckCircleIcon,
     ClipboardDocumentIcon,
     EyeSlashIcon,
     GlobeAltIcon,
@@ -18,6 +17,8 @@ import { Context } from '../../context/AuthContext';
 import { db } from '../../utils/config';
 import { getCompanyServiceLabels, getCompanyServiceOption } from '../../utils/companyServices';
 import { MultiLocationMap } from '../components/MultiLocationMap';
+import { workspaceButtonClass } from '../../components/workspace/workspaceStyles';
+import CompanyProfileHeader from '../public/CompanyProfileHeader';
 
 const GOOGLE_MAPS_GEOCODE_KEY = 'AIzaSyCeLjQNGFZ6W7pIYIXECBq7N47TBNKhivE';
 
@@ -112,57 +113,26 @@ const TextArea = ({ label, name, value, onChange, rows = 4, placeholder = '' }) 
     </label>
 );
 
-const PublicHeroPreview = ({ company, publicProfilePath, requestServicePath }) => {
-    const headerImageUrl = firstText(company.publicHeaderImageUrl);
-    const logoUrl = firstText(company.logoUrl, company.photoUrl);
-    const heroStyle = headerImageUrl
-        ? { backgroundImage: `linear-gradient(90deg, rgba(15, 23, 42, 0.78), rgba(8, 145, 178, 0.45)), url("${headerImageUrl}")` }
-        : { backgroundImage: 'linear-gradient(135deg, #0891b2 0%, #2563eb 100%)' };
-
-    return (
-        <section className="overflow-hidden rounded-md border border-slate-200 bg-white shadow-sm">
-            <div className="min-h-[22rem] bg-cover bg-center" style={heroStyle}>
-                <div className="flex min-h-[22rem] items-end px-5 py-8 sm:px-8">
-                    <div className="max-w-3xl text-white">
-                        <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-                            <div className="flex h-20 w-20 flex-none items-center justify-center overflow-hidden rounded-md border border-white/40 bg-white/90 shadow-sm">
-                                {logoUrl ? (
-                                    <img src={logoUrl} alt="" className="h-full w-full object-cover" />
-                                ) : (
-                                    <BuildingOffice2Icon className="h-11 w-11 text-cyan-700" />
-                                )}
-                            </div>
-                            <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                    <p className="text-xs font-bold uppercase tracking-wide text-cyan-50">Public company profile</p>
-                                    {company.verified && (
-                                        <span className="inline-flex items-center gap-1 rounded-full border border-white/30 bg-white/15 px-2.5 py-1 text-xs font-semibold text-white">
-                                            <CheckCircleIcon className="h-4 w-4" />
-                                            Verified
-                                        </span>
-                                    )}
-                                </div>
-                                <h1 className="mt-2 text-3xl font-bold sm:text-5xl">{company.name || 'Pool service company'}</h1>
-                            </div>
-                        </div>
-                        <p className="mt-5 max-w-2xl text-base leading-7 text-cyan-50">
-                            {company.bio || `${company.name || 'This company'} can receive pool and spa service requests through Drip Drop.`}
-                        </p>
-                        <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-                            <Link to={requestServicePath} className="inline-flex items-center justify-center rounded-md bg-white px-5 py-3 text-sm font-semibold text-cyan-800 hover:bg-cyan-50">
-                                Request service
-                            </Link>
-                            <Link to={publicProfilePath} className="inline-flex items-center justify-center gap-2 rounded-md border border-white/40 bg-white/10 px-5 py-3 text-sm font-semibold text-white hover:bg-white/20">
-                                View live profile
-                                <ArrowTopRightOnSquareIcon className="h-4 w-4" />
-                            </Link>
-                        </div>
-                    </div>
-                </div>
+const PublicHeroPreview = ({ company, publicProfilePath, requestServicePath }) => (
+    <div className="space-y-3">
+        <CompanyProfileHeader company={company} heading="h2" />
+        <div className="public-company-actions flex flex-wrap gap-2">
+            <Link to={requestServicePath} className={workspaceButtonClass({ className: 'public-company-primary' })}>
+                Request service
+            </Link>
+            <Link to={publicProfilePath} className={workspaceButtonClass({ tone: 'slate' })}>
+                View live profile
+                <ArrowTopRightOnSquareIcon className="h-4 w-4" aria-hidden="true" />
+            </Link>
+        </div>
+        {company.bio && (
+            <div className="public-company-panel public-company-panel-content">
+                <h3 className="workspace-section-title">About</h3>
+                <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed">{company.bio}</p>
             </div>
-        </section>
-    );
-};
+        )}
+    </div>
+);
 
 const ServiceAreaMap = ({ company, mapLocations, mapError }) => {
     const hasMap = typeof window !== 'undefined' && window.google?.maps && mapLocations.length > 0;
@@ -474,7 +444,7 @@ export default function PublicPage() {
                                 <TextInput label="Logo URL" name="logoUrl" value={formData.logoUrl} onChange={handleFieldChange} placeholder="https://..." />
                                 <TextInput label="Profile photo URL" name="photoUrl" value={formData.photoUrl} onChange={handleFieldChange} placeholder="https://..." />
                                 <div className="md:col-span-2">
-                                    <TextInput label="Header background image URL" name="publicHeaderImageUrl" value={formData.publicHeaderImageUrl} onChange={handleFieldChange} placeholder="https://..." />
+                                    <TextInput label="Cover image URL" name="publicHeaderImageUrl" value={formData.publicHeaderImageUrl} onChange={handleFieldChange} placeholder="https://..." />
                                 </div>
                             </div>
                         </section>

@@ -12,6 +12,8 @@ import { db } from './config';
 
 export const PRODUCT_FEEDBACK_COLLECTION = 'productFeedback';
 export const CONTACT_MESSAGES_COLLECTION = 'contactMessages';
+export const COMPLAINTS_COLLECTION = 'adminComplaints';
+export const UNRESOLVED_COMPLAINT_STATUSES = ['New', 'Open', 'Pending', 'Escalated'];
 
 export const FEEDBACK_TYPES = {
   bug: 'Bug Report',

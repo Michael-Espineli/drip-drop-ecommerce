@@ -5,13 +5,44 @@ const { MemoryFirestore } = require("./testSupport/memoryFirestore");
 admin.initializeApp({ projectId: "demo-email-delivery" });
 const db = new MemoryFirestore({});
 admin.firestore().collection = (...args) => db.collection(...args);
-const { resolveEmailDeliveryRecipient, resolveCompanyEmailDeliveryRecipient } = require("./emailDelivery");
+const { resolveCompanyEmailHeaders, resolveEmailDeliveryRecipient, resolveCompanyEmailDeliveryRecipient } = require("./emailDelivery");
 process.env.SEND_GRID_API_KEY = "SG.test.test";
 process.env.SEND_GRID_COMPANY_USER_INVITE_TEMPLATE_ID = "test-company-invite";
 const sgMail = require("@sendgrid/mail");
 const messages = [];
 sgMail.send = async message => { messages.push(message); return [{}]; };
-const { sendCompanyUserInviteEmailInternal } = require("./sendGrid/general");
+const { sendCompanyUserInviteEmailInternal, sendInvoiceEmail } = require("./sendGrid/general");
+
+test("only the company's verified mailbox can override the platform sender", (t) => {
+  const senders = process.env.SEND_GRID_COMPANY_FROM_EMAILS;
+  const fallback = process.env.SEND_GRID_FROM_EMAIL;
+  t.after(() => {
+    if (senders === undefined) delete process.env.SEND_GRID_COMPANY_FROM_EMAILS;
+    else process.env.SEND_GRID_COMPANY_FROM_EMAILS = senders;
+    if (fallback === undefined) delete process.env.SEND_GRID_FROM_EMAIL;
+    else process.env.SEND_GRID_FROM_EMAIL = fallback;
+  });
+  process.env.SEND_GRID_COMPANY_FROM_EMAILS = JSON.stringify({ poolCompany: "service@example.test" });
+  process.env.SEND_GRID_FROM_EMAIL = " sender@dripdrop.test ";
+
+  const company = { email: " ", companyEmail: " office@example.test " };
+  const settings = { fromEmail: " Service@example.test ", replyToEmail: " billing@example.test " };
+  assert.deepEqual(resolveCompanyEmailHeaders({ companyId: "poolCompany", company, settings }), {
+    from: "service@example.test", replyTo: "billing@example.test",
+  });
+  assert.deepEqual(resolveCompanyEmailHeaders({ companyId: "poolCompany", company }), {
+    from: "service@example.test", replyTo: "service@example.test",
+  });
+  assert.deepEqual(resolveCompanyEmailHeaders({ companyId: "poolCompany", usePlatformFrom: true }), {
+    from: "sender@dripdrop.test", replyTo: "service@example.test",
+  });
+  assert.deepEqual(resolveCompanyEmailHeaders({ companyId: "anotherCompany", company, settings: { fromEmail: settings.fromEmail } }), {
+    from: "sender@dripdrop.test", replyTo: "office@example.test",
+  });
+  assert.deepEqual(resolveCompanyEmailHeaders({ companyId: "poolCompany", settings: { fromEmail: "new@example.test", replyToEmail: "malformed" } }), {
+    from: "sender@dripdrop.test", replyTo: "new@example.test",
+  });
+});
 
 test("company invitations always resolve directly without reading the customer flag", async () => {
   const before = db.readLog.length;
@@ -47,6 +78,19 @@ test("the company invitation sender delivers live while customer messages remain
   assert.equal(messages.at(-1).dynamicTemplateData.deliveryMode, "real");
   assert.equal(result.testMode, false);
   assert.equal((await resolveEmailDeliveryRecipient("client@example.test")).actualTo, "mespineli@dripdrop-poolapp.com");
+});
+
+test("legacy invoices keep the billed company's recipient and use the issuing company's reply inbox", async () => {
+  db.set("companies/issuer", { ownerId: "issuer-owner", email: "office@issuer.test" });
+  db.set("companies/issuer/settings/emailConfiguration", { replyToEmail: "billing@issuer.test" });
+  db.set("companies/billed", { ownerId: "billed-owner", email: "office@billed.test" });
+  db.set("invoices/legacy", { senderId: "issuer", receiverId: "billed" });
+  await assert.rejects(sendInvoiceEmail.run({ invoiceId: "legacy" }, {}), { code: "unauthenticated" });
+  await assert.rejects(sendInvoiceEmail.run({ invoiceId: "legacy" }, { auth: { uid: "billed-owner" } }), { code: "permission-denied" });
+  const result = await sendInvoiceEmail.run({ invoiceId: "legacy" }, { auth: { uid: "issuer-owner" } });
+  assert.equal(result.status, 200);
+  assert.equal(result.intendedTo, "office@billed.test");
+  assert.equal(messages.at(-1).replyTo, "billing@issuer.test");
 });
 after(() => admin.app().delete());
 test('development override redirects company and customer messages even when live email flags are enabled',async()=>{

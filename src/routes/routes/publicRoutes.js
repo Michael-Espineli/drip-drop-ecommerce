@@ -1,5 +1,6 @@
 import React, { lazy } from "react";
 import NotFound from '../../views/NotFound';
+import { POOL_HISTORY_PATH } from '../../utils/poolHistoryShare';
 
 const SignUp = lazy(() => import("../../views/auth/SignUp"))
 const SignIn = lazy(() => import("../../views/auth/SignIn"))
@@ -26,6 +27,7 @@ const SuccessfulSubscription = lazy(() => import("../../views/SuccessfulSubscrip
 const ClientAccountInviteLanding = lazy(() => import("../../views/client/ClientAccountInviteLanding"))
 const PublicServiceRequest = lazy(() => import("../../views/public/PublicServiceRequest"))
 const PublicRepairRequest = lazy(() => import("../../views/public/PublicRepairRequest"))
+const PublicPoolHistory = lazy(() => import('../../views/public/PublicPoolHistory'));
 const PublicServiceRequestVerification = lazy(() => import("../../views/public/PublicServiceRequestVerification"))
 const PublicServiceAgreementLanding = lazy(() => import("../../views/public/PublicServiceAgreementLanding"))
 const PublicServiceAgreementInspectionReport = lazy(() => import("../../views/public/PublicServiceAgreementInspectionReport"))
@@ -41,6 +43,7 @@ const ClientEmailVerification = lazy(() => import("../../views/auth/ClientEmailV
 const publicRoutes = [
   { path: '/dashboard', element: <AccountHomeRedirect /> },
   { path: '*', element: <NotFound /> },
+  { path: POOL_HISTORY_PATH, element: <PublicPoolHistory /> },
   { path: "/client/verify-email", element: <ClientEmailVerification /> },
   {
     path: "/",

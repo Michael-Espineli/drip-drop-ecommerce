@@ -1,5 +1,5 @@
-import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import React, { act } from "react";
+import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { getDoc, getDocs } from "firebase/firestore";
@@ -54,6 +54,36 @@ const pick = async (label, value) => {
   fireEvent.mouseDown(screen.getByRole("combobox", { name: label }));
   fireEvent.click(await screen.findByRole("option", { name: value }));
 };
+
+test("equipment suggestions explains catalog matches on hover, keyboard focus, and tap", async () => {
+  render(renderList());
+  await waitFor(() => expect(customerRows()).toHaveLength(3));
+  const link = screen.getByRole("link", { name: "Equipment Suggestions" });
+  const helpButton = screen.getByRole("button", { name: "About Equipment Suggestions" });
+  expect(link).toHaveAttribute("href", "/company/equipment/universal-suggestions");
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+  fireEvent.pointerOver(link);
+  expect(screen.getByRole("tooltip")).toHaveTextContent(/review matches Drip Drop proposes/i);
+  fireEvent.pointerOut(link);
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+  act(() => userEvent.tab());
+  expect(link).toHaveFocus();
+  expect(screen.getByRole("tooltip")).toBeVisible();
+  fireEvent.keyDown(link, { key: "Escape" });
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+  const touchEnter = createEvent.pointerOver(helpButton);
+  Object.defineProperty(touchEnter, "pointerType", { value: "touch" });
+  fireEvent(helpButton, touchEnter);
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  fireEvent.click(helpButton);
+  expect(helpButton).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("tooltip")).toHaveTextContent(/yes, link equipment.*no, keep custom.*view all submissions/i);
+  fireEvent.pointerDown(screen.getByRole("heading", { name: "Equipment" }));
+  expect(helpButton).toHaveAttribute("aria-expanded", "false");
+});
 
 test.each(["all-equipment", "needs-maintenance", "needs-repair", "non-operational", "upcoming"])("RSS technician and customer tags intersect on %s and reset together", async (tab) => {
   const originalStatus = equipment.map((item) => item.status);

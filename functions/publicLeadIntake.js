@@ -3,7 +3,7 @@ const admin = require("firebase-admin");
 const sgMail = require("@sendgrid/mail");
 const { v4: uuidv4 } = require("uuid");
 const { maskEmail } = require("./customerAccountInvites");
-const { resolveEmailDeliveryRecipient } = require("./emailDelivery");
+const { resolveCompanyEmailHeaders, resolveEmailDeliveryRecipient } = require("./emailDelivery");
 
 const PUBLIC_LEAD_VERIFICATION_COLLECTION = "publicLeadVerifications";
 const PUBLIC_LEAD_VERIFICATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -296,6 +296,7 @@ const isVerificationExpired = (verification = {}) => {
 
 const sendPublicLeadVerificationEmail = async ({
   company = {},
+  companyRef,
   homeownerName = "",
   to = "",
   verificationUrl = "",
@@ -307,8 +308,9 @@ const sendPublicLeadVerificationEmail = async ({
 
   const companyName = getCompanyDisplayName(company);
   const companyContact = getCompanyContact(company);
-  const fromEmail = process.env.SEND_GRID_FROM_EMAIL || "info@dripdrop-poolapp.com";
-  const replyToEmail = companyContact.email || fromEmail;
+  const settings = await companyRef.collection("settings").doc("emailConfiguration").get();
+  // Public requests can be submitted without a company user session.
+  const headers = resolveCompanyEmailHeaders({ companyId: companyRef.id, company, settings: settings.data(), usePlatformFrom: true });
   const emailDelivery = await resolveEmailDeliveryRecipient(to);
   const subject = `Confirm your service request with ${companyName}`;
   const preHeader = "Your service request was received. Connect it to a Drip Drop homeowner account if you want to track it.";
@@ -537,8 +539,7 @@ const sendPublicLeadVerificationEmail = async ({
 
   await sgMail.send({
     to: emailDelivery.actualTo,
-    from: fromEmail,
-    replyTo: replyToEmail,
+    ...headers,
     subject,
     text,
     html,
@@ -783,6 +784,7 @@ exports.submitPublicServiceRequestLead = onCall(publicLeadCallableOptions, async
     try {
       verificationEmail = await sendPublicLeadVerificationEmail({
         company,
+        companyRef,
         homeownerName,
         to: homeownerEmail,
         verificationUrl,

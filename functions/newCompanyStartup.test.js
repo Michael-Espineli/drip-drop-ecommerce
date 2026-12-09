@@ -140,3 +140,24 @@ test("the previous native payload receives the original defaults and the launch 
   assert.equal(memory.records.get("users/owner").recentlySelectedCompany, "");
   assert.equal(documentCount("companies/" + companyId + "/companyPayTypes") > 0, true);
 });
+
+test("native signup saves the selected company address and both business URLs", async () => {
+  reset();
+  const address = {
+    ...companyInput.address,
+    line1: companyInput.address.streetAddress,
+    postalCode: companyInput.address.zipCode,
+    latitude: 34.02,
+    longitude: -118.29,
+  };
+  const websiteURL = "https://example.test";
+  const yelpURL = "https://www.yelp.com/biz/example";
+  const { companyId } = await create({
+    requestId: "native-company-details-fixture", address, websiteURL, yelpURL, selectCompany: true,
+  });
+  const company = memory.records.get("companies/" + companyId);
+  assert.deepEqual(company.address, address);
+  assert.equal(company.websiteURL, websiteURL);
+  assert.equal(company.yelpURL, yelpURL);
+  assert.equal(memory.records.get("users/owner").recentlySelectedCompany, companyId);
+});

@@ -19,6 +19,7 @@ import {
   CHAT_AUDIENCE,
   buildSharedRecordUrl,
   getChatAudience,
+  getChatCompanyIds,
   getChatAvatarText,
   getChatDisplayTitle,
   getChatPreview,
@@ -87,9 +88,13 @@ const ShareItemButton = ({
     recentlySelectedCompanyName,
     companyRoleLoaded,
     hasCompanyPermission,
+    featureFlagsLoaded,
+    isFeatureEnabled,
   } = useContext(Context);
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("message");
+  const messagesEnabled = featureFlagsLoaded && isFeatureEnabled("feature_flag_001");
+  const showMessageTab = messagesEnabled && activeTab === "message";
   const [chats, setChats] = useState([]);
   const [chatsLoading, setChatsLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -131,8 +136,9 @@ const ShareItemButton = ({
   const canShare = Boolean(normalizedLink.type && normalizedLink.recordId && resolvedCompanyId && user?.uid);
 
   const internalChats = useMemo(() => (
-    chats.filter((chat) => getChatAudience(chat) === CHAT_AUDIENCE.internal)
-  ), [chats]);
+    chats.filter((chat) => getChatAudience(chat) === CHAT_AUDIENCE.internal
+      && getChatCompanyIds(chat).includes(resolvedCompanyId))
+  ), [chats, resolvedCompanyId]);
   const filteredChats = useMemo(() => {
     const search = searchTerm.trim().toLowerCase();
     if (!search) return internalChats;
@@ -146,7 +152,7 @@ const ShareItemButton = ({
   ), [internalChats, selectedChatId]);
 
   useEffect(() => {
-    if (!isOpen || !user?.uid || !resolvedCompanyId) {
+    if (!isOpen || !showMessageTab || !user?.uid || !resolvedCompanyId) {
       setChats([]);
       setChatsLoading(false);
       return undefined;
@@ -169,7 +175,7 @@ const ShareItemButton = ({
     });
 
     return () => unsubscribe();
-  }, [companyRoleLoaded, hasCompanyPermission, isOpen, resolvedCompanyId, user]);
+  }, [companyRoleLoaded, hasCompanyPermission, isOpen, resolvedCompanyId, showMessageTab, user]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -212,7 +218,7 @@ const ShareItemButton = ({
   };
 
   const handleSendInternal = async () => {
-    if (!selectedChat || !canShare || sending) return;
+    if (!showMessageTab || !selectedChat || !canShare || sending) return;
 
     setSending(true);
     try {
@@ -288,7 +294,7 @@ const ShareItemButton = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-100 p-1">
+            {messagesEnabled && <div className="grid grid-cols-2 gap-1 border-b border-slate-200 bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => setActiveTab("message")}
@@ -305,9 +311,9 @@ const ShareItemButton = ({
                 <LinkIcon className="h-4 w-4" aria-hidden="true" />
                 Link
               </button>
-            </div>
+            </div>}
 
-            {activeTab === "message" ? (
+            {showMessageTab ? (
               <div className="flex min-h-0 flex-1 flex-col">
                 <div className="border-b border-slate-100 p-4 sm:p-5">
                   <div className="relative">

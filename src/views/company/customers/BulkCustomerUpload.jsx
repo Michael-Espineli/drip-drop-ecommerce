@@ -176,6 +176,7 @@ const BulkCustomerUpload = () => {
             serviceLocationId:serviceLocationId,
             notes:"",
             lastFilled:new Date(),
+            isActive: true,
           }
           let filterId = 'com_equ_' + uuidv4();
           let pumpId = 'com_equ_' + uuidv4();
@@ -400,6 +401,7 @@ const BulkCustomerUpload = () => {
           serviceLocationId:serviceLocationId,
           notes:"",
           lastFilled:new Date(),
+          isActive: true,
         }
         let filterId = 'com_equ_' + uuidv4();
         let pumpId = 'com_equ_' + uuidv4();

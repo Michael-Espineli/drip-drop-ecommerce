@@ -15,6 +15,10 @@ const sgMail = require("@sendgrid/mail");
 admin.initializeApp();
 const db = admin.firestore();
 
+const poolHistory = require('./publicPoolHistory').createPublicPoolHistory(db);
+exports.managePoolHistoryShare = onCall(poolHistory.manage);
+exports.getPublicPoolHistory = onCall(poolHistory.read);
+
 const firebaseProject = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
 if (firebaseProject === 'the-pool-app-dev') {
   Object.assign(exports, require('./quickBooksSandbox').createQuickBooksSandboxFunctions(db, firebaseProject));
@@ -198,11 +202,15 @@ exports.getAdminCompanyListStats = callableGeneral.getAdminCompanyListStats;
 exports.getAdminUserListStats = callableGeneral.getAdminUserListStats;
 exports.deleteUser = callableGeneral.deleteUser;
 exports.acceptTechInvite = callableGeneral.acceptTechInvite;
+exports.checkCompanyInviteCode = callableGeneral.checkCompanyInviteCode;
 exports.createCompanyUserInvite = callableGeneral.createCompanyUserInvite;
 exports.manageCompanyUserInvite = callableGeneral.manageCompanyUserInvite;
 exports.updateCompanyUserAccess = callableGeneral.updateCompanyUserAccess;
 exports.getCompanyUserContactInfo = callableGeneral.getCompanyUserContactInfo;
 exports.createCompanyAlertNotification = callableGeneral.createCompanyAlertNotification;
+const equipmentMatching = require('./universalEquipmentMatching').createUniversalEquipmentMatching(db);
+exports.sendUniversalEquipmentMatch = onCall(equipmentMatching.sendMatch);
+exports.respondToUniversalEquipmentMatch = onCall(equipmentMatching.respondToMatch);
 exports.populateBaseTechnicianRatesOnCompanyUserCreate = callableGeneral.populateBaseTechnicianRatesOnCompanyUserCreate;
 exports.populateCustomerPipelineOnCustomerCreate = callableGeneral.populateCustomerPipelineOnCustomerCreate;
 exports.populateCustomerPipelineOnLeadCreate = callableGeneral.populateCustomerPipelineOnLeadCreate;
@@ -248,6 +256,8 @@ exports.syncCustomerNameReferencesForCustomer = customerNameCascade.syncCustomer
 
 
 //-----------------Stripe Functions----------------------------
+
+exports.getAdminDashboardRevenue = require('./adminDashboardRevenue').getAdminDashboardRevenue;
 
 //Web Hooks
 const stripeWebHooks = require('./stripe/stripeWebHooks');

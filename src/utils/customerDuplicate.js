@@ -10,6 +10,7 @@ import {
 } from "firebase/firestore";
 import { v4 as uuidv4 } from "uuid";
 import {
+  getBodyOfWaterIsActive,
   getCustomerDisplayName,
   normalizeContact,
   normalizeCustomerForFirestore,
@@ -368,6 +369,7 @@ export const duplicateCustomer = async ({
       customerId: newCustomerId,
       customerName,
       serviceLocationId: idMaps.serviceLocations.get(bodyOfWater.serviceLocationId) || bodyOfWater.serviceLocationId || "",
+      isActive: getBodyOfWaterIsActive(bodyOfWater),
       duplicatedFromBodyOfWaterId: bodyOfWater.id,
       duplicatedFromCustomerId: source.customer.id,
       duplicatedAt: serverTimestamp(),

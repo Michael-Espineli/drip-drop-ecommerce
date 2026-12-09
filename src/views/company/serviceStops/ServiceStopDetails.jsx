@@ -301,12 +301,12 @@ const displayText = (value, fallback = "—") => {
     return text || fallback;
 };
 
-const userDisplayName = (user = {}) => (
-    user.userName ||
-    user.displayName ||
-    [user.firstName, user.lastName].filter(Boolean).join(" ") ||
-    user.name ||
-    user.email ||
+const userDisplayName = (user) => (
+    user?.userName ||
+    user?.displayName ||
+    [user?.firstName, user?.lastName].filter(Boolean).join(" ") ||
+    user?.name ||
+    user?.email ||
     ""
 );
 

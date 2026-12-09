@@ -164,18 +164,20 @@ export default function CreateNewCompany() {
                       <CompanyField label="ZIP code" name="zipCode" value={manualAddress.zipCode} onChange={updateManualAddress} required autoComplete="postal-code" />
                     </div>
                   ) : (
-                    <AddressAutocomplete inputId="company-address" onAddressSelect={setSelectedAddress} onAddressEdit={() => setSelectedAddress(null)} placeholder="Search for a street address" customClasses={`${inputClass} pl-10`} />
+                    <AddressAutocomplete inputId="company-address" onAddressSelect={setSelectedAddress} onAddressEdit={() => setSelectedAddress(null)} placeholder="Search for a street address" customClasses="block w-full rounded-md border border-slate-300 bg-white py-2 pl-10 pr-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200" />
                   )}
                 </div>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <CompanyField label="Phone number" type="tel" name="phoneNumber" value={profile.phoneNumber} onChange={updateProfile} required autoComplete="tel" />
+                  <CompanyField label="Business phone" type="tel" name="phoneNumber" value={profile.phoneNumber} onChange={updateProfile} required autoComplete="tel" />
                   <CompanyField label="Business email" type="email" name="email" value={profile.email} onChange={updateProfile} required autoComplete="email" />
                 </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <CompanyField label="Website URL (optional)" type="url" name="websiteURL" value={profile.websiteURL} onChange={updateProfile} />
+                  <CompanyField label="Yelp URL (optional)" type="url" name="yelpURL" value={profile.yelpURL} onChange={updateProfile} />
+                </div>
                 <details className="rounded-md border border-slate-200 px-3 py-2.5">
-                  <summary className="cursor-pointer text-sm font-medium text-slate-700">Website, service area, and services</summary>
+                  <summary className="cursor-pointer text-sm font-medium text-slate-700">Service area and services</summary>
                   <div className="mt-3 space-y-3">
-                    <CompanyField label="Website URL" type="url" name="websiteURL" value={profile.websiteURL} onChange={updateProfile} />
-                    <CompanyField label="Yelp URL" type="url" name="yelpURL" value={profile.yelpURL} onChange={updateProfile} />
                     <CompanyField label="Service ZIP codes (comma-separated)" name="serviceZipCodes" value={profile.serviceZipCodes} onChange={updateProfile} />
                     <div>
                       <label htmlFor="company-services" className="block text-sm font-medium text-slate-700">Services offered</label>

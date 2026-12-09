@@ -110,6 +110,15 @@ const dollarStringFromCents = (value) => {
     return centsValue > 0 ? String(centsValue / 100) : '';
 };
 
+const customerPriceForTemplate = (template) => {
+    for (const value of [template.priceCents, template.unitPriceCents]) {
+        if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) continue;
+        const cents = Number(value);
+        if (Number.isSafeInteger(cents)) return dollarStringFromCents(cents);
+    }
+    return firstNonEmpty(template.price, template.unitPrice, template.billingRate, template.sellPrice);
+};
+
 const centsFromDollarInput = (value) => {
     const parsed = Number(String(value || '').replace(/[^0-9.-]/g, ''));
     return Number.isFinite(parsed) ? Math.round(parsed * 100) : 0;
@@ -170,7 +179,7 @@ const formFromTemplate = (type, template = {}) => {
         UOM: template.UOM || '',
         rate: template.rate || template.cost || '',
         cost: firstNonEmpty(template.cost, template.unitCost, dollarStringFromCents(template.costCents || template.unitCostCents), template.rate),
-        price: firstNonEmpty(template.price, template.unitPrice, template.billingRate, template.sellPrice, dollarStringFromCents(template.priceCents || template.unitPriceCents)),
+        price: customerPriceForTemplate(template),
         linkedItemId: template.linkedItemId || '',
         linkedItemIds: normalizeLinkedItemIds(template.linkedItemIds, template.linkedItemId, template.linkedItem),
         strength: template.strength ?? '',
@@ -252,9 +261,9 @@ const payloadFromUniversalTemplate = (type, id, template, companyDosages = []) =
     const linkedItemIds = normalizeLinkedItemIds(template.linkedItemIds, template.linkedItemId, template.linkedItem);
 
     const cost = String(firstNonEmpty(template.cost, template.unitCost, dollarStringFromCents(template.costCents || template.unitCostCents), template.rate));
-    const price = String(firstNonEmpty(template.price, template.unitPrice, template.billingRate, template.sellPrice, dollarStringFromCents(template.priceCents || template.unitPriceCents)));
+    const price = String(customerPriceForTemplate(template));
     const costCents = centsFromDollarInput(cost) || normalizeNumber(template.costCents || template.unitCostCents);
-    const priceCents = centsFromDollarInput(price) || normalizeNumber(template.priceCents || template.unitPriceCents);
+    const priceCents = centsFromDollarInput(price);
 
     return {
         ...basePayload,
@@ -1139,13 +1148,7 @@ const ReadingsAndDosages = () => {
             dollarStringFromCents(selectedTemplate.costCents || selectedTemplate.unitCostCents),
             selectedTemplate.rate
         );
-        const templatePrice = firstNonEmpty(
-            selectedTemplate.price,
-            selectedTemplate.unitPrice,
-            selectedTemplate.billingRate,
-            selectedTemplate.sellPrice,
-            dollarStringFromCents(selectedTemplate.priceCents || selectedTemplate.unitPriceCents)
-        );
+        const templatePrice = customerPriceForTemplate(selectedTemplate);
 
         return (
             <div className="space-y-4">

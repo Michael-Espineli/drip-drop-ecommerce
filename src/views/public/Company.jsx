@@ -49,7 +49,7 @@ export default function Company() {
                             </div>
                             <div className="bg-white p-8 rounded-lg shadow-md hover:shadow-xl transition">
                                 <h2 className="text-2xl font-bold mb-3">New to Drip Drop?</h2>
-                                <p className="text-gray-600 mb-6">Create an account to start your free trial and see how Drip Drop can transform your business.</p>
+                                <p className="text-gray-600 mb-6">Create a Drip Drop account, then set up your company on the Free plan.</p>
                                 <Link
                                     to="/signUp"
                                     className="flex items-center justify-between bg-green-500 text-white px-6 py-3 rounded-full font-semibold hover:bg-green-600 transition"

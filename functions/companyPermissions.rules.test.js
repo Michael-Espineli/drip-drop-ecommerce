@@ -2,7 +2,7 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
 const { initializeApp, deleteApp } = require('firebase/app');
-const { getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, collection, query, where, terminate } = require('firebase/firestore');
+const { getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, collection, query, where, writeBatch, arrayUnion, arrayRemove, terminate } = require('firebase/firestore');
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw Error('Local emulator required.');
 const projectId = 'demo-company-permissions';
 admin.initializeApp({ projectId }); const db = admin.firestore(), clients = [];
@@ -108,9 +108,63 @@ test('chat participants and 300 readers cannot alter other senders or rewrite ch
     await denied(() => updateDoc(doc(store, 'messages/private'), { text: 'Forged' }));
     await denied(() => deleteDoc(doc(store, 'messages/private')));
     await denied(() => updateDoc(doc(store, 'chats/private'), { participantIds: ['empty'] }));
-    await updateDoc(doc(store, 'messages/private'), { read: true });
+    await updateDoc(doc(store, 'chats/private'), {
+      readByUserIds: arrayUnion(store === tech ? 'tech' : 'reader'),
+      userWhoHaveNotRead: arrayRemove(store === tech ? 'tech' : 'reader'),
+    });
   }
   await updateDoc(doc(author, 'messages/private'), { text: 'Author edit' });
+});
+test('messaging flag gates whole sends, and permission 300 supports authored company replies', async () => {
+  await seeded;
+  const flag = db.doc('featureFlags/feature_flag_001');
+  const chatRef = doc(outsider, 'chats/customer-thread');
+  const message = {
+    chatId: 'customer-thread', senderId: 'outsider', message: 'Test appointment question',
+  };
+  const sendFirst = async () => {
+    const batch = writeBatch(outsider);
+    batch.set(chatRef, {
+      participantIds: ['outsider', 'author'], participantCompanyIds: ['company'],
+      companyId: 'company', receiverCompanyId: 'company', lastMessageId: 'first-customer-message',
+      userWhoHaveNotRead: ['author'], readByUserIds: ['outsider'], companyIdsWhoHaveNotRead: ['company'],
+    });
+    batch.set(doc(outsider, 'messages/first-customer-message'), message);
+    batch.set(doc(outsider, 'users/author/alerts/test-message'), {
+      source: 'chat', sourceId: 'first-customer-message', recipientUserId: 'author', chatId: message.chatId,
+    });
+    batch.set(doc(outsider, 'companies/company/alerts/test-message'), {
+      source: 'chat', sourceId: 'first-customer-message', recipientCompanyId: 'company', chatId: message.chatId,
+      title: 'New company message', name: 'New company message',
+      message: 'Open Messages to read this conversation.', description: 'Open Messages to read this conversation.',
+    });
+    await batch.commit();
+  };
+  await flag.update({ enabled: false });
+  try {
+    await denied(sendFirst);
+    await denied(() => getDoc(doc(author, 'chats/private')));
+    assert.equal((await db.doc('messages/first-customer-message').get()).exists, false);
+    await flag.update({ enabled: true });
+    await sendFirst();
+    await denied(() => getDoc(doc(empty, 'chats/customer-thread')));
+    await denied(() => updateDoc(doc(reader, 'chats/customer-thread'), { userWhoHaveNotRead: [] }));
+    const companyInbox = await getDocs(query(collection(reader, 'chats'), where('receiverCompanyId', '==', 'company')));
+    assert.ok(companyInbox.docs.some((record) => record.id === 'customer-thread'));
+
+    const batch = writeBatch(reader);
+    batch.update(doc(reader, 'chats/customer-thread'), {
+      lastMessage: 'Reply from staff', lastMessageId: 'staff-reply',
+      userWhoHaveNotRead: ['outsider'], companyIdsWhoHaveNotRead: [], readByUserIds: ['reader'],
+    });
+    batch.set(doc(reader, 'messages/staff-reply'), {
+      chatId: message.chatId, senderId: 'reader', senderCompanyId: 'company', message: 'Reply from staff',
+    });
+    await batch.commit();
+    assert.equal((await getDoc(doc(outsider, 'messages/staff-reply'))).data().senderId, 'reader');
+  } finally {
+    await flag.update({ enabled: true });
+  }
 });
 test('todo and own-pay access do not grant company-wide data', async () => {
   await seeded; await getDoc(doc(tech, p + 'todoItems/own')); await denied(() => getDoc(doc(tech, p + 'todoItems/other')));

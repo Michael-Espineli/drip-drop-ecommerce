@@ -35,7 +35,7 @@ test('the invoice keeps identity, navigation and status together and displays th
  mount({ id: 'invoice', invoiceNumber: 'J2', companyName: 'Pool company', email: 'customer@example.test', status: 'open', totalAmountCents: 28800, amountDueCents: 28800, lineItems: lines });
  const heading=await screen.findByRole('heading',{name:'J2',level:1});expect(screen.getByRole('banner')).toContainElement(heading);
  expect(screen.getByRole('banner')).toContainElement(screen.getByRole('button',{name:'Invoice status: Due. Refresh status'}));
- expect(screen.getByText('Pool company sent this invoice to customer@example.test.')).toHaveClass('workspace-header-description');expect(screen.getByRole('banner')).toContainElement(screen.getByRole('link',{name:'Finance'}));
+ expect(screen.getByText('Invoice from Pool company for customer@example.test.')).toHaveClass('workspace-header-description');expect(screen.getByRole('banner')).toContainElement(screen.getByRole('link',{name:'Finance'}));
  expect(screen.getAllByText('Filter clean').length).toBeGreaterThan(0);expect(screen.getAllByText('Filter grids').length).toBeGreaterThan(0);expect(screen.getAllByRole('heading',{level:1})).toHaveLength(1);
 });
 

@@ -4,7 +4,7 @@ import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { resolveJobCreator } from "../../../utils/jobHistory";
 import { completeJobLaborLines, jobLaborTotals } from "../../../utils/jobScopePricing";
 import { createJobAtomically } from "../../../utils/createJobAtomically";
-import React, { useState, useEffect, useLayoutEffect, useContext, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useContext, useId, useMemo, useCallback, useRef } from "react";
 import Select from "react-select";
 import { Context } from "../../../context/AuthContext";
 import CompanyUserSelect from "../../../components/CompanyUserSelect";
@@ -38,6 +38,7 @@ import * as XLSX from "xlsx";
 import toast from "react-hot-toast";
 import { v4 as uuidv4 } from "uuid";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
+import { syncUniversalEquipmentSuggestionForEquipment } from "../../../utils/universalEquipmentSuggestions";
 import { EquipmentPart } from "../../../utils/models/EquipmentPart";
 import { appAlert } from "../../../utils/appDialog";
 import BasicWorkOrderCreate from "../jobs/BasicWorkOrderCreate";
@@ -46,6 +47,7 @@ import {
   BriefcaseIcon,
   DocumentTextIcon,
   EllipsisVerticalIcon,
+  InformationCircleIcon,
   PencilSquareIcon,
   WrenchScrewdriverIcon,
 } from "@heroicons/react/24/outline";
@@ -884,6 +886,72 @@ const EquipmentDetailLink = ({ equipment, children }) => (
     {children || "—"}
   </Link>
 );
+
+function EquipmentSuggestionsAction() {
+  const helpId = useId();
+  const actionRef = useRef(null);
+  const [showHelp, setShowHelp] = useState(false);
+
+  useEffect(() => {
+    if (!showHelp) return undefined;
+
+    const dismissOnEscape = (event) => {
+      if (event.key === "Escape") setShowHelp(false);
+    };
+    const dismissOnOutsidePress = (event) => {
+      if (!actionRef.current?.contains(event.target)) setShowHelp(false);
+    };
+
+    document.addEventListener("keydown", dismissOnEscape);
+    document.addEventListener("pointerdown", dismissOnOutsidePress);
+    return () => {
+      document.removeEventListener("keydown", dismissOnEscape);
+      document.removeEventListener("pointerdown", dismissOnOutsidePress);
+    };
+  }, [showHelp]);
+
+  return (
+    <div
+      ref={actionRef}
+      className="relative inline-flex rounded-md shadow-sm"
+      onPointerEnter={(event) => { if (event.pointerType !== "touch") setShowHelp(true); }}
+      onPointerLeave={(event) => { if (event.pointerType !== "touch") setShowHelp(false); }}
+      onFocus={(event) => { if (event.target.matches(":focus-visible")) setShowHelp(true); }}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setShowHelp(false); }}
+    >
+      <Link
+        to="/company/equipment/universal-suggestions"
+        aria-describedby={helpId}
+        className="inline-flex items-center justify-center rounded-l-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-50 focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600"
+      >
+        Equipment Suggestions
+      </Link>
+      <button
+        type="button"
+        aria-label="About Equipment Suggestions"
+        aria-controls={helpId}
+        aria-expanded={showHelp}
+        onClick={() => setShowHelp((open) => !open)}
+        className="inline-flex w-11 shrink-0 items-center justify-center rounded-r-md border border-l-0 border-slate-300 bg-white text-slate-600 transition hover:bg-slate-50 focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600"
+      >
+        <InformationCircleIcon aria-hidden="true" className="h-5 w-5" />
+      </button>
+      <div
+        id={helpId}
+        role="tooltip"
+        hidden={!showHelp}
+        className="absolute left-0 top-full z-30 w-80 max-w-[calc(100vw-3.5rem)] pt-2 min-[601px]:left-auto min-[601px]:right-0"
+      >
+        <div className="space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-sm leading-relaxed text-[var(--color-text)] shadow-lg">
+          <p>Review matches Drip Drop proposes for your custom equipment.</p>
+          <p><strong>Yes, link equipment</strong> updates your existing record with catalog details and adds any available manual and missing parts.</p>
+          <p><strong>No, keep custom</strong> keeps your current equipment details.</p>
+          <p>Open <strong>View all submissions</strong> on the review page to check their status.</p>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function EquipmentList() {
   const pendingCreationId = useRef(null);
@@ -2570,6 +2638,19 @@ export default function EquipmentList() {
       updateEquipmentInLists(selectedQuickEquipment.id, updates);
       closeQuickModal();
       toast.success("Equipment updated");
+      try {
+        await syncUniversalEquipmentSuggestionForEquipment({
+          db,
+          companyId: recentlySelectedCompany,
+          companyName: recentlySelectedCompanyName || "",
+          user,
+          equipment: { ...selectedQuickEquipment, ...updates },
+          source: "companyEquipmentQuickEdit",
+        });
+      } catch (error) {
+        console.error("Error syncing the equipment suggestion:", error);
+        toast.error(userFacingErrorMessage(error, "Equipment saved, but the catalog suggestion could not be synced."));
+      }
     } catch (error) {
       console.error("Error updating equipment:", error);
       toast.error(userFacingErrorMessage(error, "Failed to update equipment"));
@@ -3958,14 +4039,7 @@ export default function EquipmentList() {
             <span className="workspace-header-badge">Equipment shown: {filteredEquipmentList.length}</span>
           </>}
           actions={(canViewSuggestions || canCreateEquipment) && <>
-            {canViewSuggestions && (
-              <Link
-                to="/company/equipment/universal-suggestions"
-                className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"
-              >
-                Equipment Suggestions
-              </Link>
-            )}
+            {canViewSuggestions && <EquipmentSuggestionsAction />}
 
             {canCreateEquipment && (
               <Link

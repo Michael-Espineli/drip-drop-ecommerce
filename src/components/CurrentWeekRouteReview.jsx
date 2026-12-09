@@ -2,10 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import { v4 as uuid } from 'uuid';
 import { appCustomDialog } from '../utils/appDialog';
 import { userFacingErrorMessage } from '../utils/permissionErrors';
+import { RSS_DAY_OPTIONS } from '../utils/recurringServiceStopEdit';
 
 const dateLabel = key => key && new Intl.DateTimeFormat('en-US', {
   weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC',
 }).format(new Date(key + 'T12:00:00Z'));
+
+function defaultMoveDate({ weekStart, weekEnd, today }, weekday) {
+  const dayOffset = RSS_DAY_OPTIONS.findIndex(({ value }) => value === weekday);
+  const date = new Date(weekStart + 'T00:00:00Z');
+  if (dayOffset < 0 || Number.isNaN(date.getTime())) return '';
+  date.setUTCDate(date.getUTCDate() + dayOffset);
+  const dateKey = date.toISOString().slice(0, 10);
+  return dateKey >= today && dateKey <= weekEnd ? dateKey : '';
+}
 
 const stateLabel = {
   history: 'Recorded outcome will stay as shown.',
@@ -15,7 +25,7 @@ const stateLabel = {
 };
 const inputClass = 'rounded border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900';
 
-function CurrentWeekRouteReview({ initialPreview, refresh, save, close }) {
+function CurrentWeekRouteReview({ initialPreview, targetTechId, refresh, save, close }) {
   const dialog = useRef(null);
   const request = useRef({ id: uuid() });
   const [preview, setPreview] = useState(initialPreview);
@@ -32,6 +42,7 @@ function CurrentWeekRouteReview({ initialPreview, refresh, save, close }) {
   }, []);
 
   const openVisits = preview.schedules.flatMap(schedule => schedule.visits.filter(visit => visit.state === 'open'));
+  const defaultTechId = preview.technicians.some(tech => tech.id === targetTechId) ? targetTechId : '';
   const valid = !stale && !preview.schedules.some(schedule => schedule.conflict) &&
     openVisits.every(({ id }) => choices[id]?.action === 'keep' || (
       choices[id]?.action === 'move' && choices[id].dateKey >= preview.today &&
@@ -112,7 +123,17 @@ function CurrentWeekRouteReview({ initialPreview, refresh, save, close }) {
                           Keep as scheduled
                         </label>
                         <label className="flex items-center gap-2">
-                          <input type="radio" name={visit.id} checked={choice.action === 'move'} onChange={() => setChoice(visit.id, { action: 'move' })} />
+                          <input
+                            type="radio"
+                            name={visit.id}
+                            checked={choice.action === 'move'}
+                            onChange={() => setChoice(visit.id, {
+                              dateKey: defaultMoveDate(preview, schedule.nextDay),
+                              techId: defaultTechId,
+                              ...choice,
+                              action: 'move',
+                            })}
+                          />
                           Move this week
                         </label>
                         {choice.action === 'move' && (
@@ -165,5 +186,8 @@ export async function saveWithCurrentWeekReview(callable, payload) {
   const initialPreview = await refresh();
   if (initialPreview.reviewRequired === false) return run();
   if (!initialPreview.previewId) throw new Error('The server did not return a current-week review.');
-  return appCustomDialog(close => <CurrentWeekRouteReview initialPreview={initialPreview} refresh={refresh} save={run} close={close} />);
+  const targetTechId = payload.recurringServiceStop?.techId || payload.newTech?.userId || payload.targetTech?.userId;
+  return appCustomDialog(close => (
+    <CurrentWeekRouteReview initialPreview={initialPreview} targetTechId={targetTechId} refresh={refresh} save={run} close={close} />
+  ));
 }

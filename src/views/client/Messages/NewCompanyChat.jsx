@@ -65,6 +65,7 @@ const NewCompanyChat = () => {
                             currentUserId: user.uid,
                             participantId: companyData.ownerId || companyData.userId || companyData.id,
                             participantCompanyId: companyData.id,
+                            participantType: 'company',
                         })
                         : null;
 

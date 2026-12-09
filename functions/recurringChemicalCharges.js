@@ -41,8 +41,11 @@ function billSeparately(agreement, dosage, template = {}) {
 }
 
 function sellPriceCents(template) {
-  for (const value of [template.unitPriceCents, template.priceCents]) {
-    if (value !== '' && value != null && Number.isSafeInteger(Number(value)) && Number(value) > 0) return Number(value);
+  for (const value of [template.priceCents, template.unitPriceCents]) {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) continue;
+    const cents = Number(value);
+    // A saved zero is an unpriced dosage. Older dollar fields may still remain after editing.
+    if (Number.isSafeInteger(cents)) return Math.max(0, cents);
   }
   const dollars = [template.price, template.unitPrice, template.billingRate, template.sellPrice]
     .map(value => String(value ?? '').trim()).find(value => /^\d+(?:\.\d{1,2})?$/.test(value));

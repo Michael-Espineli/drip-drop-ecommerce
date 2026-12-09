@@ -54,6 +54,7 @@ test('groups and orders the settings links under their new headers', () => {
     ]);
     expect(screen.queryByRole('heading', { name: 'Products & Services' })).not.toBeInTheDocument();
     expect(linksInSection('Data Exports')).toEqual(['/company/settings/stop-data']);
+    expect(screen.queryByRole('link', { name: /^Reports\b/i })).not.toBeInTheDocument();
 });
 
 test('the Accounting Mode switch follows both flags and the accounting permission', () => {

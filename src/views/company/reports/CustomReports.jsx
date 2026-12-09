@@ -1,5 +1,5 @@
 import WorkspaceHeader from "../../../components/workspace/WorkspaceHeader";
-import { reportCatalog, fixedGroupingReportTypes, payrollOnlyReportTypes } from "../../../utils/reports/reportCatalog";
+import { reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions } from "../../../utils/reports/reportCatalog";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -235,15 +235,16 @@ const CustomReports = () => {
   const { can, permissionsReady } = useCompanyPermissions();
   const canViewReports = can("870");
   const canViewCustomers = can("10");
-  const canViewPayrollInformation = can("420");
+  const reportPermissions = reportSourcePermissions.filter((id) => can(id));
   const permittedReportCatalog = useMemo(
-    () => canViewPayrollInformation
-      ? reportCatalog
-      : reportCatalog.filter((report) => !payrollOnlyReportTypes.has(report.value)),
-    [canViewPayrollInformation]
+    () => reportCatalog.filter((report) => canRunReport(report.value, can)),
+    [can]
   );
 
-  const [customReports, setCustomReports] = useState([]);
+  const [storedReports, setCustomReports] = useState([]);
+  const customReports = useMemo(() => storedReports.filter((report) => (
+    canRunReport(report.controls?.reportType || report.reportType, can)
+  )), [storedReports, can]);
   const [availableReadingTemplates, setAvailableReadingTemplates] = useState([]);
   const [availableCustomerTags, setAvailableCustomerTags] = useState([]);
   const [form, setForm] = useState(createDefaultForm);
@@ -252,7 +253,7 @@ const CustomReports = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [deletingReportId, setDeletingReportId] = useState("");
 
-  const scope = JSON.stringify([recentlySelectedCompany, permissionsReady, canViewReports, canViewPayrollInformation, can("872"), can("874"), can("876")]);
+  const scope = JSON.stringify([recentlySelectedCompany, permissionsReady, canViewReports, reportPermissions, can("872"), can("874"), can("876")]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   useEffect(() => {
@@ -342,10 +343,10 @@ const CustomReports = () => {
   }, [recentlySelectedCompany, scope, companyRole, companyUserAccess, selectedCustomerRegionTag, featureFlagsLoaded, isFeatureEnabled, canViewCustomers]);
 
   useEffect(() => {
-    if (!canViewPayrollInformation && payrollOnlyReportTypes.has(form.reportType)) {
+    if (!canRunReport(form.reportType, can)) {
       setForm((currentForm) => ({ ...currentForm, reportType: "readings" }));
     }
-  }, [canViewPayrollInformation, form.reportType]);
+  }, [can, form.reportType]);
 
   const updateForm = (updates) => {
     setForm((currentForm) => ({
@@ -458,8 +459,8 @@ const CustomReports = () => {
       return false;
     }
 
-    if (payrollOnlyReportTypes.has(form.reportType) && !canViewPayrollInformation) {
-      toast.error("Drip Drop permission denied: Payroll reports require payroll information permission.");
+    if (!canRunReport(form.reportType, can)) {
+      toast.error("Your role does not have access to all required report data.");
       return false;
     }
 

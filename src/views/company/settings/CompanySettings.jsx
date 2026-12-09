@@ -412,13 +412,6 @@ const CompanySettings = () => {
                 description: 'Manage company vehicles used for routing, reports, and route assignments.',
                 permissionId: '290',
             },
-            {
-                to: '/company/reports',
-                icon: <DocumentTextIcon className="w-6 h-6" />,
-                title: 'Reports',
-                description: 'Run Reports for all aspects of your company',
-                permissionId: '870',
-            }
         ],
     };
 

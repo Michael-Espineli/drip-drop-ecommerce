@@ -1,5 +1,6 @@
 import { DripDropStoredImage } from "./DripDropStoredImage";
-import { format } from 'date-fns/format';
+import { format } from 'date-fns';
+import { getBodyOfWaterIsActive } from '../customerLocationData';
 
 export class BodyOfWater {
   constructor({
@@ -80,7 +81,7 @@ export class BodyOfWater {
       lastFilled,
       lastFilledFormatted: lastFilledFormatted,
       label: data.name + ' ' + data.shape + ' ' + data.material,
-      isActive: data.isActive || false
+      isActive: getBodyOfWaterIsActive(data),
     });
   }
 

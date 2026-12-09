@@ -17,6 +17,9 @@ export const asBoolean = (value, fallback = false) => {
   return fallback;
 };
 
+export const getBodyOfWaterIsActive = ({ isActive, active } = {}) =>
+  asBoolean(isActive, asBoolean(active, true));
+
 export const asNumber = (value, fallback = 0) => {
   const numberValue = Number(value);
   return Number.isFinite(numberValue) ? numberValue : fallback;

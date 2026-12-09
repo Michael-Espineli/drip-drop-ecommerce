@@ -26,6 +26,10 @@ const context = (company = 'company') => ({ recentlySelectedCompany: company, co
   selectedCustomerRegionTag: '', user: { uid: 'manager' }, dataBaseUser: {}, featureFlagsLoaded: true, isFeatureEnabled: () => false });
 const view = (value, Page = Reports) => <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><Context.Provider value={value}><Page /></Context.Provider></MemoryRouter>;
 const select = (label) => fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label} `) }));
+const selectFixtureDates = () => {
+  fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: fixture.options.dateRange.start } });
+  fireEvent.change(screen.getByLabelText('End Date'), { target: { value: fixture.options.dateRange.end } });
+};
 beforeEach(() => {
   jest.clearAllMocks(); mockReady = true; mockPermissions = ['870', '420', '872', '874', '876'];
   getDoc.mockResolvedValue({ exists: () => false });
@@ -81,6 +85,20 @@ test('invalid dates never trigger report source reads', async () => {
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Choose valid dates'), expect.anything()));
   expect(getDocs.mock.calls.some(([source]) => (source.path || source).endsWith('/activeRoutes'))).toBe(false);
 });
+test('generates a route report and opens the underlying visit from the detail row', async () => {
+  mockPermissions.push('10', '240');
+  getDocs.mockImplementation(async (source) => (source.path || source).endsWith('/serviceStops')
+    ? snapshot([{ id: 'visit', internalId: 'VISIT-101', serviceDate: '2026-11-12', operationStatus: 'Finished' }])
+    : snapshot());
+  render(view(context()));
+  select('Route Completion & Coverage');
+  selectFixtureDates();
+  fireEvent.change(screen.getByDisplayValue('Summary'), { target: { value: 'detail' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+  expect(await screen.findByRole('link', { name: 'VISIT-101' })).toHaveAttribute('href', '/company/serviceStops/detail/visit');
+  expect(screen.getByRole('button', { name: 'CSV', exact: true })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: /^Cash Collected & Open Balances / })).not.toBeInTheDocument();
+});
 test('custom reports include records without updatedAt and discard old-company loads', async () => {
   let resolve;
   getDocs.mockImplementation(async (source) => {
@@ -104,6 +122,7 @@ const readingPerformanceSources = async (source) => {
 test('performance history attachments require both the feature and the write permission', async () => {
   getDocs.mockImplementation(readingPerformanceSources);
   render(view({ ...context(), isFeatureEnabled: () => true })); select('Reading Performance');
+  selectFixtureDates();
   await screen.findByDisplayValue('8'); fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
   await screen.findByRole('heading', { name: /^Reading Performance by User Report/ });
   expect(screen.getByRole('button', { name: 'Note', exact: true })).toBeDisabled();
@@ -113,6 +132,7 @@ test('performance history attachments require both the feature and the write per
 test('repeated history attachment actions reuse one review identity for the generated report', async () => {
   mockPermissions.push('274'); getDocs.mockImplementation(readingPerformanceSources); setDoc.mockResolvedValue();
   render(view({ ...context(), isFeatureEnabled: () => true })); select('Reading Performance');
+  selectFixtureDates();
   await screen.findByDisplayValue('8'); fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
   await screen.findByRole('heading', { name: /^Reading Performance by User Report/ });
   fireEvent.click(screen.getByRole('button', { name: 'Note', exact: true }));

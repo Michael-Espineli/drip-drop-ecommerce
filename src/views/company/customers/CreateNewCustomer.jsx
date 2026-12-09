@@ -270,7 +270,7 @@ const CreateNewCustomer = () => {
 
             // 3. Create Body of Water
             await setDoc(doc(db, 'companies', recentlySelectedCompany, 'bodiesOfWater', bodyOfWaterId), {
-                id: bodyOfWaterId, ...bodyOfWater, customerId, serviceLocationId
+                id: bodyOfWaterId, ...bodyOfWater, customerId, serviceLocationId, isActive: true
             });
 
             // 4. Create Equipment

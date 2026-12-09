@@ -10,7 +10,8 @@ import {
 } from "react-icons/ai";
 
 import {
-    ArchiveBoxIcon
+    ArchiveBoxIcon,
+    ChartBarIcon
 } from '@heroicons/react/24/outline';
 import { BiCategory, BiTachometer } from "react-icons/bi";
 import {
@@ -124,6 +125,7 @@ export const allNav = [
     { id: 52, title: 'Planned Routes', icon: <MdAltRoute />, role: 'Company', path: '/company/route-management', category: 'Management', permissionId: '230' },
     { id: 40, title: 'Offered Work', icon: <FaBriefcase />, role: 'Company', path: '/company/offered-work', category: 'Management', permissionId: OFFERED_WORK_PERMISSION_ID },
     { id: 112, title: 'Users', icon: <FaUsers />, role: 'Company', path: '/company/companyUsers', category: 'Management', permissionId: '260' },
+    { id: 126, title: 'Reports', icon: <ChartBarIcon />, role: 'Company', path: '/company/reports', category: 'Management', permissionId: '870' },
     //Build out with Update 2.1
     // { id: 114, title: 'Recurring Labor Contracts', icon: <FaFileContract />, role: 'Company', path: '/company/recurringLaborContracts', category: 'Users' },
     // { id: 115, title: 'One Time Labor Contracts', icon: <FaRegFileAlt />, role: 'Company', path: '/company/laborContracts', category: 'Users' },

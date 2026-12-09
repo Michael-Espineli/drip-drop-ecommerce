@@ -77,6 +77,7 @@ const renderStop = (enabledFlags = []) => {
       <Context.Provider value={{
         recentlySelectedCompany: 'company',
         user: { uid: 'admin' },
+        companyUserAccess: null,
         featureFlagsLoaded: true,
         isFeatureEnabled: (id) => enabledFlags.includes(id),
       }}>

@@ -3,15 +3,7 @@ import { functions } from '../config';
 import { billingPeriod } from './billingCalendar';
 import { manageSalesInvoice } from './invoiceCommands';
 
-export const invoiceBalanceCents = (invoice = {}) => {
-  if (invoice.amountDueCents !== undefined && invoice.amountDueCents !== null) return Number(invoice.amountDueCents) || 0;
-
-  const total = Number(invoice.totalAmountCents || invoice.totalCents) || 0;
-  const paid = Number(invoice.amountPaidCents) || 0;
-  const writtenOff = Number(invoice.writeOffAmountCents) || 0;
-
-  return Math.max(total - paid - writtenOff - Number(invoice.refundCreditCents || 0) - Number(invoice.creditAmountCents || 0) - Number(invoice.stripeCreditAmountCents || 0) - Number(invoice.disputeCreditCents || 0), 0);
-};
+export { invoiceBalanceCents } from './financialMetrics';
 
 export const getSubscriptionBillingPeriodPreview = (subscription = {}) => billingPeriod(subscription);
 

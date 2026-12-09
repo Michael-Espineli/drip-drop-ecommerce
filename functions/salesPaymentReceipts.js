@@ -6,6 +6,7 @@ const {billingActor}=require('./billingAccess');
 const {documentId,fail}=require('./companyActor');
 const {hash,millis}=require('./billingMath');
 const {randomUUID}=require('node:crypto');
+const {resolveCompanyEmailHeaders,resolveEmailDeliveryRecipient}=require('./emailDelivery');
 const posted=row=>row && (row.grossPosted===true || ['posted','partiallyRefunded','refunded','disputed','reversed'].includes(row.status));
 const escape=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -53,7 +54,7 @@ function createSalesPaymentReceipts(db,{now=()=>new Date(),send,resolveDelivery}
     try {
       const email=job.invoice.email || job.invoice.billingEmail || job.invoice.customerEmail;
       if(!email)throw Error('The customer billing email is missing.');
-      const delivery=await (resolveDelivery || require('./emailDelivery').resolveEmailDeliveryRecipient)(email);
+      const delivery=await (resolveDelivery || resolveEmailDeliveryRecipient)(email);
       const currency=job.payment.currency || job.invoice.currency || 'usd',money=cents=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(cents/100);
       const gross=Number(job.payment.amountCents),returned=Number(job.payment.refundedAmountCents || 0),reversed=Number(job.payment.reversedAmountCents || 0),net=Math.max(0,gross-returned-reversed);
       const companyName=job.company.name || job.company.companyName || 'Your pool company',number=job.invoice.invoiceNumber || job.payment.invoiceId;
@@ -62,8 +63,8 @@ function createSalesPaymentReceipts(db,{now=()=>new Date(),send,resolveDelivery}
       if(job.invoice.emailDelivery?.reviewAccessToken)url.searchParams.set('accessToken',job.invoice.emailDelivery.reviewAccessToken);
       else url.pathname=`/client/billing/invoices/${encodeURIComponent(job.payment.invoiceId)}`;
       const lines=[`${companyName} payment receipt`,`Invoice ${number}`,`Original payment: ${money(gross)}`,`Refunded: ${money(returned)}`,`Reversed / disputed: ${money(reversed)}`,`Net payment: ${money(net)}`,`Payment status: ${job.payment.status}`,`Method: ${job.payment.method || 'other'}`,`Invoice: ${url}`];
-      const fromEmail=process.env.SEND_GRID_FROM_EMAIL || job.settings.fromEmail || 'mespineli@dripdrop-poolapp.com';
-      const message={to:delivery.actualTo,from:{email:fromEmail,name:companyName},replyTo:job.settings.replyToEmail || job.company.email || fromEmail,subject:`${companyName} payment receipt — ${number}`,text:lines.join('\n'),html:`<h1>${escape(companyName)} payment receipt</h1>${lines.slice(1,-1).map(line=>`<p>${escape(line)}</p>`).join('')}<p><a href="${escape(url.toString())}">View invoice and payment history</a></p>`};
+      const {from,replyTo}=resolveCompanyEmailHeaders({companyId:job.payment.companyId,company:job.company,settings:job.settings});
+      const message={to:delivery.actualTo,from:{email:from,name:companyName},replyTo,subject:`${companyName} payment receipt — ${number}`,text:lines.join('\n'),html:`<h1>${escape(companyName)} payment receipt</h1>${lines.slice(1,-1).map(line=>`<p>${escape(line)}</p>`).join('')}<p><a href="${escape(url.toString())}">View invoice and payment history</a></p>`};
       const provider=send || (async message=>{if(!process.env.SEND_GRID_API_KEY?.startsWith('SG.'))throw Error('SendGrid is not configured.');const mail=require('@sendgrid/mail');mail.setApiKey(process.env.SEND_GRID_API_KEY);return mail.send(message);});
       const response=await provider(message);
       await db.runTransaction(async tx=>{const saved=await tx.get(ref);if(saved.data()?.status!=='sending')return;tx.set(ref,{status:'sent',sentAt:now(),to:delivery.actualTo,intendedTo:delivery.intendedTo,testMode:delivery.testMode,messageId:response?.[0]?.headers?.['x-message-id'] || ''},{merge:true});tx.set(paymentRef,{receiptEmailStatus:'sent',receiptEmailSentAt:now()},{merge:true});});

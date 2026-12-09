@@ -23,6 +23,7 @@ import {
     PencilSquareIcon,
     PlusIcon,
     PresentationChartLineIcon,
+    QrCodeIcon,
     TrashIcon,
     WrenchScrewdriverIcon,
     XMarkIcon,
@@ -52,6 +53,7 @@ import {
     normalizeCustomerTags,
 } from '../../../utils/customerTags';
 import {
+    getBodyOfWaterIsActive,
     getCustomerDisplayName,
     getCustomerLifecycleLabel,
     normalizeAddress,
@@ -91,6 +93,7 @@ import { deleteEquipmentWithSubcollections } from '../../../utils/equipmentDelet
 import { endCustomerPipelineRowsForInactiveCustomer } from '../../../utils/customerPipeline';
 import ShareItemButton from '../../components/share/ShareItemButton';
 import CreateJobFlowLauncher from '../jobs/CreateJobFlowLauncher';
+import PoolHistoryShareDialog from './PoolHistoryShareDialog';
 import {
     CREATE_JOBS_PERMISSION_ID,
     CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID,
@@ -2268,6 +2271,7 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
     const [showPastEquipment, setShowPastEquipment] = useState(false);
     const [loading, setLoading] = useState(true);
     const [editingBodyOfWaterId, setEditingBodyOfWaterId] = useState('');
+    const [sharingBodyOfWaterId, setSharingBodyOfWaterId] = useState('');
     const [bodyOfWaterEditForm, setBodyOfWaterEditForm] = useState(getBodyOfWaterEditForm());
     const [savingBodyOfWaterEdit, setSavingBodyOfWaterEdit] = useState(false);
     const [movingEquipmentId, setMovingEquipmentId] = useState('');
@@ -2283,6 +2287,8 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
     const { can, requirePermission } = useCompanyPermissions();
     const db = getFirestore();
     const navigate = useNavigate();
+    const canSharePoolHistory = ['10', '40', '50', '54', '240'].every(can);
+    const sharingBodyOfWater = canSharePoolHistory && bodiesOfWater.find((bow) => bow.id === sharingBodyOfWaterId);
     const canScheduleTemplateWorkOrders =
         can(CREATE_JOBS_PERMISSION_ID) ||
         can(CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID) ||
@@ -2309,7 +2315,10 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
                 const bodiesById = new Map([
                     ...customerBowSnap.docs,
                     ...locationBowSnap.docs,
-                ].map(d => [d.id, { id: d.id, ...d.data() }]));
+                ].map((bodyDoc) => {
+                    const body = bodyDoc.data();
+                    return [bodyDoc.id, { ...body, id: bodyDoc.id, isActive: getBodyOfWaterIsActive(body) }];
+                }));
                 const nextCustomerBodiesOfWater = Array.from(bodiesById.values())
                     .sort((left, right) => getBodyOfWaterLabel(left).localeCompare(getBodyOfWaterLabel(right)));
 
@@ -2958,7 +2967,7 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
             title="Bodies of Water"
             compact
             actions={
-                <Link
+                can('52') && <Link
                     to={`/company/bodiesOfWater/createNew/${customerId}/${location.id}`}
                     className="text-sm font-semibold text-white bg-blue-600 px-3 py-1.5 rounded-md hover:bg-blue-700 shadow-sm transition"
                 >
@@ -3051,6 +3060,16 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
                                     >
                                         View Details
                                     </Link>
+                                    {canSharePoolHistory && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setSharingBodyOfWaterId(bow.id)}
+                                            className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
+                                        >
+                                            <QrCodeIcon className="h-4 w-4" aria-hidden="true" />
+                                            Public History QR
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         </li>
@@ -3062,6 +3081,18 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
                 </ul>
             )}
         </InfoCard>
+
+        {sharingBodyOfWater && sharingBodyOfWater.serviceLocationId === location.id && (
+            <PoolHistoryShareDialog
+                key={`${recentlySelectedCompany}/${location.id}/${sharingBodyOfWater.id}`}
+                companyId={recentlySelectedCompany}
+                customerId={customerId}
+                serviceLocationId={location.id}
+                bodyOfWaterId={sharingBodyOfWater.id}
+                bodyName={getBodyOfWaterLabel(sharingBodyOfWater)}
+                onClose={() => setSharingBodyOfWaterId('')}
+            />
+        )}
 
 	        <InfoCard
 		            title={`Equipment (${visibleEquipment.length})`}
@@ -5638,9 +5669,7 @@ export default function CustomerDetails() {
         const inactiveServiceLocationDocs = serviceLocationDocs.filter((locationDoc) => (
             (locationDoc.data()?.isActive ?? locationDoc.data()?.active ?? true) === false
         ));
-        const inactiveBodyOfWaterDocs = bodyOfWaterDocs.filter((bodyDoc) => (
-            (bodyDoc.data()?.isActive ?? bodyDoc.data()?.active ?? true) === false
-        ));
+        const inactiveBodyOfWaterDocs = bodyOfWaterDocs.filter((bodyDoc) => !getBodyOfWaterIsActive(bodyDoc.data()));
         const inactiveEquipmentDocs = equipmentDocs.filter((equipmentDoc) => (
             (equipmentDoc.data()?.isActive ?? equipmentDoc.data()?.active ?? true) === false
         ));
@@ -5879,7 +5908,7 @@ export default function CustomerDetails() {
                   backLink={{ to: "/company/customers", label: "Back to Customers" }}
                 >
                     <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                        <div>
+                        <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                                 <StatusBadge tone={customer.active ? 'emerald' : 'rose'}>
                                     {getCustomerLifecycleLabel(customer)}
@@ -5894,9 +5923,36 @@ export default function CustomerDetails() {
                                 ))}
                             </div>
 
-                            <p className="mt-2 max-w-3xl text-sm text-slate-600">
+                            <p className="mt-2 max-w-3xl break-words text-sm text-slate-600">
                                 {[customer.email, customer.phoneNumber].filter(Boolean).join(' · ') || 'No contact details saved'}
                             </p>
+                            <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-700">
+                                <div>
+                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Customer Reference</dt>
+                                    <dd className="break-words font-semibold text-slate-900">
+                                        {displayReferenceValue(customer.internalId || customer.company || customer.displayName || customer.email || 'Customer', 'Customer')}
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Billing Address</dt>
+                                    <dd className="break-words">{billingAddress || 'Not set'}</dd>
+                                </div>
+                                <div>
+                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current View</dt>
+                                    <dd className="font-semibold text-slate-900">{selectedSection.label}</dd>
+                                </div>
+                                {customerInviteLink && (
+                                    <div>
+                                        <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Client Invite</dt>
+                                        <dd>
+                                            <a href={customerInviteLink} className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline" target="_blank" rel="noreferrer">
+                                                <EnvelopeIcon className="h-4 w-4 flex-none" aria-hidden="true" />
+                                                Open invite landing page
+                                            </a>
+                                        </dd>
+                                    </div>
+                                )}
+                            </dl>
                         </div>
 
                         <div className="flex flex-wrap gap-2">
@@ -5952,8 +6008,8 @@ export default function CustomerDetails() {
                     </div>
                 </WorkspaceRecordHeader>
 
-                <section className="grid gap-4 xl:grid-cols-[360px_minmax(0,1fr)] xl:gap-6">
-                    <aside className="space-y-4">
+                <section className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-6">
+                    <aside className="min-w-0 space-y-4 lg:order-2">
                         <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
                             <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">Sections</h2>
                             <div className="mt-3 space-y-2">
@@ -5977,66 +6033,6 @@ export default function CustomerDetails() {
                                     );
                                 })}
                             </div>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-200 bg-white p-3 text-sm shadow-sm sm:p-4">
-                            <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">Customer Snapshot</h2>
-                            <dl className="mt-3 space-y-3">
-                                <div>
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Customer Reference</dt>
-                                    <dd className="mt-1 font-semibold text-slate-900">
-                                        {displayReferenceValue(customer.internalId || customer.company || customer.displayName || customer.email || "Customer", "Customer")}
-                                    </dd>
-                                </div>
-                                <div>
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Email</dt>
-                                    <dd className="mt-1 break-all text-slate-700">{customer.email || "Not set"}</dd>
-                                </div>
-                                <div>
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Client Invite</dt>
-                                    <dd className="mt-1">
-                                        {customerInviteLink ? (
-                                            <a
-                                                href={customerInviteLink}
-                                                className="inline-flex max-w-full items-center gap-1 rounded-md border border-blue-100 bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
-                                                target="_blank"
-                                                rel="noreferrer"
-                                            >
-                                                <EnvelopeIcon className="h-4 w-4 flex-none" />
-                                                <span className="truncate">Open invite landing page</span>
-                                            </a>
-                                        ) : (
-                                            <span className="text-slate-500">Not created</span>
-                                        )}
-                                    </dd>
-                                </div>
-                                <div>
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Phone</dt>
-                                    <dd className="mt-1 text-slate-700">{customer.phoneNumber || "Not set"}</dd>
-                                </div>
-                                <div className="border-t border-slate-200 pt-3">
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Billing Address</dt>
-                                    <dd className="mt-1 text-slate-700">{billingAddress || "Not set"}</dd>
-                                </div>
-                                <div>
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Tags</dt>
-                                    <dd className="mt-1 flex flex-wrap gap-1.5">
-                                        {normalizeCustomerTags(customer.tags).length > 0 ? (
-                                            normalizeCustomerTags(customer.tags).map((tag) => (
-                                                <span key={tag} className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">
-                                                    {tag}
-                                                </span>
-                                            ))
-                                        ) : (
-                                            <span className="text-slate-500">No tags</span>
-                                        )}
-                                    </dd>
-                                </div>
-                                <div>
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current View</dt>
-                                    <dd className="mt-1 font-semibold text-slate-900">{selectedSection.label}</dd>
-                                </div>
-                            </dl>
                         </div>
 
                         <CustomerNotesSection customer={customer} compact />

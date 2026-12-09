@@ -1,7 +1,12 @@
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
 
 export const CATALOG_READY_STATUS = 'Catalog Ready';
 export const RECONCILED_STATUS = 'Reconciled';
+export const DECLINED_STATUS = 'Declined';
+export const EQUIPMENT_MATCH_DECLINE_REASONS = {
+  wrong_equipment: 'Wrong equipment',
+  keep_custom: 'I want to keep it custom',
+};
 
 const cleanText = (value) => String(value || '').trim();
 
@@ -27,6 +32,16 @@ export const hasCustomEquipmentCatalogValue = (equipment = {}, flags = getCustom
 
 export const universalEquipmentSuggestionIdForEquipment = (equipmentId) => `unv_equ_sug_${equipmentId}`;
 
+// A direct get on a missing suggestion cannot prove company ownership to Firestore.
+async function findCompanySuggestion(db, companyId, equipmentId, suggestionId) {
+  const snapshot = await getDocs(query(
+    collection(db, 'universalEquipmentSuggestions'),
+    where('companyId', '==', companyId),
+    where('equipmentId', '==', equipmentId)
+  ));
+  return snapshot.docs.find(item => item.id === suggestionId)?.data();
+}
+
 export const queueUniversalEquipmentSuggestion = async ({
   db,
   companyId,
@@ -35,6 +50,7 @@ export const queueUniversalEquipmentSuggestion = async ({
   equipment = {},
   source = 'companyEquipment',
   flags = getCustomEquipmentSuggestionFlags(equipment),
+  batch = null,
 }) => {
   const equipmentId = cleanText(equipment.id);
   if (!db || !companyId || !equipmentId || !hasCustomEquipmentCatalogValue(equipment, flags)) {
@@ -43,10 +59,11 @@ export const queueUniversalEquipmentSuggestion = async ({
 
   const suggestionId = universalEquipmentSuggestionIdForEquipment(equipmentId);
   const suggestionRef = doc(db, 'universalEquipmentSuggestions', suggestionId);
-  const existingSuggestion = await getDoc(suggestionRef);
-  const existingStatus = existingSuggestion.exists() ? cleanText(existingSuggestion.data().status) : '';
+  const existingSuggestion = batch ? null : await findCompanySuggestion(db, companyId, equipmentId, suggestionId);
+  const existingStatus = cleanText(existingSuggestion?.status);
+  if ([CATALOG_READY_STATUS, DECLINED_STATUS].includes(existingStatus)) return false;
 
-  await setDoc(suggestionRef, {
+  const payload = {
     id: suggestionId,
     status: existingStatus && existingStatus !== RECONCILED_STATUS ? existingStatus : 'New',
     source,
@@ -54,7 +71,7 @@ export const queueUniversalEquipmentSuggestion = async ({
     companyName,
     createdByUserId: cleanText(user?.uid),
     createdByUserEmail: cleanText(user?.email),
-    ...(existingSuggestion.exists() ? {} : {
+    ...(existingSuggestion ? {} : {
       createdAt: serverTimestamp(),
       createdAtMillis: Date.now(),
     }),
@@ -75,24 +92,31 @@ export const queueUniversalEquipmentSuggestion = async ({
     customMakeRequested: Boolean(flags.isCustomMake),
     customModelRequested: Boolean(flags.isCustomModel),
     notes: cleanText(equipment.notes),
-  }, { merge: true });
+  };
+  if (batch) {
+    batch.set(suggestionRef, payload);
+  } else {
+    await setDoc(suggestionRef, payload, { merge: true });
+  }
 
   return true;
 };
 
 export const markUniversalEquipmentSuggestionReconciled = async ({
   db,
+  companyId,
   user = null,
   equipment = {},
   match = equipment,
 }) => {
   const equipmentId = cleanText(equipment.id);
   const universalEquipmentId = catalogEquipmentIdFor(match);
-  if (!db || !equipmentId || !universalEquipmentId) return false;
+  if (!db || !companyId || !equipmentId || !universalEquipmentId) return false;
 
-  const suggestionRef = doc(db, 'universalEquipmentSuggestions', universalEquipmentSuggestionIdForEquipment(equipmentId));
-  const suggestionSnap = await getDoc(suggestionRef);
-  if (!suggestionSnap.exists()) return false;
+  const suggestionId = universalEquipmentSuggestionIdForEquipment(equipmentId);
+  const suggestion = await findCompanySuggestion(db, companyId, equipmentId, suggestionId);
+  if (!suggestion || [CATALOG_READY_STATUS, DECLINED_STATUS].includes(suggestion.status)) return false;
+  const suggestionRef = doc(db, 'universalEquipmentSuggestions', suggestionId);
 
   await updateDoc(suggestionRef, {
     status: RECONCILED_STATUS,
@@ -138,6 +162,7 @@ export const syncUniversalEquipmentSuggestionForEquipment = async ({
   if (catalogEquipmentIdFor(equipment)) {
     return markUniversalEquipmentSuggestionReconciled({
       db,
+      companyId,
       user,
       equipment,
       match: equipment,

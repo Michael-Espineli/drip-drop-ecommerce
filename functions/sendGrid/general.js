@@ -18,6 +18,8 @@ const { hasDraftTaskCharges, draftTaskChargeMessage } = require("../jobScopePric
 const { parseCustomerPresentation, supportsTotalOnly } = require("../invoicePresentation");
 const { documentId } = require("../companyActor");
 const {
+    getCompanyContactEmail,
+    resolveCompanyEmailHeaders,
     resolveEmailDeliveryRecipient,
     resolveCompanyEmailDeliveryRecipient,
     addDeliveryModeTemplateData,
@@ -196,14 +198,6 @@ const getCallableAuth = async (data, context, message) => {
         throw new HttpsError("unauthenticated", message);
     }
 };
-
-const getCompanyContactEmail = (companyData = {}) => (
-    companyData.email ||
-    companyData.companyEmail ||
-    companyData.billingEmail ||
-    companyData.mainContact?.email ||
-    ""
-);
 
 const getCompanyCustomerEmail = async ({ companyId, customerId }) => {
     if (!companyId || !customerId) return "";
@@ -749,8 +743,9 @@ const sendCompanyUserInviteEmailInternal = async ({
         : null;
     const emailConfig = emailConfigDoc?.exists ? emailConfigDoc.data() : {};
     const emailDelivery = resolveCompanyEmailDeliveryRecipient(inviteEmail);
-    const fromEmail = process.env.SEND_GRID_FROM_EMAIL || emailConfig.fromEmail || "info@dripdrop-poolapp.com";
-    const replyToEmail = emailConfig.replyToEmail || getCompanyContactEmail(companyData) || fromEmail;
+    const { from: fromEmail, replyTo: replyToEmail } = resolveCompanyEmailHeaders({
+        companyId: invite.companyId, company: companyData, settings: emailConfig,
+    });
     const templateId = process.env.SEND_GRID_COMPANY_USER_INVITE_TEMPLATE_ID || process.env.SENDGRID_COMPANY_USER_INVITE_TEMPLATE_ID || "";
     const inviteUrl = buildCompanyUserInviteUrl(baseUrl, inviteId);
     const redirectPath = `/company/invite/${inviteId}`;
@@ -1727,8 +1722,7 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
         throw new HttpsError("failed-precondition", "Company email is turned off.");
     }
 
-    const fromEmail = process.env.SEND_GRID_FROM_EMAIL || emailConfig.fromEmail || "info@dripdrop-poolapp.com";
-    const replyToEmail = emailConfig.replyToEmail || companyData.email || companyData.companyEmail || fromEmail;
+    const { from: fromEmail, replyTo: replyToEmail } = resolveCompanyEmailHeaders({ companyId, company: companyData, settings: emailConfig });
     const reviewAccessToken = uuidv4();
     const agreementForEmail = {
         ...agreement,
@@ -2098,8 +2092,7 @@ const sendSalesInvoiceEmailCore = async ({
         throw new HttpsError("failed-precondition", "Company email is turned off.");
     }
 
-    const fromEmail = process.env.SEND_GRID_FROM_EMAIL || emailConfig.fromEmail || "mespineli@dripdrop-poolapp.com";
-    const replyToEmail = emailConfig.replyToEmail || companyData.email || companyData.companyEmail || fromEmail;
+    const { from: fromEmail, replyTo: replyToEmail } = resolveCompanyEmailHeaders({ companyId, company: companyData, settings: emailConfig });
     const reviewAccessToken = uuidv4();
     const invoiceUrl = buildUrl(invoiceBaseUrl, `/customer/invoices/${invoiceId}`, {
         email: invoice.email,
@@ -2349,7 +2342,6 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
 
         const companyData = companyDoc.data();
         const companyName = companyData.name || serviceStopData.companyName || "Your Pool Company";
-        const companyContactEmail = getCompanyContactEmail(companyData);
 
         console.log("Company data:", companyData);
 
@@ -2566,7 +2558,7 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
         };
 
         // 6. Build SendGrid Message
-        let replyToEmail = emailConfigData.replyToEmail || companyContactEmail || "info@dripdrop-poolapp.com"
+        const headers = resolveCompanyEmailHeaders({ companyId, company: companyData, settings: emailConfigData });
         const serviceReportTemplateData = addDeliveryModeTemplateData({
             subject: categoryEmailSetting.emailSubject || `${companyName} Service Stop Recap`,
             preHeader: categoryEmailSetting.emailBody || "Your service stop recap is ready.",
@@ -2602,8 +2594,7 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
         const msg = {
 
             to: emailDelivery.actualTo,
-            from: "info@dripdrop-poolapp.com",
-            replyTo: replyToEmail,
+            ...headers,
             templateId: categoryEmailSetting.sendGridTemplateId || DEFAULT_SERVICE_STOP_REPORT_TEMPLATE_ID,
             dynamicTemplateData: serviceReportTemplateData
         };
@@ -2672,9 +2663,8 @@ exports.sendJobEstimateEmail = legacyCallable(async (data, context) => {
         }
 
         const serviceStopData = ssdoc.data();
-        if (serviceStopData.otherCompany) {
-            companyId = serviceStopData.contractedCompanyId || companyId;
-        }
+        const contractedCompanyId = serviceStopData.otherCompany && serviceStopData.contractedCompanyId;
+        companyId = contractedCompanyId || companyId;
 
         const companyRef = db.collection("companies").doc(companyId);
         const companyDoc = await companyRef.get();
@@ -2689,9 +2679,18 @@ exports.sendJobEstimateEmail = legacyCallable(async (data, context) => {
         const companyData = companyDoc.data();
         const companyName = companyData.name || companyData.companyName || serviceStopData.companyName || "Your Pool Company";
         const emailConfigDoc = await companyRef.collection("settings").doc("emailConfiguration").get();
-        if (emailConfigDoc.exists && emailConfigDoc.data()?.emailIsOn === false) {
+        const emailConfig = emailConfigDoc.data() || {};
+        if (emailConfig.emailIsOn === false) {
             return { status: 200, account: "Company email is turned off" };
         }
+        const companyOwnsEstimate = companyId === (contractedCompanyId || mainCompanyId);
+        const canSendFromCompany = companyOwnsEstimate && context.auth?.uid && await userHasAnyCompanyPermission(context.auth.uid, companyId, [
+            FINANCE_PERMISSION_ID,
+            SEND_SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
+        ]);
+        const headers = resolveCompanyEmailHeaders({
+            companyId, company: companyData, settings: emailConfig, usePlatformFrom: !canSendFromCompany,
+        });
         const customerEmail = (
             serviceStopData.email ||
             serviceStopData.customerEmail ||
@@ -2731,8 +2730,7 @@ exports.sendJobEstimateEmail = legacyCallable(async (data, context) => {
         }, emailDelivery);
         const msg = {
             to: emailDelivery.actualTo,
-            from: 'mespineli@dripdrop-poolapp.com ',
-            replyTo: getCompanyContactEmail(companyData) || 'info@dripdrop-poolapp.com',
+            ...headers,
             templateId: 'd-566087cd96864db0a07167e8a080cc12',
             dynamicTemplateData: templateData
         };
@@ -2761,6 +2759,7 @@ exports.sendJobEstimateEmail = legacyCallable(async (data, context) => {
 });
 
 exports.sendInvoiceEmail = legacyCallable(async (data, context) => {
+    const callableAuth = await getCallableAuth(data, context, 'Sign in to send an invoice.');
 
     console.log('Send Service Report On Finish')
 
@@ -2784,19 +2783,26 @@ exports.sendInvoiceEmail = legacyCallable(async (data, context) => {
         }
 
         const invoiceData = invoiceDoc.data();
-        const companyRef = db.collection("companies").doc(invoiceData.receiverId);
-        const companyDoc = await companyRef.get();
+        const receiverCompanyId = invoiceData.receiverId;
+        const senderCompanyId = invoiceData.senderId || receiverCompanyId;
+        if (!(await userHasCompanyAccess(callableAuth.uid, senderCompanyId))) {
+            throw new HttpsError('permission-denied', 'Manage Customer Billing permission is required.');
+        }
+        const receiverDoc = await db.collection("companies").doc(receiverCompanyId).get();
 
-        if (!companyDoc.exists) {
+        if (!receiverDoc.exists) {
             return {
                 status: 404,
                 error: "Receiver company not found"
             };
         }
 
-        const companyData = companyDoc.data();
-        const companyName = companyData.name || companyData.companyName || invoiceData.receiverName || "Your Pool Company";
-        const intendedEmail = invoiceData.email || invoiceData.receiverEmail || getCompanyContactEmail(companyData);
+        const senderRef = db.collection("companies").doc(senderCompanyId);
+        const sender = senderCompanyId === receiverCompanyId ? receiverDoc : await senderRef.get();
+        const settings = await senderRef.collection("settings").doc("emailConfiguration").get();
+        const headers = resolveCompanyEmailHeaders({ companyId: senderCompanyId, company: sender.data(), settings: settings.data() });
+        const companyName = sender.data()?.name || sender.data()?.companyName || invoiceData.senderName || "Your Pool Company";
+        const intendedEmail = invoiceData.email || invoiceData.receiverEmail || getCompanyContactEmail(receiverDoc.data());
         const emailDelivery = await resolveEmailDeliveryRecipient(intendedEmail);
         const lineItems = Array.isArray(invoiceData.lineItems) ? invoiceData.lineItems : [];
         const pushLineItems = lineItems.map((lineItem) => ({
@@ -2823,8 +2829,7 @@ exports.sendInvoiceEmail = legacyCallable(async (data, context) => {
         }, emailDelivery);
         const msg = {
             to: emailDelivery.actualTo,
-            from: 'mespineli@dripdrop-poolapp.com ',
-            replyTo: getCompanyContactEmail(companyData) || 'info@dripdrop-poolapp.com',
+            ...headers,
             templateId: 'd-16d13e4c5d7e4c6f91667c76a3513c41',
             dynamicTemplateData: templateData
         };
@@ -2839,6 +2844,7 @@ exports.sendInvoiceEmail = legacyCallable(async (data, context) => {
             testMode: emailDelivery.testMode
         };
     } catch (error) {
+        if (error instanceof HttpsError) throw error;
         console.error(
             "An error occurred when calling the Create New Recurring Service Stop API",
             error
@@ -2896,6 +2902,16 @@ exports.sendPaymentConfirmationEmail = legacyCallable(async (data, context) => {
 
         const companyData = companyDoc.data();
         const companyName = companyData.name || companyData.companyName || invoiceData.receiverName || "Your Pool Company";
+        const senderCompanyId = invoiceData.senderId || receiverCompanyId;
+        const senderRef = db.collection("companies").doc(senderCompanyId);
+        const [sender, settings] = await Promise.all([
+            senderCompanyId === receiverCompanyId ? companyDoc : senderRef.get(),
+            senderRef.collection("settings").doc("emailConfiguration").get(),
+        ]);
+        const canSendFromCompany = senderCompanyId === receiverCompanyId || await userHasCompanyAccess(callableAuth.uid, senderCompanyId);
+        const headers = resolveCompanyEmailHeaders({
+            companyId: senderCompanyId, company: sender.data(), settings: settings.data(), usePlatformFrom: !canSendFromCompany,
+        });
         const intendedEmail = invoiceData.email || invoiceData.receiverEmail || getCompanyContactEmail(companyData);
         const emailDelivery = await resolveEmailDeliveryRecipient(intendedEmail);
         const lineItems = Array.isArray(invoiceData.lineItems) ? invoiceData.lineItems : [];
@@ -2923,8 +2939,7 @@ exports.sendPaymentConfirmationEmail = legacyCallable(async (data, context) => {
         }, emailDelivery);
         const msg = {
             to: emailDelivery.actualTo,
-            from: 'mespineli@dripdrop-poolapp.com ',
-            replyTo: getCompanyContactEmail(companyData) || 'info@dripdrop-poolapp.com',
+            ...headers,
             templateId: 'd-6f7f138176c747be80aabd671e67577a',
             dynamicTemplateData: templateData
         };

@@ -1,4 +1,4 @@
-import { reportCatalog } from './reportCatalog';
+import { reportCatalog, reportSourcePermissions } from './reportCatalog';
 import { generateReport, loadReportSources, prepareReportContext, reportSourcePlan, validateReportOptions } from './reportRuntime';
 import { agreementRevenueCentsForRange, purchasePreTaxCents, purchaseTotalCents } from './reportEngine';
 import { csvCell, printableReportHtml, reportSummarySheetRows } from './reportExport';
@@ -6,6 +6,7 @@ import { generateJSON, exportJSON, performanceNoteJSON } from './nativeReportRun
 
 const options = (reportType = 'readings', overrides = {}) => ({ companyId: 'company', reportType, mode: 'summary', groupBy: 'company',
   dateRange: { start: '2026-11-01', end: '2026-11-30' }, canViewPayrollInformation: true,
+  reportPermissions: reportSourcePermissions, asOf: '2026-12-08T12:00:00',
   readingHealthFilters: { templateId: 'ph', operator: 'gt', threshold: '8' },
   readingPerformanceStandards: [{ id: 'high-ph', templateId: 'ph', operator: 'gt', threshold: '8' }], readingPerformanceView: 'users', ...overrides });
 const date = '2026-11-10T12:00:00';

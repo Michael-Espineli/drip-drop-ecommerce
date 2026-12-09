@@ -1,0 +1,160 @@
+.public-company-profile {
+    --workspace-blue-bg: var(--color-primary-soft);
+    --workspace-blue-border: var(--color-border-strong);
+    --workspace-blue-text: var(--color-primary);
+    --workspace-blue-hover: var(--color-surface-strong);
+    --workspace-blue-active: var(--color-primary);
+    --workspace-slate-bg: var(--color-surface);
+    --workspace-slate-border: var(--color-border);
+    --workspace-slate-text: var(--color-text);
+    --workspace-slate-hover: var(--color-surface-soft);
+    --workspace-slate-active: var(--color-primary);
+    min-height: 100vh;
+    background: var(--color-page-bg);
+    color: var(--color-text);
+}
+
+.public-company-shell {
+    width: min(100%, 68rem);
+    margin-inline: auto;
+    padding-inline: clamp(1rem, 3vw, 1.75rem);
+}
+
+.public-company-nav {
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-surface);
+}
+
+.public-company-nav .workspace-wordmark {
+    min-height: 44px;
+}
+
+.public-company-header {
+    overflow: hidden;
+}
+
+.public-company-header .workspace-header-identity {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: clamp(1rem, 2.5vw, 1.5rem);
+}
+
+.public-company-header .workspace-header-eyebrow {
+    display: flex;
+    align-items: center;
+    gap: .375rem;
+}
+
+.public-company-header .workspace-header-title {
+    font-size: clamp(1.375rem, 3vw, 2rem);
+}
+
+.public-company-mark {
+    display: grid;
+    flex: none;
+    width: clamp(3rem, 7vw, 4rem);
+    height: clamp(3rem, 7vw, 4rem);
+    place-items: center;
+    border: 1px solid #ffffff26;
+    border-radius: var(--app-card-radius, .5rem);
+    background: #ffffff1f;
+    color: #dbeafe;
+    overflow: hidden;
+}
+
+.public-company-mark img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.public-company-mark svg {
+    width: 55%;
+}
+
+.public-company-cover {
+    display: block;
+    width: 100%;
+    height: clamp(5.5rem, 13vw, 9rem);
+    background: var(--color-surface-soft);
+    object-fit: cover;
+    object-position: center;
+}
+
+.public-company-header:has(.public-company-cover) .workspace-header-identity {
+    border-radius: 0;
+}
+
+.public-company-actions .workspace-button {
+    min-height: 44px;
+}
+
+.public-company-actions .public-company-primary {
+    border-color: var(--color-primary);
+    background: var(--color-primary);
+    color: var(--color-primary-text);
+}
+
+.public-company-actions .public-company-primary:hover:not(:disabled) {
+    border-color: var(--color-primary-hover);
+    background: var(--color-primary-hover);
+}
+
+.public-company-actions .public-company-website {
+    --workspace-button-bg: var(--workspace-cyan-bg, var(--workspace-blue-bg));
+    --workspace-button-border: var(--workspace-cyan-border, var(--workspace-blue-border));
+    --workspace-button-text: var(--workspace-cyan-text, var(--workspace-blue-text));
+    --workspace-button-hover: var(--workspace-cyan-hover, var(--workspace-blue-hover));
+    --workspace-button-active: var(--workspace-cyan-active, var(--workspace-blue-active));
+}
+
+.public-company-panel {
+    min-width: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--app-card-radius, .5rem);
+    background: var(--color-surface);
+}
+
+.public-company-panel .workspace-section-header {
+    gap: .75rem;
+    padding: 1rem 1rem 0;
+    border: 0;
+}
+
+.public-company-panel-content {
+    padding: .875rem 1rem 1rem;
+    color: var(--color-text-muted);
+}
+
+.public-company-services {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    gap: .5rem;
+}
+
+.public-company-item {
+    min-width: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--app-card-radius, .5rem);
+    background: var(--color-surface-soft);
+    color: var(--color-text);
+    overflow-wrap: anywhere;
+}
+
+a.public-company-item:hover {
+    border-color: var(--workspace-blue-border);
+    background: var(--workspace-blue-bg);
+}
+
+.public-company-profile a:focus-visible,
+.public-company-profile button:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 3px;
+}
+
+@media (max-width: 480px) {
+    .public-company-actions .public-company-primary {
+        flex: 1 0 100%;
+    }
+}

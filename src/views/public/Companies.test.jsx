@@ -54,3 +54,39 @@ test('service phrases are searchable in the directory and appear as separate pro
   expect(screen.getByText('Custom Water Testing')).toBeInTheDocument();
   expect(screen.queryByText('equipment_repair')).not.toBeInTheDocument();
 });
+
+test('the public profile keeps company branding, service and contact actions available', async () => {
+  const company = {
+    id: 'pool-care',
+    name: 'Pool Care',
+    verified: true,
+    logoUrl: '/pool-care-logo.png',
+    publicHeaderImageUrl: '/pool-care-cover.jpg',
+    bio: 'Local pool and spa care.',
+    phoneNumber: '+16195550100',
+    email: 'care@example.com',
+    website: 'example.com',
+    serviceAreas: ['La Mesa'],
+    serviceZipCodes: ['91942', '91941'],
+  };
+  httpsCallable.mockReturnValue(async () => ({ data: { status: 200, company } }));
+
+  render(
+    <MemoryRouter initialEntries={['/companies/profile/pool-care']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <Routes>
+        <Route path="/companies/profile/:companyId" element={<CompanyPublicProfile />} />
+      </Routes>
+    </MemoryRouter>
+  );
+
+  expect(await screen.findByRole('heading', { name: company.name, level: 1 })).toBeVisible();
+  expect(screen.getByText('Verified company')).toBeVisible();
+  expect(screen.getByRole('region', { name: 'About' })).toHaveTextContent(company.bio);
+  const serviceArea = screen.getByRole('region', { name: 'Service Area' });
+  expect(serviceArea).toHaveTextContent('La Mesa');
+  expect(serviceArea).toHaveTextContent('91942, 91941');
+  expect(screen.getByRole('link', { name: 'Request service' })).toHaveAttribute('href', '/request-service/pool-care');
+  expect(screen.getByRole('link', { name: 'Visit website' })).toHaveAttribute('href', 'https://example.com');
+  expect(screen.getByRole('link', { name: /phone/i })).toHaveAttribute('href', 'tel:+16195550100');
+  expect(screen.getByRole('link', { name: /email/i })).toHaveAttribute('href', 'mailto:care@example.com');
+});

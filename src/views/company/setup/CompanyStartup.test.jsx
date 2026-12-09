@@ -1,11 +1,12 @@
 import React, { useState } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { httpsCallable } from "firebase/functions";
 import { getDoc, getDocs, getDocsFromServer, writeBatch } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import useFeatureFlagDocument from "../../../hooks/useFeatureFlagDocument";
 import CreateNewCompany from "../companySelection/CreateNewCompany";
+import NoCompanySelected from "../NoCompanySelected";
 import CustomerExportImport from "../migration/CustomerExportImport";
 import CompanySetupGuide from "./CompanySetupGuide";
 
@@ -14,6 +15,8 @@ jest.mock("../../../hooks/useFeatureFlagDocument", () => ({ __esModule: true, de
 jest.mock("../../../utils/config", () => ({ db: {} }));
 jest.mock("../../../utils/appDialog", () => ({ appConfirm: async () => true }));
 jest.mock("../sales/components/BillingReadinessCard", () => () => null);
+jest.mock("../../dashboard/components/RecentChatsWidget", () => () => null);
+jest.mock("../../dashboard/components/InvitesWidget", () => () => null);
 jest.mock("firebase/functions", () => ({ getFunctions: jest.fn(), httpsCallable: jest.fn() }));
 jest.mock("firebase/firestore", () => ({
   collection: (_, ...parts) => parts.join("/"),
@@ -50,6 +53,7 @@ function StartupRoutes({ initialCompany = null, sales = false }) {
       setRecentlySelectedCompanyName: jest.fn(),
     }}>
       <Routes>
+        <Route path="/company/dashboard" element={<NoCompanySelected />} />
         <Route path="/company/create-new" element={<CreateNewCompany />} />
         <Route path="/company/setup-guide" element={<CompanySetupGuide />} />
         <Route path="/company/setup-guide/import-customers" element={<CustomerExportImport fromSetupGuide />} />
@@ -82,6 +86,15 @@ beforeEach(() => {
   });
 });
 
+test("the Tech Hub create link opens the same company form as signup", async () => {
+  renderStartup("/company/dashboard");
+  fireEvent.click(screen.getByRole("link", { name: "Create Company" }));
+  expect(await screen.findByRole("heading", { name: "Create your company" })).toBeInTheDocument();
+  expect(screen.getAllByRole("textbox", { name: "Company address" })).toHaveLength(1);
+  expect(screen.getByLabelText("Website URL (optional)")).toBeVisible();
+  expect(screen.getByLabelText("Yelp URL (optional)")).toBeVisible();
+});
+
 test("all prebuilt options are preselected and the saved import choice drives the guide", async () => {
   const create = jest.fn().mockImplementation(async ({ startupOptions }) => {
     const read = getDoc.getMockImplementation();
@@ -93,6 +106,9 @@ test("all prebuilt options are preselected and the saved import choice drives th
   httpsCallable.mockReturnValue(create);
   renderStartup("/company/create-new");
 
+  expect(screen.getAllByRole("textbox", { name: "Company address" })).toHaveLength(1);
+  expect(screen.getByLabelText("Website URL (optional)")).toBeVisible();
+  expect(screen.getByLabelText("Yelp URL (optional)")).toBeVisible();
   expect(screen.getByRole("radio", { name: /Start with prebuilt options/ })).toBeChecked();
   expect(screen.getAllByRole("checkbox")).toHaveLength(4);
   expect(screen.getAllByRole("checkbox").every((option) => option.checked)).toBe(true);
@@ -105,12 +121,17 @@ test("all prebuilt options are preselected and the saved import choice drives th
   fireChange(/City/, "Example");
   fireChange(/State/, "CA");
   fireChange(/^ZIP code$/, "90001");
-  fireChange(/Phone number/, "5550100");
+  fireChange(/Business phone/, "5550100");
+  fireChange(/Website URL/, "https://example.test");
+  fireChange(/Yelp URL/, "https://www.yelp.com/biz/example");
   fireEvent.click(screen.getByRole("button", { name: "Create company and open guide" }));
 
   expect(await screen.findByRole("heading", { name: "Start by importing customers" })).toBeInTheDocument();
   expect(create).toHaveBeenCalledWith(expect.objectContaining({
     companyName: "Example Pool Care",
+    address: { streetAddress: "10 Example St", city: "Example", state: "CA", zipCode: "90001" },
+    websiteURL: "https://example.test",
+    yelpURL: "https://www.yelp.com/biz/example",
     startupOptions: {
       mode: "import",
       defaults: { userOnboarding: true, weeklyService: true, waterChemistry: true, payroll: false },
@@ -127,8 +148,7 @@ test("the guide keeps Stripe verification open when a connected account was only
     ? { docs: [{ id: "stripe_billing_readiness", data: () => ({ status: "complete" }) }] }
     : emptySnapshot);
   renderStartup("/company/setup-guide", { initialCompany: "new-company", sales: true });
-  const stripe = (await screen.findByRole("heading", { name: "Stripe billing readiness" })).closest("div").parentElement;
-  expect(within(stripe).getByText("Needs setup")).toBeInTheDocument();
+  expect(await screen.findByText("Stripe verification needed")).toBeInTheDocument();
   await waitFor(() => expect(writeBatch.mock.results[0].value.set).toHaveBeenCalledWith(
     expect.stringContaining("startupGuide/items/stripe_billing_readiness"),
     expect.objectContaining({ status: "open" }),

@@ -595,7 +595,7 @@ const Alerts = () => {
                             className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100"
                           >
                             <FaBell className="h-3.5 w-3.5" />
-                            Open
+                            {alert.type === "equipment_catalog_match" ? "Review match" : "Open"}
                           </Link>
                         )}
                         {alert.status !== ALERT_STATUS.read && !alertIsArchived(alert) && (

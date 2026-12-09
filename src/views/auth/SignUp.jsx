@@ -1,214 +1,186 @@
-import { userFacingErrorMessage } from '../../utils/permissionErrors';
-import React, { useState, useContext, useEffect } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { getAuth, createUserWithEmailAndPassword } from 'firebase/auth';
-import { getFirestore, doc, setDoc } from 'firebase/firestore';
-import toast from 'react-hot-toast';
-import { Context } from "../../context/AuthContext";
+import { createUserWithEmailAndPassword, getAuth } from 'firebase/auth';
+import { doc, runTransaction } from 'firebase/firestore';
+import { Context } from '../../context/AuthContext';
 import useFeatureFlagDocument from '../../hooks/useFeatureFlagDocument';
+import { db } from '../../utils/config';
 import { APP_LIVE_FEATURE_FLAG_ID } from '../../utils/models/FeatureFlag';
+import { userFacingErrorMessage } from '../../utils/permissionErrors';
 import AppLaunchCountdown from '../components/AppLaunchCountdown';
 
-const db = getFirestore();
-const auth = getAuth();
+const inputClass = 'mt-1 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-slate-900 shadow-sm focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-200';
+const signupPaths = [
+    { id: 'company', title: 'Set up a company', description: 'Enter your company details after creating your login.' },
+    { id: 'account', title: 'Create an account only', description: 'Go to the Tech Hub. You can create or join a company later.' },
+];
+
+function SignUpField({ label, name, ...props }) {
+    return (
+        <label className="block min-w-0 text-sm font-medium text-slate-700">
+            {label}
+            <input name={name} className={inputClass} required {...props} />
+        </label>
+    );
+}
 
 export default function SignUp() {
-    const [step, setStep] = useState(1);
-    const [formData, setFormData] = useState({
-        email: '',
-        password: '',
-        confirmPassword: '',
-        companyName: '',
-        firstName: '',
-        lastName: '',
-        phoneNumber: '',
-    });
-    const [loading, setLoading] = useState(false);
+    const { user, accountType } = useContext(Context);
+    const { loaded, enabled, releaseDate } = useFeatureFlagDocument(APP_LIVE_FEATURE_FLAG_ID);
     const navigate = useNavigate();
-    const {
-        loaded: appLaunchLoaded,
-        enabled: appIsLive,
-        releaseDate: appReleaseDate,
-    } = useFeatureFlagDocument(APP_LIVE_FEATURE_FLAG_ID);
-    const companyCreationOpen = appLaunchLoaded && appIsLive;
-    
-    const { user } = useContext(Context);
+    const [form, setForm] = useState({ firstName: '', lastName: '', email: '', password: '', confirmPassword: '' });
+    const [signupPath, setSignupPath] = useState('company');
+    const [saving, setSaving] = useState(false);
+    const [accountCreated, setAccountCreated] = useState(false);
+    const [error, setError] = useState('');
+    const submitting = useRef(false);
+    const auth = getAuth();
+    const signedInAccount = auth.currentUser || user;
+
     useEffect(() => {
-        if (!user) return;
-        if (user.accountType === 'Company') {
-            navigate('/company/dashboard');
-        } else if (user.accountType === 'Client') {
-            navigate('/client/dashboard');
+        if (!user || !accountType || saving) return;
+        if (accountType === 'Company') {
+            const destination = accountCreated && signupPath === 'company'
+                ? '/company/create-new'
+                : '/company/dashboard';
+            navigate(destination, { replace: true });
+        } else if (accountType === 'Client') {
+            navigate('/client/dashboard', { replace: true });
+        } else if (accountType === 'Admin') {
+            navigate('/admin/dashboard', { replace: true });
         }
+    }, [accountCreated, accountType, navigate, saving, signupPath, user]);
 
-    }, [user]);
-    const handleChange = (e) => {
-        const { name, value } = e.target;
-        setFormData((prev) => ({ ...prev, [name]: value }));
+    const handleChange = ({ target: { name, value } }) => {
+        setForm((previous) => ({ ...previous, [name]: value }));
     };
 
-    const handleNextStep = (e) => {
-        e.preventDefault();
-        const { email, password, confirmPassword } = formData;
+    const handleSignUp = async (event) => {
+        event.preventDefault();
+        if (submitting.current || accountCreated || !loaded || !enabled) return;
 
-        if (!email) {
-            return toast.error('Please enter your email address.');
+        const firstName = form.firstName.trim();
+        const lastName = form.lastName.trim();
+        const email = form.email.trim();
+        if (!firstName || !lastName) {
+            setError('Enter your first and last name.');
+            return;
         }
-        if (password.length < 8) {
-            return toast.error('Password must be at least 8 characters long.');
-        }
-        if (password !== confirmPassword) {
-            return toast.error('Passwords do not match.');
-        }
-
-        setStep(2);
-    };
-
-    const handleSignUp = async (e) => {
-        e.preventDefault();
-        const {firstName, lastName, phoneNumber, email, password } = formData;
-
-        if (!firstName || !lastName || !phoneNumber) {
-            return toast.error('Please fill out all fields.');
-        }
-
-        setLoading(true);
-
-        try {
-            // 1. Create Firebase Auth user
-            const userCred = await createUserWithEmailAndPassword(auth, email, password);
-            const user = userCred.user;
-            toast.success('Account created successfully!');
-
-            // 2. Create user document in Firestore
-            const newUser = {
-                accountType: 'Company',
-                dateCreated: new Date(),
-                firstName,
-                lastName,
-                email,
-                id: user.uid,
-                recentlySelectedCompany: '',
-                photoUrl: '',
-                stripeId: '',
-                stripeCustomerId: '',
-                exp: 0,
-                phoneNumber,
-                bio: '',
-            };
-            await setDoc(doc(db, 'users', user.uid), newUser);
-            toast.success('User profile saved!');
-
-            // 3. Call Cloud Function to create company
-            // const createCompany = httpsCallable(functions, 'createCompanyAfterSignUp');
-            // await createCompany({
-            //     ownerId: user.uid,
-            //     ownerName: `${firstName} ${lastName}`,
-            //     companyName,
-            //     email,
-            //     phoneNumber,
-            //     zipCodes: [],
-            //     services: [],
-            // });
-            // toast.success('Company profile created!');
-
-            // 4. Navigate to the next page
-            navigate('/company/settings');
-        } catch (error) {
-            console.error("Sign-up process failed:", error);
-            switch (error.code) {
-                case 'auth/email-already-in-use':
-                    toast.error(userFacingErrorMessage(error, 'This email address is already in use.'));
-                    setStep(1); 
-                    break;
-                case 'auth/invalid-email':
-                    toast.error(userFacingErrorMessage(error, 'The email address is not valid.'));
-                    setStep(1);
-                    break;
-                default:
-                    toast.error(userFacingErrorMessage(error, 'An unexpected error occurred. Please try again.'));
+        if (!auth.currentUser) {
+            if (form.password.length < 8) {
+                setError('Your password must be at least 8 characters.');
+                return;
             }
+            if (form.password !== form.confirmPassword) {
+                setError('Your passwords must match.');
+                return;
+            }
+        }
+
+        submitting.current = true;
+        setSaving(true);
+        setError('');
+        let account = auth.currentUser;
+        try {
+            if (!account) {
+                account = (await createUserWithEmailAndPassword(auth, email, form.password)).user;
+            }
+
+            const profileRef = doc(db, 'users', account.uid);
+            const created = await runTransaction(db, async (transaction) => {
+                if ((await transaction.get(profileRef)).exists()) return false;
+
+                transaction.set(profileRef, {
+                    id: account.uid,
+                    accountType: 'Company',
+                    dateCreated: new Date(),
+                    firstName,
+                    lastName,
+                    email: account.email || email,
+                    recentlySelectedCompany: '',
+                    photoUrl: '',
+                    stripeId: '',
+                    stripeCustomerId: '',
+                    exp: 0,
+                    bio: '',
+                });
+                return true;
+            });
+            setAccountCreated(created);
+        } catch (err) {
+            const messages = {
+                'auth/email-already-in-use': 'An account already uses this email. Sign in to continue.',
+                'auth/invalid-email': 'Enter a valid email address.',
+                'auth/weak-password': 'Choose a password with at least 8 characters.',
+            };
+            setError(userFacingErrorMessage(err, messages[err.code] || (
+                account ? 'Your sign-in was saved. Try again to finish setting up your account.' : 'Could not create your account. Please try again.'
+            )));
         } finally {
-            setLoading(false);
+            setSaving(false);
+            submitting.current = false;
         }
     };
-
-    const renderStepOne = () => (
-        <form onSubmit={handleSignUp} className="space-y-6">
-            <div className="text-center">
-                <h1 className="text-3xl font-bold text-gray-900">Create Your Company Account</h1>
-                <p className="mt-2 text-sm text-gray-600">Account Information</p>
-            </div>
-            <div className="flex gap-4">
-                <input name="firstName" type="text" value={formData.firstName} onChange={handleChange} placeholder="First Name" required className="w-full px-3 py-3 border border-gray-300 rounded-md shadow-sm"/>
-                <input name="lastName" type="text" value={formData.lastName} onChange={handleChange} placeholder="Last Name" required className="w-full px-3 py-3 border border-gray-300 rounded-md shadow-sm"/>
-            </div>
-            <input name="phoneNumber" type="tel" value={formData.phoneNumber} onChange={handleChange} placeholder="Phone Number" required className="w-full px-3 py-3 border border-gray-300 rounded-md shadow-sm"/>
-
-            <input name="email" type="email" value={formData.email} onChange={handleChange} placeholder="Email address" required className="w-full px-3 py-3 border border-gray-300 rounded-md shadow-sm"/>
-            <input name="password" type="password" value={formData.password} onChange={handleChange} placeholder="Password (8+ characters)" required className="w-full px-3 py-3 border border-gray-300 rounded-md shadow-sm"/>
-            <input name="confirmPassword" type="password" value={formData.confirmPassword} onChange={handleChange} placeholder="Confirm Password" required className="w-full px-3 py-3 border border-gray-300 rounded-md shadow-sm"/>
-
-            <button type="submit" disabled={loading} className="w-full py-3 px-4 rounded-md text-white bg-blue-600 hover:bg-blue-700 font-medium disabled:opacity-50">
-                {loading ? 'Creating Account...' : 'Complete Sign Up'}
-            </button>
-
-            <p className="text-center text-sm">
-                Already have an account?{' '} 
-                <Link to="/signIn"  className="font-medium text-blue-600 hover:text-blue-500">
-                    Sign In
-                </Link>
-            </p>
-
-            <p  className="text-center text-sm">
-                Have an invite code?{' '}
-                <Link to="/reedemInviteCode" className="font-medium text-blue-600 hover:text-blue-500">
-                    Redeem it here
-                </Link>
-            </p>
-        </form>
-    );
-
-    if (!companyCreationOpen) {
-        return (
-            <div className="min-h-screen bg-gray-50">
-                <header className="py-6 px-4 sm:px-6 lg:px-8">
-                    <Link to="/" className="text-2xl font-bold text-blue-600 hover:text-blue-700">Drip Drop</Link>
-                </header>
-                <main className="flex items-center justify-center px-4 py-12 sm:px-6 lg:px-8">
-                    <div className="w-full max-w-2xl">
-                        <AppLaunchCountdown
-                            loading={!appLaunchLoaded}
-                            releaseDate={appReleaseDate}
-                            title="Company signup opens soon"
-                            body="New company accounts are paused until Drip Drop goes live. Existing users can still sign in, and invited teammates can redeem an invite."
-                        />
-                        <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-                            <Link to="/signIn" className="inline-flex flex-1 justify-center rounded-md bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700">
-                                Sign In
-                            </Link>
-                            <Link to="/reedemInviteCode" className="inline-flex flex-1 justify-center rounded-md border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-                                Redeem Invite
-                            </Link>
-                        </div>
-                    </div>
-                </main>
-            </div>
-        );
-    }
-
 
     return (
-        <div className="bg-gray-50 min-h-screen">
-            <header className="py-6 px-4 sm:px-6 lg:px-8">
-                <Link to="/" className="text-2xl font-bold text-blue-600 hover:text-blue-700">Drip Drop</Link>
+        <div className="min-h-screen bg-slate-50">
+            <header className="px-4 py-6 sm:px-6 lg:px-8">
+                <Link to="/" className="text-2xl font-bold text-blue-700 hover:text-blue-800">Drip Drop</Link>
             </header>
-            <main className="flex items-center justify-center py-12 sm:px-6 lg:px-8">
-                <div className="max-w-md w-full">
-                    <div className="bg-white p-8 rounded-2xl shadow-lg">
-                        {renderStepOne()}
+            <main className="mx-auto max-w-xl px-4 pb-12 pt-5 sm:px-6">
+                {loaded && enabled ? (
+                    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+                        <h1 className="text-2xl font-semibold text-slate-950">{signedInAccount && !accountType ? 'Finish setting up your account' : 'Create your Drip Drop account'}</h1>
+                        <form onSubmit={handleSignUp} className="mt-6">
+                            <fieldset disabled={saving || accountCreated} className="min-w-0 space-y-4">
+                                <div role="radiogroup" aria-labelledby="signup-path-label" className="space-y-2">
+                                    <p id="signup-path-label" className="text-sm font-semibold text-slate-900">How do you want to get started?</p>
+                                    {signupPaths.map(({ id, title, description }) => (
+                                        <label key={id} className={`flex cursor-pointer items-start gap-3 rounded-md border p-3 ${signupPath === id ? 'border-blue-500 bg-blue-50' : 'border-slate-200'}`}>
+                                            <input type="radio" name="signupPath" value={id} checked={signupPath === id} onChange={() => setSignupPath(id)} className="mt-0.5 h-4 w-4 accent-blue-700" />
+                                            <span>
+                                                <span className="block text-sm font-semibold text-slate-950">{title}</span>
+                                                <span className="block text-sm text-slate-600">{description}</span>
+                                            </span>
+                                        </label>
+                                    ))}
+                                </div>
+                                <div className="grid gap-4 sm:grid-cols-2">
+                                    <SignUpField label="First name" name="firstName" value={form.firstName} onChange={handleChange} autoComplete="given-name" />
+                                    <SignUpField label="Last name" name="lastName" value={form.lastName} onChange={handleChange} autoComplete="family-name" />
+                                </div>
+                                <SignUpField label="Email address" name="email" type="email" value={signedInAccount?.email || form.email} onChange={handleChange} autoComplete="email" readOnly={Boolean(signedInAccount)} />
+                                {!signedInAccount && (
+                                    <>
+                                        <SignUpField label="Password (at least 8 characters)" name="password" type="password" value={form.password} onChange={handleChange} autoComplete="new-password" />
+                                        <SignUpField label="Confirm password" name="confirmPassword" type="password" value={form.confirmPassword} onChange={handleChange} autoComplete="new-password" />
+                                    </>
+                                )}
+                                {error && <p role="alert" className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
+                                <button type="submit" className="w-full rounded-md bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60" aria-live="polite">
+                                    {accountCreated ? (signupPath === 'company' ? 'Opening company setup…' : 'Opening Tech Hub…') : saving ? 'Saving your account…' : signedInAccount ? 'Finish account setup' : 'Create account'}
+                                </button>
+                            </fieldset>
+                        </form>
+                        <div className="mt-6 space-y-2 border-t border-slate-200 pt-4 text-center text-sm text-slate-600">
+                            <p>Already have an account? <Link to="/signIn" className="font-semibold text-blue-700 hover:underline">Sign in</Link></p>
+                            <p>Joining an existing company? <Link to="/reedemInviteCode" className="font-semibold text-blue-700 hover:underline">Redeem an invite</Link></p>
+                        </div>
                     </div>
-                </div>
+                ) : (
+                    <>
+                        <AppLaunchCountdown
+                            loading={!loaded}
+                            releaseDate={releaseDate}
+                            title="Drip Drop signup opens soon"
+                            body="You can sign in to an existing account or redeem a company invite."
+                        />
+                        <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+                            <Link to="/signIn" className="inline-flex flex-1 justify-center rounded-md bg-blue-700 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-800">Sign in</Link>
+                            <Link to="/reedemInviteCode" className="inline-flex flex-1 justify-center rounded-md border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">Redeem an invite</Link>
+                        </div>
+                    </>
+                )}
             </main>
         </div>
     );

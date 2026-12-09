@@ -34,6 +34,8 @@ function AdminQueueTemplate({
   emptyBody,
   rows = baseRows,
   primaryActionLabel,
+  onPrimaryAction,
+  children,
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedFilter, setSelectedFilter] = useState(filters?.[0]?.value || 'all');
@@ -72,12 +74,15 @@ function AdminQueueTemplate({
         {primaryActionLabel && (
           <button
             type="button"
+            onClick={onPrimaryAction}
             className="px-4 py-2 rounded-md font-semibold bg-[#efb12f] text-slate-950 hover:bg-[#efb12f]/90 transition"
           >
             {primaryActionLabel}
           </button>
         )}
       </div>
+
+      {children}
 
       <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {statCards.map((card) => (
@@ -141,7 +146,7 @@ function AdminQueueTemplate({
                 <tr key={row.id} className="hover:bg-slate-900/50">
                   {columns.map((column) => (
                     <td key={column.key} className="px-4 py-4 text-sm text-slate-200">
-                      {column.key === 'status' ? (
+                      {column.render ? column.render(row) : column.key === 'status' ? (
                         <StatusPill value={row[column.key]} />
                       ) : (
                         row[column.key] || '-'

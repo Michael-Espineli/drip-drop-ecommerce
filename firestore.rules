@@ -15,7 +15,7 @@ service cloud.firestore {
       return signedIn()
         && (
           isSuperMaster()
-          || request.auth.token.admin == true
+          || request.auth.token.get("admin", false) == true
 
         );
     }
@@ -443,6 +443,47 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function messagingEnabled() {
+      return get(/databases/$(database)/documents/featureFlags/feature_flag_001).data.enabled == true;
+    }
+
+    function chatCompany(data, companyId) {
+      return companyId is string && companyId != "" && companyId in [
+        data.get("companyId", ""), data.get("senderCompanyId", ""), data.get("receiverCompanyId", "")
+      ];
+    }
+
+    function canSendChatMessage(chat, companyId) {
+      return ((companyId == null || companyId == "") && chatParticipant(chat))
+        || (chatCompany(chat, companyId) && (
+          (chatParticipant(chat) && hasCompanyAccess(companyId))
+          || hasCompanyRolePermission(companyId, "300")
+        ));
+    }
+
+    function chatMessagePath(messageId) {
+      return /databases/$(database)/documents/messages/$(messageId);
+    }
+
+    function newChatMessage(chatId, messageId) {
+      return messageId is string
+        && !exists(chatMessagePath(messageId))
+        && existsAfter(chatMessagePath(messageId))
+        && getAfter(chatMessagePath(messageId)).data.chatId == chatId
+        && getAfter(chatMessagePath(messageId)).data.senderId == request.auth.uid;
+    }
+
+    function hasOnlyOwnReadChanges(before, after) {
+      let ownId = [request.auth.uid];
+      return after.diff(before).affectedKeys().hasOnly(["userWhoHaveNotRead", "unreadMessages", "readByUserIds"])
+        && after.get("userWhoHaveNotRead", []).removeAll(ownId) == before.get("userWhoHaveNotRead", []).removeAll(ownId)
+        && after.get("unreadMessages", []).removeAll(ownId) == before.get("unreadMessages", []).removeAll(ownId)
+        && after.get("readByUserIds", []).removeAll(ownId) == before.get("readByUserIds", []).removeAll(ownId)
+        && !(request.auth.uid in after.get("userWhoHaveNotRead", []))
+        && !(request.auth.uid in after.get("unreadMessages", []))
+        && request.auth.uid in after.get("readByUserIds", []);
+    }
+
     function chatParticipant(data) {
       return signedIn()
         && request.auth.uid in data.get("participantIds", []);
@@ -471,21 +512,6 @@ service cloud.firestore {
         && canReadChatData(get(chatPath(chatId)).data);
     }
 
-    function canReadChatByIdAfter(chatId) {
-      return signedIn()
-        && chatId is string
-        && existsAfter(chatPath(chatId))
-        && canReadChatData(getAfter(chatPath(chatId)).data);
-    }
-
-    function chatIncludesUserById(chatId, userId) {
-      return chatId is string
-        && userId is string
-        && exists(chatPath(chatId))
-        && get(chatPath(chatId)).data.participantIds is list
-        && userId in get(chatPath(chatId)).data.participantIds;
-    }
-
     function chatIncludesUserByIdAfter(chatId, userId) {
       return chatId is string
         && userId is string
@@ -494,20 +520,11 @@ service cloud.firestore {
         && userId in getAfter(chatPath(chatId)).data.participantIds;
     }
 
-    function chatIncludesCompanyById(chatId, companyId) {
-      return chatId is string
-        && companyId is string
-        && exists(chatPath(chatId))
-        && get(chatPath(chatId)).data.participantCompanyIds is list
-        && companyId in get(chatPath(chatId)).data.participantCompanyIds;
-    }
-
     function chatIncludesCompanyByIdAfter(chatId, companyId) {
       return chatId is string
         && companyId is string
         && existsAfter(chatPath(chatId))
-        && getAfter(chatPath(chatId)).data.participantCompanyIds is list
-        && companyId in getAfter(chatPath(chatId)).data.participantCompanyIds;
+        && chatCompany(getAfter(chatPath(chatId)).data, companyId);
     }
 
     match /users/{userId} {
@@ -537,19 +554,15 @@ service cloud.firestore {
 
       match /alerts/{alertId} {
         allow read, update, delete: if isSelf(userId);
-        allow create: if isSelf(userId)
-          || (
-            signedIn()
+        allow create: if (
+            isSelf(userId) && request.resource.data.get("source", "") != "chat"
+          ) || (
+            signedIn() && messagingEnabled()
+            && request.resource.data.source == "chat"
             && request.resource.data.recipientUserId == userId
             && request.resource.data.chatId is string
-            && (
-              canReadChatById(request.resource.data.chatId)
-              || canReadChatByIdAfter(request.resource.data.chatId)
-            )
-            && (
-              chatIncludesUserById(request.resource.data.chatId, userId)
-              || chatIncludesUserByIdAfter(request.resource.data.chatId, userId)
-            )
+            && newChatMessage(request.resource.data.chatId, request.resource.data.sourceId)
+            && chatIncludesUserByIdAfter(request.resource.data.chatId, userId)
           );
       }
     }
@@ -570,22 +583,30 @@ service cloud.firestore {
       allow delete: if false;
 
       match /alerts/{alertId} {
-        allow create: if hasCompanyAccess(companyId)
-          || (
-            signedIn()
+        allow create: if (
+            request.resource.data.get("source", "") != "chat" && hasCompanyAccess(companyId)
+          ) || (
+            signedIn() && messagingEnabled()
             && request.resource.data.recipientCompanyId == companyId
             && request.resource.data.chatId is string
             && request.resource.data.source == "chat"
-            && (
-              canReadChatById(request.resource.data.chatId)
-              || canReadChatByIdAfter(request.resource.data.chatId)
-            )
-            && (
-              chatIncludesCompanyById(request.resource.data.chatId, companyId)
-              || chatIncludesCompanyByIdAfter(request.resource.data.chatId, companyId)
-            )
+            && request.resource.data.title == "New company message"
+            && request.resource.data.name == "New company message"
+            && request.resource.data.message == "Open Messages to read this conversation."
+            && request.resource.data.description == request.resource.data.message
+            && request.resource.data.get("hasItem", false) == false
+            && !request.resource.data.keys().hasAny(["share"])
+            && request.resource.data.get("createdByName", "") == ""
+            && request.resource.data.get("itemName", "") == ""
+            && request.resource.data.get("relatedEntity", {}).get("label", "Conversation") == "Conversation"
+            && newChatMessage(request.resource.data.chatId, request.resource.data.sourceId)
+            && chatIncludesCompanyByIdAfter(request.resource.data.chatId, companyId)
           );
-        allow read, update, delete: if hasCompanyAccess(companyId);
+        allow read, delete: if hasCompanyAccess(companyId);
+        allow update: if hasCompanyAccess(companyId)
+          && ((resource.data.get("source", "") != "chat" && request.resource.data.get("source", "") != "chat")
+            || (resource.data.get("source", "") == "chat"
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read", "status", "readAt", "updatedAt"])));
       }
 
       function permitted(id) { return companyPermission(companyId, id); }
@@ -1255,6 +1276,28 @@ service cloud.firestore {
           allow delete: if permitted("14") || permitted("16");
         }
       }
+      match /serviceLocations/{locationId} {
+        function appendsNewBody(previousIds, nextIds) {
+          let bodyId = nextIds[previousIds.size()];
+          let bodyPath = /databases/$(database)/documents/companies/$(companyId)/bodiesOfWater/$(bodyId);
+          let body = getAfter(bodyPath);
+          return nextIds == previousIds.concat([bodyId])
+            && !(bodyId in previousIds) && !exists(bodyPath) && body != null
+            && body.data.id == bodyId && body.data.serviceLocationId == locationId
+            && body.data.customerId == resource.data.customerId;
+        }
+        function linksNewBody() {
+          let storedIds = resource.data.get("bodiesOfWaterId", []);
+          let previousIds = storedIds is list ? storedIds : (storedIds is string && storedIds != "" ? [storedIds] : []);
+          let nextIds = request.resource.data.get("bodiesOfWaterId", []);
+          return request.resource.data.diff(resource.data).affectedKeys().hasOnly(["bodiesOfWaterId"])
+            && nextIds is list && nextIds.size() == previousIds.size() + 1
+            && nextIds[previousIds.size()] is string && nextIds[previousIds.size()] != ""
+            && appendsNewBody(previousIds, nextIds);
+        }
+        allow update: if permitted("52") && linksNewBody();
+      }
+
       match /{companyCollection}/{document=**} {
         allow read: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 0);
         allow create: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 1) && (!(companyCollection in ["customers", "serviceLocations"]) || !request.resource.data.keys().hasAny(["serviceOnboarding", "firstServiceCompletedAt"]))
@@ -1297,23 +1340,38 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow read: if isDripDropAdmin() || canReadChatData(resource.data);
-      allow create: if signedIn() && chatParticipant(request.resource.data);
-      allow update: if canReadChatData(resource.data)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          "lastMessage", "lastMessageKind", "lastConversationLink", "mostRecentChat", "updatedAt", "userWhoHaveNotRead", "companyIdsWhoHaveNotRead", "readByUserIds", "unreadMessages"
-        ]);
+      allow read: if signedIn() && messagingEnabled() && (isDripDropAdmin() || canReadChatData(resource.data));
+      allow create: if signedIn() && messagingEnabled() && chatParticipant(request.resource.data)
+        && newChatMessage(chatId, request.resource.data.get("lastMessageId", null));
+      allow update: if signedIn() && messagingEnabled() && (
+        (canReadChatData(resource.data) && hasOnlyOwnReadChanges(resource.data, request.resource.data))
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "lastMessage", "lastMessageId", "lastMessageKind", "lastConversationLink", "mostRecentChat", "updatedAt",
+            "userWhoHaveNotRead", "companyIdsWhoHaveNotRead", "readByUserIds", "unreadMessages"
+          ])
+          && newChatMessage(chatId, request.resource.data.get("lastMessageId", null))
+          && canSendChatMessage(resource.data, getAfter(chatMessagePath(request.resource.data.lastMessageId)).data.get("senderCompanyId", ""))
+        )
+      );
       allow delete: if isDripDropAdmin();
     }
+
     match /messages/{messageId} {
-      allow create: if signedIn() && request.resource.data.senderId == request.auth.uid
-        && (canReadChatById(request.resource.data.chatId) || canReadChatByIdAfter(request.resource.data.chatId));
-      allow read: if signedIn() && canReadChatById(resource.data.chatId);
-      allow update: if signedIn() && canReadChatById(resource.data.chatId)
-        && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read", "readByUserIds", "readAt"])
-          || (resource.data.senderId == request.auth.uid
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["senderId", "senderCompanyId", "chatId", "receiverId", "receiverCompanyId", "dateSent"])));
-      allow delete: if signedIn() && canReadChatById(resource.data.chatId) && resource.data.senderId == request.auth.uid;
+      allow create: if signedIn() && messagingEnabled() && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.chatId is string
+        && existsAfter(chatPath(request.resource.data.chatId))
+        && getAfter(chatPath(request.resource.data.chatId)).data.lastMessageId == messageId
+        && canSendChatMessage(getAfter(chatPath(request.resource.data.chatId)).data, request.resource.data.get("senderCompanyId", ""));
+      allow read: if signedIn() && messagingEnabled() && canReadChatById(resource.data.chatId);
+      allow update: if signedIn() && messagingEnabled() && canReadChatById(resource.data.chatId)
+        && resource.data.senderId == request.auth.uid
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          "id", "senderId", "senderName", "senderCompanyId", "senderCompanyName", "chatId",
+          "receiverId", "receiverCompanyId", "dateSent", "read", "readByUserIds", "readAt"
+        ]);
+      allow delete: if signedIn() && messagingEnabled() && canReadChatById(resource.data.chatId)
+        && resource.data.senderId == request.auth.uid;
     }
 
     match /homeownerServiceRequests/{requestId} {
@@ -1557,10 +1615,47 @@ service cloud.firestore {
     }
 
     match /universalEquipmentSuggestions/{suggestionId} {
+      function intakeFields() {
+        return ["id", "status", "source", "companyId", "companyName", "createdByUserId", "createdByUserEmail",
+          "createdAt", "createdAtMillis", "updatedAt", "equipmentId", "equipmentName", "customerId",
+          "customerName", "serviceLocationId", "bodyOfWaterId", "type", "typeId", "make", "makeId",
+          "model", "modelId", "customCategoryRequested", "customMakeRequested", "customModelRequested", "notes"];
+      }
+      function reconciliationFields() {
+        return ["status", "reconciledAt", "reconciledByUserId", "reconciledByEmail", "reconciledEquipmentId",
+          "reconciledUniversalEquipmentId", "reconciledType", "reconciledTypeId", "reconciledMake",
+          "reconciledMakeId", "reconciledModel", "reconciledModelId", "reconciledManualPdfLink", "updatedAt"];
+      }
+      function canSubmit(data) {
+        return data.companyId is string && data.equipmentId is string
+          && (companyPermission(data.companyId, "62") || companyPermission(data.companyId, "64"))
+          && existsAfter(/databases/$(database)/documents/companies/$(data.companyId)/equipment/$(data.equipmentId));
+      }
+      function preservesOffer() {
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return changed.hasOnly(intakeFields())
+          && (request.resource.data.status == resource.data.status
+            || (resource.data.status == "Reconciled" && request.resource.data.status == "New"));
+      }
+      function reconcilesManualLink() {
+        let next = request.resource.data;
+        return next.status == "Reconciled"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(reconciliationFields())
+          && next.reconciledUniversalEquipmentId is string && next.reconciledUniversalEquipmentId != ""
+          && next.reconciledByUserId == request.auth.uid
+          && next.reconciledEquipmentId == next.equipmentId
+          && matchesManualLink(next)
+          && companyPermission(next.companyId, "64");
+      }
+      function matchesManualLink(data) {
+        let installed = get(/databases/$(database)/documents/companies/$(data.companyId)/equipment/$(data.equipmentId)).data;
+        return data.reconciledUniversalEquipmentId in [installed.get("universalEquipmentId", ""), installed.get("modelId", "")];
+      }
       allow create: if signedIn()
-        && request.resource.data.companyId is string
-        && hasCompanyAccess(request.resource.data.companyId)
-        && request.resource.data.status == "New";
+        && canSubmit(request.resource.data)
+        && suggestionId == "unv_equ_sug_" + request.resource.data.equipmentId
+        && request.resource.data.status == "New"
+        && request.resource.data.keys().hasOnly(intakeFields());
       allow get, list: if isDripDropAdmin()
         || (
           resource.data.companyId is string
@@ -1568,9 +1663,11 @@ service cloud.firestore {
         );
       allow update: if isDripDropAdmin()
         || (
-          resource.data.companyId is string
-          && hasCompanyAccess(resource.data.companyId)
+          signedIn()
           && request.resource.data.companyId == resource.data.companyId
+          && request.resource.data.equipmentId == resource.data.equipmentId
+          && !(resource.data.status in ["Catalog Ready", "Declined"])
+          && ((preservesOffer() && canSubmit(resource.data)) || reconcilesManualLink())
         );
       allow delete: if isDripDropAdmin();
     }
@@ -1589,6 +1686,10 @@ service cloud.firestore {
     match /contactMessages/{messageId} {
       allow create: if validContactMessageCreate(request.resource.data) || isDripDropAdmin();
       allow read, update, delete: if isDripDropAdmin();
+    }
+
+    match /adminComplaints/{complaintId} {
+      allow read, create, update: if isDripDropAdmin();
     }
 
     match /appErrors/{errorId} {

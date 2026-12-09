@@ -1,5 +1,15 @@
 const key=value=>String(value||'').replace(/[^a-z0-9]/gi,'').toLowerCase();
 
+export const invoiceBalanceCents = (invoice = {}) => {
+  if (invoice.amountDueCents !== undefined && invoice.amountDueCents !== null) return Number(invoice.amountDueCents) || 0;
+
+  const total = Number(invoice.totalAmountCents || invoice.totalCents) || 0;
+  const paid = Number(invoice.amountPaidCents) || 0;
+  const writtenOff = Number(invoice.writeOffAmountCents) || 0;
+
+  return Math.max(total - paid - writtenOff - Number(invoice.refundCreditCents || 0) - Number(invoice.creditAmountCents || 0) - Number(invoice.stripeCreditAmountCents || 0) - Number(invoice.disputeCreditCents || 0), 0);
+};
+
 export const netPaymentCents = (payment={}) => {
   if(['pending','processing','failed','void'].includes(key(payment.status)))return 0;
   const gross=Number(payment.amountCents)||0;

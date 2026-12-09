@@ -2,6 +2,48 @@ const admin = require("firebase-admin");
 
 const REAL_EMAILS_FEATURE_FLAG_ID = "feature_flag_012";
 const EMAIL_TEST_RECIPIENT = process.env.SEND_GRID_TEST_RECIPIENT || "mespineli@dripdrop-poolapp.com";
+const DEFAULT_FROM_EMAIL = "info@dripdrop-poolapp.com";
+
+const mailbox = (value) => {
+  const email = typeof value === "string" ? value.trim() : "";
+  return /^[^\s@<>,;"()]+@[^\s@<>,;"()]+\.[^\s@<>,;"()]+$/.test(email) ? email : "";
+};
+
+const getCompanyContactEmail = (company = {}) => (
+  mailbox(company.email) || mailbox(company.companyEmail) ||
+  mailbox(company.billingEmail) || mailbox(company.mainContact?.email)
+);
+
+const getVerifiedCompanySender = (companyId) => {
+  const setting = process.env.SEND_GRID_COMPANY_FROM_EMAILS;
+  if (!companyId || !setting) return "";
+
+  try {
+    const senders = JSON.parse(setting);
+    if (senders && typeof senders === "object" && !Array.isArray(senders) && Object.hasOwn(senders, companyId)) {
+      return mailbox(senders[companyId]);
+    }
+  } catch {
+    console.warn("SEND_GRID_COMPANY_FROM_EMAILS must be a JSON object mapping company IDs to verified senders.");
+  }
+  return "";
+};
+
+const resolveCompanyEmailHeaders = ({ companyId, company = {}, settings = {}, usePlatformFrom = false }) => {
+  const platformFrom = mailbox(process.env.SEND_GRID_FROM_EMAIL) || DEFAULT_FROM_EMAIL;
+  const configuredFrom = mailbox(settings.fromEmail);
+  // The server binds a verified SendGrid mailbox to its company. Editable settings
+  // alone cannot authorize a company to send from an address on the shared account.
+  const verifiedFrom = getVerifiedCompanySender(companyId);
+  const companyFrom = !configuredFrom || configuredFrom.toLowerCase() === verifiedFrom.toLowerCase()
+    ? verifiedFrom
+    : "";
+
+  return {
+    from: usePlatformFrom ? platformFrom : companyFrom || platformFrom,
+    replyTo: mailbox(settings.replyToEmail) || companyFrom || getCompanyContactEmail(company) || configuredFrom || platformFrom,
+  };
+};
 
 const isFeatureFlagEnabled = async (flagId) => {
   const flagDoc = await admin.firestore().collection("featureFlags").doc(flagId).get();
@@ -47,6 +89,8 @@ const addDeliveryModeTemplateData = (templateData, emailDelivery) => ({
 module.exports = {
   REAL_EMAILS_FEATURE_FLAG_ID,
   EMAIL_TEST_RECIPIENT,
+  getCompanyContactEmail,
+  resolveCompanyEmailHeaders,
   isFeatureFlagEnabled,
   resolveCompanyEmailDeliveryRecipient,
   resolveEmailDeliveryRecipient,

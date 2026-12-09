@@ -36,7 +36,7 @@ const NoCompanySelected = () => {
                         buttonClass="bg-purple-500 hover:bg-purple-600"
                     /> */}
                     <ActionCard
-                        to="/company/create-info"
+                        to="/company/create-new"
                         icon={<BuildingOffice2Icon className="w-10 h-10 text-green-500" />}
                         title="Start Your Own"
                         description="Create a company and start managing your business."
@@ -67,10 +67,8 @@ const ActionCard = ({ to, icon, title, description, buttonText, buttonClass }) =
         </div>
         <h2 className="text-xl font-bold text-gray-800 mb-3">{title}</h2>
         <p className="text-gray-600 mb-5 text-sm flex-grow">{description}</p>
-        <Link to={to} className="w-full">
-            <button className={`w-full text-white font-bold py-2 px-4 rounded-lg transition-colors duration-300 ${buttonClass}`}>
-                {buttonText}
-            </button>
+        <Link to={to} className={`w-full text-white font-bold py-2 px-4 rounded-lg transition-colors duration-300 ${buttonClass}`}>
+            {buttonText}
         </Link>
     </div>
 );

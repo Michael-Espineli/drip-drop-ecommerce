@@ -3063,7 +3063,7 @@ exports.createCompanyAfterSignUp = onCall(async (request) => {
     batch.update(userRef, {
       stripeId: customer.id,
       stripeCustomerId: customer.id,
-      ...(startupOptions ? { recentlySelectedCompany: companyId } : {}),
+      ...(startupOptions || input.selectCompany === true ? { recentlySelectedCompany: companyId } : {}),
     });
 
     try {
@@ -5247,12 +5247,29 @@ exports.convertHomeownerServiceRequestToCompanyCustomer = functions.https.onCall
   }
 });
 
-exports.acceptTechInvite = functions.https.onCall(async (data, context) => {
+exports.checkCompanyInviteCode = onCall(async (request) => {
+  const { inviteId, email } = getCallablePayload(request.data);
+  const code = typeof inviteId === "string" ? inviteId.trim() : "";
+  const address = normalizeEmail(email);
+  const invalid = () => new HttpsError("not-found", "No pending invitation matches this code and email.");
+  if (!/^[a-zA-Z0-9_-]{16,160}$/.test(code) || !address) throw invalid();
+
+  const snapshot = await getFirestore().collection("invites").doc(code).get();
+  const invite = snapshot.data();
+  if (!invite || !invite.createdByUserId || !invite.companyId ||
+      normalizeEmail(invite.email) !== address || normalizeCompanyInviteStatus(invite.status) !== "pending") {
+    throw invalid();
+  }
+  // The signed-out form needs only a match. The invite itself stays protected by Firestore rules.
+  return { matched: true };
+});
+
+exports.acceptTechInvite = onCall(async (request) => {
   try {
-    const payload = data?.data ?? data ?? {};
+    const payload = getCallablePayload(request.data);
     const inviteId = payload.inviteId;
     const requestedUserId = payload.userId;
-    const authContext = await getVerifiedCallableAuth(payload, context);
+    const authContext = await getVerifiedCallableAuth(payload, getV2CallableContext(request));
     const authUserId = authContext?.uid;
     const userId = requestedUserId || authUserId;
     const profile = payload.profile || {};
@@ -5306,8 +5323,8 @@ exports.acceptTechInvite = functions.https.onCall(async (data, context) => {
       };
     }
 
-    const authEmail = authContext?.token?.email?.toLowerCase();
-    const inviteEmail = invite.email?.toLowerCase();
+    const authEmail = normalizeEmail(authContext.token?.email);
+    const inviteEmail = normalizeEmail(invite.email);
 
     if (authEmail && inviteEmail && authEmail !== inviteEmail) {
       return {
@@ -5336,20 +5353,20 @@ exports.acceptTechInvite = functions.https.onCall(async (data, context) => {
     const workerType = invite.workerType || "Employee";
     const batch = db.batch();
 
-    if (profile.email || invite.email) {
+    if (inviteEmail) {
       const userRef = db.collection("users").doc(userId);
+      const userSnapshot = await userRef.get();
       batch.set(userRef, {
         id: userId,
-        email: profile.email || invite.email,
-        firstName: profile.firstName || invite.firstName || "",
-        lastName: profile.lastName || invite.lastName || "",
-        accountType: "Company",
-        photoUrl: profile.photoUrl || null,
-        profileImagePath: profile.profileImagePath || null,
-        color: profile.color || null,
-        bio: profile.bio || "",
-        exp: profile.exp || 0,
-        dateCreated: now,
+        email: inviteEmail,
+        ...(!userSnapshot.exists ? {
+          firstName: profile.firstName || invite.firstName || "",
+          lastName: profile.lastName || invite.lastName || "",
+          accountType: "Company",
+          exp: 0,
+          dateCreated: now,
+        } : {}),
+        ...(payload.selectCompany === true || !userSnapshot.exists ? { recentlySelectedCompany: invite.companyId } : {}),
       }, { merge: true });
     }
 

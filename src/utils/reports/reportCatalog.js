@@ -22,10 +22,27 @@ export const reportCatalog = [
   { value: "futurePayroll", label: "Future Payroll", status: "Ready", source: "Unpaid payroll earned in the selected dates plus unfinished scheduled work estimates. Estimates use current rates and saved work-offer terms.", category: "finance" },
   { value: "pnl", label: "P.N.L.", status: "Ready", source: "Estimated operating margin: prorated recurring agreements, issued job value, separate chemical revenue, purchases and payroll. This is a planning report, not cash receipts.", category: "finance" },
   { value: "tax", label: "Tax", status: "Ready", source: "Recorded purchase tax and issued Sales invoice tax in the selected dates. Legacy purchases without saved tax use an 8.5% estimate; review before filing.", category: "finance" },
+  { value: "routeCompletion", label: "Route Completion & Coverage", status: "Ready", source: "Scheduled visits by week, route and technician, with completion, skipped and overdue visits and open coverage offers.", category: "operations", permissionGroups: [["10"], ["240"]] },
+  { value: "unbilledWork", label: "Unbilled Work & Parts", status: "Ready", source: "Completed jobs, installed billable parts and recurring part charges still waiting for an issued invoice or recorded external billing.", category: "finance", permissionGroups: [["10"], ["20"], ["100"], ["400", "404"]] },
+  { value: "jobBudget", label: "Job Budget vs. Actual", status: "Ready", source: "Jobs completed in the selected dates, comparing saved labor and material budgets with earned payroll, receipt costs and recorded margin.", category: "performance", permissionGroups: [["10"], ["20"], ["100"], ["420"], ["400", "404"]] },
+  { value: "cashCollections", label: "Cash Collected & Open Balances", status: "Ready", source: "Posted receipts, refunds and reversals for the selected dates, with current open invoice balances by age and currency.", category: "finance", permissionGroups: [["10"], ["400", "404"]] },
+  { value: "equipmentMaintenance", label: "Equipment Maintenance & Repeat Repairs", status: "Ready", source: "Current equipment due for maintenance, scheduled work, and recorded repairs in the selected dates by equipment and model.", category: "operations", permissionGroups: [["10"], ["60"], ["20"]] },
+  { value: "leadConversion", label: "Lead Conversion & Time to First Service", status: "Ready", source: "Leads received in the selected dates, conversion by source, elapsed time to acceptance and first service, and current onboarding blockers.", category: "marketing", permissionGroups: [["10"], ["610"], ["400", "404", "430", "628"]] },
 ];
 
-export const fixedGroupingReportTypes = new Set(["funReadingsDosages", "readingHealth", "readingPerformance", "pnlPerPool", "pipeline", "users", "vehicle"]);
+export const managementReportTypes = new Set(reportCatalog.filter((report) => report.permissionGroups).map((report) => report.value));
+export const fixedGroupingReportTypes = new Set(["funReadingsDosages", "readingHealth", "readingPerformance", "pnlPerPool", "pipeline", "users", "vehicle", ...managementReportTypes]);
 export const payrollOnlyReportTypes = new Set(["payroll", "futurePayroll"]);
+
+export const canRunReport = (type, can) => {
+  if (payrollOnlyReportTypes.has(type)) return can("420");
+  return reportCatalog.find((report) => report.value === type)?.permissionGroups?.every((group) => group.some((id) => can(id))) ?? true;
+};
+
+export const reportSourcePermissions = [...new Set([
+  ...reportCatalog.flatMap((report) => report.permissionGroups?.flat() || []),
+  "40", "210", "230", "260", "324", "332",
+])];
 
 export const readingPerformanceViewOptions = [
   { value: "users", label: "User" },

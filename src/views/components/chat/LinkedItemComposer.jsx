@@ -87,7 +87,7 @@ const LinkedItemComposer = ({
 
     setSending(true);
     try {
-      await onSend(selectedItem);
+      if (await onSend(selectedItem) === false) return;
       setIsOpen(false);
       setSearchTerm('');
     } finally {

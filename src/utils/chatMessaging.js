@@ -1,4 +1,6 @@
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -211,10 +213,12 @@ export const companyParticipantFromCompany = (company = {}) => (
   })
 );
 
+export const getChatCompanyIds = (chat = {}) => uniqueStrings([
+  chat.companyId, chat.senderCompanyId, chat.receiverCompanyId,
+]);
+
 export const isChatVisibleTo = (chat = {}, userId, companyId = '', { includeCompanyWide = false } = {}) => {
   const participantIds = Array.isArray(chat.participantIds) ? chat.participantIds : [];
-  const participantCompanyIds = Array.isArray(chat.participantCompanyIds) ? chat.participantCompanyIds : [];
-
   if (userId && participantIds.includes(userId)) {
     return true;
   }
@@ -223,12 +227,7 @@ export const isChatVisibleTo = (chat = {}, userId, companyId = '', { includeComp
     return false;
   }
 
-  return Boolean(
-    (companyId && participantCompanyIds.includes(companyId))
-    || (companyId && chat.companyId === companyId)
-    || (companyId && chat.receiverCompanyId === companyId)
-    || (companyId && chat.senderCompanyId === companyId)
-  );
+  return Boolean(companyId && getChatCompanyIds(chat).includes(companyId));
 };
 
 export const isChatUnreadFor = (chat = {}, userId, companyId = '') => {
@@ -1274,67 +1273,37 @@ export const listenVisibleChats = ({ db, userId, companyId = '', includeCompanyW
   ));
 
   if (companyId && includeCompanyWide) {
-    const companyOwnerQuery = query(chatsRef, where('companyId', '==', companyId));
-    const companyReceiverQuery = query(chatsRef, where('receiverCompanyId', '==', companyId));
-
-    unsubscribers.push(onSnapshot(
-      companyOwnerQuery,
-      (snapshot) => {
-        buckets.set('company-owned', docsFromSnapshot(snapshot));
+    ['companyId', 'receiverCompanyId', 'senderCompanyId'].forEach((field) => {
+      unsubscribers.push(onSnapshot(query(chatsRef, where(field, '==', companyId)), (snapshot) => {
+        buckets.set(field, docsFromSnapshot(snapshot));
         emit();
-      },
-      (error) => {
-        console.error('Error listening to company-owned chats:', error);
-        buckets.set('company-owned', []);
+      }, (error) => {
+        console.error('Error listening to company chats:', error);
+        buckets.set(field, []);
         onError(error);
         emit();
-      },
-    ));
-
-    unsubscribers.push(onSnapshot(
-      companyReceiverQuery,
-      (snapshot) => {
-        buckets.set('company-received', docsFromSnapshot(snapshot));
-        emit();
-      },
-      (error) => {
-        console.error('Error listening to company-received chats:', error);
-        buckets.set('company-received', []);
-        onError(error);
-        emit();
-      },
-    ));
+      }));
+    });
   }
 
   return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
 };
 
-export const markChatAsRead = async ({ db, chatId, chat, userId, companyId = '' }) => {
+export const markChatAsRead = async ({ db, chatId, userId }) => {
   if (!db || !chatId || !userId) return;
 
-  const nextUnreadUsers = (Array.isArray(chat?.userWhoHaveNotRead) ? chat.userWhoHaveNotRead : [])
-    .filter((id) => id !== userId);
-  const nextReadBy = uniqueStrings([...(Array.isArray(chat?.readByUserIds) ? chat.readByUserIds : []), userId]);
-  const updatePayload = {
-    userWhoHaveNotRead: nextUnreadUsers,
-    readByUserIds: nextReadBy,
-    updatedAt: serverTimestamp(),
-  };
-
-  if (!companyId) {
-    updatePayload.companyIdsWhoHaveNotRead = Array.isArray(chat?.companyIdsWhoHaveNotRead)
-      ? chat.companyIdsWhoHaveNotRead
-      : [];
-  }
-
-  await updateDoc(doc(db, 'chats', chatId), updatePayload);
+  await updateDoc(doc(db, 'chats', chatId), {
+    userWhoHaveNotRead: arrayRemove(userId),
+    unreadMessages: arrayRemove(userId),
+    readByUserIds: arrayUnion(userId),
+  });
 };
 
 const getUnreadTargets = ({ chat = {}, senderId, senderCompanyId = '' }) => {
   const participants = Array.isArray(chat.participants) ? chat.participants.map(normalizeParticipant) : [];
   const participantByUserId = new Map(participants.map((participant) => [participant.userId, participant]));
   const participantIds = Array.isArray(chat.participantIds) ? chat.participantIds : [];
-  const participantCompanyIds = Array.isArray(chat.participantCompanyIds) ? chat.participantCompanyIds : [];
+  const participantCompanyIds = getChatCompanyIds(chat);
   const isInternalChat = getChatAudience(chat) === CHAT_AUDIENCE.internal;
 
   const userTargets = participantIds.filter((participantId) => {
@@ -1386,8 +1355,13 @@ const buildChatNotificationPayload = ({
   recipientCompanyId = '',
   recipientAudience = 'company',
 }) => {
+  const companyNotice = Boolean(recipientCompanyId);
+  if (companyNotice) {
+    normalizedLink = null;
+    preview = 'Open Messages to read this conversation.';
+  }
   const label = normalizedLink ? getConversationLinkLabel(normalizedLink.type) : '';
-  const title = normalizedLink
+  const title = companyNotice ? 'New company message' : normalizedLink
     ? `${senderName || 'Someone'} shared ${label}`
     : `New message from ${senderName || 'User'}`;
   const companyId = recipientCompanyId
@@ -1430,7 +1404,7 @@ const buildChatNotificationPayload = ({
       push: true,
     },
     createdByUserId: senderId || '',
-    createdByName: senderName || 'User',
+    createdByName: companyNotice ? '' : senderName || 'User',
     createdByCompanyId: senderCompanyId || '',
     createdByCompanyName: senderCompanyName || '',
     createdAt: serverTimestamp(),
@@ -1474,7 +1448,7 @@ const buildChatNotificationPayload = ({
     payload.relatedEntity = {
       type: 'chat',
       id: chatId,
-      label: chat.title || 'Conversation',
+      label: companyNotice ? 'Conversation' : chat.title || 'Conversation',
       companyId,
     };
   }
@@ -1551,50 +1525,6 @@ const addMessageNotificationWrites = ({
   });
 };
 
-const commitMessageNotificationWrites = async ({
-  db,
-  chatId,
-  chat,
-  messageId,
-  preview,
-  normalizedLink,
-  senderId,
-  senderName,
-  senderCompanyId = '',
-  senderCompanyName = '',
-  userTargets = [],
-  companyTargets = [],
-}) => {
-  const uniqueUserTargets = uniqueStrings(userTargets);
-  const uniqueCompanyTargets = uniqueStrings(companyTargets);
-
-  if (!db || (!uniqueUserTargets.length && !uniqueCompanyTargets.length)) return;
-
-  const notificationBatch = writeBatch(db);
-
-  addMessageNotificationWrites({
-    batch: notificationBatch,
-    db,
-    chatId,
-    chat,
-    messageId,
-    preview,
-    normalizedLink,
-    senderId,
-    senderName,
-    senderCompanyId,
-    senderCompanyName,
-    userTargets: uniqueUserTargets,
-    companyTargets: uniqueCompanyTargets,
-  });
-
-  try {
-    await notificationBatch.commit();
-  } catch (error) {
-    console.warn('Chat message was sent, but notification alerts could not be created:', error);
-  }
-};
-
 export const sendChatMessage = async ({
   db,
   chatId,
@@ -1656,6 +1586,8 @@ export const sendChatMessage = async ({
 
   batch.update(doc(db, 'chats', chatId), {
     lastMessage: preview,
+    lastMessageId: messageId,
+    unreadMessages: [],
     lastMessageKind: kind,
     lastConversationLink: normalizedLink,
     mostRecentChat: serverTimestamp(),
@@ -1665,9 +1597,8 @@ export const sendChatMessage = async ({
     updatedAt: serverTimestamp(),
   });
 
-  await batch.commit();
-
-  await commitMessageNotificationWrites({
+  addMessageNotificationWrites({
+    batch,
     db,
     chatId,
     chat: chatData,
@@ -1682,6 +1613,7 @@ export const sendChatMessage = async ({
     companyTargets,
   });
 
+  await batch.commit();
   return messageId;
 };
 
@@ -1722,6 +1654,7 @@ export const createClientCompanyChat = async ({ db, user, dataBaseUser, company,
     companyIdsWhoHaveNotRead: [company.id],
     readByUserIds: [user.uid],
     lastMessage: messageText,
+    lastMessageId: messageId,
     lastMessageKind: CHAT_MESSAGE_KIND.text,
     lastConversationLink: null,
     mostRecentChat: serverTimestamp(),
@@ -1762,9 +1695,8 @@ export const createClientCompanyChat = async ({ db, user, dataBaseUser, company,
     read: false,
     dateSent: serverTimestamp(),
   });
-  await batch.commit();
-
-  await commitMessageNotificationWrites({
+  addMessageNotificationWrites({
+    batch,
     db,
     chatId,
     chat: chatData,
@@ -1777,6 +1709,7 @@ export const createClientCompanyChat = async ({ db, user, dataBaseUser, company,
     companyTargets: [company.id],
   });
 
+  await batch.commit();
   return chatId;
 };
 
@@ -1855,6 +1788,7 @@ export const createCompanyChat = async ({
     companyIdsWhoHaveNotRead: targetCompanyId ? [targetCompanyId] : [],
     readByUserIds: [user.uid],
     lastMessage: messageText,
+    lastMessageId: messageId,
     lastMessageKind: CHAT_MESSAGE_KIND.text,
     lastConversationLink: null,
     mostRecentChat: serverTimestamp(),
@@ -1881,9 +1815,8 @@ export const createCompanyChat = async ({
     read: false,
     dateSent: serverTimestamp(),
   });
-  await batch.commit();
-
-  await commitMessageNotificationWrites({
+  addMessageNotificationWrites({
+    batch,
     db,
     chatId,
     chat: chatData,
@@ -1898,6 +1831,7 @@ export const createCompanyChat = async ({
     companyTargets: targetCompanyId ? [targetCompanyId] : [],
   });
 
+  await batch.commit();
   return chatId;
 };
 
@@ -1908,6 +1842,8 @@ export const findVisibleChatWithParticipant = async ({
   includeCompanyWide = false,
   participantId,
   participantCompanyId = '',
+  participantType,
+  customerId = '',
 }) => {
   if (!db || !currentUserId || !participantId) return null;
 
@@ -1919,22 +1855,40 @@ export const findVisibleChatWithParticipant = async ({
     snapshots.push(...(await Promise.all([
       getDocs(query(chatsRef, where('companyId', '==', selectedCompanyId))),
       getDocs(query(chatsRef, where('receiverCompanyId', '==', selectedCompanyId))),
+      getDocs(query(chatsRef, where('senderCompanyId', '==', selectedCompanyId))),
     ])));
   }
 
-  const docs = snapshots.flatMap((snapshot) => snapshot.docs);
+  const chats = sortChatsNewest(snapshots.flatMap((snapshot) => (
+    snapshot.docs.map((chatDoc) => ({ id: chatDoc.id, ...chatDoc.data() }))
+  )));
 
-  const match = docs
-    .map((chatDoc) => ({ id: chatDoc.id, ...chatDoc.data() }))
-    .find((chat) => {
-      const visible = isChatVisibleTo(chat, currentUserId, selectedCompanyId, { includeCompanyWide });
-      const hasUser = Array.isArray(chat.participantIds) && chat.participantIds.includes(participantId);
-      const hasCompany = participantCompanyId
-        && Array.isArray(chat.participantCompanyIds)
-        && chat.participantCompanyIds.includes(participantCompanyId);
+  return chats.find((chat) => {
+    if (!isChatVisibleTo(chat, currentUserId, selectedCompanyId, { includeCompanyWide })) return false;
 
-      return visible && (hasUser || hasCompany);
-    });
+    const participantIds = chat.participantIds || [];
+    const companies = getChatCompanyIds(chat);
+    const internal = getChatAudience(chat) === CHAT_AUDIENCE.internal;
+    if (participantType === CHAT_TARGET_TYPE.companyUser) {
+      return internal && companies.length === 1 && companies[0] === selectedCompanyId
+        && participantIds.length === 2 && participantIds.includes(currentUserId) && participantIds.includes(participantId);
+    }
+    if (internal) return false;
 
-  return match || null;
+    if (participantType === CHAT_TARGET_TYPE.customer) {
+      return companies.length === 1 && companies[0] === selectedCompanyId
+        && (chat.customerUserId || participantIds.find((id) => id === participantId)) === participantId
+        && (!chat.customerId || !customerId || chat.customerId === customerId);
+    }
+
+    if (participantType === CHAT_TARGET_TYPE.company) {
+      if (selectedCompanyId) {
+        return companies.length === 2 && companies.includes(selectedCompanyId) && companies.includes(participantCompanyId);
+      }
+      return companies.length === 1 && companies[0] === participantCompanyId
+        && (chat.customerUserId || currentUserId) === currentUserId && participantIds.includes(currentUserId);
+    }
+
+    return false;
+  }) || null;
 };

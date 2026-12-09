@@ -6,6 +6,7 @@ const {randomUUID}=require('node:crypto');
 const {billingActor}=require('./billingAccess');
 const {documentId,fail}=require('./companyActor');
 const {millis,invoiceDue,hash,key}=require('./billingMath');
+const {resolveCompanyEmailHeaders,resolveEmailDeliveryRecipient}=require('./emailDelivery');
 const day=86400000;
 const escape=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function eligible(invoice,policy,now){
@@ -58,12 +59,13 @@ function createCollectionReminders(db,{now=()=>new Date(),send,resolveDelivery}=
   });
   if(!job)return;
   try{
-   const delivery=await (resolveDelivery || require('./emailDelivery').resolveEmailDeliveryRecipient)(job.invoice.email);
+   const delivery=await (resolveDelivery || resolveEmailDeliveryRecipient)(job.invoice.email);
    const base=process.env.APP_BASE_URL || process.env.SALES_INVOICE_BASE_URL || (process.env.GCLOUD_PROJECT==='the-pool-app-dev'?'https://the-pool-app-dev.web.app':'https://dripdrop-poolapp.com');
    const url=new URL(`/customer/invoices/${encodeURIComponent(invoiceId)}`,base);url.searchParams.set('accessToken',job.invoice.token);
-   const companyName=job.company.name || 'Your pool company',number=job.invoice.invoiceNumber || invoiceId,amount=new Intl.NumberFormat('en-US',{style:'currency',currency:job.invoice.currency || 'usd'}).format(invoiceDue(job.invoice)/100),fromEmail=process.env.SEND_GRID_FROM_EMAIL || job.settings.fromEmail || 'mespineli@dripdrop-poolapp.com';
+   const companyName=job.company.name || 'Your pool company',number=job.invoice.invoiceNumber || invoiceId,amount=new Intl.NumberFormat('en-US',{style:'currency',currency:job.invoice.currency || 'usd'}).format(invoiceDue(job.invoice)/100);
+   const {from,replyTo}=resolveCompanyEmailHeaders({companyId:job.value.companyId,company:job.company,settings:job.settings});
    const lines=[`${companyName} payment reminder`,`Invoice ${number} has an outstanding balance of ${amount}.`,'If you have already paid, thank you. Your balance may have changed; view the invoice for current payment status.',`View invoice: ${url}`];
-   const message={to:delivery.actualTo,from:{email:fromEmail,name:companyName},replyTo:job.settings.replyToEmail || job.company.email || fromEmail,subject:`Payment reminder — invoice ${number}`,text:lines.join('\n'),html:`<h1>${escape(lines[0])}</h1><p>${escape(lines[1])}</p><p>${escape(lines[2])}</p><a href="${escape(url.toString())}">View invoice</a>`};
+   const message={to:delivery.actualTo,from:{email:from,name:companyName},replyTo,subject:`Payment reminder — invoice ${number}`,text:lines.join('\n'),html:`<h1>${escape(lines[0])}</h1><p>${escape(lines[1])}</p><p>${escape(lines[2])}</p><a href="${escape(url.toString())}">View invoice</a>`};
    const provider=send || (async message=>{if(!process.env.SEND_GRID_API_KEY?.startsWith('SG.'))throw Error('SendGrid is not configured.');const mail=require('@sendgrid/mail');mail.setApiKey(process.env.SEND_GRID_API_KEY);return mail.send(message);});
    const response=await provider(message);
    await db.runTransaction(async tx=>{const [current,invoice]=await Promise.all([tx.get(jobRef),tx.get(invoiceRef)]);if(current.data()?.status!=='sending')return;tx.set(jobRef,{status:'sent',sentAt:now(),to:delivery.actualTo,intendedTo:delivery.intendedTo,testMode:delivery.testMode,messageId:response?.[0]?.headers?.['x-message-id'] || ''},{merge:true});if(invoice.data()?.collectionReminderState?.jobId===jobId)tx.set(invoiceRef,{collectionReminderCount:job.value.sequence,lastCollectionReminderAt:now(),collectionReminderState:{jobId,status:'sent'}},{merge:true});});

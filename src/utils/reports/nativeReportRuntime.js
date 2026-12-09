@@ -2,6 +2,7 @@ import { individualReportDataForGroup, individualPerformanceNoteText, individual
 import * as XLSX from 'xlsx';
 import { reportCatalog } from './reportCatalog';
 import { reportSourcePlan, reportTaskStops, generateReport } from './reportRuntime';
+import { managementReportFollowUp } from './managementReportSources';
 import { displayColumnValue, reportSummarySheetRows, reportRowsForExport, csvCell, printableReportHtml } from './reportExport';
 const table = (section, columns) => ({
   title: section.title || section.name || 'Results',
@@ -11,6 +12,10 @@ const table = (section, columns) => ({
 });
 export const catalogJSON = () => JSON.stringify(reportCatalog);
 export const sourcePlanJSON = (optionsJSON) => JSON.stringify(reportSourcePlan(JSON.parse(optionsJSON)));
+export const followUpSourcesJSON = (inputJSON) => {
+  const { options, sources } = JSON.parse(inputJSON);
+  return JSON.stringify(managementReportFollowUp(options, sources));
+};
 export const taskStopIdsJSON = (inputJSON) => {
   const { options, sources } = JSON.parse(inputJSON);
   return JSON.stringify(reportTaskStops(options, sources).map((stop) => stop.id));

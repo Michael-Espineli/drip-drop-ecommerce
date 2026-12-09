@@ -67,9 +67,11 @@ export function Protected({ route, children }) {
                 const currentAuthUser = getAuth().currentUser || user;
                 const emailVerified = currentAuthUser?.emailVerified === true || user?.emailVerified === true;
                 const emailVerificationPathAllowed = emailVerificationAllowedCompanyPaths.some((pattern) => pattern.test(location.pathname));
+                const openingTechHub = route.path === '/company/dashboard' && !recentlySelectedCompany;
 
-                if (confirmEmailOnInviteEnabled && !emailVerified && !emailVerificationPathAllowed) {
-                    return <Navigate to='/company/selector?verifyEmail=1' replace />
+                if (confirmEmailOnInviteEnabled && !emailVerified && !emailVerificationPathAllowed && !openingTechHub) {
+                    const setupContinuation = route.path === '/company/create-new' ? '&continue=company-setup' : '';
+                    return <Navigate to={`/company/selector?verifyEmail=1${setupContinuation}`} replace />
                 }
             }
 

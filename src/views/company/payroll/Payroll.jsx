@@ -87,6 +87,8 @@ const SERVICE_STOP_BACKFILL_COMPANY_ID = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f7
 const BASE_TECHNICIAN_RATE_ID = "base_technician_default";
 const BASE_TECHNICIAN_RATE_PLAN_ID = "base_technician_rate_template";
 const LINE_ITEMS_PAGE_SIZE = 100;
+const PAYROLL_TABS = ["statements", "statementHistory", "lineItems", "requests", "periods"];
+const OUTSTANDING_STATEMENT_STATUSES = ["draft", "readyForReview", "approved", "exported"];
 const lineItemScopeConstraints = (start, end, technicianId, status) => {
   const constraints = [where("completedDate", ">=", start), where("completedDate", "<", end)];
   if (technicianId) constraints.push(where("technicianId", "==", technicianId));
@@ -377,14 +379,11 @@ const lineItemStatusFilterOptions = [
 ];
 
 const statementStatusFilterOptions = [
-  { value: "active", label: "Active" },
-  { value: "open", label: "Open" },
+  { value: "all", label: "All Outstanding" },
   { value: "draft", label: "Draft" },
+  { value: "readyForReview", label: "Ready for Review" },
   { value: "approved", label: "Approved" },
-  { value: "paid", label: "Paid" },
-  { value: "unpaid", label: "Unpaid" },
-  { value: "voided", label: "Voided" },
-  { value: "all", label: "All Statuses" },
+  { value: "exported", label: "Exported" },
 ];
 
 const statementSortOptions = [
@@ -408,7 +407,7 @@ const defaultLineItemFilters = () => ({
 
 const defaultStatementFilters = () => ({
   technicianId: "",
-  status: "active",
+  status: "all",
   search: "",
 });
 
@@ -688,17 +687,9 @@ const isStatementApproved = (statement) =>
 const normalizedStatementStatus = (statement = {}) => {
   if (isStatementVoided(statement)) return "voided";
   if (isStatementPaid(statement)) return "paid";
+  if (["readyForReview", "exported"].includes(statement.status)) return statement.status;
   if (isStatementApproved(statement)) return "approved";
   return statement.status || "draft";
-};
-
-const statementMatchesStatusFilter = (statement = {}, filter = "active") => {
-  const status = normalizedStatementStatus(statement);
-  if (filter === "all") return true;
-  if (filter === "active") return status !== "voided";
-  if (filter === "open") return ["draft", "approved"].includes(status);
-  if (filter === "unpaid") return status !== "paid" && status !== "voided";
-  return status === filter;
 };
 
 const statementLinkedLineCount = (statement = {}, lineItems = []) => {
@@ -736,9 +727,11 @@ const statementMatchesSearch = (statement = {}, search = "") => {
 
 const statementStatusRank = {
   draft: 1,
-  approved: 2,
-  paid: 3,
-  voided: 4,
+  readyForReview: 2,
+  approved: 3,
+  exported: 4,
+  paid: 5,
+  voided: 6,
 };
 
 const statementSortValue = (statement = {}, key = "startDate", lineItems = []) => {
@@ -1068,6 +1061,12 @@ const Payroll = ({ mode = "payroll" }) => {
     return currentWeekDateRange().startDate;
   });
   const [endDate, setEndDate] = useState(() => currentWeekDateRange().endDate);
+  const [historyDates, setHistoryDates] = useState(() => {
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = today.getMonth();
+    return { startDate: isoDate(new Date(year, month, 1)), endDate: isoDate(new Date(year, month + 1, 0)) };
+  });
   const [lineItems, setLineItems] = useState([]);
   const [lineItemPage, setLineItemPage] = useState(0);
   const [lineItemHasNextPage, setLineItemHasNextPage] = useState(false);
@@ -1108,13 +1107,20 @@ const Payroll = ({ mode = "payroll" }) => {
   const [editingRateId, setEditingRateId] = useState("");
   const [activeTab, setActiveTab] = useState(() => {
     const requestedTab = new URLSearchParams(location.search).get("tab");
-    const payrollTabs = ["statements", "lineItems", "requests", "periods"];
     const setupTabs = ["overview", "stopPay", "rates", "settings"];
     return isSetupMode
       ? setupTabs.includes(requestedTab) ? requestedTab : "overview"
-      : payrollTabs.includes(requestedTab) ? requestedTab : "statements";
+      : PAYROLL_TABS.includes(requestedTab) ? requestedTab : "statements";
   });
+  const isStatementHistory = !isSetupMode && activeTab === "statementHistory";
+  const historyStartDate = isStatementHistory ? historyDates.startDate : "";
+  const historyEndDate = isStatementHistory ? historyDates.endDate : "";
+  const historyRangeValid = Boolean(historyStartDate && historyEndDate && historyStartDate <= historyEndDate);
   const lineItemQueryStatus = !isSetupMode && activeTab === "lineItems" ? lineItemFilters.status : null;
+  const lineItemStartDate = lineItemQueryStatus ? startDate : "";
+  const lineItemEndDate = lineItemQueryStatus ? endDate : "";
+  const lineItemTechnicianId = lineItemQueryStatus ? lineItemFilters.technicianId : "";
+  const lineItemQueryPage = lineItemQueryStatus ? lineItemPage : 0;
   const generationTechnicianId = activeTab === "lineItems" ? lineItemFilters.technicianId : previewTechnicianId;
   const previewScopeKey = JSON.stringify([recentlySelectedCompany, startDate, endDate, generationTechnicianId]);
   const previewScopeRef = useRef(previewScopeKey);
@@ -1217,14 +1223,19 @@ const Payroll = ({ mode = "payroll" }) => {
   }, [recentlySelectedCompany, activeTab]);
 
   useEffect(() => {
+    setStatementFilters(defaultStatementFilters());
+    setStatementSort(defaultStatementSort());
+    setDetailStatement(null);
+  }, [recentlySelectedCompany, isStatementHistory]);
+
+  useEffect(() => {
     setPaymentModal(null);
   }, [recentlySelectedCompany]);
 
   useEffect(() => {
     setActiveTab(() => {
       const setupTabs = ["overview", "stopPay", "rates", "settings"];
-      const payrollTabs = ["statements", "lineItems", "requests", "periods"];
-      const allowedTabs = isSetupMode ? setupTabs : payrollTabs;
+      const allowedTabs = isSetupMode ? setupTabs : PAYROLL_TABS;
       const requestedTab = new URLSearchParams(location.search).get("tab");
       if (allowedTabs.includes(requestedTab)) return requestedTab;
       return allowedTabs[0];
@@ -1254,8 +1265,6 @@ const Payroll = ({ mode = "payroll" }) => {
       setLineItemFilters(defaultLineItemFilters());
       lineItemPageCursorsRef.current = [];
       setStatements([]);
-      setStatementFilters(defaultStatementFilters());
-      setStatementSort(defaultStatementSort());
       setSettingsForm(defaultPaySettings(""));
       setCompanyStopPayBuckets([]);
       setCompanyServiceStopTypes([]);
@@ -1287,25 +1296,6 @@ const Payroll = ({ mode = "payroll" }) => {
       setError("");
 
       try {
-        const start = new Date(`${startDate}T00:00:00`);
-        const end = new Date(`${endDate}T00:00:00`);
-        end.setDate(end.getDate() + 1);
-
-        const lineItemsRef = collection(db, "companies", recentlySelectedCompany, "technicianPayLineItems");
-        const lineItemQueryConstraints = lineItemScopeConstraints(start, end, lineItemFilters.technicianId, lineItemQueryStatus);
-
-        lineItemQueryConstraints.push(orderBy("completedDate", "desc"));
-
-        const lineItemPageCursor = lineItemPageCursorsRef.current[lineItemPage];
-        if (lineItemPageCursor) {
-          lineItemQueryConstraints.push(startAfter(lineItemPageCursor));
-        }
-
-        lineItemQueryConstraints.push(firestoreLimit(LINE_ITEMS_PAGE_SIZE + 1));
-
-        const lineItemsQuery = query(lineItemsRef, ...lineItemQueryConstraints);
-
-        const statementsRef = collection(db, "companies", recentlySelectedCompany, "technicianPayStatements");
         const settingsRef = doc(db, "companies", recentlySelectedCompany, "paySettings", "main");
         const companyWideSettingsRef = doc(db, "companies", recentlySelectedCompany, "settings", COMPANY_WIDE_SETTINGS_DOC_ID);
         const stopPayBucketsRef = collection(db, "companies", recentlySelectedCompany, "companyStopPayBuckets");
@@ -1315,6 +1305,30 @@ const Payroll = ({ mode = "payroll" }) => {
 
         const emptyCollection = { docs: [] };
         const emptyDocument = { exists: () => false };
+        let lineItemsQuery;
+        if (lineItemQueryStatus && lineItemStartDate && lineItemEndDate && lineItemStartDate <= lineItemEndDate) {
+          const start = new Date(`${lineItemStartDate}T00:00:00`);
+          const end = new Date(`${lineItemEndDate}T00:00:00`);
+          end.setDate(end.getDate() + 1);
+          const constraints = lineItemScopeConstraints(start, end, lineItemTechnicianId, lineItemQueryStatus);
+          constraints.push(orderBy("completedDate", "desc"));
+          const cursor = lineItemPageCursorsRef.current[lineItemQueryPage];
+          if (cursor) constraints.push(startAfter(cursor));
+          constraints.push(firestoreLimit(LINE_ITEMS_PAGE_SIZE + 1));
+          lineItemsQuery = query(collection(db, "companies", recentlySelectedCompany, "technicianPayLineItems"), ...constraints);
+        }
+
+        let statementsQuery;
+        const statementsRef = collection(db, "companies", recentlySelectedCompany, "technicianPayStatements");
+        if (!isSetupMode && activeTab === "statements") {
+          statementsQuery = query(statementsRef, where("status", "in", OUTSTANDING_STATEMENT_STATUSES));
+        } else if (historyRangeValid) {
+          const start = new Date(`${historyStartDate}T00:00:00`);
+          const end = new Date(`${historyEndDate}T00:00:00`);
+          end.setDate(end.getDate() + 1);
+          statementsQuery = query(statementsRef, where("startDate", "<", end), where("endDate", ">=", start),
+            orderBy("startDate", "asc"), orderBy("endDate", "asc"));
+        }
         const catalogKey = `${recentlySelectedCompany}:${isSetupMode ? "setup" : activeTab === "requests" ? "requests" : "payroll"}`;
         if (!payrollCatalogCache.current.has(catalogKey)) {
           const catalogs = Promise.all([
@@ -1333,9 +1347,8 @@ const Payroll = ({ mode = "payroll" }) => {
           statementsSnap,
           [settingsSnap, companyWideSettingsSnap, stopPayBucketsSnap, payTypesSnap, companyUsersSnap, technicianRatesSnap, companySnap],
         ] = await Promise.all([
-          lineItemQueryStatus ? getDocs(lineItemsQuery) : Promise.resolve(emptyCollection),
-          !isSetupMode && activeTab === "statements" ? getDocs(query(statementsRef,
-            where("startDate", "<", end), where("endDate", ">=", start), orderBy("startDate", "asc"), orderBy("endDate", "asc"))) : Promise.resolve(emptyCollection),
+          lineItemsQuery ? getDocs(lineItemsQuery) : Promise.resolve(emptyCollection),
+          statementsQuery ? getDocs(statementsQuery) : Promise.resolve(emptyCollection),
           payrollCatalogCache.current.get(catalogKey),
         ]);
         if (cancelled) return;
@@ -1354,24 +1367,16 @@ const Payroll = ({ mode = "payroll" }) => {
           .sort((a, b) => (dateFromValue(b.completedDate)?.getTime() || 0) - (dateFromValue(a.completedDate)?.getTime() || 0));
 
         setLineItemHasNextPage(hasNextLineItemPage);
-        if (hasNextLineItemPage && visibleLineItemDocs.length > 0) {
-          lineItemPageCursorsRef.current[lineItemPage + 1] = visibleLineItemDocs[visibleLineItemDocs.length - 1];
-        } else {
-          lineItemPageCursorsRef.current = lineItemPageCursorsRef.current.slice(0, lineItemPage + 1);
+        if (lineItemsQuery) {
+          if (hasNextLineItemPage) {
+            lineItemPageCursorsRef.current[lineItemQueryPage + 1] = visibleLineItemDocs[visibleLineItemDocs.length - 1];
+          } else {
+            lineItemPageCursorsRef.current = lineItemPageCursorsRef.current.slice(0, lineItemQueryPage + 1);
+          }
         }
 
-        const nextStatements = statementsSnap.docs
-          .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
-          .filter((statement) => {
-            const statementStart = dateFromValue(statement.startDate);
-            const statementEnd = dateFromValue(statement.endDate);
-            if (!statementStart || !statementEnd) return true;
-            return statementStart < end && statementEnd >= start;
-          })
-          .sort((a, b) => (dateFromValue(b.startDate)?.getTime() || 0) - (dateFromValue(a.startDate)?.getTime() || 0));
-
         setLineItems(nextLineItems);
-        setStatements(nextStatements);
+        setStatements(statementsSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
         if (appliedCatalogKey.current !== catalogKey) {
           const savedPaySettings = settingsSnap.exists() ? settingsSnap.data() : {};
           const companyWideSettings = companyWideSettingsSnap.exists() ? companyWideSettingsSnap.data() : {};
@@ -1428,7 +1433,8 @@ const Payroll = ({ mode = "payroll" }) => {
 
     loadPayroll();
     return () => { cancelled = true; };
-  }, [recentlySelectedCompany, startDate, endDate, lineItemPage, lineItemFilters.technicianId, lineItemQueryStatus, payrollReloadVersion, isSetupMode, activeTab, notifyPayroll]);
+  }, [recentlySelectedCompany, lineItemStartDate, lineItemEndDate, lineItemQueryPage, lineItemTechnicianId, lineItemQueryStatus,
+    historyStartDate, historyEndDate, historyRangeValid, payrollReloadVersion, isSetupMode, activeTab, notifyPayroll]);
 
   const summary = useMemo(() => {
     const activeItems = lineItems.filter((item) => !isLineItemVoided(item));
@@ -1563,17 +1569,20 @@ const Payroll = ({ mode = "payroll" }) => {
     return lineItems.filter((item) => ids.has(item.id) || item.payStatementId === statement.id);
   };
 
+  const statementsForTab = useMemo(() => statements.filter((statement) =>
+    !isStatementVoided(statement) && isStatementPaid(statement) === isStatementHistory), [statements, isStatementHistory]);
+
   const visibleStatements = useMemo(() => {
-    return statements
-      .filter((statement) => statementMatchesStatusFilter(statement, statementFilters.status))
+    return statementsForTab
+      .filter((statement) => isStatementHistory || statementFilters.status === "all" || normalizedStatementStatus(statement) === statementFilters.status)
       .filter((statement) => !statementFilters.technicianId || statement.technicianId === statementFilters.technicianId)
       .filter((statement) => statementMatchesSearch(statement, statementFilters.search))
       .sort((left, right) => compareStatements(left, right, statementSort, lineItems));
-  }, [statements, statementFilters, statementSort, lineItems]);
+  }, [statementsForTab, isStatementHistory, statementFilters, statementSort, lineItems]);
 
   const activeStatementFilterCount = [
     statementFilters.technicianId,
-    statementFilters.status !== "active" ? statementFilters.status : "",
+    !isStatementHistory && statementFilters.status !== "all" ? statementFilters.status : "",
     statementFilters.search.trim(),
   ].filter(Boolean).length;
 
@@ -1648,7 +1657,7 @@ const Payroll = ({ mode = "payroll" }) => {
       subtotalCents: detail.type === "candidate" ? source?.subtotalCents : source?.subtotalCents,
       adjustmentCents: detail.type === "candidate" ? 0 : source?.adjustmentCents,
       totalCents: detail.type === "candidate" ? source?.subtotalCents : source?.totalCents,
-      status: detail.type === "candidate" ? "ready" : source?.status,
+      status: statusLabel(detail.type === "candidate" ? "ready" : normalizedStatementStatus(source)),
     };
   };
 
@@ -2672,8 +2681,7 @@ const Payroll = ({ mode = "payroll" }) => {
       expectedTotalCents: group.subtotalCents, requestId: group.requestId,
     });
     if (previewScopeRef.current !== group.scopeKey) return createdStatement;
-    setStatements(items => [createdStatement, ...items.filter(statement => statement.id !== createdStatement.id)]
-      .sort((a, b) => (dateFromValue(b.startDate)?.getTime() || 0) - (dateFromValue(a.startDate)?.getTime() || 0)));
+    setStatements(items => [createdStatement, ...items.filter(statement => statement.id !== createdStatement.id)]);
     setStatementPreview(current => current?.scopeKey === group.scopeKey
       ? { ...current, groups: current.groups.filter(item => item.requestId !== group.requestId) } : current);
     setStatementGenerationInfo(info => ({ ...info, loadError: false, lastStatementsGeneratedAt: createdStatement.createdAt }));
@@ -3313,27 +3321,37 @@ const Payroll = ({ mode = "payroll" }) => {
     );
   };
 
-  const renderStatements = () => {
+  const renderStatementPreviews = () => {
     const previewEnd = dateFromValue(statementGenerationInfo.lastPreviewEndDateExclusive);
     return (
-      <div className="grid gap-6">
-        <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900">Statement Previews</h2>
-              <p className="mt-1 text-sm text-slate-500">Generate previews to collect all approved, unpaid pay items across the selected dates and technician. Review them before creating statements.</p>
-            </div>
-            {statementCandidateGroups.length > 0 ? <button
-              type="button"
-              onClick={createAllCandidateStatements}
-              disabled={!canManagePayroll || Boolean(savingAction)}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {savingAction.startsWith("create-statement") ? "Creating" : "Create Listed Statements"}
-            </button> : null}
+      <section id="statement-previews" tabIndex={-1} className="scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">Statement Previews</h2>
+            <p className="mt-1 text-sm text-slate-500">Generate previews to collect all approved, unpaid pay items across the selected dates and technician. Review them before creating statements.</p>
           </div>
+          {statementCandidateGroups.length > 0 ? <button
+            type="button"
+            onClick={createAllCandidateStatements}
+            disabled={!canManagePayroll || Boolean(savingAction)}
+            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {savingAction.startsWith("create-statement") ? "Creating" : "Create Listed Statements"}
+          </button> : null}
+        </div>
 
-          <label className="mb-4 block max-w-sm text-sm font-semibold text-slate-700">
+        <div className="mb-4 grid gap-3 sm:grid-cols-3">
+          <label className="text-sm font-semibold text-slate-700">
+            Preview start date
+            <input type="date" value={startDate} onChange={event => { resetLineItemPaging(); setStartDate(event.target.value); }}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" />
+          </label>
+          <label className="text-sm font-semibold text-slate-700">
+            Preview end date
+            <input type="date" value={endDate} onChange={event => { resetLineItemPaging(); setEndDate(event.target.value); }}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" />
+          </label>
+          <label className="text-sm font-semibold text-slate-700">
             Preview technician
             <select value={previewTechnicianId} onChange={event => setPreviewTechnicianId(event.target.value)}
               disabled={Boolean(savingAction)} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-50">
@@ -3344,240 +3362,254 @@ const Payroll = ({ mode = "payroll" }) => {
               })}
             </select>
           </label>
-          <dl className="mb-4 grid gap-4 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-2">
-            <div role="group" aria-label="Last previews generated"><dt className="font-semibold text-slate-600">Last previews generated</dt>
-              <dd className="mt-1 text-slate-900">{statementGenerationInfo.loadError ? "Could not load generation dates" : readableDateTime(statementGenerationInfo.lastPreviewGeneratedAt)}</dd>
-              {statementGenerationInfo.lastPreviewStartDate && previewEnd ? <dd className="mt-1 text-xs text-slate-500">{shortDate(statementGenerationInfo.lastPreviewStartDate)} – {shortDate(new Date(previewEnd.getTime() - 1))} · {statementGenerationInfo.lastPreviewTechnicianId ? workerName(statementGenerationInfo.lastPreviewTechnicianId) : "All technicians"}</dd> : null}
-              {statementGenerationInfo.lastPreviewSummary ? (
-                <dd className="mt-3">
-                  <dl className="grid grid-cols-3 gap-3">
-                    <div><dt className="text-xs text-slate-500">Technicians</dt><dd className="mt-1 text-base font-bold tabular-nums text-slate-900">{statementGenerationInfo.lastPreviewSummary.technicianCount}</dd></div>
-                    <div><dt className="text-xs text-slate-500">Total pay</dt><dd className="mt-1 break-words text-base font-bold tabular-nums text-slate-900">{moneyFromCents(statementGenerationInfo.lastPreviewSummary.totalAmountCents)}</dd></div>
-                    <div><dt title="Unique service stops linked to the generated pay items." className="text-xs text-slate-500">Stops</dt><dd className="mt-1 text-base font-bold tabular-nums text-slate-900">{statementGenerationInfo.lastPreviewSummary.stopCount}</dd></div>
-                  </dl>
-                </dd>
-              ) : statementGenerationInfo.lastPreviewGeneratedAt ? <dd className="mt-2 text-xs text-slate-500">Generate previews again to record a summary.</dd> : null}
-            </div>
-            <div><dt className="font-semibold text-slate-600">Last statement created</dt>
-              <dd className="mt-1 text-slate-900">{statementGenerationInfo.loadError ? "Could not load generation dates" : readableDateTime(statementGenerationInfo.lastStatementsGeneratedAt)}</dd>
-            </div>
-          </dl>
-          <div className="mb-4">
-            <PayrollActionButton
-              type="button"
-              onClick={approveAllLineItems}
-              disabledReason={approveAllDisabledReason}
-              className="rounded-md bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {savingAction === "approve-all-lines" ? "Approving" : "Approve All"}
-            </PayrollActionButton>
+        </div>
+        <dl className="mb-4 grid gap-4 rounded-lg bg-slate-50 p-4 text-sm sm:grid-cols-2">
+          <div role="group" aria-label="Last previews generated"><dt className="font-semibold text-slate-600">Last previews generated</dt>
+            <dd className="mt-1 text-slate-900">{statementGenerationInfo.loadError ? "Could not load generation dates" : readableDateTime(statementGenerationInfo.lastPreviewGeneratedAt)}</dd>
+            {statementGenerationInfo.lastPreviewStartDate && previewEnd ? <dd className="mt-1 text-xs text-slate-500">{shortDate(statementGenerationInfo.lastPreviewStartDate)} – {shortDate(new Date(previewEnd.getTime() - 1))} · {statementGenerationInfo.lastPreviewTechnicianId ? workerName(statementGenerationInfo.lastPreviewTechnicianId) : "All technicians"}</dd> : null}
+            {statementGenerationInfo.lastPreviewSummary ? (
+              <dd className="mt-3">
+                <dl className="grid grid-cols-3 gap-3">
+                  <div><dt className="text-xs text-slate-500">Technicians</dt><dd className="mt-1 text-base font-bold tabular-nums text-slate-900">{statementGenerationInfo.lastPreviewSummary.technicianCount}</dd></div>
+                  <div><dt className="text-xs text-slate-500">Total pay</dt><dd className="mt-1 break-words text-base font-bold tabular-nums text-slate-900">{moneyFromCents(statementGenerationInfo.lastPreviewSummary.totalAmountCents)}</dd></div>
+                  <div><dt title="Unique service stops linked to the generated pay items." className="text-xs text-slate-500">Stops</dt><dd className="mt-1 text-base font-bold tabular-nums text-slate-900">{statementGenerationInfo.lastPreviewSummary.stopCount}</dd></div>
+                </dl>
+              </dd>
+            ) : statementGenerationInfo.lastPreviewGeneratedAt ? <dd className="mt-2 text-xs text-slate-500">Generate previews again to record a summary.</dd> : null}
           </div>
-          {statementCandidateGroups.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-slate-600">
-              {!activeStatementPreview ? "Previews have not been generated for this selection. Click Generate Previews and confirm to begin."
-                : activeStatementPreview.lineCount > 0 ? "All generated previews have been created. Generate previews again to check for newly approved pay."
-                  : "No eligible approved, unpaid pay items were found for this selection."}
-            </div>
-          ) : (
-            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-              <table className="min-w-full divide-y divide-slate-200 text-sm">
-                <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3">Technician</th>
-                    <th className="px-4 py-3">Period</th>
-                    <th className="px-4 py-3">Line Items</th>
-                    <th className="px-4 py-3 text-right">Ready Total</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+          <div><dt className="font-semibold text-slate-600">Last statement created</dt>
+            <dd className="mt-1 text-slate-900">{statementGenerationInfo.loadError ? "Could not load generation dates" : readableDateTime(statementGenerationInfo.lastStatementsGeneratedAt)}</dd>
+          </div>
+        </dl>
+        <div className="mb-3 flex flex-wrap gap-2">
+          <PayrollActionButton
+            type="button"
+            onClick={approveAllLineItems}
+            disabledReason={approveAllDisabledReason}
+            className="rounded-md bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {savingAction === "approve-all-lines" ? "Approving" : "Approve All"}
+          </PayrollActionButton>
+          <PayrollActionButton
+            type="button"
+            onClick={generateStatementPreviews}
+            disabledReason={statementGenerationDisabledReason}
+            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {savingAction === "generate-statement-previews" ? "Generating Previews" : "Generate Previews"}
+          </PayrollActionButton>
+        </div>
+        <p className="mb-4 text-xs text-slate-600">Approve All covers the selected dates and technician across every page. Items that need review stay unapproved.</p>
+        {statementCandidateGroups.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-slate-600">
+            {!activeStatementPreview ? "Previews have not been generated for this selection. Click Generate Previews and confirm to begin."
+              : activeStatementPreview.lineCount > 0 ? "All generated previews have been created. Generate previews again to check for newly approved pay."
+                : "No eligible approved, unpaid pay items were found for this selection."}
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+            <table className="min-w-full divide-y divide-slate-200 text-sm">
+              <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Technician</th>
+                  <th className="px-4 py-3">Period</th>
+                  <th className="px-4 py-3">Line Items</th>
+                  <th className="px-4 py-3 text-right">Ready Total</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {statementCandidateGroups.map((group) => (
+                  <tr key={group.key}>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-slate-900">{group.technicianName}</div>
+                      <div className="text-xs text-slate-500">{statusLabel(group.workerType)}</div>
+                      {group.partCount > 1 ? <div className="mt-1 text-xs text-slate-500">Part {group.part} of {group.partCount}</div> : null}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-slate-600">{shortDate(startDate)} - {shortDate(endDate)}</td>
+                    <td className="px-4 py-3 text-slate-600">{group.lineItems.length} approved unpaid line item(s)</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold text-slate-900">{moneyFromCents(group.subtotalCents)}</td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openCandidateStatementDetail(group)}
+                          className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          Inspect
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => createStatementForGroup(group)}
+                          disabled={!canManagePayroll || Boolean(savingAction)}
+                          className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {savingAction === `create-statement-${group.key}` ? "Creating" : "Create"}
+                        </button>
+                      </div>
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {statementCandidateGroups.map((group) => (
-                    <tr key={group.key}>
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900">{group.technicianName}</div>
-                        <div className="text-xs text-slate-500">{statusLabel(group.workerType)}</div>
-                        {group.partCount > 1 ? <div className="mt-1 text-xs text-slate-500">Part {group.part} of {group.partCount}</div> : null}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-slate-600">{shortDate(startDate)} - {shortDate(endDate)}</td>
-                      <td className="px-4 py-3 text-slate-600">{group.lineItems.length} approved unpaid line item(s)</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right font-semibold text-slate-900">{moneyFromCents(group.subtotalCents)}</td>
-                      <td className="whitespace-nowrap px-4 py-3">
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openCandidateStatementDetail(group)}
-                            className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
-                          >
-                            Inspect
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => createStatementForGroup(group)}
-                            disabled={!canManagePayroll || Boolean(savingAction)}
-                            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {savingAction === `create-statement-${group.key}` ? "Creating" : "Create"}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
-        <section>
-          <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900">Statements</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                Showing {visibleStatements.length} of {statements.length} statement{statements.length === 1 ? "" : "s"} for this pay period.
-              </p>
-            </div>
-            {activeStatementFilterCount > 0 || statementSortOptionValue(statementSort) !== statementSortOptionValue(defaultStatementSort()) ? (
-              <button
-                type="button"
-                onClick={clearStatementFilters}
-                className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
-              >
-                Clear Filters
-              </button>
-            ) : null}
+                ))}
+              </tbody>
+            </table>
           </div>
-
-          <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="grid gap-3 lg:grid-cols-[minmax(10rem,14rem)_minmax(10rem,14rem)_minmax(14rem,1fr)_minmax(12rem,16rem)] lg:items-end">
-              <label className="text-sm font-semibold text-slate-700">
-                Technician
-                <select
-                  value={statementFilters.technicianId}
-                  onChange={(event) => updateStatementFilter("technicianId", event.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
-                >
-                  <option value="">All Technicians</option>
-                  {companyUsers.map((worker) => {
-                    const workerId = worker.userId || worker.id || worker.docId || "";
-                    if (!workerId) return null;
-                    return (
-                      <option key={workerId} value={workerId}>
-                        {worker.userName || worker.name || worker.displayName || "Technician"}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-              <label className="text-sm font-semibold text-slate-700">
-                Status
-                <select
-                  value={statementFilters.status}
-                  onChange={(event) => updateStatementFilter("status", event.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
-                >
-                  {statementStatusFilterOptions.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm font-semibold text-slate-700">
-                Search
-                <input
-                  type="search"
-                  value={statementFilters.search}
-                  onChange={(event) => updateStatementFilter("search", event.target.value)}
-                  placeholder="Statement, worker, payment ref, notes"
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
-                />
-              </label>
-              <label className="text-sm font-semibold text-slate-700">
-                Sort
-                <select
-                  value={statementSortOptionValue(statementSort)}
-                  onChange={(event) => setStatementSort(parseStatementSortOption(event.target.value))}
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
-                >
-                  {statementSortOptions.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          </div>
-
-          {statements.length === 0 ? (
-            <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-500">No pay statements found for this date range.</div>
-          ) : visibleStatements.length === 0 ? (
-            <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-500">No pay statements match the current filters.</div>
-          ) : (
-            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-              <table className="min-w-full divide-y divide-slate-200 text-sm">
-                <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  <tr>
-                    <SortableHeader label="Statement" sortKey="statementReference" activeSort={statementSort} onSort={handleStatementSort} />
-                    <SortableHeader label="Technician" sortKey="technicianName" activeSort={statementSort} onSort={handleStatementSort} />
-                    <SortableHeader label="Period" sortKey="startDate" activeSort={statementSort} onSort={handleStatementSort} />
-                    <SortableHeader label="Status" sortKey="status" activeSort={statementSort} onSort={handleStatementSort} />
-                    <SortableHeader label="Line Items" sortKey="lineItems" activeSort={statementSort} onSort={handleStatementSort} align="right" />
-                    <SortableHeader label="Total" sortKey="totalCents" activeSort={statementSort} onSort={handleStatementSort} align="right" />
-                    <th className="px-4 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {visibleStatements.map((statement) => {
-                    const isPaid = isStatementPaid(statement);
-                    const isApproved = isStatementApproved(statement);
-                    const linkedLineCount = statementLinkedLineCount(statement, lineItems);
-
-                    return (
-                      <tr key={statement.id}>
-                        <td className="px-4 py-3">
-                          <div className="font-semibold text-slate-900">{statement.statementReference || "Draft Statement"}</div>
-                          {statement.paymentReference ? <div className="text-xs text-slate-500">Payment ref: {statement.paymentReference}</div> : null}
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">{statement.technicianName || "Technician"}</td>
-                        <td className="whitespace-nowrap px-4 py-3 text-slate-600">{shortDate(statement.startDate)} - {shortDate(statement.endDate)}</td>
-                        <td className="whitespace-nowrap px-4 py-3"><StatusPill status={isPaid ? "paid" : statement.status} /></td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right text-slate-600">{linkedLineCount}</td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right font-semibold text-slate-900">{moneyFromCents(statement.totalCents)}</td>
-                        <td className="whitespace-nowrap px-4 py-3">
-                          <div className="flex justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openStatementDetail(statement)}
-                              className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
-                            >
-                              Inspect
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => approveStatement(statement)}
-                              disabled={isApproved || savingAction === `approve-statement-${statement.id}`}
-                              className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              {savingAction === `approve-statement-${statement.id}` ? "Saving" : "Approve"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openPaymentModal("statement", statement)}
-                              disabled={isPaid}
-                              className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              Mark Paid
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      </div>
+        )}
+      </section>
     );
   };
+
+  const renderStatementList = () => (
+    <section>
+      <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">{isStatementHistory ? "Paid Statements" : "Outstanding Statements"}</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Showing {visibleStatements.length} of {statementsForTab.length} statement{statementsForTab.length === 1 ? "" : "s"}.
+          </p>
+        </div>
+        {activeStatementFilterCount > 0 || statementSortOptionValue(statementSort) !== statementSortOptionValue(defaultStatementSort()) ? (
+          <button
+            type="button"
+            onClick={clearStatementFilters}
+            className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            Clear Filters
+          </button>
+        ) : null}
+      </div>
+
+      <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+        <div className={`grid gap-3 lg:items-end ${isStatementHistory ? "lg:grid-cols-[minmax(10rem,14rem)_minmax(14rem,1fr)_minmax(12rem,16rem)]" : "lg:grid-cols-[minmax(10rem,14rem)_minmax(10rem,14rem)_minmax(14rem,1fr)_minmax(12rem,16rem)]"}`}>
+          <label className="text-sm font-semibold text-slate-700">
+            Technician
+            <select
+              value={statementFilters.technicianId}
+              onChange={(event) => updateStatementFilter("technicianId", event.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
+            >
+              <option value="">All Technicians</option>
+              {companyUsers.map((worker) => {
+                const workerId = worker.userId || worker.id || worker.docId || "";
+                if (!workerId) return null;
+                return (
+                  <option key={workerId} value={workerId}>
+                    {worker.userName || worker.name || worker.displayName || "Technician"}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          {!isStatementHistory && <label className="text-sm font-semibold text-slate-700">
+            Status
+            <select
+              value={statementFilters.status}
+              onChange={(event) => updateStatementFilter("status", event.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
+            >
+              {statementStatusFilterOptions.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>}
+          <label className="text-sm font-semibold text-slate-700">
+            Search
+            <input
+              type="search"
+              value={statementFilters.search}
+              onChange={(event) => updateStatementFilter("search", event.target.value)}
+              placeholder="Statement, worker, payment ref, notes"
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
+            />
+          </label>
+          <label className="text-sm font-semibold text-slate-700">
+            Sort
+            <select
+              value={statementSortOptionValue(statementSort)}
+              onChange={(event) => setStatementSort(parseStatementSortOption(event.target.value))}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
+            >
+              {statementSortOptions.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+
+      {statementsForTab.length === 0 ? (
+        <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-500">
+          {isStatementHistory ? "No paid statements for this pay period." : "No outstanding statements."}
+        </div>
+      ) : visibleStatements.length === 0 ? (
+        <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-500">No pay statements match the current filters.</div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="min-w-full divide-y divide-slate-200 text-sm">
+            <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <tr>
+                <SortableHeader label="Statement" sortKey="statementReference" activeSort={statementSort} onSort={handleStatementSort} />
+                <SortableHeader label="Technician" sortKey="technicianName" activeSort={statementSort} onSort={handleStatementSort} />
+                <SortableHeader label="Period" sortKey="startDate" activeSort={statementSort} onSort={handleStatementSort} />
+                <SortableHeader label="Status" sortKey="status" activeSort={statementSort} onSort={handleStatementSort} />
+                <SortableHeader label="Line Items" sortKey="lineItems" activeSort={statementSort} onSort={handleStatementSort} align="right" />
+                <SortableHeader label="Total" sortKey="totalCents" activeSort={statementSort} onSort={handleStatementSort} align="right" />
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleStatements.map((statement) => {
+                const isApproved = isStatementApproved(statement);
+                const linkedLineCount = statementLinkedLineCount(statement, lineItems);
+
+                return (
+                  <tr key={statement.id}>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-slate-900">{statement.statementReference || "Draft Statement"}</div>
+                      {statement.paymentReference ? <div className="text-xs text-slate-500">Payment ref: {statement.paymentReference}</div> : null}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{statement.technicianName || "Technician"}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-slate-600">{shortDate(statement.startDate)} - {shortDate(statement.endDate)}</td>
+                    <td className="whitespace-nowrap px-4 py-3"><StatusPill status={normalizedStatementStatus(statement)} /></td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right text-slate-600">{linkedLineCount}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold text-slate-900">{moneyFromCents(statement.totalCents)}</td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openStatementDetail(statement)}
+                          className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          Inspect
+                        </button>
+                        {!isStatementHistory && <>
+                          <button
+                            type="button"
+                            onClick={() => approveStatement(statement)}
+                            disabled={!canManagePayroll || isApproved || Boolean(savingAction)}
+                            className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {savingAction === `approve-statement-${statement.id}` ? "Saving" : "Approve"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openPaymentModal("statement", statement)}
+                            disabled={!canManagePayroll || Boolean(savingAction)}
+                            className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            Mark Paid
+                          </button>
+                        </>}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
 
   const renderStatementDetailModal = () => {
     if (!detailStatement) return null;
@@ -3598,8 +3630,8 @@ const Payroll = ({ mode = "payroll" }) => {
     const isCandidate = detail.type === "candidate";
     const statement = detail.statement || {};
     const group = detail.group || {};
-    const isPaid = !isCandidate && (Boolean(statement.paidAt) || statement.status === "paid");
-    const isApproved = !isCandidate && (Boolean(statement.approvedAt) || statement.status === "approved" || isPaid);
+    const isPaid = !isCandidate && isStatementPaid(statement);
+    const isApproved = !isCandidate && isStatementApproved(statement);
     const createActionKey = `create-statement-${group.key}`;
 
     return (
@@ -3625,12 +3657,12 @@ const Payroll = ({ mode = "payroll" }) => {
                 >
                   {savingAction === createActionKey ? "Creating" : "Create Statement"}
                 </button>
-              ) : (
+              ) : !isPaid && (
                 <>
                   <button
                     type="button"
                     onClick={() => approveStatement(statement)}
-                    disabled={isApproved || savingAction === `approve-statement-${statement.id}`}
+                    disabled={!canManagePayroll || isApproved || Boolean(savingAction)}
                     className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {savingAction === `approve-statement-${statement.id}` ? "Saving" : "Approve Statement"}
@@ -3642,7 +3674,7 @@ const Payroll = ({ mode = "payroll" }) => {
                       setDetailStatement(null);
                       openPaymentModal("statement", statement);
                     }}
-                    disabled={isPaid}
+                    disabled={!canManagePayroll || Boolean(savingAction)}
                     className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Mark Paid
@@ -3678,9 +3710,9 @@ const Payroll = ({ mode = "payroll" }) => {
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-base font-bold text-slate-900">Line Items</h3>
-                    <p className="mt-1 text-sm text-slate-500">
+                    {!isPaid && <p className="mt-1 text-sm text-slate-500">
                       Review each payroll line before {isCandidate ? "creating" : "approving"} this statement.
-                    </p>
+                    </p>}
                   </div>
                   {zeroAmountLines.length > 0 ? (
                     <button
@@ -4744,21 +4776,30 @@ const Payroll = ({ mode = "payroll" }) => {
       ["settings", "Pay Rules", "Approval, source, and recalculation rules"],
     ]
     : [
-      ["statements", "Statements", "Pay statements and paid status"],
+      ["statements", "Statements", "Outstanding pay statements"],
+      ["statementHistory", "Statement History", "Paid statements by pay period"],
       ...(showEmployeePayroll ? [["periods", "Payroll Periods", "Payroll preparation, exports, and external payment"]] : []),
       ["lineItems", "Line Items", "Payroll line review"],
       ["requests", "Pay Requests", "Rate changes, counteroffers, and pay questions"],
     ];
 
+  const payrollSetupLink = (
+    <Link to="/company/settings/payroll-setup"
+      className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-100">
+      Payroll Setup
+    </Link>
+  );
+
   return (
     <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
       <div className="w-full space-y-6">
         <WorkspaceHeader
-          title={isSetupMode ? "Payroll Setup" : "Payroll"}
+          title={isSetupMode ? "Payroll Setup" : isStatementHistory ? "Statement History" : "Payroll"}
           eyebrow={isSetupMode ? "Company settings" : "Payroll review"}
           description={isSetupMode
             ? "Configure how scheduled work turns into technician pay."
-            : "Review payroll line items, create statements from approved pay, and mark technician pay as paid."}
+            : isStatementHistory ? "Find paid statements by pay period."
+              : "Review payroll line items, create statements from approved pay, and mark technician pay as paid."}
           actions={isSetupMode ? (
               <Link
                 to="/company/payroll"
@@ -4766,6 +4807,28 @@ const Payroll = ({ mode = "payroll" }) => {
               >
                 Open Payroll
               </Link>
+            ) : isStatementHistory ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-sm font-semibold text-slate-700">
+                  Pay period from
+                  <input type="date" value={historyStartDate}
+                    onChange={event => setHistoryDates(dates => ({ ...dates, startDate: event.target.value }))}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" />
+                </label>
+                <label className="text-sm font-semibold text-slate-700">
+                  Pay period through
+                  <input type="date" value={historyEndDate}
+                    onChange={event => setHistoryDates(dates => ({ ...dates, endDate: event.target.value }))}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" />
+                </label>
+              </div>
+            ) : activeTab === "statements" ? (
+              <div className="flex flex-wrap gap-2">
+                <a href="#statement-previews" className="inline-flex items-center justify-center rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800">
+                  Statement Previews
+                </a>
+                {payrollSetupLink}
+              </div>
             ) : activeTab !== "periods" ? (
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto_auto]">
                 <input
@@ -4788,12 +4851,7 @@ const Payroll = ({ mode = "payroll" }) => {
                   }}
                   className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
                 />
-                <Link
-                  to="/company/settings/payroll-setup"
-                  className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-100"
-                >
-                  Payroll Setup
-                </Link>
+                {payrollSetupLink}
                 <PayrollActionButton
                   type="button"
                   onClick={approveAllLineItems}
@@ -4820,6 +4878,7 @@ const Payroll = ({ mode = "payroll" }) => {
             <button
               key={tab}
               onClick={() => handleTabChange(tab)}
+              aria-current={activeTab === tab ? "page" : undefined}
               className={`rounded-md px-4 py-2 text-sm font-bold transition ${activeTab === tab ? "bg-blue-600 text-white" : "bg-white text-slate-700 hover:bg-slate-100"
                 }`}
             >
@@ -4862,7 +4921,12 @@ const Payroll = ({ mode = "payroll" }) => {
         </div> : null}
         {!loading && !error && !isSetupMode && activeTab === "requests" && <PayRequestsPanel companyId={recentlySelectedCompany} companyUsers={companyUsers} workTypes={companyWorkTypes} payItems={lineItems} />}
         {!loading && !error && !isSetupMode && activeTab === "lineItems" ? renderLineItems() : null}
-        {!loading && !error && !isSetupMode && activeTab === "statements" ? renderStatements() : null}
+        {!loading && !error && !isSetupMode && activeTab === "statements" && <>
+          {renderStatementList()}
+          {renderStatementPreviews()}
+        </>}
+        {!loading && !error && isStatementHistory && (historyRangeValid ? renderStatementList()
+          : <p role="status" className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-600">Choose a valid pay period to view paid statements.</p>)}
         {showEmployeePayroll && !isSetupMode && activeTab === "periods" && <CompanyPayrollRuns key={recentlySelectedCompany} companyId={recentlySelectedCompany} />}
         {!loading && !error && isSetupMode && activeTab === "overview" ? renderSetupOverview() : null}
         {!loading && !error && isSetupMode && activeTab === "stopPay" ? renderStopPaySetup() : null}
@@ -4876,10 +4940,10 @@ const Payroll = ({ mode = "payroll" }) => {
       <PayrollProgressDialog progress={payrollActionProgress} />
       {paymentModal ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <form onSubmit={submitPayment} className="w-full max-w-lg rounded-lg bg-white p-5 shadow-xl">
+          <form aria-labelledby="payroll-payment-title" onSubmit={submitPayment} className="w-full max-w-lg rounded-lg bg-white p-5 shadow-xl">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h2 className="text-xl font-bold text-slate-900">Mark Paid</h2>
+                <h2 id="payroll-payment-title" className="text-xl font-bold text-slate-900">Mark Paid</h2>
                 <p className="mt-1 text-sm text-slate-500">
                   {paymentModal.targetType === "statement"
                     ? paymentModal.target.statementReference || paymentModal.target.technicianName || "Pay statement"

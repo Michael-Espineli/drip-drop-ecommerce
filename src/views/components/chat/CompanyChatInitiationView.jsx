@@ -174,6 +174,8 @@ const CompanyChatInitiationView = ({ backPath = '/companies-chat' }) => {
           selectedCompanyId: recentlySelectedCompany,
           includeCompanyWide: companyRoleLoaded && hasCompanyPermission(COMPANY_WIDE_MESSAGES_PERMISSION_ID),
           participantId: nextParticipant.ownerId || nextParticipant.userId || nextParticipant.id,
+          participantType: nextParticipant.type,
+          customerId: nextParticipant.customerId,
           participantCompanyId: nextParticipant.type === 'company' ? nextParticipant.companyId : '',
         });
 

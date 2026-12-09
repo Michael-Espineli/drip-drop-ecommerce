@@ -5,7 +5,7 @@ import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecord
 import React, { useState, useContext, useEffect } from 'react';
 import { useNavigate, useParams, Link, useLocation } from 'react-router-dom';
 import { db } from '../../../utils/config';
-import { collection, doc, getDoc, query, where, getDocs, orderBy, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, query, where, getDocs, orderBy, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
 import { Customer } from '../../../utils/models/Customer';
 import {
@@ -368,18 +368,6 @@ const CreateNewEquipment = () => {
         await Promise.all(writes);
     };
 
-    const createCustomEquipmentSuggestion = async (equipmentId, equipmentData, flags) => {
-        await queueUniversalEquipmentSuggestion({
-            db,
-            companyId: recentlySelectedCompany,
-            companyName: recentlySelectedCompanyName || '',
-            user,
-            equipment: { ...equipmentData, id: equipmentId },
-            source: 'companyEquipmentCreate',
-            flags,
-        });
-    };
-
     const handleCreate = async (e) => {
         e.preventDefault();
         if (!requirePermission("62", "create equipment")) return;
@@ -467,12 +455,19 @@ const CreateNewEquipment = () => {
                     replacedEquipmentName: replacementContext.replacedEquipmentName || '',
                 } : {})
             };
-            await setDoc(doc(db, 'companies', recentlySelectedCompany, 'equipment', equipmentId), newEquipment);
-            try {
-                await createCustomEquipmentSuggestion(equipmentId, newEquipment, { isCustomType, isCustomMake, isCustomModel });
-            } catch (suggestionError) {
-                console.error("Error creating custom equipment suggestion: ", suggestionError);
-            }
+            const batch = writeBatch(db);
+            batch.set(doc(db, 'companies', recentlySelectedCompany, 'equipment', equipmentId), newEquipment);
+            await queueUniversalEquipmentSuggestion({
+                db,
+                batch,
+                companyId: recentlySelectedCompany,
+                companyName: recentlySelectedCompanyName || '',
+                user,
+                equipment: newEquipment,
+                flags: { isCustomType, isCustomMake, isCustomModel },
+                source: 'companyEquipmentCreate',
+            });
+            await batch.commit();
             await copyCatalogPartsToEquipment(equipmentId, catalogEquipmentId);
             if (isReplacementFlow) {
                 await updateDoc(

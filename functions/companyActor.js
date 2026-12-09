@@ -9,7 +9,7 @@ const documentId = (value, label = 'Record') => {
   if (!result || result.includes('/') || result === '.' || result === '..' || result.length > 500) fail('invalid-argument', `${label} must be a valid document ID.`);
   return result;
 };
-async function companyActor(db, transaction, companyId, uid, token = {}) {
+async function companyActor(db, transaction, companyId, uid, token = {}, { allowPlatformAdmin = true, includeAccessDetails = false } = {}) {
   if (!uid) fail('unauthenticated', 'Sign in first.');
   documentId(companyId, 'Company'); documentId(uid, 'User');
   const c = db.collection('companies').doc(companyId);
@@ -19,7 +19,7 @@ async function companyActor(db, transaction, companyId, uid, token = {}) {
   ]);
   const a = access.data() || {}, company = co.data() || {};
   const owner = company.ownerId === uid;
-  const globalAdmin = require('./platformAccess').isPlatformAdmin(uid, token);
+  const globalAdmin = allowPlatformAdmin && require('./platformAccess').isPlatformAdmin(uid, token);
   if (!co.exists || (!owner && !globalAdmin && (!access.exists || !active(a)))) fail('permission-denied', 'Active company access is required.');
   const user = users.docs.map(s => ({ ...s.data(), id: s.id })).find(active) || {};
   if (!owner && !globalAdmin && users.docs.length && !users.docs.some(s => active(s.data()))) fail('permission-denied', 'Active company access is required.');
@@ -28,6 +28,7 @@ async function companyActor(db, transaction, companyId, uid, token = {}) {
   const admin = owner || globalAdmin || (validRole && key(role.data()?.name) === key(a.roleName) && ['owner','admin','manager'].includes(key(a.roleName)));
   return { uid, companyId, company, user, admin, administrator: admin,
     name: user.userName || [user.firstName,user.lastName].filter(Boolean).join(' ') || a.userName || uid,
+    ...(includeAccessDetails ? { access: a, role: role?.data() } : {}),
     workerType: user.workerType || 'Not Assigned', permissions: Array.isArray(role?.data()?.permissionIdList) ? role.data().permissionIdList.map(String) : [] };
 }
 const can = (actor, permission) => actor.admin || actor.permissions.includes(permission);

@@ -8,6 +8,7 @@ import {
   PaperAirplaneIcon,
   WrenchScrewdriverIcon,
 } from '@heroicons/react/24/outline';
+import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { db } from '../../../utils/config';
 import { Context } from '../../../context/AuthContext';
 import { COMPANY_WIDE_MESSAGES_PERMISSION_ID } from '../../../utils/companyPermissions';
@@ -15,6 +16,7 @@ import {
   getChatAvatarText,
   getChatAudienceLabel,
   getChatDisplayTitle,
+  getChatCompanyIds,
   getOtherParticipant,
   getUserDisplayName,
   isChatUnreadFor,
@@ -42,6 +44,9 @@ const ChatConversationView = ({ audience = 'company', backPath = '/companies-cha
   const [otherParticipant, setOtherParticipant] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const pendingSend = useRef(false);
   const messagesEndRef = useRef(null);
   const companyId = audience === 'company' ? recentlySelectedCompany : '';
   const includeCompanyWide = audience === 'company'
@@ -110,46 +115,50 @@ const ChatConversationView = ({ audience = 'company', backPath = '/companies-cha
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  const handleSendMessage = async (event) => {
-    event.preventDefault();
-    if (!newMessage.trim() || !user?.uid || !chat) return;
+  const send = async ({ text, link }) => {
+    if (!user?.uid || chat?.id !== chatId || pendingSend.current) return false;
 
+    pendingSend.current = true;
+    setSending(true);
+    setSendError('');
     try {
+      const senderCompanyId = getChatCompanyIds(chat).includes(companyId) ? companyId : '';
       await sendChatMessage({
         db,
         chatId,
         chat,
-        text: newMessage,
+        text,
+        link,
         senderId: user.uid,
         senderName: getUserDisplayName(dataBaseUser, user),
-        senderCompanyId: companyId,
-        senderCompanyName: companyId ? recentlySelectedCompanyName : '',
+        senderCompanyId,
+        senderCompanyName: senderCompanyId ? recentlySelectedCompanyName : '',
       });
-      setNewMessage('');
+      return true;
     } catch (error) {
-      console.error('Error sending message:', error);
+      setSendError(userFacingErrorMessage(error, 'Unable to send your message. Try again.'));
+      return false;
+    } finally {
+      pendingSend.current = false;
+      setSending(false);
     }
   };
 
-  const handleSendLinkedItem = async (link) => {
-    if (!user?.uid || !chat) return;
-
-    await sendChatMessage({
-      db,
-      chatId,
-      chat,
-      link: {
-        ...link,
-        companyId: chat.companyId || companyId,
-        customerUserId: chat.customerUserId || '',
-        audience: audience === 'client' ? 'client' : 'company',
-      },
-      senderId: user.uid,
-      senderName: getUserDisplayName(dataBaseUser, user),
-      senderCompanyId: companyId,
-      senderCompanyName: companyId ? recentlySelectedCompanyName : '',
-    });
+  const handleSendMessage = async (event) => {
+    event.preventDefault();
+    if (event.nativeEvent?.isComposing || !newMessage.trim()) return;
+    const text = newMessage;
+    if (await send({ text })) setNewMessage((draft) => draft === text ? '' : draft);
   };
+
+  const handleSendLinkedItem = (link) => send({
+    link: {
+      ...link,
+      companyId: link.companyId || companyId || chat?.companyId,
+      customerUserId: chat?.customerUserId || '',
+      audience: audience === 'client' ? 'client' : 'company',
+    },
+  });
 
   const displayTitle = chat
     ? getChatDisplayTitle(chat, user?.uid, { companyId, audience })
@@ -288,12 +297,13 @@ const ChatConversationView = ({ audience = 'company', backPath = '/companies-cha
           <div className="mx-auto w-full max-w-3xl">
             <LinkedItemComposer
               audience={audience}
-              disabled={!chat || !user?.uid}
+              disabled={sending || chat?.id !== chatId || !user?.uid}
               chat={chat}
               currentUser={user}
               companyId={companyId}
               onSend={handleSendLinkedItem}
             />
+            {sendError && <p role="alert" className="mb-2 text-sm text-red-700">{sendError}</p>}
             <form onSubmit={handleSendMessage} className="flex items-end gap-2 sm:gap-3">
               <textarea
                 aria-label="Message"
@@ -303,7 +313,7 @@ const ChatConversationView = ({ audience = 'company', backPath = '/companies-cha
                 placeholder="Type a message..."
                 className="min-h-[44px] max-h-28 flex-1 resize-none rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base text-slate-900 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
                     handleSendMessage(event);
                   }
@@ -311,7 +321,7 @@ const ChatConversationView = ({ audience = 'company', backPath = '/companies-cha
               />
               <button
                 type="submit"
-                disabled={!newMessage.trim()}
+                disabled={sending || chat?.id !== chatId || !newMessage.trim()}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                 aria-label="Send message"
               >

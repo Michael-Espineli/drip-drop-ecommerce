@@ -645,27 +645,33 @@ export default function EmailConfiguration() {
 
               <div className="grid gap-5 p-5 lg:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="grid gap-4 md:grid-cols-2">
-                  <label className="block">
-                    <span className="text-sm font-semibold text-slate-800">From email address</span>
+                  <div>
+                    <label htmlFor="company-from-email" className="text-sm font-semibold text-slate-800">From email address</label>
                     <input
+                      id="company-from-email"
                       className={inputClass}
                       value={fromEmail}
                       onChange={(event) => setFromEmail(event.target.value)}
-                      placeholder="info@dripdrop-poolapp.com"
+                      placeholder="office@example.com"
                       type="email"
+                      aria-describedby="company-from-email-help"
                     />
-                  </label>
+                    <p id="company-from-email-help" className="mt-1 text-xs text-slate-500">DripDrop uses this address after SendGrid verification and company setup.</p>
+                  </div>
 
-                  <label className="block">
-                    <span className="text-sm font-semibold text-slate-800">Reply-to email address</span>
+                  <div>
+                    <label htmlFor="company-reply-to-email" className="text-sm font-semibold text-slate-800">Reply-to email address</label>
                     <input
+                      id="company-reply-to-email"
                       className={inputClass}
                       value={replyToEmail}
                       onChange={(event) => setReplyToEmail(event.target.value)}
                       placeholder="office@example.com"
                       type="email"
+                      aria-describedby="company-reply-to-help"
                     />
-                  </label>
+                    <p id="company-reply-to-help" className="mt-1 text-xs text-slate-500">Customer replies go to this inbox. Leave it blank to use your verified sender or company contact email.</p>
+                  </div>
 
                   <label className="block md:col-span-2">
                     <span className="text-sm font-semibold text-slate-800">Default message</span>

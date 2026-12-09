@@ -99,7 +99,9 @@ test('activation excludes earlier work and disabled companies retain base billin
 });
 
 test('missing or mismatched unit prices are surfaced for review and carry forward when corrected', async () => {
-  const db = fixture({ [company + '/settings/dosages/dosages/chlorine']: { ...unit, priceCents: 0 } });
+  const db = fixture({ [company + '/settings/dosages/dosages/chlorine']: {
+    ...unit, price: '', priceCents: 0, unitPriceCents: 0, unitPrice: '8.00',
+  } });
   const firstInvoice = await generate(db);
   assert.equal(firstInvoice.invoice.totalAmountCents, 12500);
   assert.match(firstInvoice.invoice.chemicalBillingIssues[0], /Liquid chlorine/);
@@ -107,6 +109,13 @@ test('missing or mismatched unit prices are surfaced for review and carry forwar
   const next = (await db.doc(planPath).get()).data().manualBillingNextPeriodStart;
   db.set(company + '/settings/dosages/dosages/chlorine', unit);
   assert.equal((await generate(db, next)).invoice.totalAmountCents, 14000);
+});
+
+test('legacy unit prices still bill when a dosage template has no saved cents fields', async () => {
+  const db = fixture({ [company + '/settings/dosages/dosages/chlorine']: {
+    name: unit.name, UOM: unit.UOM, unitPrice: '6.00',
+  } });
+  assert.equal((await generate(db)).invoice.totalAmountCents, 14000);
 });
 
 test('overlapping legacy plans wait for a route link and never guess the agreement', async () => {

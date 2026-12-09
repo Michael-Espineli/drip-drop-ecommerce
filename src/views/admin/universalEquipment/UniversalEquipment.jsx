@@ -1,6 +1,6 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { db } from '../../../utils/config';
+import { db, functions } from '../../../utils/config';
 import {
   arrayUnion,
   collection,
@@ -13,11 +13,17 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  runTransaction,
   serverTimestamp,
 } from 'firebase/firestore';
-import { getAuth } from 'firebase/auth';
+import { httpsCallable } from 'firebase/functions';
+import { Dialog, DialogPanel, DialogTitle, Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/react';
+import { EllipsisVerticalIcon, PencilSquareIcon } from '@heroicons/react/24/outline';
+import toast from 'react-hot-toast';
 import { v4 as uuidv4 } from 'uuid';
-import { CATALOG_READY_STATUS } from '../../../utils/universalEquipmentSuggestions';
+import {
+  CATALOG_READY_STATUS, DECLINED_STATUS, EQUIPMENT_MATCH_DECLINE_REASONS, RECONCILED_STATUS,
+} from '../../../utils/universalEquipmentSuggestions';
 
 const sortByField = (items = [], field = 'name', direction = 'asc') => (
   [...items].sort((a, b) => {
@@ -32,6 +38,21 @@ const sortByField = (items = [], field = 'name', direction = 'asc') => (
 const cleanText = (value) => String(value || '').trim();
 
 const textKey = (value) => cleanText(value).toLowerCase();
+
+async function loadCatalogEquipment(id) {
+  const equipmentRef = doc(db, 'universal', 'equipment', 'equipment', id);
+  const [equipmentDoc, parts] = await Promise.all([
+    getDoc(equipmentRef),
+    getDocs(collection(equipmentRef, 'parts')),
+  ]);
+  if (!equipmentDoc.exists()) throw new Error('This catalog equipment no longer exists.');
+
+  return {
+    ...equipmentDoc.data(),
+    id: equipmentDoc.id,
+    parts: parts.docs.map(partDoc => ({ ...partDoc.data(), id: partDoc.id })),
+  };
+}
 
 const getPermissionMessage = (error, action) => (
   error?.code === 'permission-denied'
@@ -59,8 +80,14 @@ const UniversalEquipment = () => {
   const [equipmentSuggestions, setEquipmentSuggestions] = useState([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
   const [suggestionsError, setSuggestionsError] = useState('');
-  const [suggestionStatusFilter, setSuggestionStatusFilter] = useState('New');
+  const [suggestionStatusFilter, setSuggestionStatusFilter] = useState('');
+  const [matchSuggestionId, setMatchSuggestionId] = useState('');
+  const [catalogMatchId, setCatalogMatchId] = useState('');
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [busySuggestionId, setBusySuggestionId] = useState('');
   const [formError, setFormError] = useState('');
+  const [quickEditor, setQuickEditor] = useState(null);
+  const [formSaving, setFormSaving] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [selectedMakeRecord, setSelectedMakeRecord] = useState(null);
   const [makeDetailTypeIds, setMakeDetailTypeIds] = useState([]);
@@ -86,6 +113,8 @@ const UniversalEquipment = () => {
   const [equipmentMakes, setEquipmentMakes] = useState([]);
   const [parts, setParts] = useState([]);
   const [originalPartIds, setOriginalPartIds] = useState([]);
+  const quickEditId = quickEditor?.id;
+  const isEditing = view === 'edit' || Boolean(quickEditId);
 
   // --- Admin theme helpers (single source of truth) ---
   const ADMIN_YELLOW = '#efb12f';
@@ -103,8 +132,9 @@ const UniversalEquipment = () => {
     `px-4 py-2 rounded-md font-semibold bg-[#efb12f] text-slate-950 hover:bg-[#efb12f]/90 transition`;
   const btnSecondary =
     'px-4 py-2 rounded-md font-semibold bg-slate-900/70 text-slate-200 border border-slate-800/60 hover:bg-slate-900 transition';
-  const btnAccentOutline =
-    `px-4 py-2 rounded-md font-semibold bg-[#efb12f]/10 text-[#efb12f] ring-1 ring-[#efb12f]/30 hover:bg-[#efb12f]/15 transition`;
+  const accentOutline = 'rounded-md font-semibold bg-[#efb12f]/10 text-[#efb12f] ring-1 ring-[#efb12f]/30 hover:bg-[#efb12f]/15 transition';
+  const btnAccentOutline = `px-4 py-2 ${accentOutline}`;
+  const btnCatalogHeader = `whitespace-nowrap px-3 py-2 text-sm ${accentOutline}`;
   const btnDangerOutline =
     'px-4 py-2 rounded-md font-semibold bg-red-500/15 text-red-200 ring-1 ring-red-500/30 hover:bg-red-500/20 transition';
   const btnDangerSolid =
@@ -169,7 +199,7 @@ const UniversalEquipment = () => {
         orderBy('createdAt', 'desc')
       );
       const querySnapshot = await getDocs(q);
-      setEquipmentSuggestions(querySnapshot.docs.map((docu) => ({ id: docu.id, ...docu.data() })));
+      setEquipmentSuggestions(querySnapshot.docs.map((docu) => ({ ...docu.data(), id: docu.id })));
     } catch (error) {
       console.error('Error loading potential new equipment:', error);
       setEquipmentSuggestions([]);
@@ -209,8 +239,11 @@ const UniversalEquipment = () => {
   }, [fetchAllEquipmentMakes, fetchEquipmentTypes]);
 
   useEffect(() => {
-    if (['list', 'makes', 'makeDetail'].includes(view)) {
-      fetchEquipmentCatalog();
+    if (['list', 'makes', 'makeDetail', 'suggestions'].includes(view)) {
+      fetchEquipmentCatalog().catch(error => {
+        console.error('Unable to load the equipment catalog.', error);
+        if (view === 'suggestions') setSuggestionsError('Could not load the catalog models. Refresh to try again.');
+      });
     }
   }, [fetchEquipmentCatalog, view]);
 
@@ -243,6 +276,32 @@ const UniversalEquipment = () => {
     fetchEquipmentMakes();
   }, [fetchEquipmentMakes]);
 
+  const initializeEditForm = useCallback((item) => {
+    setName(item.name || '');
+    setType(item.type || '');
+    setTypeId(item.typeId || '');
+    setMake(item.make || '');
+    setMakeId(item.makeId || '');
+    setModel(item.model || '');
+    setManualPdfLink(item.manualPdfLink || '');
+    setParts(item.parts);
+    setOriginalPartIds(item.parts.map(part => part.id));
+  }, []);
+
+  useEffect(() => {
+    if (!quickEditId) return undefined;
+    let active = true;
+    loadCatalogEquipment(quickEditId).then(item => {
+      if (!active) return;
+      initializeEditForm(item);
+      setQuickEditor(item);
+    }).catch(error => {
+      if (!active) return;
+      setFormError(userFacingErrorMessage(error));
+    });
+    return () => { active = false; };
+  }, [initializeEditForm, quickEditId]);
+
   const handleSort = (field) => {
     const order = sortField === field && sortDirection === 'asc' ? 'desc' : 'asc';
     setSortField(field);
@@ -271,31 +330,30 @@ const UniversalEquipment = () => {
 
   const handleSelectEquipment = async (id) => {
     setDetailError('');
-    const docRef = doc(db, 'universal', 'equipment', 'equipment', id);
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      const partList = await fetchUniversalParts(docSnap.id);
-      setSelectedEquipment({ id: docSnap.id, ...docSnap.data(), parts: partList });
-      setParts(partList);
-      setOriginalPartIds(partList.map((part) => part.id).filter(Boolean));
+    try {
+      setSelectedEquipment(await loadCatalogEquipment(id));
       setView('detail');
-    } else {
-      console.log('No such document!');
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error));
     }
   };
 
   const handleEdit = () => {
     setFormError('');
-    setName(selectedEquipment?.name || '');
-    setType(selectedEquipment?.type || '');
-    setTypeId(selectedEquipment?.typeId || '');
-    setMake(selectedEquipment?.make || '');
-    setMakeId(selectedEquipment?.makeId || '');
-    setModel(selectedEquipment?.model || '');
-    setManualPdfLink(selectedEquipment?.manualPdfLink || '');
-    setParts(selectedEquipment?.parts || []);
-    setOriginalPartIds((selectedEquipment?.parts || []).map((part) => part.id).filter(Boolean));
+    initializeEditForm(selectedEquipment);
     setView('edit');
+  };
+
+  const openQuickEditor = (item) => {
+    setFormError('');
+    setQuickEditor({ id: item.id, name: item.name || item.model });
+  };
+
+  const cancelEquipmentForm = () => {
+    if (formSaving) return;
+    if (quickEditor) setQuickEditor(null);
+    else setView('list');
+    resetForm();
   };
 
   const handleDelete = async () => {
@@ -314,10 +372,11 @@ const UniversalEquipment = () => {
 
   const handleFormSubmit = async (e) => {
     e.preventDefault();
+    if (formSaving) return;
     setFormError('');
+    setFormSaving(true);
 
-    const equipmentId = 'com_equ_' + uuidv4();
-    const targetEquipmentId = view === 'edit' ? selectedEquipment.id : equipmentId;
+    const targetEquipmentId = isEditing ? quickEditId || selectedEquipment.id : 'com_equ_' + uuidv4();
 
     const equipmentData = {
       id: targetEquipmentId,
@@ -332,20 +391,23 @@ const UniversalEquipment = () => {
     };
 
     try {
-      if (view === 'edit') {
-        const docRef = doc(db, 'universal', 'equipment', 'equipment', selectedEquipment.id);
+      if (isEditing) {
+        const docRef = doc(db, 'universal', 'equipment', 'equipment', targetEquipmentId);
         await updateDoc(docRef, equipmentData);
       } else {
-        await setDoc(doc(collection(db, 'universal', 'equipment', 'equipment'), equipmentId), equipmentData);
+        await setDoc(doc(collection(db, 'universal', 'equipment', 'equipment'), targetEquipmentId), equipmentData);
       }
 
       await saveUniversalParts(targetEquipmentId);
       await fetchEquipmentCatalog();
-      setView('list');
+      if (quickEditId) setQuickEditor(null);
+      else setView('list');
       resetForm();
     } catch (error) {
       console.error('Error saving universal equipment:', error);
       setFormError(getPermissionMessage(error, 'save universal equipment'));
+    } finally {
+      setFormSaving(false);
     }
   };
 
@@ -359,17 +421,6 @@ const UniversalEquipment = () => {
     setManualPdfLink('');
     setParts([]);
     setOriginalPartIds([]);
-  };
-
-  const fetchUniversalParts = async (equipmentId) => {
-    const partsSnapshot = await getDocs(
-      collection(db, 'universal', 'equipment', 'equipment', equipmentId, 'parts')
-    );
-
-    return partsSnapshot.docs.map((partDoc) => ({
-      id: partDoc.id,
-      ...partDoc.data(),
-    }));
   };
 
   const saveUniversalParts = async (equipmentId) => {
@@ -733,9 +784,7 @@ const UniversalEquipment = () => {
     if (existingModel) return existingModel;
 
     const id = 'unv_equ_' + uuidv4();
-    const displayName = cleanText(suggestion.equipmentName)
-      || [makeRecord.name, modelName].filter(Boolean).join(' ')
-      || modelName;
+    const displayName = [makeRecord.name, modelName].filter(Boolean).join(' ');
     const record = {
       id,
       name: displayName,
@@ -759,37 +808,52 @@ const UniversalEquipment = () => {
 
   const handleCreateUniversalFromSuggestion = async (suggestion) => {
     setSuggestionsError('');
+    setBusySuggestionId(suggestion.id);
 
     try {
       const typeRecord = await ensureSuggestionType(suggestion);
       const makeRecord = await ensureSuggestionMake(suggestion, typeRecord);
       const modelRecord = await ensureSuggestionModel(suggestion, typeRecord, makeRecord);
-      const authUser = getAuth().currentUser;
-
-      await updateDoc(doc(db, 'universalEquipmentSuggestions', suggestion.id), {
-        status: CATALOG_READY_STATUS,
-        catalogReadyAt: serverTimestamp(),
-        catalogReadyByUserId: authUser?.uid || '',
-        reconciledUniversalEquipmentId: modelRecord.id,
-        reconciledType: typeRecord.name || '',
-        reconciledTypeId: typeRecord.id,
-        reconciledMake: makeRecord.name || '',
-        reconciledMakeId: makeRecord.id,
-        reconciledModel: modelRecord.model || modelRecord.name || '',
-        reconciledModelId: modelRecord.id,
-        reconciledManualPdfLink: modelRecord.manualPdfLink || '',
-        updatedAt: serverTimestamp(),
-      });
-
       await Promise.all([
         fetchEquipmentTypes(),
         fetchAllEquipmentMakes(),
         fetchEquipmentCatalog(),
-        fetchEquipmentSuggestions(),
       ]);
+      openMatchPicker(suggestion, modelRecord.id);
     } catch (error) {
       console.error('Error creating universal equipment from suggestion:', error);
       setSuggestionsError(userFacingErrorMessage(error, error?.message || getPermissionMessage(error, 'create universal equipment from this suggestion')));
+    } finally {
+      setBusySuggestionId('');
+    }
+  };
+
+  const openMatchPicker = (suggestion, modelId = suggestion.catalogOffer?.match?.modelId || suggestion.reconciledUniversalEquipmentId || '') => {
+    setSuggestionsError('');
+    setMatchSuggestionId(suggestion.id);
+    setCatalogMatchId(modelId);
+    setCatalogSearch('');
+  };
+
+  const handleSendCatalogMatch = async () => {
+    if (!matchSuggestionId || !catalogMatchId) return;
+    setSuggestionsError('');
+    setBusySuggestionId(matchSuggestionId);
+    try {
+      const result = await httpsCallable(functions, 'sendUniversalEquipmentMatch')({
+        suggestionId: matchSuggestionId,
+        catalogEquipmentId: catalogMatchId,
+      });
+      setMatchSuggestionId('');
+      toast.success(result.data?.alreadySent
+        ? 'This match is already awaiting company review.'
+        : 'Catalog match sent to the company for review.');
+      await fetchEquipmentSuggestions();
+    } catch (error) {
+      setSuggestionsError(userFacingErrorMessage(error, error.code === 'functions/failed-precondition'
+        ? error.message : 'Could not send the catalog match.'));
+    } finally {
+      setBusySuggestionId('');
     }
   };
 
@@ -797,78 +861,83 @@ const UniversalEquipment = () => {
     setSuggestionsError('');
 
     try {
-      await updateDoc(doc(db, 'universalEquipmentSuggestions', suggestionId), {
-        status,
-        reviewedAt: serverTimestamp(),
+      const ref = doc(db, 'universalEquipmentSuggestions', suggestionId);
+      await runTransaction(db, async transaction => {
+        const current = (await transaction.get(ref)).data();
+        if (!current || [CATALOG_READY_STATUS, DECLINED_STATUS, RECONCILED_STATUS].includes(current.status)) {
+          throw new Error('This submission has moved to company review. Refresh the queue to see its status.');
+        }
+        transaction.update(ref, { status, reviewedAt: serverTimestamp() });
       });
 
       fetchEquipmentSuggestions();
     } catch (error) {
       console.error('Error updating potential equipment status:', error);
-      setSuggestionsError(getPermissionMessage(error, 'update this potential equipment item'));
+      setSuggestionsError(userFacingErrorMessage(error, 'Could not update this equipment submission.'));
     }
   };
 
   const visibleEquipmentSuggestions = equipmentSuggestions.filter((suggestion) => (
     !suggestionStatusFilter || suggestion.status === suggestionStatusFilter
   ));
+  const selectedSuggestion = equipmentSuggestions.find(suggestion => suggestion.id === matchSuggestionId);
+  const matchingCatalogModels = equipment.filter(modelRecord => modelRecord.id === catalogMatchId ||
+    textKey([modelRecord.type, modelRecord.make, modelRecord.model, modelRecord.name].filter(Boolean).join(' ')).includes(textKey(catalogSearch)));
 
   const renderListView = () => (
     <div className={cardClass}>
-      <div className="flex items-start justify-between gap-4 mb-4">
-        <div>
+      <header className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center">
+        <div className="min-w-0 lg:flex-1">
           <h1 className="font-extrabold text-xl tracking-tight" style={{ color: ADMIN_YELLOW }}>
             Universal Equipment
           </h1>
           <p className="text-sm text-slate-400">Manage types, makes, and equipment records</p>
         </div>
-      </div>
 
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-4">
-        <div className="flex flex-col sm:flex-row gap-3 w-full">
-          <input
-            type="text"
-            placeholder="Search name, make, model..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className={inputClass}
-          />
-
-          <select
-            value={filterType}
-            onChange={(e) => setFilterType(e.target.value)}
-            className={selectClass + ' sm:w-[220px]'}
-          >
-            <option value="">All Types</option>
-            {equipmentTypes.map((t) => (
-              <option key={t.id} value={t.name}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex flex-wrap gap-2 justify-start lg:justify-end">
-          <button onClick={() => handleOpenAddModal('type')} className={btnAccentOutline}>
+        <div role="group" aria-label="Catalog actions" className="ml-auto flex max-w-full flex-wrap justify-end gap-2 lg:shrink-0">
+          <button onClick={() => handleOpenAddModal('type')} className={btnCatalogHeader}>
             Add Type
           </button>
 
-          <button onClick={() => handleOpenAddModal('make')} className={btnAccentOutline}>
+          <button onClick={() => handleOpenAddModal('make')} className={btnCatalogHeader}>
             Add Make
           </button>
 
-          <button onClick={() => setView('makes')} className={btnAccentOutline}>
+          <button onClick={() => setView('makes')} className={btnCatalogHeader}>
             Manage Makes
           </button>
 
-          <button onClick={() => setView('suggestions')} className={btnAccentOutline}>
+          <button onClick={() => setView('suggestions')} className={btnCatalogHeader}>
             Potential New Equipment
           </button>
 
-          <button onClick={handleCreateNew} className={btnAccentOutline}>
+          <button onClick={handleCreateNew} className={btnCatalogHeader}>
             Create New
           </button>
         </div>
+      </header>
+
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row">
+        <input
+          type="text"
+          placeholder="Search name, make, model..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className={inputClass}
+        />
+
+        <select
+          value={filterType}
+          onChange={(e) => setFilterType(e.target.value)}
+          className={selectClass + ' sm:w-[220px]'}
+        >
+          <option value="">All Types</option>
+          {equipmentTypes.map((t) => (
+            <option key={t.id} value={t.name}>
+              {t.name}
+            </option>
+          ))}
+        </select>
       </div>
 
       <div className="relative overflow-x-auto rounded-lg border border-slate-800/60">
@@ -904,6 +973,7 @@ const UniversalEquipment = () => {
                 Model
               </th>
               <th className="px-4 py-3 text-left font-bold">Manual</th>
+              <th scope="col" className="w-px px-4 py-3 text-right font-bold">Actions</th>
             </tr>
           </thead>
 
@@ -920,6 +990,33 @@ const UniversalEquipment = () => {
                 <td className="px-4 py-3 text-slate-300">{item.model}</td>
                 <td className="px-4 py-3 text-slate-300">
                   {item.manualPdfLink ? 'Linked' : 'None'}
+                </td>
+                <td onClick={event => event.stopPropagation()} className="px-4 py-2 text-right">
+                  <Menu>
+                    <MenuButton
+                      type="button"
+                      aria-label={`Quick actions for ${item.name || item.model || 'equipment'}`}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300"
+                    >
+                      <EllipsisVerticalIcon className="h-5 w-5" aria-hidden="true" />
+                    </MenuButton>
+                    <MenuItems
+                      anchor={{ to: 'bottom end', gap: 6, padding: 8 }}
+                      portal
+                      className="z-40 w-40 rounded-lg border border-slate-700 bg-slate-950 p-1 text-left shadow-xl focus:outline-none"
+                    >
+                      <MenuItem>
+                        <button
+                          type="button"
+                          onClick={() => openQuickEditor(item)}
+                          className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm font-semibold text-slate-100 data-[focus]:bg-slate-800"
+                        >
+                          <PencilSquareIcon className="h-4 w-4" aria-hidden="true" />
+                          Edit
+                        </button>
+                      </MenuItem>
+                    </MenuItems>
+                  </Menu>
                 </td>
               </tr>
             ))}
@@ -1188,6 +1285,7 @@ const UniversalEquipment = () => {
             <option value="Reviewed">Reviewed</option>
             <option value={CATALOG_READY_STATUS}>{CATALOG_READY_STATUS}</option>
             <option value="Reconciled">Reconciled</option>
+            <option value={DECLINED_STATUS}>Declined</option>
             <option value="Dismissed">Dismissed</option>
           </select>
 
@@ -1201,11 +1299,46 @@ const UniversalEquipment = () => {
         </div>
       </div>
 
-      {suggestionsError ? (
-        <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-6 text-sm text-red-100">
+      {selectedSuggestion && (
+        <form className="mb-4 space-y-3 rounded-lg border border-slate-700 bg-slate-900 p-4" onSubmit={event => { event.preventDefault(); handleSendCatalogMatch(); }}>
+          <h2 className="font-semibold text-slate-100">Choose a catalog match for {selectedSuggestion.equipmentName || 'this equipment'}</h2>
+          <p className="text-sm text-slate-300">
+            {[selectedSuggestion.type, selectedSuggestion.make, selectedSuggestion.model].filter(Boolean).join(' · ')}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-sm text-slate-200">
+              <span>Search catalog</span>
+              <input value={catalogSearch} onChange={event => setCatalogSearch(event.target.value)} className={inputClass} />
+            </label>
+            <label className="space-y-1 text-sm text-slate-200">
+              <span>Catalog model</span>
+              <select value={catalogMatchId} onChange={event => setCatalogMatchId(event.target.value)} className={selectClass} required>
+                <option value="">{matchingCatalogModels.length ? 'Select a model' : 'No catalog models found'}</option>
+                {matchingCatalogModels.map(record => (
+                  <option key={record.id} value={record.id}>
+                    {[record.type, record.make, record.model || record.name].filter(Boolean).join(' · ')}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={!catalogMatchId || Boolean(busySuggestionId)} className={btnPrimary + ' disabled:opacity-50'}>
+              {busySuggestionId ? 'Sending…' : 'Send for company review'}
+            </button>
+            <button type="button" onClick={() => setMatchSuggestionId('')} disabled={Boolean(busySuggestionId)} className={btnSecondary}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {suggestionsError && (
+        <div role="alert" className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-100">
           {suggestionsError}
         </div>
-      ) : suggestionsLoading ? (
+      )}
+      {suggestionsLoading ? (
         <div className="rounded-lg border border-slate-800/60 p-6 text-sm text-slate-400">
           Loading potential equipment...
         </div>
@@ -1230,7 +1363,9 @@ const UniversalEquipment = () => {
             <tbody className="divide-y divide-slate-800/60">
               {visibleEquipmentSuggestions.map((suggestion) => {
                 const hasCatalogMinimums = Boolean(cleanText(suggestion.type) && cleanText(suggestion.make) && cleanText(suggestion.model || suggestion.equipmentName));
-                const isCatalogReady = Boolean(suggestion.reconciledUniversalEquipmentId);
+                const catalogMatch = suggestion.catalogOffer?.match;
+                const hasOffer = [CATALOG_READY_STATUS, DECLINED_STATUS, RECONCILED_STATUS].includes(suggestion.status);
+                const declineReason = suggestion.lastCatalogDecline?.reason || suggestion.catalogResponse?.reason;
 
                 return (
                   <tr key={suggestion.id} className="align-top">
@@ -1256,9 +1391,9 @@ const UniversalEquipment = () => {
                       <p><span className="text-slate-500">Type:</span> {suggestion.type || 'None'}</p>
                       <p><span className="text-slate-500">Make:</span> {suggestion.make || 'None'}</p>
                       <p><span className="text-slate-500">Model:</span> {suggestion.model || 'None'}</p>
-                      {suggestion.reconciledUniversalEquipmentId && (
+                      {(catalogMatch || suggestion.reconciledUniversalEquipmentId) && (
                         <p className="mt-2 text-xs text-purple-200">
-                          Ready: {[suggestion.reconciledMake, suggestion.reconciledModel].filter(Boolean).join(' ') || 'Catalog match'}
+                          Catalog match: {([catalogMatch?.make || suggestion.reconciledMake, catalogMatch?.model || suggestion.reconciledModel]).filter(Boolean).join(' ')}
                         </p>
                       )}
                     </td>
@@ -1270,19 +1405,29 @@ const UniversalEquipment = () => {
                       <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${suggestionStatusClass(suggestion.status)}`}>
                         {suggestion.status || 'New'}
                       </span>
+                      {declineReason && EQUIPMENT_MATCH_DECLINE_REASONS[declineReason] && (
+                        <p className="mt-2 text-xs text-slate-300">Company declined: {EQUIPMENT_MATCH_DECLINE_REASONS[declineReason]}</p>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-col gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleCreateUniversalFromSuggestion(suggestion)}
-                          disabled={!hasCatalogMinimums || suggestion.status === 'Reconciled'}
-                          className={btnAccentOutline + ' disabled:cursor-not-allowed disabled:opacity-50'}
-                          title={hasCatalogMinimums ? '' : 'Add type, make, and model values before creating catalog equipment.'}
-                        >
-                          {isCatalogReady ? 'Refresh Catalog Match' : 'Create Universal'}
-                        </button>
-                        {suggestion.status !== 'Reviewed' && (
+                        {suggestion.status !== RECONCILED_STATUS && (
+                          <button type="button" onClick={() => openMatchPicker(suggestion)} disabled={Boolean(busySuggestionId)} className={btnPrimary + ' disabled:opacity-50'}>
+                            {suggestion.status === CATALOG_READY_STATUS ? 'Review catalog match' : 'Choose catalog match'}
+                          </button>
+                        )}
+                        {!hasOffer && (
+                          <button
+                            type="button"
+                            onClick={() => handleCreateUniversalFromSuggestion(suggestion)}
+                            disabled={!hasCatalogMinimums || Boolean(busySuggestionId)}
+                            className={btnAccentOutline + ' disabled:cursor-not-allowed disabled:opacity-50'}
+                            title={hasCatalogMinimums ? '' : 'A category, make, and model are required to create catalog equipment.'}
+                          >
+                            Create catalog entry
+                          </button>
+                        )}
+                        {!hasOffer && suggestion.status !== 'Reviewed' && (
                           <button
                             type="button"
                             onClick={() => handleUpdateSuggestionStatus(suggestion.id, 'Reviewed')}
@@ -1291,7 +1436,7 @@ const UniversalEquipment = () => {
                             Mark Reviewed
                           </button>
                         )}
-                        {suggestion.status !== 'Dismissed' && (
+                        {!hasOffer && suggestion.status !== 'Dismissed' && (
                           <button
                             type="button"
                             onClick={() => handleUpdateSuggestionStatus(suggestion.id, 'Dismissed')}
@@ -1300,7 +1445,7 @@ const UniversalEquipment = () => {
                             Dismiss
                           </button>
                         )}
-                        {suggestion.status !== 'New' && (
+                        {!hasOffer && suggestion.status !== 'New' && (
                           <button
                             type="button"
                             onClick={() => handleUpdateSuggestionStatus(suggestion.id, 'New')}
@@ -1423,23 +1568,19 @@ const UniversalEquipment = () => {
     </div>
   );
 
-  const renderCreateEditView = () => (
-    <div className={cardClass}>
-      <h1 className="font-extrabold text-xl tracking-tight mb-4" style={{ color: ADMIN_YELLOW }}>
-        {view === 'edit' ? 'Edit' : 'Create New'} Universal Equipment
-      </h1>
-
+  const renderEquipmentForm = () => (
       <form onSubmit={handleFormSubmit}>
         {formError && (
-          <div className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-100">
+          <div role="alert" className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-100">
             {formError}
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <fieldset disabled={formSaving} className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className="text-sm font-semibold text-slate-300">Name</label>
+            <label htmlFor="catalog-equipment-name" className="text-sm font-semibold text-slate-300">Name</label>
             <input
+              id="catalog-equipment-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -1449,8 +1590,8 @@ const UniversalEquipment = () => {
           </div>
 
           <div>
-            <label className="text-sm font-semibold text-slate-300">Type</label>
-            <select value={type} onChange={(e) => handleTypeChange(e.target.value)} className={selectClass + ' mt-1'}>
+            <label htmlFor="catalog-equipment-type" className="text-sm font-semibold text-slate-300">Type</label>
+            <select id="catalog-equipment-type" value={type} onChange={(e) => handleTypeChange(e.target.value)} className={selectClass + ' mt-1'}>
               <option value="">Select a Type</option>
               {equipmentTypes.map((t) => (
                 <option key={t.id} value={t.name}>
@@ -1461,8 +1602,8 @@ const UniversalEquipment = () => {
           </div>
 
           <div>
-            <label className="text-sm font-semibold text-slate-300">Make</label>
-            <select value={make} onChange={(e) => handleMakeChange(e.target.value)} className={selectClass + ' mt-1'}>
+            <label htmlFor="catalog-equipment-make" className="text-sm font-semibold text-slate-300">Make</label>
+            <select id="catalog-equipment-make" value={make} onChange={(e) => handleMakeChange(e.target.value)} className={selectClass + ' mt-1'}>
               <option value="">Select a Make</option>
               {equipmentMakes.map((m) => (
                 <option key={m.id} value={m.name}>
@@ -1473,8 +1614,9 @@ const UniversalEquipment = () => {
           </div>
 
           <div>
-            <label className="text-sm font-semibold text-slate-300">Model</label>
+            <label htmlFor="catalog-equipment-model" className="text-sm font-semibold text-slate-300">Model</label>
             <input
+              id="catalog-equipment-model"
               type="text"
               value={model}
               onChange={(e) => setModel(e.target.value)}
@@ -1484,8 +1626,9 @@ const UniversalEquipment = () => {
           </div>
 
           <div className="md:col-span-2">
-            <label className="text-sm font-semibold text-slate-300">Manual PDF Link</label>
+            <label htmlFor="catalog-equipment-manual" className="text-sm font-semibold text-slate-300">Manual PDF Link</label>
             <input
+              id="catalog-equipment-manual"
               type="text"
               value={manualPdfLink}
               onChange={(e) => setManualPdfLink(e.target.value)}
@@ -1539,19 +1682,52 @@ const UniversalEquipment = () => {
               )}
             </div>
           </div>
-        </div>
+        </fieldset>
 
         <div className="flex justify-end gap-3 mt-6">
-          <button type="submit" className={btnPrimary}>
-            {view === 'edit' ? 'Update' : 'Create'} Equipment
+          <button type="submit" disabled={formSaving} className={btnPrimary + ' disabled:opacity-60'}>
+            {formSaving ? 'Saving…' : isEditing ? 'Update Equipment' : 'Create Equipment'}
           </button>
 
-          <button type="button" onClick={() => setView('list')} className={btnSecondary}>
+          <button type="button" disabled={formSaving} onClick={cancelEquipmentForm} className={btnSecondary + ' disabled:opacity-60'}>
             Cancel
           </button>
         </div>
       </form>
+  );
+
+  const renderCreateEditView = () => (
+    <div className={cardClass}>
+      <h1 className="font-extrabold text-xl tracking-tight mb-4" style={{ color: ADMIN_YELLOW }}>
+        {isEditing ? 'Edit' : 'Create New'} Universal Equipment
+      </h1>
+      {renderEquipmentForm()}
     </div>
+  );
+
+  const renderQuickEditor = () => (
+    <Dialog open onClose={cancelEquipmentForm} className="relative z-50">
+      <div className="fixed inset-0 bg-black/70" aria-hidden="true" />
+      <div className="fixed inset-0 overflow-y-auto">
+        <div className="flex min-h-full items-center justify-center p-4">
+          <DialogPanel className="w-full max-w-4xl rounded-xl border border-slate-700 bg-slate-950 p-4 text-slate-100 shadow-2xl sm:p-6">
+            <DialogTitle className="mb-4 break-words text-xl font-extrabold" style={{ color: ADMIN_YELLOW }}>
+              Edit {quickEditor.name || 'Universal Equipment'}
+            </DialogTitle>
+            {quickEditor.parts ? renderEquipmentForm() : (
+              <>
+                {formError ? <p role="alert" className="text-sm text-red-200">{formError}</p> : (
+                  <p role="status" className="text-sm text-slate-300">Loading equipment…</p>
+                )}
+                <div className="mt-4 flex justify-end">
+                  <button type="button" onClick={cancelEquipmentForm} className={btnSecondary}>Cancel</button>
+                </div>
+              </>
+            )}
+          </DialogPanel>
+        </div>
+      </div>
+    </Dialog>
   );
 
   const renderAddTypeMakeModal = () => (
@@ -1619,6 +1795,7 @@ const UniversalEquipment = () => {
       {view === 'suggestions' && renderSuggestionsView()}
       {view === 'detail' && renderDetailView()}
       {(view === 'create' || view === 'edit') && renderCreateEditView()}
+      {quickEditor && renderQuickEditor()}
       {showAddModal && renderAddTypeMakeModal()}
     </div>
   );
