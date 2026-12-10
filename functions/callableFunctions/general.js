@@ -6,7 +6,7 @@ const functions1 = require('firebase-functions/v1');
 const { getFirestore } = require("firebase-admin/firestore");
 const { v4: uuidv4 } = require('uuid');
 const { createHash } = require('node:crypto');
-const { Timestamp } = require('firebase-admin/firestore');
+const { FieldValue, Timestamp } = require('firebase-admin/firestore');
 // The Firebase Admin SDK to access Firestore.
 const admin = require("firebase-admin");
 const { title } = require("process");
@@ -2041,9 +2041,19 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
     );
 
     const destinationRouteId = receivedData.destinationRouteId || "";
-    const explicitSeed = Boolean(destinationRouteId) || receivedData.syncRoute === false;
+    const checklist = receivedData.checklist;
+    const explicitSeed = Boolean(destinationRouteId) || receivedData.syncRoute === false || Boolean(checklist);
     const settingsRef = db.collection(SSIncrementCol).doc("serviceStops");
-    const defaultTasks = await loadTaskGroupItems(db, companyId, DEFAULT_RECURRING_TASK_GROUP_ID);
+    const requestedGroupId = checklist?.taskGroupId || "";
+    const taskGroupId = requestedGroupId || DEFAULT_RECURRING_TASK_GROUP_ID;
+    const groupTasks = await loadTaskGroupItems(db, companyId, taskGroupId);
+    if (requestedGroupId && !groupTasks.length) {
+      throw new HttpsError("failed-precondition", "The selected task group has no tasks.");
+    }
+    const checklistTasks = [
+      ...groupTasks.map((task) => ({ task, groupId: taskGroupId })),
+      ...(checklist?.customTasks || []).map((task) => ({ task, groupId: "" })),
+    ];
     const routeLink = destinationRouteId ? routeAssignmentLinkPatch(destinationRouteId) : {};
 
     const seed = async (write, settingsDoc, rssData) => {
@@ -2081,26 +2091,22 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
 
       console.log("create Tasks For Recurring Service Stops");
 
-      const taskGroupId = DEFAULT_RECURRING_TASK_GROUP_ID;
-
       const taskList = [];
 
-      console.log("defaultTasks.length: ", defaultTasks.length);
-
-      for (const task of defaultTasks) {
-
+      for (const { task, groupId } of checklistTasks) {
         const taskId = "com_rss_tas_" + uuidv4();
 
         const recurringServiceStopTask = {
           id: taskId,
           name: String(task.name || "").trim(),
           description: String(task.description || "").trim(),
-          type: task.type,
+          type: task.type || "Basic",
+          typeId: groupId ? task.typeId || "" : "",
           estimatedTime: Number(task.estimatedTime || 0),
           status: "Accepted",
-          isTaskGroup: true,
-          taskGroupId: taskGroupId,
-          taskGroupTaskId: task.id,
+          isTaskGroup: Boolean(groupId),
+          taskGroupId: groupId,
+          taskGroupTaskId: groupId ? task.id : "",
         };
 
         taskList.push(recurringServiceStopTask);
@@ -2189,7 +2195,12 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
           const serviceStopTask = {
             id: serviceStopTaskId,
             name: String(task.name || "").trim(),
+            description: task.description,
             type: task.type,
+            typeId: task.typeId,
+            isTaskGroup: task.isTaskGroup,
+            taskGroupId: task.taskGroupId,
+            taskGroupTaskId: task.taskGroupTaskId,
             status: task.status || "Not Finished",
             estimatedTime: Number(task.estimatedTime || 0),
 
@@ -2360,7 +2371,7 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
       const companyRef = db.collection("companies").doc(companyId);
       const routeRef = destinationRouteId ? companyRef.collection("recurringRoutes").doc(destinationRouteId) : null;
       const rssSettingsRef = companyRef.collection("settings").doc("recurringServiceStops");
-      return await db.runTransaction(async (transaction) => {
+      const result = await db.runTransaction(async (transaction) => {
         const [existing, route, settings, rssSettings] = await Promise.all([
           transaction.get(recurringServiceStopDoc),
           routeRef ? transaction.get(routeRef) : null,
@@ -2387,11 +2398,21 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
 
         const nextRssId = Number(rssSettings.data()?.increment || 0) + 1;
         const stop = { ...rssData, internalId: `RSS${nextRssId}` };
-        const result = await seed((ref, fields) => transaction.set(ref, fields, { merge: true }), settings, stop);
+        let seedWrites = 0;
+        const result = await seed((ref, fields) => {
+          if (checklist && ++seedWrites > (destinationRouteId ? 498 : 499)) {
+            throw new HttpsError("failed-precondition", "There are too many tasks for the initial visits. Choose a smaller checklist.");
+          }
+          transaction.set(ref, fields, { merge: true });
+        }, settings, stop);
         if (routeRef) transaction.set(routeRef, appendPlannedRouteStop(routeData, stop), { merge: true });
         transaction.set(rssSettingsRef, { increment: nextRssId }, { merge: true });
         return result;
       });
+      if (checklist && !destinationRouteId && receivedData.syncRoute !== false) {
+        await updateRecurringRoute({ db, companyId, rss: rssData });
+      }
+      return result;
     }
 
     const result = await seed((ref, fields) => ref.set(fields, { merge: true }), await settingsRef.get(), rssData);
@@ -2836,7 +2857,7 @@ const parseCompanyStartupOptions = (options) => {
   };
 };
 
-exports.createCompanyAfterSignUp = onCall(async (request) => {
+exports.createCompanyAfterSignUp = onCall({ timeoutSeconds: 120 }, async (request) => {
   const input = getCallablePayload(request.data);
   const ownerId = request.auth?.uid;
   if (!ownerId) throw new HttpsError("unauthenticated", "You must be signed in to create a company.");
@@ -2847,6 +2868,14 @@ exports.createCompanyAfterSignUp = onCall(async (request) => {
   const companyName = typeof input.companyName === "string" ? input.companyName.trim() : "";
   if (!companyName) throw new HttpsError("invalid-argument", "Enter a company name.");
   const startupOptions = parseCompanyStartupOptions(input.startupOptions);
+  const mockData = input.devMockData;
+  const projectId = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
+  const { createDevCompanyMockData, requireDevProject, validateHistoryDays } = require("../devCompanyMockData");
+  let mockDays = null;
+  if (mockData != null) {
+    requireDevProject(projectId);
+    mockDays = validateHistoryDays(mockData.days);
+  }
   const requestId = input.requestId;
   if (requestId != null && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) {
     throw new HttpsError("invalid-argument", "Invalid company creation request ID.");
@@ -2860,10 +2889,17 @@ exports.createCompanyAfterSignUp = onCall(async (request) => {
   const settings = companyRef.collection("settings");
   const userRef = firestore.collection("users").doc(ownerId);
   const result = { status: "success", statusCode: 200, companyId };
+  const finishCreation = async () => {
+    if (mockDays == null) return result;
+    const generated = await createDevCompanyMockData(firestore, { projectId })({
+      auth: request.auth, data: { companyId, days: mockDays },
+    });
+    return { ...result, devMockData: generated };
+  };
 
   try {
     const isCreated = async () => requestId && (await companyRef.get()).data()?.ownerId === ownerId;
-    if (await isCreated()) return result;
+    if (await isCreated()) return await finishCreation();
 
     if (!(await isCompanyCreationEnabled())) {
       throw new HttpsError("failed-precondition", "Company creation is not available until Drip Drop is live.");
@@ -2890,7 +2926,7 @@ exports.createCompanyAfterSignUp = onCall(async (request) => {
     };
     const batch = firestore.batch();
     const dateCreated = new Date();
-    const now = admin.firestore.FieldValue.serverTimestamp();
+    const now = FieldValue.serverTimestamp();
     const companyUserId = "com_cu" + uuidv4();
 
     writeNewCompanyOnboardingTemplate(batch, firestore, companyId, now, included.userOnboarding);
@@ -3020,7 +3056,7 @@ exports.createCompanyAfterSignUp = onCall(async (request) => {
       email,
       phoneNumber,
       verified: false,
-      hideFromBrowse: false,
+      hideFromBrowse: mockDays != null,
       address,
       serviceZipCodes: Array.isArray(input.zipCodes) ? input.zipCodes : [],
       services: Array.isArray(input.services) ? input.services : [],
@@ -3071,7 +3107,7 @@ exports.createCompanyAfterSignUp = onCall(async (request) => {
     } catch (error) {
       if (!(await isCreated())) throw error;
     }
-    return result;
+    return await finishCreation();
   } catch (error) {
     if (error instanceof HttpsError) throw error;
     console.error("Company creation failed", { companyId, code: error.code, type: error.type });

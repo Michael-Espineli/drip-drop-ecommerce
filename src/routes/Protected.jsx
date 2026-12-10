@@ -70,8 +70,10 @@ export function Protected({ route, children }) {
                 const openingTechHub = route.path === '/company/dashboard' && !recentlySelectedCompany;
 
                 if (confirmEmailOnInviteEnabled && !emailVerified && !emailVerificationPathAllowed && !openingTechHub) {
-                    const setupContinuation = route.path === '/company/create-new' ? '&continue=company-setup' : '';
-                    return <Navigate to={`/company/selector?verifyEmail=1${setupContinuation}`} replace />
+                    const verificationParams = new URLSearchParams({ verifyEmail: '1' });
+                    if (route.path === '/company/create-new') verificationParams.set('continue', 'company-setup');
+                    verificationParams.set('redirect', `${location.pathname}${location.search}${location.hash}`);
+                    return <Navigate to={`/company/selector?${verificationParams}`} replace />
                 }
             }
 
@@ -109,7 +111,7 @@ export function Protected({ route, children }) {
 
         } else if (accountType === 'Client') {
             if (!user.emailVerified && !location.pathname.startsWith('/client/profile') && !location.pathname.startsWith('/client/settings')) {
-                return <Navigate to={`/client/verify-email?redirect=${encodeURIComponent(`${location.pathname}${location.search}`)}`} replace />;
+                return <Navigate to={`/client/verify-email?redirect=${encodeURIComponent(`${location.pathname}${location.search}${location.hash}`)}`} replace />;
             }
             if (route.path === "/homeownerSignIn") {
                 return <Navigate to='/client/dashboard' />

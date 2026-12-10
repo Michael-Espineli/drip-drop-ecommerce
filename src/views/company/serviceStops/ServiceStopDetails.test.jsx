@@ -71,9 +71,9 @@ beforeEach(() => {
   });
 });
 
-const renderStop = (enabledFlags = []) => {
+const renderStop = (enabledFlags = [], state) => {
   render(
-    <MemoryRouter initialEntries={['/company/serviceStops/detail/visit']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={[{ pathname: '/company/serviceStops/detail/visit', state }]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Context.Provider value={{
         recentlySelectedCompany: 'company',
         user: { uid: 'admin' },
@@ -133,6 +133,18 @@ test('places the Back link above the title and returns to Service Stops', async 
   expect(back.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(back);
   expect(await screen.findByRole('heading', { level: 1, name: 'Service Stops' })).toBeInTheDocument();
+});
+
+test('the unfinished list can open the existing admin controls and retain its sort and page on return', async () => {
+  renderStop([], {
+    editServiceStop: true,
+    serviceStopsReturn: { pathname: '/company/serviceStops/unfinished', search: '?sort=type&page=2' },
+  });
+
+  const dialog = await screen.findByRole('dialog', { name: 'Admin Edit' });
+  expect(within(dialog).getByRole('button', { name: 'Finish Service Stop Manually' })).toBeEnabled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Close admin edit' }));
+  expect(screen.getByRole('link', { name: 'Back to Unfinished Stops' })).toHaveAttribute('href', '/company/serviceStops/unfinished?sort=type&page=2');
 });
 
 test('Admin Edit searches technician names and saves the user ID rather than the membership ID', async () => {

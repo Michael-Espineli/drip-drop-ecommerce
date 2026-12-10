@@ -2,9 +2,12 @@ import { userFacingErrorMessage } from '../../utils/permissionErrors';
 import React, { useContext, useEffect, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { getAuth, signOut } from 'firebase/auth';
+import { EnvelopeIcon } from '@heroicons/react/24/outline';
 import { sendClientEmailVerification } from '../../utils/accountEmails';
 import { Context } from '../../context/AuthContext';
-import { safeClientReturnPath } from '../../utils/clientNavigation';
+import { clientVerificationPath, safeClientReturnPath } from '../../utils/clientNavigation';
+import EmailVerificationLayout, { verificationPrimaryAction, verificationSecondaryAction } from './EmailVerificationLayout';
+
 export default function ClientEmailVerification() {
   const {
     user,
@@ -12,6 +15,7 @@ export default function ClientEmailVerification() {
   } = useContext(Context);
   const [params] = useSearchParams();
   const destination = safeClientReturnPath(params.get('redirect'));
+  const verificationPath = clientVerificationPath(destination);
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState(''),
     [error, setError] = useState('');
@@ -46,7 +50,7 @@ export default function ClientEmailVerification() {
     setBusy(true);
     setError('');
     try {
-      await sendClientEmailVerification(getAuth(), `/client/verify-email?redirect=${encodeURIComponent(destination)}`);
+      await sendClientEmailVerification(getAuth(), verificationPath);
       setSentAt(Date.now());
       setMessage('Verification email sent. Check your inbox and spam folder.');
     } catch (_) {
@@ -56,12 +60,23 @@ export default function ClientEmailVerification() {
     }
   };
   if (verified || user?.emailVerified) return <Navigate to={destination} replace />;
-  return <main className="flex min-h-[100dvh] items-center justify-center bg-slate-50 p-4"><section className="w-full max-w-md space-y-5 rounded-xl border bg-white p-6">
-        <Link to="/homeowners" className="font-bold text-blue-700">Drip Drop</Link><h1 className="text-2xl font-bold">Verify your email</h1>
-        {user ? <><p className="text-slate-600">Open the verification email for <strong className="break-all">{user.email}</strong>. After verification, you’ll return here to finish connecting your pool company.</p>
-            <button disabled={busy} onClick={check} className="min-h-[44px] w-full rounded-lg bg-blue-600 px-4 font-semibold text-white">{busy ? 'Checking…' : 'I verified my email'}</button>
-            <button disabled={busy} onClick={resend} className="min-h-[44px] w-full rounded-lg border px-4 font-semibold">Resend verification email</button>
-            <button onClick={() => signOut(getAuth())} className="min-h-[44px] w-full text-sm font-semibold text-blue-700">Use a different account</button></> : <Link className="inline-flex min-h-[44px] items-center text-blue-700" to={`/homeownerSignIn?redirect=${encodeURIComponent(`/client/verify-email?redirect=${encodeURIComponent(destination)}`)}`}>Sign in to continue</Link>}
-        {message && <p role="status" className="text-sm text-slate-600">{message}</p>}{error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-    </section></main>;
+
+  return (
+    <EmailVerificationLayout title="Verify your email" icon={EnvelopeIcon}>
+      {user ? (
+        <>
+          <p className="text-sm text-gray-600">Open the verification link we sent to <strong className="break-all">{user.email}</strong> to continue.</p>
+          <div className="space-y-3">
+            <button type="button" disabled={busy} onClick={check} className={verificationPrimaryAction}>{busy ? 'Checking…' : 'I verified my email'}</button>
+            <button type="button" disabled={busy} onClick={resend} className={verificationSecondaryAction}>Resend verification email</button>
+            <button type="button" onClick={() => signOut(getAuth())} className="min-h-[44px] text-sm font-semibold text-blue-700 hover:underline">Use a different account</button>
+          </div>
+        </>
+      ) : (
+        <Link to={`/homeownerSignIn?redirect=${encodeURIComponent(verificationPath)}`} className={verificationPrimaryAction}>Sign in to continue</Link>
+      )}
+      {message && <p role="status" className="text-sm text-gray-600">{message}</p>}
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    </EmailVerificationLayout>
+  );
 }

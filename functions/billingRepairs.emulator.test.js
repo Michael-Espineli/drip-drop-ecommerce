@@ -26,6 +26,7 @@ test('real transaction accounting reconciliation preserves the protected money f
  assert.equal((await db.collection('salesPaymentEvents').where('paymentId','==','repair-payment').get()).size,1);
 });
 test('real receipt transactions use the Sales invoice and expose delivery status without allowing client delivery writes',async()=>{
+ await db.doc('companies/repair-company/settings/emailConfiguration').set({emailIsOn:true,replyToEmail:'office@example.test',verifiedReplyToEmail:'office@example.test'});
  await seed;await db.doc('salesInvoices/repair-invoice').set({email:'home@example.test'},{merge:true});
  let sends=0;const worker=require('./salesPaymentReceipts').createSalesPaymentReceipts(db,{send:async()=>{sends++;return [];},resolveDelivery:async intendedTo=>({intendedTo,actualTo:'internal@example.test',testMode:true})});
  const job=await worker.queue({companyId:'repair-company',paymentId:'repair-payment',requestId:'receipt-once',uid:'repair-owner'});await worker.process('repair-payment',job.deliveryId);await worker.process('repair-payment',job.deliveryId);assert.equal(sends,1);assert.equal((await db.doc('salesPayments/repair-payment').get()).data().receiptEmailStatus,'sent');

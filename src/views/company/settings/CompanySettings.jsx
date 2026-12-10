@@ -27,10 +27,11 @@ import { httpsCallable } from 'firebase/functions';
 import { doc, getDoc } from 'firebase/firestore';
 import toast from 'react-hot-toast';
 import { Context } from "../../../context/AuthContext";
-import { db, functions } from '../../../utils/config';
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
+import { db, firebaseEnvironment, functions } from '../../../utils/config';
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
 import NavigationOrderSettings from '../../../components/navigation/NavigationOrderSettings';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import { DevMockDataSettings } from '../setup/DevMockDataOptions';
 import './CompanySettings.css';
 
 const SettingsLink = ({ to, icon, title, description, accent = "default" }) => {
@@ -345,7 +346,7 @@ const CompanySettings = () => {
                 title: 'Performance History Upload (Murdock Only)',
                 description: 'Import technician performance history for supported migration workflows.',
                 permissionId: '910',
-                featureFlagId: 'feature_flag_008',
+                featureFlagId: PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID,
             },
         ],
         exports: [
@@ -458,6 +459,9 @@ const CompanySettings = () => {
                     className="mb-6"
                 />
 
+                {firebaseEnvironment === 'development' && ownerCanManageStripe && selectedCompany.id === recentlySelectedCompany && (
+                    <DevMockDataSettings key={recentlySelectedCompany} companyId={recentlySelectedCompany} />
+                )}
                 {visibleSettings.general.length > 0 && <SettingsSection title="General" items={visibleSettings.general} />}
                 {visibleSettings.configuration.length > 0 && <SettingsSection title="Configuration" items={visibleSettings.configuration} />}
                 {visibleSettings.billing.length > 0 && <SettingsSection title="Billing & Payroll" items={visibleSettings.billing} />}

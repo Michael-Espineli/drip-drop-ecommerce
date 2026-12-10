@@ -1,10 +1,12 @@
 // The hosts supply authenticated Firestore reads. This module never writes data.
 import * as engine from './reportEngine';
-import { canRunReport, reportCatalog, payrollOnlyReportTypes, managementReportTypes } from './reportCatalog';
+import { canRunReport, reportCatalog, payrollOnlyReportTypes, managementReportTypes, regionalManagerReportType, companyWideDepartmentTypes } from './reportCatalog';
 import { managementReportFollowUp, managementReportSourcePlan } from './managementReportSources';
 import { buildRouteCompletionReport, buildEquipmentMaintenanceReport, buildLeadConversionReport } from './managementOperationsReports';
 import { buildUnbilledWorkReport, buildJobBudgetReport, buildCashCollectionsReport } from './managementFinancialReports';
-import { customerHasAnyTag, filterCustomersByRegionalAccess, filterRecordsByCustomerTags, getEffectiveCustomerRegionAccess } from '../customerTags';
+import { buildRegionalManagerReport, regionalExpenseCents, regionalReportFollowUp } from './regionalManagerReport';
+import { buildDepartmentReport } from './departmentReports';
+import { customerHasAnyTag, filterCustomersByRegionalAccess, filterRecordsByCustomerTags, getEffectiveCustomerRegionAccess, normalizeCustomerTags } from '../customerTags';
 
 export const reportBuilders = {
   funReadingsDosages: engine.buildFunReadingsDosagesReport, readings: engine.buildReadingReport,
@@ -15,7 +17,8 @@ export const reportBuilders = {
   pnl: engine.buildPnlReport, job: engine.buildJobReport, vehicle: engine.buildVehicleReport, tax: engine.buildTaxReport,
   routeCompletion: buildRouteCompletionReport, unbilledWork: buildUnbilledWorkReport, jobBudget: buildJobBudgetReport,
   cashCollections: buildCashCollectionsReport, equipmentMaintenance: buildEquipmentMaintenanceReport,
-  leadConversion: buildLeadConversionReport,
+  leadConversion: buildLeadConversionReport, [regionalManagerReportType]: buildRegionalManagerReport,
+  ...Object.fromEntries(reportCatalog.filter((entry) => entry.departmentNumber).map((entry) => [entry.value, buildDepartmentReport])),
 };
 export const validateReportOptions = (options) => {
   if (!reportBuilders[options.reportType]) throw new Error('Select a supported report.');
@@ -26,6 +29,11 @@ export const validateReportOptions = (options) => {
   if (payrollOnlyReportTypes.has(options.reportType) && !options.canViewPayrollInformation) throw new Error('Payroll reports require payroll information permission (420).');
   if (managementReportTypes.has(options.reportType) && !canRunReport(options.reportType, (id) => options.reportPermissions?.includes(id))) {
     throw new Error('Your role does not have access to all required report data.');
+  }
+  if (options.reportType === regionalManagerReportType) {
+    if (normalizeCustomerTags(options.selectedCustomerTags).length !== 1) throw new Error('Select one customer tag for the region.');
+    regionalExpenseCents(options.regionalExpenses?.overhead);
+    regionalExpenseCents(options.regionalExpenses?.taxReserve);
   }
 };
 export const reportSourcePlan = (options) => {
@@ -112,9 +120,12 @@ export const prepareReportContext = (options, sources = {}) => {
 };
 const withReportMetadata = (report, options) => ({
   ...report, reportType: options.reportType, mode: options.mode === 'detail' ? 'detail' : 'summary',
+  companyName: options.companyName, preparedBy: options.preparedBy,
+  periodLabel: engine.displayDateRange(options.dateRange), generatedAt: options.asOf,
   description: reportCatalog.find((item) => item.value === options.reportType)?.source,
   stats: [...(report.stats || []), { label: 'Date Range', value: engine.displayDateRange(options.dateRange) },
-    { label: 'Customer Tags', value: options.selectedCustomerTags?.join(', ') || options.selectedRegionTag || 'All permitted customers' }],
+    ...(!companyWideDepartmentTypes.has(options.reportType)
+      ? [{ label: 'Customer Tags', value: options.selectedCustomerTags?.join(', ') || options.selectedRegionTag || 'All permitted customers' }] : [])],
 });
 
 export const generateReport = (options, sources = {}) => {
@@ -157,13 +168,16 @@ export const reportTaskStops = (options, sources) => {
   });
 };
 
+export const reportFollowUpSources = (options, sources) => options.reportType === regionalManagerReportType
+  ? regionalReportFollowUp(options, sources) : managementReportFollowUp(options, sources);
+
 export const loadReportSources = async (options, readSource) => {
   const entries = await Promise.all(reportSourcePlan(options).map(async (source) => {
     try { return [source.key, await readSource(source)]; }
     catch (error) { error.message = `Could not read ${source.key}: ${error.message}`; throw error; }
   }));
   const sources = Object.fromEntries(entries);
-  const followUp = managementReportFollowUp(options, sources);
+  const followUp = reportFollowUpSources(options, sources);
   for (let index = 0; index < followUp.length; index += 12) {
     await Promise.all(followUp.slice(index, index + 12).map(async (source) => {
       try {

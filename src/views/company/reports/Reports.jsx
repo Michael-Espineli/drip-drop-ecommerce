@@ -4,7 +4,7 @@ import { individualReportDataForGroup, individualPerformanceNoteText, individual
 import { safeFilePart, reportFileName, reportRowsForExport, reportSummarySheetRows, csvCell, printableReportHtml } from "../../../utils/reports/reportExport";
 import { generateReport, loadReportSources, validateReportOptions } from "../../../utils/reports/reportRuntime";
 import { dateRangePresets, defaultDateRange, sanitizeDateRange, readingOperatorOptions, dateFromValue, formatDecimal, readingTemplateKey, readingTemplateLabel, sortReadingTemplates, defaultReadingHealthFilterFor, withReadingPerformanceStandardId, defaultReadingPerformanceStandardsFor, parseReadingNumber, activeReadingPerformanceStandards } from "../../../utils/reports/reportEngine";
-import { reportCategories, reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, readingPerformanceViewOptions, groupOptions } from "../../../utils/reports/reportCatalog";
+import { reportCategories, reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, readingPerformanceViewOptions, groupOptions, regionalManagerReportType, companyWideDepartmentTypes } from "../../../utils/reports/reportCatalog";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, where } from "firebase/firestore";
@@ -63,9 +63,8 @@ const exportReportCsv = (reportData) => {
   const columnLabels = ["Group", ...reportData.columns.map((column) => column.label)];
   const csvRows = [
     ...reportSummarySheetRows(reportData),
-    [],
-    columnLabels,
-    ...reportRowsForExport(reportData).map((row) => columnLabels.map((label) => row[label] || "")),
+    ...(reportData.columns.length ? [[], columnLabels,
+      ...reportRowsForExport(reportData).map((row) => columnLabels.map((label) => row[label] || ""))] : []),
   ];
   const csv = csvRows.map((row) => row.map(csvCell).join(",")).join("\n");
   downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8;" }), reportFileName(reportData, "csv"));
@@ -84,7 +83,7 @@ const exportReportExcel = (reportData) => {
   const dataSheet = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Message: "No rows in this report." }]);
 
   XLSX.utils.book_append_sheet(workbook, summarySheet, "Summary");
-  XLSX.utils.book_append_sheet(workbook, dataSheet, "Report Data");
+  if (reportData.columns.length) XLSX.utils.book_append_sheet(workbook, dataSheet, "Report Data");
   XLSX.writeFile(workbook, reportFileName(reportData, "xlsx"));
   toast.success("Excel export ready.");
 };
@@ -212,7 +211,7 @@ const SummarySectionsView = ({ sections = [] }) => {
   if (!sections.length) return null;
 
   return (
-    <div className="grid gap-3">
+    <div className="grid min-w-0 grid-cols-1 gap-3">
       {sections.map((section) => (
         <div key={section.title} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
           <h3 className="text-sm font-bold uppercase tracking-wide text-slate-500">{section.title}</h3>
@@ -448,9 +447,9 @@ const GeneratedReportView = ({ data }) => {
               </div>
             ))}
           </div>
-        ) : (
+        ) : !data.summarySections?.length && !data.chartSections?.length ? (
           <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-slate-500">{data.emptyMessage || 'No data found for this date range.'}</div>
-        )}
+        ) : null}
       </div>
     </section>
   );
@@ -640,6 +639,7 @@ const IndividualUsersExportSection = ({
 const Reports = () => {
   const {
     recentlySelectedCompany,
+    recentlySelectedCompanyName,
     companyRole,
     companyUserAccess,
     selectedCustomerRegionTag,
@@ -677,6 +677,7 @@ const Reports = () => {
   const [readingPerformanceView, setReadingPerformanceView] = useState("users");
   const [quickDateRange, setQuickDateRange] = useState("thisMonth");
   const [dateRange, setDateRange] = useState(defaultDateRange);
+  const [regionalExpenseEntry, setRegionalExpenseEntry] = useState(null);
   const [reportData, setReportData] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [reportSearchDraft, setReportSearchDraft] = useState("");
@@ -686,9 +687,19 @@ const Reports = () => {
   const [isCreatingAllPerformanceNotes, setIsCreatingAllPerformanceNotes] = useState(false);
   const [copyPerformanceNotesToCustomerNotes, setCopyPerformanceNotesToCustomerNotes] = useState(false);
 
+  const isRegionalReport = reportType === regionalManagerReportType;
+  const usesCustomerTags = !companyWideDepartmentTypes.has(reportType);
+  const regionalExpenseScope = JSON.stringify([recentlySelectedCompany, selectedCustomerRegionTag, selectedCustomerTags, dateRange]);
+  const regionalExpenses = regionalExpenseEntry?.scope === regionalExpenseScope ? regionalExpenseEntry.expenses : {};
+  const setRegionalExpense = (key, value) => setRegionalExpenseEntry((current) => ({
+    scope: regionalExpenseScope,
+    expenses: { ...(current?.scope === regionalExpenseScope ? current.expenses : {}), [key]: value },
+  }));
+
   const generationScope = JSON.stringify([recentlySelectedCompany, companyRole, companyUserAccess,
     selectedCustomerRegionTag, customerAreaFilteringEnabled, permissionsReady, canViewReports, reportPermissions,
-    reportType, mode, groupBy, dateRange, selectedCustomerTags, readingHealthFilters, readingPerformanceStandards, readingPerformanceView]);
+    reportType, mode, groupBy, dateRange, selectedCustomerTags, readingHealthFilters, readingPerformanceStandards,
+    readingPerformanceView, isRegionalReport ? regionalExpenses : null]);
   const generationScopeRef = useRef(generationScope);
   generationScopeRef.current = generationScope;
   const generationRequestRef = useRef(0);
@@ -911,6 +922,7 @@ const Reports = () => {
     }
 
     setReportType(value);
+    if (value === regionalManagerReportType) setSelectedCustomerTags((tags) => tags.length === 1 ? tags : []);
     setActiveCustomReportTitle("");
     appliedCustomReportKeyRef.current = "";
   };
@@ -987,7 +999,7 @@ const Reports = () => {
     setSelectedCustomerTags((currentTags) =>
       currentTags.includes(tag)
         ? currentTags.filter((currentTag) => currentTag !== tag)
-        : [...currentTags, tag]
+        : isRegionalReport ? [tag] : [...currentTags, tag]
     );
   };
 
@@ -1305,9 +1317,12 @@ const Reports = () => {
 
     try {
       const options = {
-        companyId: recentlySelectedCompany, reportType, mode, groupBy, dateRange,
+        companyId: recentlySelectedCompany, companyName: recentlySelectedCompanyName,
+        preparedBy: [dataBaseUser?.firstName, dataBaseUser?.lastName].filter(Boolean).join(" ") || authUser?.displayName,
+        reportType, mode, groupBy, dateRange,
         canViewPayrollInformation, reportPermissions, asOf: new Date().toISOString(), userAccess: companyUserAccess, role: companyRole,
-        selectedCustomerTags, selectedRegionTag: selectedCustomerRegionTag,
+        selectedCustomerTags: usesCustomerTags ? selectedCustomerTags : [], selectedRegionTag: usesCustomerTags ? selectedCustomerRegionTag : undefined,
+        ...(isRegionalReport ? { regionalExpenses } : {}),
         regionalAccessEnabled: customerAreaFilteringEnabled,
         readingHealthFilters, readingPerformanceStandards, readingPerformanceView,
         includeLegacyPipeline: can("910"),
@@ -1554,9 +1569,9 @@ const Reports = () => {
                   </div>
                 ) : null}
 
-                <div>
+                {usesCustomerTags ? <div>
                   <div className="flex items-center justify-between gap-3">
-                    <label className="block text-sm font-semibold text-slate-700">Customer Tags</label>
+                    <label className="block text-sm font-semibold text-slate-700">{isRegionalReport ? "Region tag" : "Customer Tags"}</label>
                     {selectedCustomerTags.length > 0 ? (
                       <button
                         type="button"
@@ -1569,6 +1584,7 @@ const Reports = () => {
                       </button>
                     ) : null}
                   </div>
+                  {isRegionalReport ? <p className="mt-1 text-xs text-slate-500">Select one customer tag for the region.</p> : null}
                   {customerAreaFilteringEnabled && regionalTagAccess.length > 0 ? (
                     <p className="mt-1 text-xs text-blue-700">
                       Access limited to {regionalTagAccess.join(", ")}.
@@ -1584,6 +1600,7 @@ const Reports = () => {
                             key={tag}
                             type="button"
                             onClick={() => toggleCustomerTagFilter(tag)}
+                            aria-pressed={selected}
                             className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${selected
                               ? "border-blue-600 bg-blue-600 text-white"
                               : "border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-200 hover:bg-blue-50"
@@ -1597,7 +1614,7 @@ const Reports = () => {
                       <p className="text-sm text-slate-500">No customer tags found.</p>
                     )}
                   </div>
-                </div>
+                </div> : null}
 
                 <div>
                   <label className="block text-sm font-semibold text-slate-700">Date Range</label>
@@ -1633,6 +1650,26 @@ const Reports = () => {
                     />
                   </div>
                 </div>
+
+                {isRegionalReport ? (
+                  <fieldset className="space-y-2 rounded-md border border-slate-200 p-3">
+                    <legend className="px-1 text-sm font-semibold text-slate-700">Regional allocations</legend>
+                    <p className="text-xs text-slate-500">Use amounts for the selected dates. Enter 0 where an allocation does not apply.</p>
+                    {[["overhead", "Allocated overhead"], ["taxReserve", "Tax reserve"]].map(([key, label]) => (
+                      <label key={key} className="block text-sm font-semibold text-slate-700">
+                        {label} (USD)
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={regionalExpenses[key] ?? ""}
+                          onChange={(event) => setRegionalExpense(key, event.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm font-normal"
+                        />
+                      </label>
+                    ))}
+                  </fieldset>
+                ) : null}
 
                 <button
                   type="button"

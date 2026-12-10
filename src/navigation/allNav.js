@@ -122,6 +122,7 @@ export const allNav = [
     // Management
     { id: 50, title: 'Route Dashboard', icon: <FaRegMap />, role: 'Company', path: '/company/route-dashboard', category: 'Management', permissionId: '210' },
     { id: 51, title: 'Daily Route Board', icon: <FaRoute />, role: 'Company', path: '/company/route-day-management', category: 'Management', permissionId: '210' },
+    { id: 127, title: 'Unfinished Stops', icon: <FaClipboardList />, role: 'Company', path: '/company/serviceStops/unfinished', category: 'Management', permissionId: '240' },
     { id: 52, title: 'Planned Routes', icon: <MdAltRoute />, role: 'Company', path: '/company/route-management', category: 'Management', permissionId: '230' },
     { id: 40, title: 'Offered Work', icon: <FaBriefcase />, role: 'Company', path: '/company/offered-work', category: 'Management', permissionId: OFFERED_WORK_PERMISSION_ID },
     { id: 112, title: 'Users', icon: <FaUsers />, role: 'Company', path: '/company/companyUsers', category: 'Management', permissionId: '260' },

@@ -15,6 +15,20 @@ const sgMail = require("@sendgrid/mail");
 admin.initializeApp();
 const db = admin.firestore();
 
+const iosAlertPush = require('./iosAlertPush').createIosAlertPush(db, admin.messaging());
+const { onDocumentCreated } = require('firebase-functions/v2/firestore');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
+exports.syncIosAlertDevice = onCall(iosAlertPush.syncDevice);
+exports.onPersonalAlertCreatedForIos = onDocumentCreated(
+  { document: 'users/{userId}/alerts/{alertId}', retry: true },
+  event => iosAlertPush.enqueue(event.data)
+);
+exports.onCompanyAlertCreatedForIos = onDocumentCreated(
+  { document: 'companies/{companyId}/alerts/{alertId}', retry: true },
+  event => iosAlertPush.enqueue(event.data)
+);
+exports.deliverScheduledIosAlerts = onSchedule('every 1 minutes', iosAlertPush.processDue);
+
 const poolHistory = require('./publicPoolHistory').createPublicPoolHistory(db);
 exports.managePoolHistoryShare = onCall(poolHistory.manage);
 exports.getPublicPoolHistory = onCall(poolHistory.read);
@@ -22,6 +36,12 @@ exports.getPublicPoolHistory = onCall(poolHistory.read);
 const firebaseProject = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
 if (firebaseProject === 'the-pool-app-dev') {
   Object.assign(exports, require('./quickBooksSandbox').createQuickBooksSandboxFunctions(db, firebaseProject));
+  exports.generateDevCompanyMockData = onCall({ timeoutSeconds: 120 },
+    require('./devCompanyMockData').createDevCompanyMockData(db, { projectId: firebaseProject }));
+  exports.prepareDevHomeownerBilling = onCall({ timeoutSeconds: 120 },
+    require('./devHomeownerBilling').createDevHomeownerBilling(db, { projectId: firebaseProject }));
+  exports.getDevMockAccountingPreview = onCall(
+    require('./devMockAccountingPreview').createDevMockAccountingPreview(db, firebaseProject));
 }
 
 const { onAgreementWritten, writeCompanyWorkflowAlert, salesWorkflowFirstText } =
@@ -185,6 +205,7 @@ exports.sendInvoiceEmail = sendGridGeneral.sendInvoiceEmail;
 exports.sendSalesInvoiceEmail = sendGridGeneral.sendSalesInvoiceEmail;
 exports.sendPaymentConfirmationEmail = sendGridGeneral.sendPaymentConfirmationEmail;
 exports.sendAccountEmail = require('./accountEmails').sendAccountEmail;
+exports.verifyCompanyReplyToEmail = require('./companyEmailVerification').verifyCompanyReplyToEmail;
 exports.initializeCustomerEmailConfiguration = require('./customerEmailDefaults').initializeCustomerEmailConfiguration;
 
 //-----------------General Callable----------------------------
@@ -478,6 +499,15 @@ exports.onCompanyRepairRequestCreatedNotification = functions1.firestore
 
     return null;
   });
+
+const repairRequestNotifications = require('./repairRequestNotifications').createRepairRequestNotifications(db);
+exports.onCompanyRepairRequestUpdatedNotification = functions1.runWith({ failurePolicy: true }).firestore
+  .document('/companies/{companyId}/repairRequests/{repairRequestId}')
+  .onUpdate(repairRequestNotifications.onRequestUpdated);
+exports.onCompanyRepairRequestCommentAddedNotification = functions1.runWith({ failurePolicy: true }).firestore
+  .document('/companies/{companyId}/repairRequests/{repairRequestId}/comments/{commentId}')
+  .onCreate(repairRequestNotifications.onCommentCreated);
+
 const technicianWork = require('./technicianWork');
 exports.manageRouteWork = technicianWork.manageRouteWork;
 exports.manageTechnicianWork = technicianWork.manageTechnicianWork;

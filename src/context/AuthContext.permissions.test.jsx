@@ -13,7 +13,7 @@ jest.mock('firebase/firestore',()=>({
   doc:(_db,...parts)=>({path:parts.join('/')}),collection:(_db,...parts)=>({path:parts.join('/')}),query:ref=>ref,where:()=>({}),
   getDoc:async ref=>({id:'tech',exists:()=>true,data:()=>ref.path==='users/tech'?mockProfile:{ownerId:'owner',name:'Company'}}),
   getDocs:async()=>({empty:true,docs:[]}),
-  onSnapshot:(ref,next,error)=>{const listener={next,error};mockListeners.set(ref.path,listener);return ()=>{if(mockListeners.get(ref.path)===listener)mockListeners.delete(ref.path);};},
+  onSnapshot:(ref,...args)=>{const [next,error]=typeof args[0]==='function'?args:args.slice(1);const listener={next,error};mockListeners.set(ref.path,listener);return ()=>{if(mockListeners.get(ref.path)===listener)mockListeners.delete(ref.path);};},
 }));
 function Probe(){const value=useContext(Context);return <div>
   <span data-testid="access">{String(value.hasCompanyPermission('10'))}</span>
@@ -23,6 +23,7 @@ function Probe(){const value=useContext(Context);return <div>
   <span data-testid="pnl-enabled">{String(value.isFeatureEnabled('feature_flag_016'))}</span>
   <span data-testid="tester-strips-enabled">{String(value.isFeatureEnabled('feature_flag_018'))}</span>
   <span data-testid="accounting-enabled">{String(value.isFeatureEnabled('feature_flag_019'))}</span>
+  <span data-testid="performance-upload-enabled">{String(value.isFeatureEnabled('feature_flag_021'))}</span>
 </div>;}
 const emit=async(path,data)=>{await act(async()=>{await mockListeners.get(path).next(snapshot(path.split('/').pop(),data));});};
 test('role changes apply live and revoked access clears authority, including late role callbacks',async()=>{
@@ -60,6 +61,7 @@ test('a missing flag 16 stays off when the offline fallback enables legacy featu
 test.each([
   ['tester-strips-enabled', 'feature_flag_018'],
   ['accounting-enabled', 'feature_flag_019'],
+  ['performance-upload-enabled', 'feature_flag_021'],
 ])('%s requires an explicitly enabled flag, including when offline', async (testId, flagId) => {
   window.localStorage.removeItem('dripdrop.featureFlags.v1');
   render(<AuthContext><Probe /></AuthContext>);

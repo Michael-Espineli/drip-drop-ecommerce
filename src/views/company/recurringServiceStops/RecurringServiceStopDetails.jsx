@@ -1,3 +1,4 @@
+import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import { saveWithCurrentWeekReview } from '../../../components/CurrentWeekRouteReview';
 import { displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
@@ -34,6 +35,7 @@ import {
   buildRecurringServiceStopUpdatePayload,
   companyUserOptionFromDoc,
   formatDateInputValue,
+  normalizeRecurringStopFrequency,
   optionsWithCurrentValue,
   payTypeOptionFromDoc,
   recurringRoutePayTypeOptions,
@@ -453,6 +455,7 @@ const RecurringServiceStopDetails = () => {
         }
 
         const rssData = docSnap.data();
+        const frequency = normalizeRecurringStopFrequency(rssData.frequency);
 
         setRecurringServiceStop((prev) => ({
           ...prev,
@@ -481,7 +484,7 @@ const RecurringServiceStopDetails = () => {
           startDate: rssData.startDate,
           endDate: rssData.endDate,
           noEndDate: rssData.noEndDate,
-          frequency: rssData.frequency,
+          frequency,
           day: rssData.day,
           daysOfWeek: rssData.daysOfWeek || "",
           lastCreated: rssData.lastCreated,
@@ -529,10 +532,7 @@ const RecurringServiceStopDetails = () => {
         setStartDate(start);
         setEndDate(end);
 
-        const freq = rssData.frequency
-          ? { value: rssData.frequency, label: rssData.frequency }
-          : null;
-        setSelectedFrequency(freq);
+        setSelectedFrequency(frequency ? { value: frequency, label: frequency } : null);
 
         const daysRaw = rssData.daysOfWeek;
         const daysArr = Array.isArray(daysRaw)
@@ -1521,12 +1521,12 @@ const RecurringServiceStopDetails = () => {
     </section>
   );
 
-  const TaskGroupPickerModal = () => {
+  const renderTaskGroupPickerModal = () => {
     if (!taskGroupModalOpen) return null;
 
     return (
       <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4">
-        <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white shadow-2xl">
+        <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-2xl">
           <div className="flex items-start justify-between gap-3 border-b border-slate-200 p-5">
             <div>
               <h3 className="text-lg font-bold text-slate-950">Add Task Group</h3>
@@ -1561,6 +1561,10 @@ const RecurringServiceStopDetails = () => {
                 />
               </div>
             </label>
+            <CreateTaskGroupAction disabled={applyingTaskTemplate} onCreated={(group) => {
+              setTaskGroupOptions((current) => [group, ...current]);
+              setSelectedTaskTemplate(group);
+            }} />
           </div>
 
           <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4">
@@ -2214,7 +2218,7 @@ const RecurringServiceStopDetails = () => {
           </aside>
         </div>
       </div>
-      <TaskGroupPickerModal />
+      {renderTaskGroupPickerModal()}
     </div>
   );
 };

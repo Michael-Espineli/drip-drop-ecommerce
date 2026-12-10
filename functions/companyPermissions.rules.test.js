@@ -171,8 +171,33 @@ test('todo and own-pay access do not grant company-wide data', async () => {
   await getDocs(query(collection(tech, p + 'technicianPayLineItems'), where('technicianId', '==', 'tech')));
   await denied(() => getDoc(doc(tech, p + 'technicianPayLineItems/other')));
 });
-test('settings edits require action permission, not merely membership or area viewing', async () => {
-  await seeded; await denied(() => updateDoc(doc(empty, p + 'settings/emailConfiguration'), { emailIsOn: true }));
-  await updateDoc(doc(crud, p + 'settings/emailConfiguration'), { emailIsOn: true });
+test('only a server-verified reply inbox lets an authorized editor turn on company email', async () => {
+  await seeded;
+  const settingsPath = p + 'settings/emailConfiguration';
+  const inbox = 'office@example.test';
+  await denied(() => updateDoc(doc(owner, settingsPath), { emailIsOn: true }));
+  await denied(() => updateDoc(doc(crud, settingsPath), { verifiedReplyToEmail: inbox, replyToEmail: inbox, emailIsOn: true }));
+  await denied(() => setDoc(doc(client('foreign-owner'), 'companies/foreign/settings/emailConfiguration'), { emailIsOn: true }));
+  await denied(() => setDoc(doc(owner, 'companyEmailVerifications/company'), { codeHash: 'fake' }));
+  await db.doc(settingsPath).update({ emailIsOn: true, replyToEmail: inbox });
+  await updateDoc(doc(crud, settingsPath), { emailBody: 'Legacy preferences are still editable.' });
+  await denied(() => updateDoc(doc(crud, settingsPath), { replyToEmail: 'other@example.test' }));
+
+  let code;
+  const verify = require('./companyEmailVerification').createCompanyEmailVerification({
+    db, secret: 'emulator-test', resolveDelivery: email => ({ actualTo: email }),
+    send: async message => { code = message.text.match(/\b\d{6}\b/)[0]; },
+  });
+  const request = data => ({ auth: { uid: 'crud' }, data: { companyId: 'company', ...data } });
+  const { challengeId } = await verify(request({ action: 'request', email: inbox }));
+  await denied(() => getDoc(doc(owner, 'companyEmailVerifications/company')));
+  await denied(() => getDoc(doc(client('yRV5Ie18rrUSxT6UkWctPc99lMJ2'), 'companyEmailVerifications/company')));
+  assert.deepEqual(await verify(request({ action: 'confirm', challengeId, code })), { verifiedReplyToEmail: inbox, emailIsOn: false });
+  await denied(() => updateDoc(doc(empty, settingsPath), { emailIsOn: true }));
+  await updateDoc(doc(crud, settingsPath), { emailIsOn: true });
+  await denied(() => updateDoc(doc(owner, settingsPath), { replyToEmail: 'other@example.test' }));
+  await denied(() => updateDoc(doc(owner, settingsPath), { replyToVerifiedAt: new Date() }));
+  await setDoc(doc(owner, `${settingsPath}/customerConfiguration/customer`), { customerId: 'customer', emailIsOn: true });
+  await updateDoc(doc(crud, settingsPath), { emailIsOn: false });
 });
 after(async () => { for (const { app, store } of clients) { await terminate(store); await deleteApp(app); } await admin.app().delete(); });

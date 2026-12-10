@@ -7,7 +7,7 @@ import {
     FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
     SERVICE_AGREEMENTS_PERMISSION_ID,
 } from "../../utils/companyPermissions";
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
 
 const Home = lazy(() => import("../../views/Home"))
 const ProfilePage = lazy(() => import("../../views/company/ProfilePage"))
@@ -490,6 +490,14 @@ export const sellerRoutes = [
         element: <ServiceStops />,
         ability: ['Admin', 'Seller'],
         role: 'Company'
+    }
+    ,
+    {
+        path: '/company/serviceStops/unfinished',
+        element: <ServiceStops unfinishedOnly />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company',
+        permissionId: '240'
     }
     ,
     {
@@ -1287,7 +1295,7 @@ export const sellerRoutes = [
         ability: ['Admin', 'Seller'],
         role: 'Company',
         permissionId: '910',
-        featureFlagId: 'feature_flag_008',
+        featureFlagId: PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID,
     }
     ,
     {

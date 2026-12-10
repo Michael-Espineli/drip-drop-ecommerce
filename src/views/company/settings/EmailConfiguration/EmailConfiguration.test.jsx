@@ -2,11 +2,13 @@ import React from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { getDoc, getDocs, setDoc, writeBatch } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { Context } from "../../../../context/AuthContext";
 import EmailConfiguration from "./EmailConfiguration";
 
 jest.mock("../../../../context/AuthContext", () => ({ Context: require("react").createContext() }));
-jest.mock("../../../../utils/config", () => ({ db: {} }));
+jest.mock("../../../../utils/config", () => ({ db: {}, functions: {} }));
+jest.mock("firebase/functions", () => ({ httpsCallable: jest.fn() }));
 jest.mock("react-hot-toast", () => ({ __esModule: true, default: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("firebase/firestore", () => ({
   collection: (_, ...parts) => parts.join("/"),
@@ -19,7 +21,9 @@ const record = (id, data) => ({ id, data: () => data });
 let batch;
 beforeEach(() => {
   jest.clearAllMocks();
-  getDoc.mockResolvedValue({ exists: () => true, data: () => ({ emailIsOn: true }) });
+  getDoc.mockResolvedValue({ exists: () => true, data: () => ({
+    emailIsOn: true, replyToEmail: "office@example.test", verifiedReplyToEmail: "office@example.test",
+  }) });
   getDocs.mockImplementation(ref => Promise.resolve(ref.endsWith("/customers")
     ? snapshot([record("new", { firstName: "New", lastName: "Customer", active: true }), record("off", { firstName: "Off", lastName: "Customer", active: true })])
     : snapshot([record("legacy-off", { customerId: "off", emailIsOn: false })])));
@@ -77,4 +81,26 @@ test("a failed company-wide save does not falsely show sending as disabled", asy
     await waitFor(() => expect(screen.getByRole("button", { name: "Toggle company email sending" })).not.toBeDisabled());
     expect(screen.getByRole("button", { name: "Toggle company email sending" })).toHaveAttribute("aria-pressed", "true");
   } finally { log.mockRestore(); }
+});
+test("an old enabled setting stays off until the company verifies its inbox and enables sending", async () => {
+  getDoc.mockResolvedValue({ exists: () => true, data: () => ({ emailIsOn: true, replyToEmail: "office@example.test" }) });
+  const verify = jest.fn()
+    .mockResolvedValueOnce({ data: { challengeId: "challenge", email: "office@example.test" } })
+    .mockResolvedValueOnce({ data: { verifiedReplyToEmail: "office@example.test", emailIsOn: false } });
+  httpsCallable.mockReturnValue(verify);
+  await open();
+  const toggle = screen.getByRole("button", { name: "Toggle company email sending" });
+  expect(toggle).toBeDisabled();
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
+  expect(verify).toHaveBeenCalledWith({ action: "request", companyId: "company", email: "office@example.test" });
+  fireEvent.change(await screen.findByLabelText("Code sent to office@example.test"), { target: { value: "012345" } });
+  fireEvent.click(screen.getByRole("button", { name: "Verify inbox" }));
+  expect(verify).toHaveBeenCalledWith({ action: "confirm", companyId: "company", challengeId: "challenge", code: "012345" });
+  await waitFor(() => expect(toggle).toBeEnabled());
+  expect(setDoc).not.toHaveBeenCalled();
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
+  expect(setDoc).toHaveBeenCalledWith("companies/company/settings/emailConfiguration", { emailIsOn: true, updatedAt: "timestamp" }, { merge: true });
 });

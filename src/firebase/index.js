@@ -21,6 +21,7 @@ import { getStorage } from "firebase/storage";
 import prodConfig from './firebase.prod';
 import devConfig from './firebase.dev';
 import { POOL_HISTORY_PATH } from '../utils/poolHistoryShare';
+import { EMAIL_VERIFICATION_PATH } from '../utils/verificationNavigation';
 
 const defaultFirebaseEnv = process.env.NODE_ENV === 'production' ? 'production' : 'development';
 const requestedFirebaseEnv = (process.env.REACT_APP_FIREBASE_ENV || defaultFirebaseEnv).toLowerCase();
@@ -34,8 +35,9 @@ const usePersistentFirestoreCache = process.env.REACT_APP_FIRESTORE_PERSISTENT_C
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
-const isPoolHistory = typeof window !== 'undefined' && window.location.pathname.replace(/\/$/, '').toLowerCase() === POOL_HISTORY_PATH;
-const analytics = process.env.NODE_ENV === 'test' || isPoolHistory ? null : getAnalytics(app);
+const initialPath = typeof window === 'undefined' ? '' : window.location.pathname.replace(/\/+$/, '').toLowerCase();
+const hasPrivateLink = [POOL_HISTORY_PATH, EMAIL_VERIFICATION_PATH].includes(initialPath);
+const analytics = process.env.NODE_ENV === 'test' || hasPrivateLink ? null : getAnalytics(app);
 const auth = initializeAuth(app, {
   persistence: [
     browserLocalPersistence,

@@ -8,7 +8,7 @@ import { isCompanyAccessInactive } from "../utils/invites";
 import { FIREBASE_NETWORK_FALLBACK_MS, isFirebaseNetworkError } from "../utils/firebaseNetwork";
 import { normalizeCustomerTag } from "../utils/customerTags";
 import { normalizeAccountType } from "../utils/accountTypes";
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
 import {
     isCustomerBillingEnabled,
     isSalesBillingAutomationEnabled,
@@ -463,7 +463,7 @@ export function AuthContext({ children }) {
         if (featureFlagId === "feature_flag_001") {
             return Boolean(user?.uid && messagingFlagUserId === user.uid && featureFlags[featureFlagId]?.enabled === true);
         }
-        if (featureFlagId === TESTER_STRIPS_FEATURE_FLAG_ID || featureFlagId === ACCOUNTING_MODE_FEATURE_FLAG_ID || featureFlagId === QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID) {
+        if ([TESTER_STRIPS_FEATURE_FLAG_ID, ACCOUNTING_MODE_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID].includes(featureFlagId)) {
             return featureFlags[featureFlagId]?.enabled === true;
         }
 

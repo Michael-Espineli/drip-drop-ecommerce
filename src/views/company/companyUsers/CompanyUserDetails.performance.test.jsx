@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { getDoc, getDocs, onSnapshot } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
@@ -57,6 +57,37 @@ test("performance access is required to show the download action", async () => {
     open();
     await screen.findByRole("heading", { name: "Taylor Technician" });
     expect(screen.queryByRole("button", { name: "Download", exact: true })).not.toBeInTheDocument();
+});
+
+test("report attachments start collapsed in each new performance note dialog", async () => {
+    mockPersonnelPermission = "264";
+    open();
+    const addPerformanceNote = await screen.findByRole("button", { name: "Add Performance Note" });
+    fireEvent.click(addPerformanceNote);
+
+    const dialog = within(screen.getByRole("dialog", { name: "Add Performance Note" }));
+    const advanced = dialog.getByText("Advanced");
+    const reportTitle = dialog.getByLabelText("Report Title");
+    const fileInput = dialog.getByLabelText("Files & Photos");
+    expect(reportTitle).not.toBeVisible();
+    expect(fileInput).not.toBeVisible();
+    expect(dialog.getByLabelText("Description")).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Add Note" })).toBeVisible();
+
+    fireEvent.click(advanced);
+    expect(reportTitle).toBeVisible();
+    expect(fileInput).toBeVisible();
+    fireEvent.change(reportTitle, { target: { value: "Site report" } });
+
+    fireEvent.click(advanced);
+    expect(reportTitle).not.toBeVisible();
+    fireEvent.click(advanced);
+    expect(reportTitle).toHaveValue("Site report");
+
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(addPerformanceNote);
+    const reopenedDialog = within(screen.getByRole("dialog", { name: "Add Performance Note" }));
+    expect(reopenedDialog.getByLabelText("Report Title")).not.toBeVisible();
 });
 
 test("the profile header and sections render during the initial read and stay visible during tab navigation", async () => {

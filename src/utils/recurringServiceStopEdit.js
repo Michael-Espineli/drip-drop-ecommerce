@@ -24,6 +24,21 @@ export const RSS_FREQUENCY_OPTIONS = [
   "Monthly",
 ].map((frequency) => ({ value: frequency, label: frequency }));
 
+const singleVisitFrequencyByPeriod = new Map([
+  ["day", "Daily"],
+  ["week", "Weekly"],
+  ["month", "Monthly"],
+  ["year", "Yearly"],
+]);
+
+export const normalizeRecurringStopFrequency = (frequency) => {
+  if (typeof frequency === "string") return frequency.trim();
+  if (typeof frequency?.type !== "string" || frequency.times !== 1) return "";
+
+  // Older demo records stored frequency as a count and period.
+  return singleVisitFrequencyByPeriod.get(frequency.type.trim().toLowerCase()) || "";
+};
+
 export const toDateValue = (value) => {
   if (!value) return null;
   if (typeof value?.toDate === "function") return value.toDate();

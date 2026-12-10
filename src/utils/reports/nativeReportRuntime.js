@@ -1,8 +1,7 @@
 import { individualReportDataForGroup, individualPerformanceNoteText, individualCustomerPerformanceNoteText } from "./reportPerformance";
 import * as XLSX from 'xlsx';
 import { reportCatalog } from './reportCatalog';
-import { reportSourcePlan, reportTaskStops, generateReport } from './reportRuntime';
-import { managementReportFollowUp } from './managementReportSources';
+import { reportSourcePlan, reportTaskStops, generateReport, reportFollowUpSources } from './reportRuntime';
 import { displayColumnValue, reportSummarySheetRows, reportRowsForExport, csvCell, printableReportHtml } from './reportExport';
 const table = (section, columns) => ({
   title: section.title || section.name || 'Results',
@@ -14,7 +13,7 @@ export const catalogJSON = () => JSON.stringify(reportCatalog);
 export const sourcePlanJSON = (optionsJSON) => JSON.stringify(reportSourcePlan(JSON.parse(optionsJSON)));
 export const followUpSourcesJSON = (inputJSON) => {
   const { options, sources } = JSON.parse(inputJSON);
-  return JSON.stringify(managementReportFollowUp(options, sources));
+  return JSON.stringify(reportFollowUpSources(options, sources));
 };
 export const taskStopIdsJSON = (inputJSON) => {
   const { options, sources } = JSON.parse(inputJSON);
@@ -41,12 +40,13 @@ export const exportJSON = (inputJSON, type, groupId = '') => {
   if (type === 'html') return printableReportHtml(report);
   if (type === 'csv') {
     const columns = ['Group', ...report.columns.map((column) => column.label)];
-    return [...reportSummarySheetRows(report), [], columns, ...reportRowsForExport(report).map((row) => columns.map((key) => row[key] ?? ''))]
+    const rows = report.columns.length ? [[], columns, ...reportRowsForExport(report).map((row) => columns.map((key) => row[key] ?? ''))] : [];
+    return [...reportSummarySheetRows(report), ...rows]
       .map((row) => row.map(csvCell).join(',')).join('\n');
   }
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(reportSummarySheetRows(report)), 'Summary');
-  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(reportRowsForExport(report)), 'Report Data');
+  if (report.columns.length) XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(reportRowsForExport(report)), 'Report Data');
   return XLSX.write(book, { type: 'base64', bookType: 'xlsx' });
 };
 

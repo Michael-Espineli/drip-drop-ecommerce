@@ -1,3 +1,4 @@
+import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import { operationalTask } from "../../../utils/taskFields";
 import { displayReferenceValue } from '../../../utils/displayReferences';
 import { fetchRecurringTaskGroupOptions, fetchTaskGroupTasks } from "../../../utils/recurringServiceStopTasks";
@@ -1254,6 +1255,10 @@ const CreateNewServiceStopForm = () => {
                                 selectedTaskGroup={selectedTaskGroup}
                                 applyTaskGroupToJob={applyTaskGroupToJob}
                                 applyingTaskGroup={applyingTaskGroup}
+                                onTaskGroupCreated={(group) => {
+                                    setTaskGroupList((current) => [group, ...current]);
+                                    applyTaskGroupToJob(group);
+                                }}
                             />
                         </ServiceStopSection>
                     </div>
@@ -1731,6 +1736,7 @@ const TasksTab = ({
     selectedTaskGroup,
     applyTaskGroupToJob,
     applyingTaskGroup,
+    onTaskGroupCreated,
 }) => {
     const [showAllTasks, setShowAllTasks] = useState(false);
     const visibleTaskLimit = 8;
@@ -1778,6 +1784,7 @@ const TasksTab = ({
                 <p className="mt-2 text-xs text-gray-500">
                     Selecting a task group adds those tasks and selects them for this service stop.
                 </p>
+                <CreateTaskGroupAction onCreated={onTaskGroupCreated} disabled={applyingTaskGroup} />
             </div>
 
             <div className="rounded-lg border border-gray-200 bg-white p-3">

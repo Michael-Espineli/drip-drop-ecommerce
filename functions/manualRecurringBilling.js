@@ -19,7 +19,7 @@ function eligibility(subscription,now,scheduled=false){
   return '';
 }
 function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>require('./stripe/stripeClient').getStripe()){
-  async function generate({subscriptionId,companyId,expectedPeriodStartMillis,uid,scheduled=false,memo=''}){
+  async function generate({subscriptionId,companyId,expectedPeriodStartMillis,uid,scheduled=false,memo='',devMockScenario=false}){
     documentId(subscriptionId,'Billing subscription');
     const ref=db.collection('salesBillingSubscriptions').doc(subscriptionId);
     return db.runTransaction(async tx=>{
@@ -44,7 +44,9 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
       if(command.exists)return {...command.data().result,created:false};
       if(requestedStart!==currentStart)fail('failed-precondition','The billing period changed. Refresh before generating the next invoice.');
       if(!subscription.customerId)fail('failed-precondition','Choose the customer before generating invoices.');
-      const reason=eligibility(subscription,now(),scheduled);
+      // Demo plans stay disabled for scheduled runs and the public generation callable.
+      const mockRun=devMockScenario&&!scheduled&&subscription.devMockData===true&&subscription.devMockBillingScenario===true;
+      const reason=eligibility(mockRun?{...subscription,manualBillingEnabled:true}:subscription,now(),scheduled);
       if(reason){if(scheduled)return {skipped:reason};fail('failed-precondition',reason);}
       const agreement=await readAgreement(tx,db,subscription),terms=agreementTerms(subscription,agreement,company);
       if(subscription.onboardingWorkflowVersion===1&&(key(agreement.status)!=='accepted'||subscription.onboardingAuthorizationHash!==require('./serviceOnboarding').authorizationHash({...agreement,id:subscription.agreementId}))){
@@ -87,6 +89,7 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
         relationshipId:subscription.relationshipId||subscription.customerCompanyRelationshipId||'',customerCompanyRelationshipId:subscription.customerCompanyRelationshipId||subscription.relationshipId||'',
         serviceLocationIds:subscription.serviceLocationIds||[],serviceLocationSnapshots:subscription.serviceLocationSnapshots||[],agreementId:subscription.agreementId||'',jobId:'',billingProfileId:subscription.billingProfileId||'',
         billingSubscriptionId:subscriptionId,stripeConnectedAccountId:company.stripeConnectedAccountId||subscription.stripeConnectedAccountId||'',invoiceNumber:period.invoiceNumber,type:'subscription',sourceType:'manualBillingSubscription',
+        ...(mockRun?{devMockData:true,devMockBillingScenario:true}:{}),
         status:'open',deliveryMethod:subscription.invoiceDeliveryMethod||'email',billingCollectionMethod:customerPaymentRequired?'manualInvoices':subscription.billingCollectionMethod||'manualUntilAutopay',
         autopayStatus:subscription.autopayStatus||'unavailable',receiptDeliveryMethod:subscription.receiptDeliveryMethod||subscription.invoiceDeliveryMethod||'email',receiptsEnabled:subscription.receiptsEnabled!==false,
         currency:price.currency,lineItems:[...price.lines,...parts.eligible.map(partBilling.lineFor),...chemicals.lines],recurringPartChargeIds:parts.eligible.map(snap=>snap.id),

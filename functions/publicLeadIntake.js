@@ -3,7 +3,7 @@ const admin = require("firebase-admin");
 const sgMail = require("@sendgrid/mail");
 const { v4: uuidv4 } = require("uuid");
 const { maskEmail } = require("./customerAccountInvites");
-const { resolveCompanyEmailHeaders, resolveEmailDeliveryRecipient } = require("./emailDelivery");
+const { getCompanyCustomerEmailBlock, resolveCompanyEmailHeaders, resolveEmailDeliveryRecipient } = require("./emailDelivery");
 
 const PUBLIC_LEAD_VERIFICATION_COLLECTION = "publicLeadVerifications";
 const PUBLIC_LEAD_VERIFICATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -309,6 +309,7 @@ const sendPublicLeadVerificationEmail = async ({
   const companyName = getCompanyDisplayName(company);
   const companyContact = getCompanyContact(company);
   const settings = await companyRef.collection("settings").doc("emailConfiguration").get();
+  if (getCompanyCustomerEmailBlock(settings.data())) return { sent: false, reason: "companyEmailDisabled" };
   // Public requests can be submitted without a company user session.
   const headers = resolveCompanyEmailHeaders({ companyId: companyRef.id, company, settings: settings.data(), usePlatformFrom: true });
   const emailDelivery = await resolveEmailDeliveryRecipient(to);

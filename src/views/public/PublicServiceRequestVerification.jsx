@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
 import toast from 'react-hot-toast';
 import {
+    ArrowLeftIcon,
     ArrowRightIcon,
     BuildingOffice2Icon,
     CheckCircleIcon,
@@ -14,6 +15,7 @@ import {
 import { functions } from '../../utils/config';
 import { Context } from '../../context/AuthContext';
 import { getCallableAuthPayload } from '../../utils/callableAuth';
+import { VERIFICATION_REDIRECT_DELAY } from '../../utils/verificationNavigation';
 
 const StatusNotice = ({ tone = 'blue', icon: Icon, title, children }) => {
     const tones = {
@@ -43,6 +45,7 @@ export default function PublicServiceRequestVerification() {
     const [preview, setPreview] = useState(null);
     const [loading, setLoading] = useState(true);
     const [claiming, setClaiming] = useState(false);
+    const [connectedPath, setConnectedPath] = useState('');
     const [error, setError] = useState('');
 
     const redirectPath = useMemo(() => (
@@ -97,6 +100,12 @@ export default function PublicServiceRequestVerification() {
         };
     }, [verificationId]);
 
+    useEffect(() => {
+        if (!connectedPath) return undefined;
+        const timer = window.setTimeout(() => navigate(connectedPath, { replace: true }), VERIFICATION_REDIRECT_DELAY);
+        return () => window.clearTimeout(timer);
+    }, [connectedPath, navigate]);
+
     const claimRequest = async () => {
         if (!user?.uid) {
             navigate(authLinks.signIn);
@@ -124,8 +133,7 @@ export default function PublicServiceRequestVerification() {
                 throw new Error(response.error || 'Could not connect this request.');
             }
 
-            toast.success('Service request connected.');
-            navigate(response.clientWebPath || `/client/service-requests/${response.leadId}`);
+            setConnectedPath(response.clientWebPath || `/client/service-requests/${response.leadId}`);
         } catch (claimError) {
             console.error('Failed to claim public service request', claimError);
             toast.error(userFacingErrorMessage(claimError, claimError.message || 'Could not connect this request.'));
@@ -159,17 +167,17 @@ export default function PublicServiceRequestVerification() {
     const company = preview.company || {};
     const request = preview.request || {};
     const verification = preview.verification || {};
+    const originalPath = company.id ? `/request-service/${encodeURIComponent(company.id)}` : '/homeowners';
 
     return (
         <div className="min-h-screen bg-slate-50 text-slate-900">
             <header className="border-b border-slate-200 bg-white">
                 <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
                     <Link to="/" className="text-xl font-bold text-cyan-700">Drip Drop</Link>
-                    {company.id && (
-                        <Link to={`/request-service/${company.id}`} className="text-sm font-semibold text-slate-600 hover:text-slate-950">
-                            Request service
-                        </Link>
-                    )}
+                    <Link to={originalPath} className="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold text-slate-600 hover:text-slate-950">
+                        <ArrowLeftIcon aria-hidden="true" className="h-4 w-4" />
+                        {company.id ? 'Back to the request form' : 'Homeowner portal'}
+                    </Link>
                 </div>
             </header>
 
@@ -177,11 +185,11 @@ export default function PublicServiceRequestVerification() {
                 <section className="space-y-5">
                     <div className="rounded-md border border-slate-200 bg-white p-5 shadow-sm">
                         <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
-                            <div className="flex h-16 w-16 flex-none items-center justify-center overflow-hidden rounded-md border border-slate-200 bg-slate-100">
+                            <div className="flex h-16 w-16 flex-none items-center justify-center overflow-hidden rounded-md border border-cyan-100 bg-cyan-50">
                                 {company.logoUrl || company.photoUrl ? (
                                     <img src={company.logoUrl || company.photoUrl} alt="" className="h-full w-full object-cover" />
                                 ) : (
-                                    <BuildingOffice2Icon className="h-9 w-9 text-slate-400" />
+                                    <BuildingOffice2Icon className="h-9 w-9 text-cyan-600" />
                                 )}
                             </div>
                             <div className="min-w-0 flex-1">
@@ -194,7 +202,16 @@ export default function PublicServiceRequestVerification() {
                         </div>
                     </div>
 
-                    {verification.claimed && (
+                    {connectedPath && (
+                        <StatusNotice tone="emerald" icon={CheckCircleIcon} title="Service request connected">
+                            <p role="status">Opening your request in the homeowner portal…</p>
+                            <Link to={connectedPath} replace className="mt-2 inline-flex min-h-[44px] items-center gap-2 font-semibold underline">
+                                View your request <ArrowRightIcon aria-hidden="true" className="h-4 w-4" />
+                            </Link>
+                        </StatusNotice>
+                    )}
+
+                    {verification.claimed && !connectedPath && (
                         <StatusNotice tone="emerald" icon={CheckCircleIcon} title="Request already connected">
                             This service request has already been connected to a homeowner account.
                         </StatusNotice>
@@ -254,10 +271,10 @@ export default function PublicServiceRequestVerification() {
                                 <button
                                     type="button"
                                     onClick={claimRequest}
-                                    disabled={!preview.canClaim || claiming || accountType !== 'Client'}
+                                    disabled={!preview.canClaim || claiming || Boolean(connectedPath) || accountType !== 'Client'}
                                     className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-cyan-600 px-4 py-3 text-sm font-semibold text-white hover:bg-cyan-700 disabled:cursor-not-allowed disabled:opacity-60"
                                 >
-                                    {claiming ? 'Connecting...' : 'Connect this request'}
+                                    {connectedPath ? 'Request connected' : claiming ? 'Connecting...' : 'Connect this request'}
                                     <ArrowRightIcon className="h-4 w-4" />
                                 </button>
                                 <Link to="/client/service-requests" className="inline-flex w-full items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50">

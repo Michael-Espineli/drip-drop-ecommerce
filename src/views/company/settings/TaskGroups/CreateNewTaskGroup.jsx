@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useContext } from "react";
 import { Link } from "react-router-dom";
-import { query, collection, getDocs, setDoc, doc, serverTimestamp } from "firebase/firestore";
+import { query, collection, getDocs } from "firebase/firestore";
 import { db, auth } from "../../../../utils/config";
 import { Context } from "../../../../context/AuthContext";
 import { v4 as uuidv4 } from "uuid";
@@ -8,16 +8,19 @@ import Select from "react-select";
 import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import useCompanyPermissions from "../../../../hooks/useCompanyPermissions";
+import { createTaskGroup } from "../../../../utils/createTaskGroup";
+import { userFacingErrorMessage } from "../../../../utils/permissionErrors";
 import { canonicalJobTaskType, jobTaskTypeOptionsFromDocs } from "../../../../utils/jobTaskTypes";
 
 const CreateNewTaskGroup = () => {
   const navigate = useNavigate();
 
-  const { name, recentlySelectedCompany } = useContext(Context);
+  const { recentlySelectedCompany } = useContext(Context);
   const { requirePermission } = useCompanyPermissions();
 
-  const [groupName, setGroupName] = useState();
-  const [groupDescription, setGroupDescription] = useState();
+  const [groupName, setGroupName] = useState("");
+  const [groupDescription, setGroupDescription] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const [taskList, setTaskList] = useState([]);
 
@@ -66,42 +69,23 @@ const CreateNewTaskGroup = () => {
 
   async function createNewTaskGroup(e) {
     e.preventDefault();
-    if (!requirePermission("822", "create task groups")) return;
-
-    let taskGroupId = "com_set_tg_" + uuidv4();
-    //Guard Statments
-    //Create Task Group
-
-    await setDoc(doc(db, "companies", recentlySelectedCompany, "settings", "taskGroup", "taskGroup", taskGroupId), {
-      id: taskGroupId,
-      name: String(groupName || "").trim(),
-      description: groupDescription || "",
-      numberOfTasks: taskList.length,
-      canDelete: true,
-      estimatedMinutes: taskList.reduce((sum, task) => sum + Number(task.estimatedTime || 0), 0),
-      isActive: true,
-      createdAt: serverTimestamp(),
-      createdByUserId: auth.currentUser?.uid || "",
-    });
-
-    //Add Tasks to Task Group
-    for (let i = 0; i < taskList.length; i++) {
-      let task = taskList[i];
-
-      await setDoc(
-        doc(db, "companies", recentlySelectedCompany, "settings", "taskGroup", "taskGroup", taskGroupId, "taskItems", task.id),
-        {
-          id: task.id,
-          name: task.name,
-          description: task.description,
-          typeId: task.typeId,
-          type: task.type,
-          estimatedTime: task.estimatedTime,
-        }
-      );
+    if (saving || !groupName.trim() || !requirePermission("822", "create task groups")) return;
+    setSaving(true);
+    try {
+      const group = await createTaskGroup({
+        db,
+        companyId: recentlySelectedCompany,
+        userId: auth.currentUser?.uid,
+        name: groupName,
+        description: groupDescription,
+        tasks: taskList,
+      });
+      navigate("/company/taskGroups/details/" + group.id);
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, "Could not create the task group."));
+    } finally {
+      setSaving(false);
     }
-    //Navigate To Task Group Detail View
-    navigate("/company/taskGroups/details/" + taskGroupId);
   }
 
   async function AddTaskToGroup(e) {
@@ -113,11 +97,11 @@ const CreateNewTaskGroup = () => {
 
     let task = {
       id: taskId,
-      name: taskName,
-      description: description,
-      typeId: selectedTaskType.id,
-      type: canonicalJobTaskType(selectedTaskType.name),
-      estimatedTime: time,
+      name: taskName || "",
+      description: description || "",
+      typeId: selectedTaskType?.id || "",
+      type: canonicalJobTaskType(selectedTaskType?.name || "Basic"),
+      estimatedTime: Number.isFinite(time) ? time : 0,
     };
     setTaskList((taskList) => [...taskList, task]);
     toast.success("Successfully Added Task");
@@ -160,7 +144,8 @@ const CreateNewTaskGroup = () => {
           </div>
           <button
             className="px-4 py-2 text-sm font-medium text-black-700 bg-black-50 border border-black-200 rounded-xl shadow-sm hover:bg-black-100 transition"
-            onClick={(e) => createNewTaskGroup(e)}
+            disabled={saving || !groupName.trim()}
+            onClick={createNewTaskGroup}
           >
             Create Task Group
           </button>
@@ -359,7 +344,8 @@ const CreateNewTaskGroup = () => {
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm p-5">
           <button
             className="px-4 py-2 text-sm font-medium text-black-700 bg-black-50 border border-black-200 rounded-xl shadow-sm hover:bg-black-100 transition"
-            onClick={(e) => createNewTaskGroup(e)}
+            disabled={saving || !groupName.trim()}
+            onClick={createNewTaskGroup}
           >
             Create New Task Group
           </button>

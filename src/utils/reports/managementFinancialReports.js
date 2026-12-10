@@ -4,16 +4,16 @@ import { cents, dateFromValue, itemDate, numberMetric, payrollLineCents, isPayro
 import { customerReference, jobCompletionDate, jobIsFinished, jobReference, managementCustomerScope, recordId, reportCalendar } from './managementReportSources';
 import { customerName, dateColumn, elapsedDays, groupRecords, moneyColumn, moneyInCurrency, recordLink, reportTable, sumOf, textDate } from './managementReportTable';
 
-const invoiceIssued = (invoice) => Boolean(invoice && !['draft', 'void', 'voided', 'canceled', 'cancelled', 'deleted']
+export const invoiceIssued = (invoice) => Boolean(invoice && !['draft', 'void', 'voided', 'canceled', 'cancelled', 'deleted']
   .includes(reportStatusKey(invoice.status)) && (invoice.issuedAt || invoice.sentAt || [
     'open', 'issued', 'sent', 'paid', 'overdue', 'pastdue', 'partiallypaid', 'partiallyrefunded', 'refunded',
     'paymentreview', 'uncollectible', 'writtenoff',
   ].includes(reportStatusKey(invoice.status))));
 
-const currencyOf = (row) => String(row.currency || 'usd').trim().toUpperCase();
+export const currencyOf = (row) => String(row.currency || 'usd').trim().toUpperCase();
 const namedJob = (job) => job.internalId || job.name || job.title || 'Open job';
 
-const savedAmount = (...values) => {
+export const savedAmount = (...values) => {
   const amount = values.find((value) => value != null && value !== '' && Number.isFinite(Number(value)));
   return amount == null ? null : cents(amount);
 };
@@ -27,7 +27,7 @@ const itemAmount = (row) => {
     unit == null || !Number.isFinite(quantity) ? null : unit * quantity);
 };
 
-const isRemoved = (row) => row.returned === true || row.personalPurchase === true || row.assignmentStatus === 'personal'
+export const isRemoved = (row) => row.returned === true || row.personalPurchase === true || row.assignmentStatus === 'personal'
   || ['returned', 'personal', 'canceled', 'cancelled', 'rejected'].includes(reportStatusKey(row.status || row.assignmentStatus));
 
 const partLinkId = (row) => recordId(row.shoppingListItemId || row.shoppingItemId || row.sourceShoppingListItemId
@@ -143,7 +143,7 @@ export const buildUnbilledWorkReport = (options, sources) => {
   };
 };
 
-const actualPurchaseCost = (row) => {
+export const actualPurchaseCost = (row) => {
   const quantity = Number(row.quantity ?? row.quantityString ?? 1);
   const unit = savedAmount(row.priceCents, row.price, row.unitCostCents);
   const subtotal = savedAmount(row.subtotalAmountCents, row.preTaxCents,
@@ -152,7 +152,7 @@ const actualPurchaseCost = (row) => {
     row.costAfterTax, row.total, subtotal == null ? null : subtotal + (savedAmount(row.taxAmountCents, row.taxCents, row.tax) ?? 0));
 };
 
-const pretaxInvoiceAmount = (invoice) => {
+export const pretaxInvoiceAmount = (invoice) => {
   const total = savedAmount(invoice.totalAmountCents, invoice.totalCents);
   return total == null ? savedAmount(invoice.subtotalAmountCents)
     : total - (savedAmount(invoice.taxAmountCents) ?? 0);

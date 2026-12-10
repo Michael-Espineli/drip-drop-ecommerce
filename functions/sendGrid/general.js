@@ -18,6 +18,7 @@ const { hasDraftTaskCharges, draftTaskChargeMessage } = require("../jobScopePric
 const { parseCustomerPresentation, supportsTotalOnly } = require("../invoicePresentation");
 const { documentId } = require("../companyActor");
 const {
+    getCompanyCustomerEmailBlock,
     getCompanyContactEmail,
     resolveCompanyEmailHeaders,
     resolveEmailDeliveryRecipient,
@@ -1718,9 +1719,8 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
     const emailConfigDoc = await companyRef.collection("settings").doc("emailConfiguration").get();
     const emailConfig = emailConfigDoc.exists ? emailConfigDoc.data() : {};
 
-    if (emailConfig.emailIsOn === false) {
-        throw new HttpsError("failed-precondition", "Company email is turned off.");
-    }
+    const blocked = getCompanyCustomerEmailBlock(emailConfig);
+    if (blocked) throw new HttpsError("failed-precondition", blocked);
 
     const { from: fromEmail, replyTo: replyToEmail } = resolveCompanyEmailHeaders({ companyId, company: companyData, settings: emailConfig });
     const reviewAccessToken = uuidv4();
@@ -2088,9 +2088,8 @@ const sendSalesInvoiceEmailCore = async ({
     const emailConfigDoc = await companyRef.collection("settings").doc("emailConfiguration").get();
     const emailConfig = emailConfigDoc.exists ? emailConfigDoc.data() : {};
 
-    if (emailConfig.emailIsOn === false) {
-        throw new HttpsError("failed-precondition", "Company email is turned off.");
-    }
+    const blocked = getCompanyCustomerEmailBlock(emailConfig);
+    if (blocked) throw new HttpsError("failed-precondition", blocked);
 
     const { from: fromEmail, replyTo: replyToEmail } = resolveCompanyEmailHeaders({ companyId, company: companyData, settings: emailConfig });
     const reviewAccessToken = uuidv4();
@@ -2363,9 +2362,10 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
         }
 
         const emailConfigData = emailConfigDoc.data();
-        if (emailConfigData.emailIsOn === false) {
-            return { status: 200, account: "Company email is turned off" };
-        }
+        const blocked = getCompanyCustomerEmailBlock(emailConfigData);
+        if (blocked) return emailConfigData.emailIsOn === true
+            ? { status: 412, error: blocked }
+            : { status: 200, account: blocked };
         const categoryEmailSetting = resolveServiceStopCategoryEmailSetting({
             emailConfigData,
             serviceStopData,
@@ -2680,9 +2680,10 @@ exports.sendJobEstimateEmail = legacyCallable(async (data, context) => {
         const companyName = companyData.name || companyData.companyName || serviceStopData.companyName || "Your Pool Company";
         const emailConfigDoc = await companyRef.collection("settings").doc("emailConfiguration").get();
         const emailConfig = emailConfigDoc.data() || {};
-        if (emailConfig.emailIsOn === false) {
-            return { status: 200, account: "Company email is turned off" };
-        }
+        const blocked = getCompanyCustomerEmailBlock(emailConfig);
+        if (blocked) return emailConfig.emailIsOn === true
+            ? { status: 412, error: blocked }
+            : { status: 200, account: blocked };
         const companyOwnsEstimate = companyId === (contractedCompanyId || mainCompanyId);
         const canSendFromCompany = companyOwnsEstimate && context.auth?.uid && await userHasAnyCompanyPermission(context.auth.uid, companyId, [
             FINANCE_PERMISSION_ID,
@@ -2800,6 +2801,8 @@ exports.sendInvoiceEmail = legacyCallable(async (data, context) => {
         const senderRef = db.collection("companies").doc(senderCompanyId);
         const sender = senderCompanyId === receiverCompanyId ? receiverDoc : await senderRef.get();
         const settings = await senderRef.collection("settings").doc("emailConfiguration").get();
+        const blocked = getCompanyCustomerEmailBlock(settings.data());
+        if (blocked) throw new HttpsError("failed-precondition", blocked);
         const headers = resolveCompanyEmailHeaders({ companyId: senderCompanyId, company: sender.data(), settings: settings.data() });
         const companyName = sender.data()?.name || sender.data()?.companyName || invoiceData.senderName || "Your Pool Company";
         const intendedEmail = invoiceData.email || invoiceData.receiverEmail || getCompanyContactEmail(receiverDoc.data());
@@ -2908,6 +2911,8 @@ exports.sendPaymentConfirmationEmail = legacyCallable(async (data, context) => {
             senderCompanyId === receiverCompanyId ? companyDoc : senderRef.get(),
             senderRef.collection("settings").doc("emailConfiguration").get(),
         ]);
+        const blocked = getCompanyCustomerEmailBlock(settings.data());
+        if (blocked) throw new HttpsError("failed-precondition", blocked);
         const canSendFromCompany = senderCompanyId === receiverCompanyId || await userHasCompanyAccess(callableAuth.uid, senderCompanyId);
         const headers = resolveCompanyEmailHeaders({
             companyId: senderCompanyId, company: sender.data(), settings: settings.data(), usePlatformFrom: !canSendFromCompany,

@@ -1,3 +1,4 @@
+import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import { remapTemplateMaterialTasks } from "../../../utils/jobTemplateScope";
 import { fetchRecurringTaskGroupOptions, fetchTaskGroupTasks } from "../../../utils/recurringServiceStopTasks";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
@@ -2648,6 +2649,11 @@ const CreateNewJob = () => {
                             className="mb-4"
                             isClearable
                         />
+
+                        <CreateTaskGroupAction onCreated={(group) => {
+                            setTaskGroupList((current) => [group, ...current]);
+                            handleTaskGroupChange(group);
+                        }} />
 
                         {plannedServiceStops.length > 0 && (
                             <div className="mb-6 rounded-lg border border-gray-200 bg-gray-50 p-4">

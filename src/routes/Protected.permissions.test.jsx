@@ -82,3 +82,14 @@ test.each([
   mount({ path, routeConfig, enabledFlags, permissions, content: 'QuickBooks Sandbox preview' });
   expect(screen.getByText(allowed ? 'QuickBooks Sandbox preview' : 'Dashboard')).toBeInTheDocument();
 });
+
+test.each([
+  [['feature_flag_008'], ['910'], false],
+  [['feature_flag_021'], [], false],
+  [['feature_flag_021'], ['910'], true],
+])('Performance History Upload requires flag 21 and migration permission (%j, %j)', (enabledFlags, permissions, allowed) => {
+  const path = '/company/migration/performance-history-import';
+  const routeConfig = sellerRoutes.find(route => route.path === path);
+  mount({ path, routeConfig, enabledFlags, permissions, content: 'Performance History Upload' });
+  expect(screen.getByText(allowed ? 'Performance History Upload' : 'Dashboard')).toBeInTheDocument();
+});

@@ -1,4 +1,4 @@
-import { reportCatalog, reportSourcePermissions } from './reportCatalog';
+import { reportCatalog, reportSourcePermissions, regionalManagerReportType } from './reportCatalog';
 import { generateReport, loadReportSources, prepareReportContext, reportSourcePlan, validateReportOptions } from './reportRuntime';
 import { agreementRevenueCentsForRange, purchasePreTaxCents, purchaseTotalCents } from './reportEngine';
 import { csvCell, printableReportHtml, reportSummarySheetRows } from './reportExport';
@@ -32,9 +32,11 @@ const stat = (report, label) => report.stats.find((item) => item.label === label
 
 describe.each(reportCatalog.map((report) => report.value))('%s report', (type) => {
   test.each(['summary', 'detail'])('%s generates native and web output, escaped HTML and export data', (mode) => {
-    const config = options(type, { mode }), data = sources(), report = generateReport(config, data);
+    const config = options(type, { mode, ...(type === regionalManagerReportType ? { selectedCustomerTags: ['North'] } : {}) });
+    const data = sources(), report = generateReport(config, data);
     expect(report.title).toBeTruthy(); expect(report.description).toBe(reportCatalog.find((item) => item.value === type).source);
-    expect(report.columns.length).toBeGreaterThan(0); expect(reportSummarySheetRows(report).length).toBeGreaterThan(0);
+    expect(report.columns.length + (report.summarySections?.length || 0)).toBeGreaterThan(0);
+    expect(reportSummarySheetRows(report).length).toBeGreaterThan(0);
     const input = JSON.stringify({ options: config, sources: data });
     const native = JSON.parse(generateJSON(input));
     expect(native.stats).toEqual(report.stats); expect(native.title).toEqual(report.title);

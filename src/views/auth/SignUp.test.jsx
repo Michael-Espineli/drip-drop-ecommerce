@@ -1,21 +1,22 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { createUserWithEmailAndPassword, getAuth, sendEmailVerification } from 'firebase/auth';
+import { createUserWithEmailAndPassword, getAuth } from 'firebase/auth';
 import { getDocs, runTransaction } from 'firebase/firestore';
 import { Context } from '../../context/AuthContext';
 import useFeatureFlagDocument from '../../hooks/useFeatureFlagDocument';
 import { Protected } from '../../routes/Protected';
+import { requestAccountEmail } from '../../utils/accountEmails';
 import CompanySelection from '../company/companySelection/CompanySelection';
 import SignUp from './SignUp';
 
 jest.mock('../../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../../utils/config', () => ({ db: {} }));
+jest.mock('../../utils/accountEmails', () => ({ requestAccountEmail: jest.fn() }));
 jest.mock('../../hooks/useFeatureFlagDocument', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('firebase/auth', () => ({
     getAuth: jest.fn(),
     createUserWithEmailAndPassword: jest.fn(),
-    sendEmailVerification: jest.fn(),
 }));
 jest.mock('firebase/firestore', () => ({
     doc: (_, ...parts) => parts.join('/'),
@@ -158,7 +159,7 @@ test('email verification resumes company setup with the existing verification co
     expect(await screen.findByRole('heading', { name: 'Continue company setup' })).toBeInTheDocument();
     expect(screen.getByText('Verify your email to continue')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Send Verification Email' }));
-    await waitFor(() => expect(sendEmailVerification).toHaveBeenCalledWith(newUser));
+    await waitFor(() => expect(requestAccountEmail).toHaveBeenCalledWith(auth, { kind: 'verifyEmail', continuePath: '/company/create-new' }));
     const check = screen.getByRole('button', { name: 'I Verified, Check Again' });
     await waitFor(() => expect(check).toBeEnabled());
     fireEvent.click(check);
@@ -173,11 +174,13 @@ test('an existing company user opening signup lands on their dashboard', async (
     expect(runTransaction).not.toHaveBeenCalled();
 });
 
-test('a selected company still requires email verification', async () => {
+test('a selected company still requires email verification and keeps the original URL', async () => {
     auth.currentUser = newUser;
-    render(<TestApp user={newUser} accountType="Company" recentlySelectedCompany="existing" verifyEmail path="/company/dashboard" />);
+    render(<TestApp user={newUser} accountType="Company" recentlySelectedCompany="existing" verifyEmail path="/company/dashboard?tab=jobs#upcoming" />);
     expect(await screen.findByText('Verify your email to access a company')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Company dashboard' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Send Verification Email' }));
+    await waitFor(() => expect(requestAccountEmail).toHaveBeenCalledWith(auth, { kind: 'verifyEmail', continuePath: '/company/dashboard?tab=jobs#upcoming' }));
 });
 
 test('keeps the launch gate and invite link', () => {

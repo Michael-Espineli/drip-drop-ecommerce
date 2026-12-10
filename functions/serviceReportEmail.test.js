@@ -11,11 +11,12 @@ require("@sendgrid/mail").send = async message => { messages.push(message); retu
 const { sendServiceReportOnFinishCore, sendJobEstimateEmail } = require("./sendGrid/general");
 const company = "companies/company", settings = `${company}/settings/emailConfiguration`;
 const preferences = `${settings}/customerConfiguration`;
+const verifiedInbox = { replyToEmail: "office@example.test", verifiedReplyToEmail: "office@example.test" };
 function fixture(extra = {}) {
   db.records.clear(); messages.length = 0;
   for (const [path, data] of Object.entries({
     [company]: { name: "Pool Company", email: "office@example.test" },
-    [settings]: { emailIsOn: true, serviceStopCategorySettings: { Route: { sendEmailOnFinish: true } } },
+    [settings]: { ...verifiedInbox, emailIsOn: true, serviceStopCategorySettings: { Route: { sendEmailOnFinish: true } } },
     [`${company}/customers/customer`]: { email: "customer@example.test", customerUserId: "homeowner" },
     [`${company}/serviceStops/stop`]: { customerId: "customer", category: "Route", customerName: "Customer" },
     "featureFlags/feature_flag_012": { enabled: false },
@@ -43,11 +44,20 @@ test("service reports use the verified company sender and configured reply inbox
   });
   process.env.SEND_GRID_COMPANY_FROM_EMAILS = JSON.stringify({ company: "service@example.test" });
   fixture();
-  db.set(settings, { fromEmail: "service@example.test", replyToEmail: "dispatch@example.test" }, { merge: true });
+  db.set(settings, { fromEmail: "service@example.test", replyToEmail: "dispatch@example.test", verifiedReplyToEmail: "dispatch@example.test" }, { merge: true });
   assert.equal((await send()).status, 200);
   assert.equal(messages[0].from, "service@example.test");
   assert.equal(messages[0].replyTo, "dispatch@example.test");
   assert.equal(messages[0].to, "mespineli@dripdrop-poolapp.com");
+});
+test("an old enabled flag or a mismatched reply address never allows a report to send", async () => {
+  for (const verifiedReplyToEmail of ["", "previous@example.test"]) {
+    fixture({ [settings]: { ...verifiedInbox, emailIsOn: true, verifiedReplyToEmail } });
+    const result = await send();
+    assert.equal(result.status, 412);
+    assert.match(result.error, /Verify the company reply-to inbox/);
+    assert.equal(messages.length, 0);
+  }
 });
 test("company-wide off blocks reports even when the category and customer are enabled", async () => {
   fixture({ [settings]: { emailIsOn: false, serviceStopCategorySettings: { Route: { sendEmailOnFinish: true } } }, [`${preferences}/customer`]: { customerId: "customer", emailIsOn: true } });
@@ -61,7 +71,7 @@ test("company-wide off also blocks the legacy customer estimate email", async ()
   assert.equal(messages.length, 0);
 });
 test("turning the company back on uses the customer's existing enabled preference", async () => {
-  fixture({ [settings]: { emailIsOn: false, serviceStopCategorySettings: { Route: { sendEmailOnFinish: true } } } });
+  fixture({ [settings]: { ...verifiedInbox, emailIsOn: false, serviceStopCategorySettings: { Route: { sendEmailOnFinish: true } } } });
   await send();
   db.set(settings, { emailIsOn: true }, { merge: true });
   assert.equal((await send()).account, "Successfully Sent");
@@ -73,7 +83,7 @@ test("explicit customer off is honored, including conflicting legacy duplicates"
   assert.equal(messages.length, 0);
 });
 test("the new default still honors disabled categories and homeowner notification preferences", async () => {
-  fixture({ [settings]: { emailIsOn: true, serviceStopCategorySettings: { Route: { sendEmailOnFinish: false } } } });
+  fixture({ [settings]: { ...verifiedInbox, emailIsOn: true, serviceStopCategorySettings: { Route: { sendEmailOnFinish: false } } } });
   assert.equal((await send()).account, "Category email is turned off");
   assert.equal(messages.length, 0);
   fixture({ [`${company}/customers/customer`]: { email: "customer@example.test", linkedCustomerIds: ["homeowner"] }, "users/homeowner": { settings: { emailNotifications: false } } });

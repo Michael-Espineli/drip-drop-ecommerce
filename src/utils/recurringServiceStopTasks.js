@@ -1,4 +1,4 @@
-import { collection, doc, getDoc, getDocs, query, setDoc, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, setDoc, where, writeBatch } from "firebase/firestore";
 import { v4 as uuidv4 } from "uuid";
 import { canonicalJobTaskType } from "./jobTaskTypes";
 
@@ -172,13 +172,6 @@ export const addRecurringTasksToRecurringStopAndFutureStops = async ({
     return { recurringTasks: [], futureStopCount: 0 };
   }
 
-  await Promise.all(
-    recurringTasks.map((task) => setDoc(
-      doc(db, "companies", companyId, "recurringServiceStop", stopId, "tasks", task.id),
-      task
-    ))
-  );
-
   const futureStopsSnap = await getDocs(
     query(
       collection(db, "companies", companyId, "serviceStops"),
@@ -187,27 +180,34 @@ export const addRecurringTasksToRecurringStopAndFutureStops = async ({
     )
   );
 
-  await Promise.all(
-    futureStopsSnap.docs.flatMap((serviceStopDoc) => {
-      const serviceStop = serviceStopDoc.data() || {};
-      const serviceStopId = serviceStop.id || serviceStopDoc.id;
-
-      return recurringTasks.map((recurringTask) => {
-        const serviceStopTask = buildServiceStopTaskFromRecurringTask({
-          recurringTask,
-          recurringServiceStop,
-          recurringServiceStopId: stopId,
-          serviceStop,
-          serviceStopId,
-        });
-
-        return setDoc(
-          doc(db, "companies", companyId, "serviceStops", serviceStopId, "tasks", serviceStopTask.id),
-          serviceStopTask
-        );
+  const templateWrites = recurringTasks.map((task) => ({
+    ref: doc(db, "companies", companyId, "recurringServiceStop", stopId, "tasks", task.id),
+    task,
+  }));
+  const visitWrites = futureStopsSnap.docs.flatMap((serviceStopDoc) => {
+    const serviceStop = serviceStopDoc.data() || {};
+    const serviceStopId = serviceStop.id || serviceStopDoc.id;
+    return recurringTasks.map((recurringTask) => {
+      const task = buildServiceStopTaskFromRecurringTask({
+        recurringTask,
+        recurringServiceStop,
+        recurringServiceStopId: stopId,
+        serviceStop,
+        serviceStopId,
       });
-    })
-  );
+      return { ref: doc(db, "companies", companyId, "serviceStops", serviceStopId, "tasks", task.id), task };
+    });
+  });
+  const writes = [...templateWrites, ...visitWrites];
+  // Visit task rules read the parent visit. Keep larger sets on individual writes.
+  if (writes.length <= 500 && futureStopsSnap.docs.length <= 8) {
+    const batch = writeBatch(db);
+    writes.forEach(({ ref, task }) => batch.set(ref, task));
+    await batch.commit();
+  } else {
+    await Promise.all(templateWrites.map(({ ref, task }) => setDoc(ref, task)));
+    await Promise.all(visitWrites.map(({ ref, task }) => setDoc(ref, task)));
+  }
 
   return {
     recurringTasks,

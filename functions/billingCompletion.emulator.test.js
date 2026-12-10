@@ -26,6 +26,7 @@ test('bank verification is server-owned, exact and transactionally idempotent',a
  await Promise.all([worker.confirmDeposit(request),worker.confirmDeposit(request)]);assert.equal((await db.doc('companies/company/stripePayouts/po_paid').get()).data().bankDepositVerification.status,'confirmed');await assert.rejects(updateDoc(doc(store,'companies/company/stripePayouts/po_paid'),{bankDepositVerification:{status:'forged'}}),error=>error.code==='permission-denied');
 });
 test('reminder jobs run real transactions and preserve customer-facing invoice status',async()=>{
+ await db.doc('companies/company/settings/emailConfiguration').set({emailIsOn:true,replyToEmail:'office@example.test',verifiedReplyToEmail:'office@example.test'});
  await seed;await db.doc('salesInvoices/reminder').set({companyId:'company',customerId:'customer',status:'partiallyPaid',currency:'usd',totalAmountCents:10000,amountPaidCents:1000,amountDueCents:9000,email:'home@example.test',sentAt:new Date('2026-01-01'),dueDate:new Date('2026-01-02')});let sends=0;
  const worker=createCollectionReminders(db,{send:async()=>{sends++;return [];},resolveDelivery:async intendedTo=>({intendedTo,actualTo:'internal@example.test',testMode:true})});await worker.configure({auth:{uid:'owner'},data:{companyId:'company',enabled:true}});await worker.run();const invoice=(await db.doc('salesInvoices/reminder').get()).data();await worker.process('reminder',invoice.collectionReminderState.jobId);assert.equal(sends,1);assert.equal((await db.doc('salesInvoices/reminder').get()).data().status,'partiallyPaid');
 });

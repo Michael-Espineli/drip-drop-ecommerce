@@ -1,4 +1,22 @@
+export const regionalManagerReportType = "regionalManager";
+
+const departmentReports = [
+  ["departmentHr", "Human Resources", "Workforce and onboarding with a list of HR items that require manual reporting.", [["260"]]],
+  ["departmentFinance", "Finance", "Issued revenue, recorded labor and purchases, and the current receivables position.", [["10"], ["400", "404"]]],
+  ["departmentOperations", "Operations", "Recurring route assignments, open work, and repair requests.", [["10"], ["240"]]],
+  ["departmentManagement", "General Management", "Open and overdue team action items, plus management items that require manual reporting.", [["310"]]],
+  ["departmentAcquisitions", "Mergers & Acquisitions", "Monthly acquisition report with fields for information maintained outside Drip Drop.", [["870"]]],
+  ["departmentSales", "Sales", "Potential monthly revenue from open recurring proposals and recorded monthly rate changes from service agreements.", [["10"], ["400", "404", "430", "628"]]],
+  ["departmentOffice", "Office Administration", "Current invoice balances and collections exceptions, with billing and audit coverage.", [["10"], ["400", "404"]]],
+].map(([value, label, source, permissionGroups], index) => ({
+  value, label, source, permissionGroups, departmentNumber: String(index + 1).padStart(2, "0"), category: "departments",
+  status: value === "departmentAcquisitions" ? "Manual" : "Ready",
+}));
+
+export const companyWideDepartmentTypes = new Set(["departmentHr", "departmentManagement", "departmentAcquisitions"]);
+
 export const reportCategories = [
+  { value: "departments", label: "Department Reports" },
   { value: "operations", label: "Operations" },
   { value: "marketing", label: "Marketing" },
   { value: "performance", label: "Performance" },
@@ -6,6 +24,7 @@ export const reportCategories = [
 ];
 
 export const reportCatalog = [
+  ...departmentReports,
   { value: "funReadingsDosages", label: "Fun Readings & Dosages", status: "Ready", source: "Daily minimum, maximum and average readings and dosages, with trends for the selected dates.", category: "operations" },
   { value: "readings", label: "Readings & Dosages Summary", status: "Ready", source: "Recorded readings and dosages by company, worker or customer. Summary shows counts and ranges; detail lists visits.", category: "operations" },
   { value: "readingHealth", label: "Reading Health", status: "Ready", source: "Pools with recorded readings that match your selected threshold during the date range.", category: "operations" },
@@ -21,6 +40,7 @@ export const reportCatalog = [
   { value: "payroll", label: "Payroll", status: "Ready", source: "Non-voided payroll earned in the selected dates, split into paid, approved and unapproved amounts. Includes review items and adjustments.", category: "finance" },
   { value: "futurePayroll", label: "Future Payroll", status: "Ready", source: "Unpaid payroll earned in the selected dates plus unfinished scheduled work estimates. Estimates use current rates and saved work-offer terms.", category: "finance" },
   { value: "pnl", label: "P.N.L.", status: "Ready", source: "Estimated operating margin: prorated recurring agreements, issued job value, separate chemical revenue, purchases and payroll. This is a planning report, not cash receipts.", category: "finance" },
+  { value: regionalManagerReportType, label: "Regional Manager Report", status: "Ready", source: "Account and service activity for one customer tag, with issued billing, recorded labor and materials, and regional expense allocations.", category: "finance", permissionGroups: [["10"], ["20"], ["40"], ["50"], ["100"], ["240"], ["420"], ["400", "404"]] },
   { value: "tax", label: "Tax", status: "Ready", source: "Recorded purchase tax and issued Sales invoice tax in the selected dates. Legacy purchases without saved tax use an 8.5% estimate; review before filing.", category: "finance" },
   { value: "routeCompletion", label: "Route Completion & Coverage", status: "Ready", source: "Scheduled visits by week, route and technician, with completion, skipped and overdue visits and open coverage offers.", category: "operations", permissionGroups: [["10"], ["240"]] },
   { value: "unbilledWork", label: "Unbilled Work & Parts", status: "Ready", source: "Completed jobs, installed billable parts and recurring part charges still waiting for an issued invoice or recorded external billing.", category: "finance", permissionGroups: [["10"], ["20"], ["100"], ["400", "404"]] },
@@ -41,7 +61,7 @@ export const canRunReport = (type, can) => {
 
 export const reportSourcePermissions = [...new Set([
   ...reportCatalog.flatMap((report) => report.permissionGroups?.flat() || []),
-  "40", "210", "230", "260", "324", "332",
+  "30", "40", "210", "230", "260", "324", "332", "630",
 ])];
 
 export const readingPerformanceViewOptions = [

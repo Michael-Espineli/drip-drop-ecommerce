@@ -6,7 +6,18 @@ const DEFAULT_FROM_EMAIL = "info@dripdrop-poolapp.com";
 
 const mailbox = (value) => {
   const email = typeof value === "string" ? value.trim() : "";
-  return /^[^\s@<>,;"()]+@[^\s@<>,;"()]+\.[^\s@<>,;"()]+$/.test(email) ? email : "";
+  return email.length <= 254 && /^[^\s@<>,;"()]+@[^\s@<>,;"()]+\.[^\s@<>,;"()]+$/.test(email) ? email : "";
+};
+
+const getVerifiedCompanyReplyTo = (settings = {}) => {
+  const verified = mailbox(settings.verifiedReplyToEmail);
+  return verified && settings.replyToEmail === verified ? verified : "";
+};
+
+const getCompanyCustomerEmailBlock = (settings = {}) => {
+  if (settings.emailIsOn !== true) return "Company email is turned off";
+  if (!getVerifiedCompanyReplyTo(settings)) return "Verify the company reply-to inbox in Email Configuration before sending customer emails.";
+  return "";
 };
 
 const getCompanyContactEmail = (company = {}) => (
@@ -41,7 +52,7 @@ const resolveCompanyEmailHeaders = ({ companyId, company = {}, settings = {}, us
 
   return {
     from: usePlatformFrom ? platformFrom : companyFrom || platformFrom,
-    replyTo: mailbox(settings.replyToEmail) || companyFrom || getCompanyContactEmail(company) || configuredFrom || platformFrom,
+    replyTo: getVerifiedCompanyReplyTo(settings) || mailbox(settings.replyToEmail) || companyFrom || getCompanyContactEmail(company) || configuredFrom || platformFrom,
   };
 };
 
@@ -89,6 +100,9 @@ const addDeliveryModeTemplateData = (templateData, emailDelivery) => ({
 module.exports = {
   REAL_EMAILS_FEATURE_FLAG_ID,
   EMAIL_TEST_RECIPIENT,
+  mailbox,
+  getVerifiedCompanyReplyTo,
+  getCompanyCustomerEmailBlock,
   getCompanyContactEmail,
   resolveCompanyEmailHeaders,
   isFeatureFlagEnabled,

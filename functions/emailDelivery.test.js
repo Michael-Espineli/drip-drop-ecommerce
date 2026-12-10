@@ -82,7 +82,7 @@ test("the company invitation sender delivers live while customer messages remain
 
 test("legacy invoices keep the billed company's recipient and use the issuing company's reply inbox", async () => {
   db.set("companies/issuer", { ownerId: "issuer-owner", email: "office@issuer.test" });
-  db.set("companies/issuer/settings/emailConfiguration", { replyToEmail: "billing@issuer.test" });
+  db.set("companies/issuer/settings/emailConfiguration", { emailIsOn: true, replyToEmail: "billing@issuer.test", verifiedReplyToEmail: "billing@issuer.test" });
   db.set("companies/billed", { ownerId: "billed-owner", email: "office@billed.test" });
   db.set("invoices/legacy", { senderId: "issuer", receiverId: "billed" });
   await assert.rejects(sendInvoiceEmail.run({ invoiceId: "legacy" }, {}), { code: "unauthenticated" });

@@ -3,7 +3,7 @@ import { displayReferenceValue, linkedReferenceText } from '../../../utils/displ
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
 import React, { useState, useEffect, useContext, useMemo, useCallback } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
     doc,
     getDoc,
@@ -39,6 +39,7 @@ import {
     saveStopDataRecord,
 } from "../../../utils/stopData";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
+import { SERVICE_STOPS_PATH, UNFINISHED_STOPS_PATH } from "../../../utils/serviceStops/serviceStopList";
 import {
     CREATE_SERVICE_AGREEMENTS_PERMISSION_ID,
     FIELD_JOB_ESTIMATE_PLAN_PERMISSION_ID,
@@ -1012,6 +1013,13 @@ const ServiceStopDetails = () => {
     const testerStripsEnabled = featureFlagsLoaded && isFeatureEnabled(TESTER_STRIPS_FEATURE_FLAG_ID);
     const { serviceStopId } = useParams();
     const navigate = useNavigate();
+    const { state: navigationState } = useLocation();
+    const listLocation = navigationState?.serviceStopsReturn;
+    const listPath = listLocation?.pathname?.toLowerCase();
+    const returnToUnfinishedStops = listPath === UNFINISHED_STOPS_PATH.toLowerCase();
+    const listReturnTo = returnToUnfinishedStops || listPath === SERVICE_STOPS_PATH.toLowerCase()
+        ? { pathname: listLocation.pathname, search: listLocation.search }
+        : SERVICE_STOPS_PATH;
 
     const [serviceStop, setServiceStop] = useState(null);
     const [taskList, setTaskList] = useState([]);
@@ -1032,7 +1040,7 @@ const ServiceStopDetails = () => {
     const [savingEquipmentObservationId, setSavingEquipmentObservationId] = useState("");
     const [savingStopData, setSavingStopData] = useState(false);
     const [loading, setLoading] = useState(true);
-    const [editEnabled, setEditEnabled] = useState(false);
+    const [editEnabled, setEditEnabled] = useState(() => navigationState?.editServiceStop === true);
     const [editForm, setEditForm] = useState({
         serviceDate: "",
         techId: "",
@@ -3765,7 +3773,7 @@ const ServiceStopDetails = () => {
             await batch.commit();
 
             toast.success("Service stop deleted");
-            navigate("/company/serviceStops");
+            navigate(listReturnTo);
         } catch (error) {
             console.error("Error deleting service stop:", error);
             toast.error(userFacingErrorMessage(error, "Failed to delete service stop"));
@@ -4057,7 +4065,7 @@ const ServiceStopDetails = () => {
                 <WorkspaceRecordHeader
                     title="Service Stop Details"
                     eyebrow="Company operations"
-                    backLink={{ to: "/company/serviceStops", label: "Back to Service Stops" }}
+                    backLink={{ to: listReturnTo, label: returnToUnfinishedStops ? "Back to Unfinished Stops" : "Back to Service Stops" }}
                 >
                     <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                         <div>

@@ -6,7 +6,7 @@ const {randomUUID}=require('node:crypto');
 const {billingActor}=require('./billingAccess');
 const {documentId,fail}=require('./companyActor');
 const {millis,invoiceDue,hash,key}=require('./billingMath');
-const {resolveCompanyEmailHeaders,resolveEmailDeliveryRecipient}=require('./emailDelivery');
+const {getCompanyCustomerEmailBlock,resolveCompanyEmailHeaders,resolveEmailDeliveryRecipient}=require('./emailDelivery');
 const day=86400000;
 const escape=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function eligible(invoice,policy,now){
@@ -28,7 +28,9 @@ function createCollectionReminders(db,{now=()=>new Date(),send,resolveDelivery}=
    if(invoice?.collectionReminderState?.status==='sending'&&now().getTime()-millis(invoice.collectionReminderState.startedAt)>600000){tx.set(invoiceRef,{collectionReminderState:{...invoice.collectionReminderState,status:'reviewRequired',error:'Delivery outcome is uncertain. Review before sending again.'}},{merge:true});return false;}
    if(invoice?.companyId!==policy.companyId||!eligible(invoice,policy,now()))return false;
    const sequence=Number(invoice.collectionReminderCount || 0)+1,jobId=`reminder_${hash(`${invoiceRef.id}:${sequence}`)}`,jobRef=invoiceRef.collection('collectionReminders').doc(jobId),saved=await tx.get(jobRef);
-   if(saved.exists)return false;
+   if(saved.exists && saved.data().status!=='canceled')return false;
+   const settings=await tx.get(db.collection('companies').doc(policy.companyId).collection('settings').doc('emailConfiguration'));
+   if(getCompanyCustomerEmailBlock(settings.data()))return false;
    tx.set(jobRef,{companyId:policy.companyId,invoiceId:invoiceRef.id,status:'pending',sequence,createdAt:now()});
    tx.set(invoiceRef,{collectionReminderState:{jobId,status:'pending'}},{merge:true});return true;
   });
@@ -52,7 +54,7 @@ function createCollectionReminders(db,{now=()=>new Date(),send,resolveDelivery}=
    if(value?.status!=='pending')return null;
    const [policy,company,settings]=await Promise.all([tx.get(db.collection('billingReminderPolicies').doc(value.companyId)),tx.get(db.collection('companies').doc(value.companyId)),tx.get(db.collection('companies').doc(value.companyId).collection('settings').doc('emailConfiguration'))]);
    const forEligibility={...invoice,collectionReminderState:null};
-   if(!company.exists||invoice?.companyId!==value.companyId||invoice.collectionReminderState?.jobId!==jobId||settings.data()?.emailIsOn===false||!eligible(forEligibility,policy.data(),now())){tx.set(jobRef,{status:'canceled',updatedAt:now()},{merge:true});if(invoice?.collectionReminderState?.jobId===jobId)tx.set(invoiceRef,{collectionReminderState:{jobId,status:'canceled'}},{merge:true});return null;}
+   if(!company.exists||invoice?.companyId!==value.companyId||invoice.collectionReminderState?.jobId!==jobId||getCompanyCustomerEmailBlock(settings.data())||!eligible(forEligibility,policy.data(),now())){tx.set(jobRef,{status:'canceled',updatedAt:now()},{merge:true});if(invoice?.collectionReminderState?.jobId===jobId)tx.set(invoiceRef,{collectionReminderState:{jobId,status:'canceled'}},{merge:true});return null;}
    const token=invoice.emailDelivery?.reviewAccessToken || randomUUID();
    tx.set(jobRef,{status:'sending',startedAt:now()},{merge:true});tx.set(invoiceRef,{emailDelivery:{...(invoice.emailDelivery || {}),reviewAccessToken:token},collectionReminderState:{jobId,status:'sending',startedAt:now()}},{merge:true});
    return {invoice:{...invoice,token},company:company.data(),settings:settings.data() || {},value};

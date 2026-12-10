@@ -1,5 +1,6 @@
 import { dateFromValue, itemDate, reportStatusKey } from './reportEngine';
 import { filterCustomersByRegionalAccess, filterRecordsByCustomerTags, getEffectiveCustomerRegionAccess } from '../customerTags';
+import { regionalManagerReportType } from './reportCatalog';
 
 export const recordId = (value) => String(value?.id || (typeof value === 'string' ? value : ''));
 
@@ -52,6 +53,22 @@ export const managementReportSourcePlan = (options) => {
   const shopping = company('shoppingItems', 'shoppingList');
   const legacyShopping = company('legacyShoppingItems', 'shoppingListItems');
   switch (type) {
+    case 'departmentHr':
+      return [company('users', 'companyUsers'), company('onboardingTemplate', 'settings/onboardingChecklist/items')];
+    case 'departmentFinance':
+      return [customers, invoices, ...(has('20') ? [jobs] : []), ...(has('100') ? [company('purchases', 'purchasedItems')] : []),
+        ...(has('420') && options.canViewPayrollInformation ? [company('payrollLines', 'technicianPayLineItems')] : [])];
+    case 'departmentOperations':
+      return [customers, company('recurringServiceStops', 'recurringServiceStop'),
+        ...(has('230') ? [company('plannedRoutes', 'recurringRoutes')] : []),
+        ...(has('20') ? [jobs] : []),
+        ...(has('30') ? [company('repairRequests'), top('homeownerRepairRequests')] : [])];
+    case 'departmentManagement':
+      return [company('actions', 'todoItems')];
+    case 'departmentSales':
+      return [customers, top('serviceAgreements', 'salesAgreements')];
+    case 'departmentOffice':
+      return [customers, invoices, top('payments', 'salesPayments'), ...(has('20') ? [jobs] : [])];
     case 'routeCompletion':
       return [customers, stops, ...(has('210') ? [company('activeRoutes')] : []),
         ...(has('230') ? [company('plannedRoutes', 'recurringRoutes')] : []),
@@ -63,6 +80,10 @@ export const managementReportSourcePlan = (options) => {
     case 'jobBudget':
       return [customers, jobs, shopping, legacyShopping, invoices, company('purchases', 'purchasedItems'),
         company('payrollLines', 'technicianPayLineItems')];
+    case regionalManagerReportType:
+      return [customers, jobs, stops, invoices, company('purchases', 'purchasedItems'),
+        company('payrollLines', 'technicianPayLineItems'), company('serviceLocations'), company('bodiesOfWater'),
+        ...(has('60') ? [company('equipment')] : [])];
     case 'cashCollections':
       return [customers, invoices, top('payments', 'salesPayments'), top('paymentAdjustments', 'salesPaymentAdjustments')];
     case 'equipmentMaintenance':
@@ -84,9 +105,16 @@ export const equipmentIsActive = (row) => !row.archived && row.active !== false 
 
 export const managementReportFollowUp = (options, sources) => {
   const { companyId, reportType } = options;
+  const safeId = (id) => id && !id.includes('/');
+  if (reportType === 'departmentHr') {
+    return (sources.users || []).filter((row) => safeId(row.id) && row.active !== false && row.isActive !== false
+      && reportStatusKey(row.status || row.userStatus) === 'active').map(({ id }) => ({
+      key: 'onboardingChecklists', parentId: id,
+      path: `companies/${companyId}/companyUsers/${id}/onboardingChecklist`, kind: 'collection',
+    }));
+  }
   if (reportType !== 'equipmentMaintenance' && reportType !== 'jobBudget') return [];
   const { filter } = managementCustomerScope(options, sources);
-  const safeId = (id) => id && !id.includes('/');
   if (reportType === 'equipmentMaintenance') {
     return filter(sources.equipment).filter((row) => equipmentIsActive(row) && safeId(row.id)).map((row) => ({
       key: 'equipmentHistory', parentId: row.id, path: `companies/${companyId}/equipment/${row.id}/serviceHistory`, kind: 'collection',

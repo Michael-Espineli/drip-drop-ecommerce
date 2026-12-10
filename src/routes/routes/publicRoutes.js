@@ -1,6 +1,7 @@
 import React, { lazy } from "react";
 import NotFound from '../../views/NotFound';
 import { POOL_HISTORY_PATH } from '../../utils/poolHistoryShare';
+import { EMAIL_VERIFICATION_PATH } from '../../utils/verificationNavigation';
 
 const SignUp = lazy(() => import("../../views/auth/SignUp"))
 const SignIn = lazy(() => import("../../views/auth/SignIn"))
@@ -39,11 +40,13 @@ const TermsOfService = lazy(() => import("../../views/public/TermsOfService"))
 const AccountHomeRedirect = lazy(() => import('../../components/billing/BillingReturnPage').then((module) => ({ default: module.AccountHomeRedirect })));
 
 const ClientEmailVerification = lazy(() => import("../../views/auth/ClientEmailVerification"));
+const VerifyEmailLink = lazy(() => import('../../views/auth/VerifyEmailLink'));
 
 const publicRoutes = [
   { path: '/dashboard', element: <AccountHomeRedirect /> },
   { path: '*', element: <NotFound /> },
   { path: POOL_HISTORY_PATH, element: <PublicPoolHistory /> },
+  { path: EMAIL_VERIFICATION_PATH, element: <VerifyEmailLink /> },
   { path: "/client/verify-email", element: <ClientEmailVerification /> },
   {
     path: "/",

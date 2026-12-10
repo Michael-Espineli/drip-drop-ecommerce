@@ -67,12 +67,12 @@ beforeEach(() => {
 
 afterEach(() => jest.useRealTimers());
 
-const openDetails = async (stops) => {
+const openDetails = async (stops, search = "") => {
   getDocs.mockImplementation(async (ref) => (
     ref.path?.endsWith("/serviceStops") ? queryStops(stops, ref.constraints) : { docs: [] }
   ));
   render(
-    <MemoryRouter initialEntries={["/recurring/recurring"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={[`/recurring/recurring${search}`]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Context.Provider value={{ recentlySelectedCompany: "company" }}>
         <Routes>
           <Route path="/recurring/:recurringServiceStopId" element={<RecurringServiceStopDetails />} />
@@ -83,6 +83,17 @@ const openDetails = async (stops) => {
   await screen.findByRole("heading", { name: "Recent Service" });
   return screen.getByRole("complementary");
 };
+
+test.each(["", "?edit=1"])("a structured weekly frequency displays on the recurring stop details route%s", async (search) => {
+  getDoc.mockResolvedValue(snapshot("recurring", {
+    internalId: "RSS-1", startDate: new Date("2026-01-01T12:00:00"), noEndDate: true,
+    frequency: { times: 1, type: "Week" }, daysOfWeek: ["Monday"],
+  }));
+
+  await openDetails([], search);
+
+  expect(await screen.findByText("Weekly", { exact: true })).toBeVisible();
+});
 
 test("Recent Service shows the newest five stops through today, newest first, scoped to this recurring stop", async () => {
   const sidebar = await openDetails([

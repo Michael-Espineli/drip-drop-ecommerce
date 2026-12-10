@@ -25,7 +25,7 @@ async function fixture() {
   const records = {
     [company]: { name: 'Pool Company', ownerId: 'owner' },
     [`${company}/customers/customer`]: { firstName: 'Alex', lastName: 'Homeowner', email },
-    [`${company}/settings/emailConfiguration`]: { emailIsOn: true },
+    [`${company}/settings/emailConfiguration`]: { emailIsOn: true, replyToEmail: 'office@example.test', verifiedReplyToEmail: 'office@example.test' },
     [`${company}/serviceLocations/site`]: { customerId: 'customer', nickName: 'Home', address: { streetAddress: 'Example Street' } },
     [`${company}/bodiesOfWater/pool`]: { customerId: 'customer', serviceLocationId: 'site', name: 'Backyard Pool' },
     [`${company}/equipment/pump`]: { customerId: 'customer', serviceLocationId: 'site', bodyOfWaterId: 'pool', name: 'Pump' },

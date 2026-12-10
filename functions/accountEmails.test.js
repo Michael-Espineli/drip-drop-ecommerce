@@ -88,15 +88,40 @@ test("IP throttling limits requests for different addresses", async () => {
   f.advance(60 * 60 * 1000);
   await f.sender(reset({ email: "last@example.test" }));
 });
-test("action links allow client return paths but never caller-controlled origins", async () => {
-  for (const continuePath of ["https://evil.example.test", "//evil.example.test", "/\\evil.example.test", "/company/dashboard"]) {
+const verificationLink = fixture => new URL(fixture.emails[0].text.match(/^https:\/\/\S+$/m)[0]);
+
+test("verification emails link to Drip Drop and preserve the original page", async () => {
+  const continuePath = "/client/verify-email?redirect=%2Fclient%2Fdashboard%3Ftab%3Drequests%23recent";
+  const f = fixture();
+  await f.sender(verify({ continuePath }));
+  const url = verificationLink(f);
+  assert.equal(url.origin + url.pathname, "https://dripdrop-poolapp.com/verify-email");
+  assert.equal(url.search, "");
+  const params = new URLSearchParams(url.hash.slice(1));
+  assert.equal(params.get("code"), "private");
+  assert.equal(params.get("returnTo"), continuePath);
+  assert.match(f.emails[0].html, /href="https:\/\/dripdrop-poolapp.com\/verify-email#code=private&amp;returnTo=/);
+});
+
+test("action links allow audience-specific return paths and keep the trusted origin", async () => {
+  for (const continuePath of ["https://evil.example.test", "//evil.example.test", "/\\evil.example.test", "/company/dashboard", "/client/%2e%2e//evil.example.test"]) {
     const f = fixture();
     await f.sender(verify({ continuePath }));
-    assert.equal(f.links[0].settings.url, "https://dripdrop-poolapp.com/client/verify-email");
+    const url = verificationLink(f);
+    assert.equal(url.origin, "https://dripdrop-poolapp.com");
+    assert.equal(new URLSearchParams(url.hash.slice(1)).get("returnTo"), "/client/verify-email");
   }
+
+  const company = fixture({ type: "Company" });
+  await company.sender(verify({ continuePath: "/company/create-new" }));
+  assert.equal(new URLSearchParams(verificationLink(company).hash.slice(1)).get("returnTo"), "/company/create-new");
+});
+
+test("password reset emails still use Firebase's reset handler", async () => {
   const f = fixture();
-  await f.sender(verify({ continuePath: "/client/verify-email?redirect=%2Fclient%2Fdashboard" }));
-  assert.equal(f.links[0].settings.url, "https://dripdrop-poolapp.com/client/verify-email?redirect=%2Fclient%2Fdashboard");
+  await f.sender(reset());
+  assert.equal(verificationLink(f).href, "https://auth.example.test/action?mode=resetPassword&oobCode=private");
+  assert.equal(f.links[0].settings.url, "https://dripdrop-poolapp.com/client/verify-email");
 });
 test("disabled and already verified accounts do not send verification or reset messages", async () => {
   const disabled = fixture({ disabled: true });

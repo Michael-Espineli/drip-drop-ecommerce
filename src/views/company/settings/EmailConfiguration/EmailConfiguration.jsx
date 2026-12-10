@@ -14,8 +14,9 @@ import {
   FaUserFriends,
 } from "react-icons/fa";
 import { Context } from "../../../../context/AuthContext";
-import { db } from "../../../../utils/config";
+import { db, functions } from "../../../../utils/config";
 import { Customer } from "../../../../utils/models/Customer";
+import { httpsCallable } from "firebase/functions";
 import {
   query,
   collection,
@@ -224,6 +225,10 @@ const EmailTypeCard = ({ icon: Icon, title, subtitle, status, helper, onClick, s
 
 export default function EmailConfiguration() {
   const { recentlySelectedCompany, recentlySelectedCompanyName } = useContext(Context);
+  return <CompanyEmailConfiguration key={recentlySelectedCompany} recentlySelectedCompany={recentlySelectedCompany} recentlySelectedCompanyName={recentlySelectedCompanyName} />;
+}
+
+function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCompanyName }) {
   const defaultCategorySettings = useMemo(
     () => defaultServiceStopCategoryEmailSettings(recentlySelectedCompanyName || "your pool company"),
     [recentlySelectedCompanyName]
@@ -240,6 +245,9 @@ export default function EmailConfiguration() {
   const [requirePhoto, setRequirePhoto] = useState(false);
   const [fromEmail, setFromEmail] = useState("");
   const [replyToEmail, setReplyToEmail] = useState("");
+  const [challenge, setChallenge] = useState(null);
+  const [verificationCode, setVerificationCode] = useState("");
+  const [verificationAction, setVerificationAction] = useState("");
   const [serviceStopCategorySettings, setServiceStopCategorySettings] = useState({});
   const [customerConfigList, setCustomerConfigList] = useState([]);
   const [selectedBucketId, setSelectedBucketId] = useState(serviceStopEmailBuckets[0].id);
@@ -265,7 +273,8 @@ export default function EmailConfiguration() {
   }).length;
   const customerEmailsEnabledCount = customerConfigList.filter((customer) => customer.emailIsOn === true).length;
   const allCustomersSelected = customerConfigList.length > 0 && customerConfigList.every((customer) => customer.emailIsOn === true);
-  const senderDetailsAreSet = Boolean(fromEmail.trim() || replyToEmail.trim());
+  const verifiedReplyToEmail = emailConfig?.verifiedReplyToEmail || "";
+  const senderDetailsAreSet = Boolean(fromEmail.trim() || verifiedReplyToEmail);
   const selectedTemplateDescription = selectedBucket.fallbackCategoryKey
     ? `${selectedBucket.label} uses the ${selectedCategoryKey} template.`
     : selectedBucket.helper;
@@ -289,13 +298,16 @@ export default function EmailConfiguration() {
           ...(configData.serviceStopCategorySettings || {}),
         };
 
+        const verifiedEmail = configData.verifiedReplyToEmail && configData.verifiedReplyToEmail === configData.replyToEmail
+          ? configData.verifiedReplyToEmail : "";
         const result = {
           id: configData.id || recentlySelectedCompany,
-          emailIsOn: configData.emailIsOn === true,
+          emailIsOn: configData.emailIsOn === true && Boolean(verifiedEmail),
           emailBody: configData.emailBody || "",
           requirePhoto: configData.requirePhoto === true,
           fromEmail: configData.fromEmail || "",
           replyToEmail: configData.replyToEmail || "",
+          verifiedReplyToEmail: verifiedEmail,
           serviceStopCategorySettings: mergedCategorySettings,
         };
 
@@ -372,7 +384,7 @@ export default function EmailConfiguration() {
     }));
   };
 
-  const saveEmailConfiguration = async (overrides = {}) => {
+  const saveEmailConfiguration = async () => {
     if (!recentlySelectedCompany) {
       toast.error("Select a company before saving email settings.");
       return;
@@ -383,19 +395,15 @@ export default function EmailConfiguration() {
     try {
       const payload = {
         id: emailConfig?.id || recentlySelectedCompany,
-        emailIsOn,
         emailBody,
         requirePhoto,
         fromEmail: fromEmail.trim(),
-        replyToEmail: replyToEmail.trim(),
         serviceStopCategorySettings,
         updatedAt: serverTimestamp(),
-        ...overrides,
       };
 
       await setDoc(emailConfigurationRef(recentlySelectedCompany), payload, { merge: true });
       setEmailConfig((current) => ({ ...(current || {}), ...payload }));
-      setEmailIsOn(payload.emailIsOn);
       toast.success("Email configuration saved.");
     } catch (error) {
       console.error(error);
@@ -406,8 +414,40 @@ export default function EmailConfiguration() {
   };
 
   const toggleCompanyEmail = async () => {
-    const nextEmailIsOn = !emailIsOn;
-    await saveEmailConfiguration({ emailIsOn: nextEmailIsOn });
+    if (!emailIsOn && !verifiedReplyToEmail) return;
+    setIsSavingGeneral(true);
+    try {
+      await setDoc(emailConfigurationRef(recentlySelectedCompany), { emailIsOn: !emailIsOn, updatedAt: serverTimestamp() }, { merge: true });
+      setEmailIsOn(!emailIsOn);
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, "Could not change email sending. Refresh settings and try again."));
+    } finally {
+      setIsSavingGeneral(false);
+    }
+  };
+
+  const verifyReplyTo = async (action) => {
+    setVerificationAction(action);
+    try {
+      const verify = httpsCallable(functions, "verifyCompanyReplyToEmail");
+      const { data } = await verify({ companyId: recentlySelectedCompany, action, ...(action === "request"
+        ? { email: replyToEmail.trim() }
+        : { challengeId: challenge.challengeId, code: verificationCode }) });
+      setVerificationCode("");
+      if (action === "request") {
+        setChallenge(data);
+      } else {
+        setChallenge(null);
+        setReplyToEmail(data.verifiedReplyToEmail);
+        setEmailConfig(current => ({ ...current, replyToEmail: data.verifiedReplyToEmail, verifiedReplyToEmail: data.verifiedReplyToEmail }));
+        setEmailIsOn(data.emailIsOn === true);
+        toast.success("Reply-to inbox verified.");
+      }
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error));
+    } finally {
+      setVerificationAction("");
+    }
   };
 
   const saveCategorySetting = async (categoryKey) => {
@@ -665,12 +705,39 @@ export default function EmailConfiguration() {
                       id="company-reply-to-email"
                       className={inputClass}
                       value={replyToEmail}
-                      onChange={(event) => setReplyToEmail(event.target.value)}
+                      onChange={(event) => {
+                        setReplyToEmail(event.target.value);
+                        setChallenge(null);
+                        setVerificationCode("");
+                      }}
                       placeholder="office@example.com"
                       type="email"
+                      disabled={Boolean(verificationAction)}
                       aria-describedby="company-reply-to-help"
                     />
-                    <p id="company-reply-to-help" className="mt-1 text-xs text-slate-500">Customer replies go to this inbox. Leave it blank to use your verified sender or company contact email.</p>
+                    <p id="company-reply-to-help" className="mt-1 text-xs text-slate-600" aria-live="polite">
+                      {verifiedReplyToEmail ? `Verified reply-to inbox: ${verifiedReplyToEmail}` : "Verify a reply-to inbox before turning on customer emails."}
+                    </p>
+                    {replyToEmail.trim() !== verifiedReplyToEmail && (
+                      <button type="button" className="mt-2 text-sm font-semibold text-blue-700 disabled:opacity-50"
+                        disabled={Boolean(verificationAction) || !replyToEmail.trim() || isSavingGeneral}
+                        onClick={() => verifyReplyTo("request")}>
+                        {verificationAction === "request" ? "Sending code…" : challenge ? "Resend code" : "Send verification code"}
+                      </button>
+                    )}
+                    {challenge && (
+                      <div className="mt-3">
+                        <label htmlFor="company-email-verification-code" className="text-sm font-medium text-slate-800">Code sent to {challenge.email}</label>
+                        <input id="company-email-verification-code" className={inputClass} value={verificationCode}
+                          onChange={event => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                          inputMode="numeric" autoComplete="one-time-code" disabled={Boolean(verificationAction)} />
+                        <button type="button" className="mt-2 text-sm font-semibold text-blue-700 disabled:opacity-50"
+                          onClick={() => verifyReplyTo("confirm")}
+                          disabled={Boolean(verificationAction) || verificationCode.length !== 6 || isSavingGeneral}>
+                          {verificationAction === "confirm" ? "Verifying…" : "Verify inbox"}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <label className="block md:col-span-2">
@@ -701,7 +768,7 @@ export default function EmailConfiguration() {
                         } ${isSavingGeneral ? "opacity-70" : ""}`}
                         type="button"
                         onClick={toggleCompanyEmail}
-                        disabled={isSavingGeneral}
+                        disabled={isSavingGeneral || Boolean(verificationAction) || (!emailIsOn && !verifiedReplyToEmail)}
                         aria-label="Toggle company email sending"
                         aria-pressed={emailIsOn}
                       >

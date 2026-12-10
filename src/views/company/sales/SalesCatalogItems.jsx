@@ -1,3 +1,4 @@
+import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
@@ -1146,7 +1147,7 @@ const SalesCatalogItems = ({ editorOnly = false, editorItem = null, onSaved, onC
 
     return (
       <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4">
-        <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white shadow-2xl">
+        <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-2xl">
           <div className="flex items-start justify-between gap-3 border-b border-slate-200 p-5">
             <div>
               <h3 className="text-lg font-bold text-slate-950">Add Task Group</h3>
@@ -1181,6 +1182,10 @@ const SalesCatalogItems = ({ editorOnly = false, editorItem = null, onSaved, onC
                 />
               </div>
             </label>
+            <CreateTaskGroupAction disabled={addingTaskGroup} onCreated={(group) => {
+              setTaskGroupOptions((current) => [group, ...current]);
+              setSelectedTaskGroup(group);
+            }} />
           </div>
 
           <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4">

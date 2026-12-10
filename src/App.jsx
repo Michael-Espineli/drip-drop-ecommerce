@@ -10,6 +10,7 @@ import AppErrorReporter from "./components/AppErrorReporter";
 import AppDialogProvider from "./components/AppDialogProvider";
 import { firebaseEnvironment } from "./firebase";
 import { POOL_HISTORY_PATH } from './utils/poolHistoryShare';
+import { EMAIL_VERIFICATION_PATH } from './utils/verificationNavigation';
 
 // export default function App() {
 
@@ -54,7 +55,8 @@ const AppShell = () => {
   const errorContext = useMemo(() => {
     const companyId = recentlySelectedCompany?.id || recentlySelectedCompany || '';
     const pathname = location.pathname || '';
-    const isPoolHistory = pathname.replace(/\/$/, '').toLowerCase() === POOL_HISTORY_PATH;
+    const normalizedPath = pathname.replace(/\/+$/, '').toLowerCase();
+    const privateLinkPath = [POOL_HISTORY_PATH, EMAIL_VERIFICATION_PATH].includes(normalizedPath) ? normalizedPath : '';
     const appLocation = `${pathname}${location.search || ''}${location.hash || ''}`;
 
     return {
@@ -64,7 +66,7 @@ const AppShell = () => {
       companyId,
       companyName: recentlySelectedCompanyName || '',
       pathname,
-      location: isPoolHistory ? POOL_HISTORY_PATH : typeof window === 'undefined' ? appLocation : window.location.href,
+      location: privateLinkPath || (typeof window === 'undefined' ? appLocation : window.location.href),
     };
   }, [
     accountType,

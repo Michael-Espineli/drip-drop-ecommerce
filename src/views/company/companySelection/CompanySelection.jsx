@@ -2,11 +2,13 @@ import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useState, useEffect, useContext } from 'react';
 import { Context } from "../../../context/AuthContext";
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { getAuth, sendEmailVerification } from "firebase/auth";
+import { getAuth } from "firebase/auth";
 import { query, collection, getDocs, updateDoc, doc } from "firebase/firestore";
 import { db } from "../../../utils/config";
 import { BuildingOffice2Icon, ArrowRightIcon, ArrowLeftOnRectangleIcon, PlusIcon } from '@heroicons/react/24/outline';
 import { isCompanyAccessInactive } from '../../../utils/invites';
+import { requestAccountEmail } from '../../../utils/accountEmails';
+import { companyVerificationReturnPath } from '../../../utils/verificationNavigation';
 import { CONFIRM_USER_EMAIL_ON_INVITE_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
 import toast from 'react-hot-toast';
 
@@ -14,6 +16,7 @@ export default function CompanySelection() {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const continueCompanySetup = searchParams.get('continue') === 'company-setup';
+    const returnPath = companyVerificationReturnPath(searchParams.get('redirect'), continueCompanySetup ? '/company/create-new' : '/company/selector');
     const {
         user,
         setRecentlySelectedCompany,
@@ -72,7 +75,7 @@ export default function CompanySelection() {
 
         setVerificationLoading(true);
         try {
-            await sendEmailVerification(authUser);
+            await requestAccountEmail(getAuth(), { kind: 'verifyEmail', continuePath: returnPath });
             toast.success("Verification email sent. Check your inbox.");
         } catch (error) {
             console.error("Error sending verification email:", error);
@@ -93,8 +96,8 @@ export default function CompanySelection() {
                     const nextCompany = blockedCompany;
                     setBlockedCompany(null);
                     await selectCompany(nextCompany);
-                } else if (continueCompanySetup) {
-                    navigate('/company/create-new', { replace: true });
+                } else if (returnPath !== '/company/selector') {
+                    navigate(returnPath, { replace: true });
                 }
             } else {
                 toast.error("Email is not verified yet.");

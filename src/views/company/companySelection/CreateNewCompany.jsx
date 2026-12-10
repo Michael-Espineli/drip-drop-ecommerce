@@ -2,10 +2,12 @@ import React, { useContext, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import Select from "react-select";
+import toast from "react-hot-toast";
 import { Context } from "../../../context/AuthContext";
 import useFeatureFlagDocument from "../../../hooks/useFeatureFlagDocument";
 import { APP_LIVE_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { userFacingErrorMessage } from "../../../utils/permissionErrors";
+import { firebaseEnvironment } from "../../../utils/config";
 import AddressAutocomplete from "../../components/AddressAutocomplete";
 import AppLaunchCountdown from "../../components/AppLaunchCountdown";
 import {
@@ -13,6 +15,7 @@ import {
   companyStarterOptions,
   defaultCompanyStarterOptions,
 } from "../setup/companyStartupOptions";
+import { DEFAULT_MOCK_HISTORY_DAYS, DevMockDataOptions } from "../setup/DevMockDataOptions";
 
 const availableServices = [
   { value: "pool_cleaning", label: "Pool Cleaning" },
@@ -43,6 +46,7 @@ export default function CreateNewCompany() {
   const { user, dataBaseUser, setRecentlySelectedCompany, setRecentlySelectedCompanyName } = useContext(Context);
   const navigate = useNavigate();
   const { loaded, enabled, releaseDate } = useFeatureFlagDocument(APP_LIVE_FEATURE_FLAG_ID);
+  const showDevMockData = firebaseEnvironment === "development";
 
   const [profile, setProfile] = useState({
     name: "", phoneNumber: "", email: user?.email || "", websiteURL: "", yelpURL: "", serviceZipCodes: "",
@@ -53,6 +57,8 @@ export default function CreateNewCompany() {
   const [useManualAddress, setUseManualAddress] = useState(false);
   const [mode, setMode] = useState("defaults");
   const [defaults, setDefaults] = useState(defaultCompanyStarterOptions);
+  const [preloadMockData, setPreloadMockData] = useState(false);
+  const [mockDays, setMockDays] = useState(DEFAULT_MOCK_HISTORY_DAYS);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const previousAttempt = useRef(null);
@@ -95,18 +101,20 @@ export default function CreateNewCompany() {
         websiteURL: profile.websiteURL.trim(),
         yelpURL: profile.yelpURL.trim(),
         startupOptions: { mode, defaults },
+        ...(showDevMockData && preloadMockData ? { devMockData: { days: Number(mockDays) } } : {}),
       };
       const signature = JSON.stringify(payload);
       if (previousAttempt.current?.signature !== signature) {
         previousAttempt.current = { signature, requestId: crypto.randomUUID() };
       }
-      const createCompany = httpsCallable(getFunctions(), "createCompanyAfterSignUp");
+      const createCompany = httpsCallable(getFunctions(), "createCompanyAfterSignUp", { timeout: 120000 });
       const result = await createCompany({ ...payload, requestId: previousAttempt.current.requestId });
       const companyId = result?.data?.companyId;
       if (!companyId) throw new Error("Company ID was not returned.");
 
       setRecentlySelectedCompanyName(companyName);
       setRecentlySelectedCompany(companyId);
+      if (result.data.devMockData) toast.success(`Mock company data loaded for ${result.data.devMockData.days} days.`);
       navigate(COMPANY_SETUP_GUIDE_PATH, { replace: true });
     } catch (err) {
       const canShowDetails = ["functions/invalid-argument", "functions/failed-precondition"].includes(err.code);
@@ -221,6 +229,16 @@ export default function CreateNewCompany() {
               </p>
             </section>
           </fieldset>
+          {showDevMockData && (
+            <div className="mt-5">
+              <DevMockDataOptions days={mockDays} onDaysChange={setMockDays} showDays={preloadMockData} disabled={loading}>
+                <label className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <input type="checkbox" checked={preloadMockData} disabled={loading} onChange={(event) => setPreloadMockData(event.target.checked)} />
+                  Preload this company with mock data
+                </label>
+              </DevMockDataOptions>
+            </div>
+          )}
           <div className="mt-5 flex flex-col items-start gap-3 sm:items-end">
             {error && <p role="alert" className="rounded-md bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>}
             <button type="submit" disabled={loading} className="w-full rounded-md bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 sm:w-auto">

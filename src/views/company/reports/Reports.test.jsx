@@ -40,6 +40,16 @@ beforeEach(() => {
     return snapshot();
   });
 });
+test('generates the manual department report with exportable coverage and no customer tag controls', async () => {
+  render(view(context()));
+  select('Mergers & Acquisitions');
+  fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+  expect(await screen.findByRole('heading', { name: 'Data coverage' })).toBeInTheDocument();
+  expect(screen.getByText(/No acquisition register links targets/)).toBeInTheDocument();
+  expect(screen.queryByText('Customer Tags')).not.toBeInTheDocument();
+  expect(screen.queryByText('No data found for this date range.')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'PDF', exact: true })).toBeEnabled();
+});
 test('generates fleet output without requiring stop readings and clears exports when dates change', async () => {
   render(view(context())); select('Vehicle');
   fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
@@ -98,6 +108,39 @@ test('generates a route report and opens the underlying visit from the detail ro
   expect(await screen.findByRole('link', { name: 'VISIT-101' })).toHaveAttribute('href', '/company/serviceStops/detail/visit');
   expect(screen.getByRole('button', { name: 'CSV', exact: true })).toBeEnabled();
   expect(screen.queryByRole('button', { name: /^Cash Collected & Open Balances / })).not.toBeInTheDocument();
+});
+
+test('runs a regional manager report for one tag and clears amounts when changing regions', async () => {
+  mockPermissions.push('10', '20', '40', '50', '100', '240', '400');
+  getDocs.mockImplementation(async (source) => {
+    const path = source.path || source;
+    if (path.endsWith('/customers')) return snapshot([
+      { id: 'north', displayName: 'North account', tags: ['North'] }, { id: 'south', displayName: 'South account', tags: ['South'] },
+    ]);
+    if (path === 'salesInvoices') return snapshot([
+      { id: 'north-bill', customerId: 'north', type: 'subscription', status: 'open', issuedAt: '2026-11-17', totalAmountCents: 18000 },
+      { id: 'south-bill', customerId: 'south', type: 'subscription', status: 'open', issuedAt: '2026-11-17', totalAmountCents: 26000 },
+    ]);
+    return snapshot();
+  });
+  render(view(context()));
+  select('Regional Manager Report');
+  selectFixtureDates();
+  expect(await screen.findByRole('button', { name: 'North', exact: true })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'North', exact: true }));
+  fireEvent.change(screen.getByLabelText('Allocated overhead (USD)'), { target: { value: '20' } });
+  fireEvent.change(screen.getByLabelText('Tax reserve (USD)'), { target: { value: '5' } });
+  fireEvent.change(screen.getByDisplayValue('Summary'), { target: { value: 'detail' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Generate', exact: true }));
+  expect(await screen.findByRole('link', { name: 'North account' })).toHaveAttribute('href', '/company/customers/details/north');
+  expect(screen.queryByRole('link', { name: 'South account' })).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Financial Summary' })).toBeInTheDocument();
+  expect(screen.getAllByText('$155.00').length).toBeGreaterThan(0);
+  expect(screen.getByRole('button', { name: 'CSV', exact: true })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'South', exact: true }));
+  expect(screen.getByRole('button', { name: 'North', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByLabelText('Allocated overhead (USD)')).toHaveValue(null);
+  expect(screen.getByRole('button', { name: 'CSV', exact: true })).toBeDisabled();
 });
 test('custom reports include records without updatedAt and discard old-company loads', async () => {
   let resolve;

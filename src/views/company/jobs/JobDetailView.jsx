@@ -1,3 +1,4 @@
+import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import { operationalTask } from "../../../utils/taskFields";
 import { displayRecordReference, displayReferenceValue } from '../../../utils/displayReferences';
 import { fetchRecurringTaskGroupOptions, fetchTaskGroupTasks } from "../../../utils/recurringServiceStopTasks";
@@ -8400,7 +8401,7 @@ const JobDetailView = () => {
     event.preventDefault();
     if (savingScheduledServiceStop) return;
     if (!requirePermission("242", "create service stops")) return;
-    if (savingScheduleTask) return toast.error("Finish adding the task before scheduling the stop.");
+    if (savingScheduleTask || applyingTaskGroup) return toast.error("Finish adding tasks before scheduling the stop.");
     if (!recentlySelectedCompany || !jobId) return toast.error("Missing job context.");
 
     const modeConfig = getActualServiceStopScheduleMode(scheduleServiceStopMode);
@@ -11990,7 +11991,7 @@ const JobDetailView = () => {
     await persistLaborLineItems(nextItems);
   };
 
-  const applySelectedTaskGroupToJob = async (e) => {
+  const applySelectedTaskGroupToJob = async (e, selectForSchedule = false) => {
     e?.preventDefault?.();
     if (!requireBuildJobEstimatePlan("build job estimate plans")) return;
     if (!selectedTaskGroup) return toast.error("Select a task group.");
@@ -12020,7 +12021,15 @@ const JobDetailView = () => {
       });
       await batch.commit();
 
-      if (newTaskLaborLineId) {
+      if (selectForSchedule) {
+        setTaskList((current) => [...(current || []), ...tasksToSave]);
+        setShoppingList(groupMaterials);
+        setScheduleServiceStopForm((current) => ({
+          ...current,
+          taskIds: [...(current.taskIds || []), ...tasksToSave.map((task) => task.id)],
+        }));
+        setSelectedTaskGroup(null);
+      } else if (newTaskLaborLineId) {
         await attachTasksToLaborLine(newTaskLaborLineId, tasksToSave.map((task) => task.id));
       }
 
@@ -12034,13 +12043,13 @@ const JobDetailView = () => {
         metadata: {
           taskGroupId: selectedTaskGroup.id,
           taskIds: tasksToSave.map((task) => task.id),
-          laborLineId: newTaskLaborLineId || "",
+          laborLineId: selectForSchedule ? "" : newTaskLaborLineId || "",
         },
       });
 
       await refreshJobTaskAndShoppingState();
       toast.success(`${tasksToSave.length} task${tasksToSave.length === 1 ? "" : "s"} added from task group.`);
-      clearNewTask({ preventDefault: () => { } });
+      if (!selectForSchedule) clearNewTask({ preventDefault: () => { } });
     } catch (error) {
       console.error("[JobDetailView] Failed to apply task group", error);
       toast.error(userFacingErrorMessage(error, "Failed to add task group."));
@@ -16569,6 +16578,12 @@ const JobDetailView = () => {
               </div>
             </div>
 
+            {canBuildJobEstimatePlan && (
+              <div className="mt-3 rounded-md border border-slate-200 bg-white p-3">
+                {renderJobTaskGroupPicker({ selectForSchedule: true, disabled: saving || savingScheduleTask })}
+              </div>
+            )}
+
             {showScheduleTaskCreator && (
               <div className="mt-3 rounded-md border border-blue-200 bg-white p-3">
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -18541,39 +18556,47 @@ const JobDetailView = () => {
     );
   };
 
+  const renderJobTaskGroupPicker = ({ selectForSchedule = false, disabled = false } = {}) => (
+    <>
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+        <div className="block text-xs font-bold uppercase tracking-wide text-slate-600">
+          Task Group
+          <div className="mt-1 text-sm font-medium normal-case tracking-normal">
+            <Select
+              value={selectedTaskGroup}
+              options={taskGroupList}
+              onChange={setSelectedTaskGroup}
+              isSearchable
+              isClearable
+              isLoading={loadingTaskGroups}
+              isDisabled={disabled || applyingTaskGroup}
+              placeholder={loadingTaskGroups ? "Loading task groups..." : "Select a task group"}
+              theme={selectTheme}
+              styles={selectStyles}
+            />
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={(event) => applySelectedTaskGroupToJob(event, selectForSchedule)}
+          disabled={!selectedTaskGroup || applyingTaskGroup || disabled}
+          className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <PlusIcon className="h-4 w-4" aria-hidden="true" />
+          {applyingTaskGroup ? "Adding..." : "Add Task Group"}
+        </button>
+      </div>
+      <CreateTaskGroupAction disabled={disabled || applyingTaskGroup} onCreated={(group) => {
+        setTaskGroupList((current) => [group, ...current]);
+        setSelectedTaskGroup(group);
+      }} />
+    </>
+  );
+
   const renderPlanInvoiceNewTaskForm = () => (
     <form onSubmit={handleAddTask} className="space-y-4">
       <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-          <div className="block text-xs font-bold uppercase tracking-wide text-slate-600">
-            Task Group
-            <div className="mt-1 text-sm font-medium normal-case tracking-normal">
-              <Select
-                value={selectedTaskGroup}
-                options={taskGroupList}
-                onChange={setSelectedTaskGroup}
-                isSearchable
-                isClearable
-                isLoading={loadingTaskGroups}
-                placeholder={loadingTaskGroups ? "Loading task groups..." : "Select a task group"}
-                theme={selectTheme}
-                styles={selectStyles}
-              />
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={applySelectedTaskGroupToJob}
-            disabled={!selectedTaskGroup || applyingTaskGroup}
-            className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <PlusIcon className="h-4 w-4" aria-hidden="true" />
-            {applyingTaskGroup ? "Adding..." : "Add Task Group"}
-          </button>
-        </div>
-        <p className="mt-2 text-xs text-slate-500">
-          Add a saved group of tasks, or create one manual task below.
-        </p>
+        {renderJobTaskGroupPicker()}
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">

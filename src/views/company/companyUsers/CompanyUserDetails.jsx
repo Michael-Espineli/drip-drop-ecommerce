@@ -4091,8 +4091,9 @@ const CompanyUserDetails = () => {
                 })}
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+            <details className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
+                <summary className="cursor-pointer text-sm font-semibold text-slate-800">Advanced</summary>
+                <div className="mt-4 flex items-center gap-2 text-sm font-semibold text-slate-800">
                     <PaperClipIcon className="h-4 w-4 text-slate-500" />
                     Attach Report
                 </div>
@@ -4170,7 +4171,7 @@ const CompanyUserDetails = () => {
                     />
                     Share attached report with technician
                 </label>
-            </div>
+            </details>
 
             <div className="flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:justify-end">
                 <button

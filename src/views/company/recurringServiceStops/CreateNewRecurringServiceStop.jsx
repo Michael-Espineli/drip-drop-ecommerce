@@ -1,3 +1,6 @@
+import CreateTaskGroupAction from '../../../components/tasks/CreateTaskGroupAction';
+import TaskDraftEditor, { taskActionClass } from '../../../components/tasks/TaskDraftEditor';
+import { fetchRecurringTaskGroupOptions } from '../../../utils/recurringServiceStopTasks';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 
 import React, { useState, useEffect, useContext, useMemo, useCallback } from 'react';
@@ -347,6 +350,34 @@ const CreateNewRecurringServiceStop = () => {
     const [endDate, setEndDate] = useState(null);
     const [noEndDate, setNoEndDate] = useState(true);
     const [description, setDescription] = useState("");
+    const [taskGroups, setTaskGroups] = useState([]);
+    const [selectedTaskGroup, setSelectedTaskGroup] = useState(null);
+    const [customTasks, setCustomTasks] = useState([]);
+    const [addingCustomTask, setAddingCustomTask] = useState(false);
+    const [savingStop, setSavingStop] = useState(false);
+    const checklistStopId = React.useRef("");
+
+    useEffect(() => {
+        let active = true;
+        setTaskGroups([]);
+        setSelectedTaskGroup(null);
+        setCustomTasks([]);
+        setAddingCustomTask(false);
+        checklistStopId.current = "";
+        if (recentlySelectedCompany) {
+            fetchRecurringTaskGroupOptions({ db, companyId: recentlySelectedCompany })
+                .then((options) => {
+                    if (active) setTaskGroups((current) => [
+                        ...current.filter((group) => !options.some(({ id }) => id === group.id)),
+                        ...options,
+                    ]);
+                })
+                .catch((error) => {
+                    if (active) toast.error(userFacingErrorMessage(error, "Could not load task groups."));
+                });
+        }
+        return () => { active = false; };
+    }, [recentlySelectedCompany]);
     const [selectedServiceStopType, setSelectedServiceStopType] = useState(null);
 
     // Select List Options
@@ -450,11 +481,12 @@ const CreateNewRecurringServiceStop = () => {
     // =============================
     const ms = (d) => (d ? Math.floor(new Date(d).getTime()) : null);
 
-    const createFirstRecurringServiceStop = async (companyId, recurringServiceStop) => {
+    const createFirstRecurringServiceStop = async (companyId, recurringServiceStop, checklist) => {
         const callable = httpsCallable(functions, "createFirstRecurringServiceStop2");
 
         const payload = {
             companyId,
+            ...(checklist && { checklist }),
             recurringServiceStop: {
                 id: recurringServiceStop.id,
                 internalId: recurringServiceStop.internalId ?? null,
@@ -804,10 +836,15 @@ const CreateNewRecurringServiceStop = () => {
 
     const createNewStop = async (e) => {
         e.preventDefault();
+        if (savingStop) return;
         if (!customer || !serviceLocation || !tech || !dayOfWeek || !frequency) {
             toast.error("Please complete all required fields.");
             return;
         }
+        const checklist = selectedTaskGroup || customTasks.length
+            ? { taskGroupId: selectedTaskGroup?.id || "", customTasks }
+            : null;
+        setSavingStop(true);
         let toastId;
         let stopId = "";
         let internalId = "";
@@ -815,29 +852,18 @@ const CreateNewRecurringServiceStop = () => {
 
         try {
             toastId = toast.loading('Creating new recurring service stop...');
-            let recurringServiceStopCount = 0;
-
-            const ref = doc(db, "companies", recentlySelectedCompany, "settings", "recurringServiceStops");
-            const snap = await getDoc(ref);
-
-            if (snap.exists()) {
-                const data = snap.data();
-                recurringServiceStopCount = typeof data.increment === "number" ? data.increment : 0;
+            if (checklist) {
+                checklistStopId.current ||= `com_rss_${uuidv4()}`;
+                stopId = checklistStopId.current;
+            } else {
+                const ref = doc(db, "companies", recentlySelectedCompany, "settings", "recurringServiceStops");
+                const snap = await getDoc(ref);
+                const count = snap.data()?.increment;
+                const stopCount = typeof count === "number" ? count : 0;
+                await updateDoc(ref, { increment: stopCount + 1 });
+                stopId = `com_rss_${uuidv4()}`;
+                internalId = `RSS${stopCount}`;
             }
-            console.log("");
-            console.log(
-                `[ProductionDataService][getRecurringServiceStopCount] recurringServiceStopCount: ${recurringServiceStopCount}`
-            );
-
-            const updatedRecurringServiceStopCount = recurringServiceStopCount + 1;
-            await updateDoc(ref, { increment: updatedRecurringServiceStopCount });
-
-            console.log("");
-            console.log(
-                `[ProductionDataService][getRecurringServiceStopCount] RSS Count: ${String(updatedRecurringServiceStopCount)}`
-            );
-            stopId = `com_rss_${uuidv4()}`;
-            internalId = "RSS" + String(recurringServiceStopCount)
             const resolvedTypeFields = resolveServiceStopTypeFields({
                 companyServiceStopTypes,
                 selectedType: selectedServiceStopType,
@@ -886,7 +912,7 @@ const CreateNewRecurringServiceStop = () => {
                 context: "CreateNewRecurringServiceStop.createNewStop",
                 payload: newRSSData,
             });
-            const rssId = await createFirstRecurringServiceStop(recentlySelectedCompany, newRSSData);
+            const rssId = await createFirstRecurringServiceStop(recentlySelectedCompany, newRSSData, checklist);
             const routeSyncResult = await addRecurringServiceStopToPlannedRoute({
                 db,
                 companyId: recentlySelectedCompany,
@@ -969,6 +995,8 @@ const CreateNewRecurringServiceStop = () => {
                 },
             });
             toast.error(userFacingErrorMessage(error, 'Failed to create stop. Please try again.'), { id: toastId || internalId });
+        } finally {
+            setSavingStop(false);
         }
     };
 
@@ -985,6 +1013,7 @@ const CreateNewRecurringServiceStop = () => {
                         </div>
                         <button
                             type="submit"
+                            disabled={savingStop}
                             form="create-recurring-service-stop-form"
                             className="inline-flex items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 sm:mt-1"
                         >
@@ -1139,6 +1168,56 @@ const CreateNewRecurringServiceStop = () => {
                         </section>
                     )}
 
+                    <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 sm:p-5">
+                        <h2 className="text-lg font-bold text-slate-950">Recurring Tasks</h2>
+                        <label id="recurring-task-group-label" className="text-sm font-semibold">Task group</label>
+                        <Select
+                            aria-labelledby="recurring-task-group-label"
+                            value={selectedTaskGroup}
+                            onChange={setSelectedTaskGroup}
+                            options={taskGroups}
+                            isClearable
+                            isDisabled={savingStop}
+                            placeholder="Use company default tasks"
+                        />
+                        <CreateTaskGroupAction disabled={savingStop} onCreated={(group) => {
+                            setTaskGroups((current) => [group, ...current]);
+                            setSelectedTaskGroup(group);
+                        }} />
+                        {customTasks.length > 0 && (
+                            <ul className="divide-y divide-slate-200 rounded-md border border-slate-200">
+                                {customTasks.map((task) => (
+                                    <li key={task.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                                        <span>{task.name} · {task.estimatedTime} min</span>
+                                        <button
+                                            type="button"
+                                            disabled={savingStop}
+                                            aria-label={`Remove ${task.name}`}
+                                            className="text-red-700"
+                                            onClick={() => setCustomTasks((current) => current.filter(({ id }) => id !== task.id))}
+                                        >
+                                            Remove
+                                        </button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        {addingCustomTask ? (
+                            <TaskDraftEditor
+                                disabled={savingStop}
+                                onCancel={() => setAddingCustomTask(false)}
+                                onAdd={(task) => {
+                                    setCustomTasks((current) => [...current, task]);
+                                    setAddingCustomTask(false);
+                                }}
+                            />
+                        ) : (
+                            <button type="button" disabled={savingStop} onClick={() => setAddingCustomTask(true)} className={`ml-2 ${taskActionClass}`}>
+                                Add Custom Task
+                            </button>
+                        )}
+                    </section>
+
                     <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                         <button
                             type="button"
@@ -1149,6 +1228,7 @@ const CreateNewRecurringServiceStop = () => {
                         </button>
                         <button
                             type="submit"
+                            disabled={savingStop}
                             className="inline-flex items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
                         >
                             Add Stop

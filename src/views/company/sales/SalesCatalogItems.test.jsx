@@ -1,8 +1,9 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { getDocs, onSnapshot } from "firebase/firestore";
+import { getDocs, onSnapshot, writeBatch } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
+import { fetchTaskGroupTasks } from "../../../utils/recurringServiceStopTasks";
 import { saveSalesCatalogItem } from "../../../utils/sales/salesFirestore";
 import SalesCatalogItems from "./SalesCatalogItems";
 import { SalesCatalogItem } from "../../../utils/models/Sales";
@@ -11,22 +12,26 @@ let mockItems;
 let mockCompanySettings;
 const payItem = { id: "clean", name: "Filter clean", category: "maintenance", description: "Open, clean, and inspect", defaultEstimatedMinutes: 30, defaultRateType: "flatPerStop" };
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext() }));
-jest.mock("../../../utils/config", () => ({ db: {}, functions: {} }));
+jest.mock("../../../utils/config", () => ({ db: {}, functions: {}, auth: { currentUser: { uid: "creator" } } }));
 jest.mock("../../../components/FeatureInfoButton", () => () => null);
-jest.mock("../../../utils/recurringServiceStopTasks", () => ({ fetchRecurringTaskGroupOptions: async () => [], fetchTaskGroupTasks: async () => [] }));
+jest.mock("../../../utils/recurringServiceStopTasks", () => ({ fetchRecurringTaskGroupOptions: async () => [], fetchTaskGroupTasks: jest.fn(async () => []) }));
 jest.mock("../../../utils/sales/salesFirestore", () => ({ salesCatalogCollection: (_, company) => `companies/${company}/salesCatalogItems`, saveSalesCatalogItem: jest.fn() }));
 jest.mock("firebase/functions", () => ({ httpsCallable: () => async () => ({ data: {} }) }));
 jest.mock("firebase/firestore", () => ({
   collection: (_, ...parts) => parts.join("/"), doc: (_, ...parts) => parts.join("/"), query: (ref) => ref,
-  getDocs: jest.fn(), onSnapshot: jest.fn(),
+  getDocs: jest.fn(), onSnapshot: jest.fn(), writeBatch: jest.fn(), serverTimestamp: () => "timestamp",
 }));
 const doc = (value) => ({ id: value.id, data: () => value });
 const catalogPath = "/company/sales/catalog-items";
 const toggleAdvanced = () => fireEvent.click(screen.getByLabelText("Advanced service settings"));
 const toggleTaskAdvanced = () => fireEvent.click(screen.getByLabelText("Advanced task settings"));
-const openPage = () => render(
+const openPage = (permissions = []) => render(
   <MemoryRouter initialEntries={[catalogPath]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-    <Context.Provider value={{ recentlySelectedCompany: "company" }}>
+    <Context.Provider value={{
+      recentlySelectedCompany: "company",
+      companyRoleLoaded: true,
+      hasCompanyPermission: (id) => permissions.includes(id),
+    }}>
       <Routes>
         <Route path={catalogPath} element={<SalesCatalogItems />} />
         <Route path={`${catalogPath}/:catalogItemId`} element={<SalesCatalogItems />} />
@@ -309,4 +314,35 @@ test("a catalog service suggests the company price as internal cost changes and 
   fireEvent.submit(form);
   await waitFor(() => expect(form).not.toBeInTheDocument());
   expect(saveSalesCatalogItem.mock.calls[0][2]).toEqual(expect.objectContaining({ unitAmountCents: 12500, unitCostCents: 5000 }));
+});
+
+test("creates a group inside the service form and applies it without losing the draft", async () => {
+  const batch = { set: jest.fn(), commit: jest.fn().mockResolvedValue() };
+  writeBatch.mockReturnValue(batch);
+  fetchTaskGroupTasks.mockResolvedValueOnce([{ id: "gate", name: "Check gate", type: "Basic", estimatedTime: 3 }]);
+  openPage(["822"]);
+  fireEvent.click(screen.getByRole("button", { name: "Create Service", exact: true }));
+  const form = within(screen.getByRole("form", { name: "Create Service", exact: true }));
+  fireEvent.change(form.getByLabelText("Name", { exact: true }), { target: { value: "Weekly service draft" } });
+  fireEvent.click(form.getByRole("button", { name: "Add Task Group", exact: true }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Create New Task Group" }));
+  fireEvent.change(screen.getByLabelText("Group name"), { target: { value: "Gate checklist" } });
+  fireEvent.change(screen.getByLabelText("Task name", { exact: true }), { target: { value: "Check gate" } });
+  fireEvent.change(screen.getByLabelText("Estimated minutes", { exact: true }), { target: { value: "3" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add Task to Group" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Task Group" }));
+
+  expect(await screen.findByText("Gate checklist")).toBeInTheDocument();
+  expect(batch.set).toHaveBeenCalledTimes(2);
+  expect(batch.set.mock.calls[0][0]).toMatch(/^companies\/company\/settings\/taskGroup\/taskGroup\/com_set_tg_/);
+  expect(batch.set.mock.calls[0][1]).toEqual(expect.objectContaining({ name: "Gate checklist", numberOfTasks: 1 }));
+  expect(batch.set.mock.calls[1][1]).toEqual(expect.objectContaining({ name: "Check gate", estimatedTime: 3 }));
+  expect(batch.commit).toHaveBeenCalledTimes(1);
+
+  const closePicker = screen.getByRole("button", { name: "Close task group picker" });
+  const picker = within(closePicker.parentElement.parentElement);
+  fireEvent.click(picker.getByRole("button", { name: "Add Task Group", exact: true }));
+  await waitFor(() => expect(form.getByLabelText("Name", { exact: true })).toHaveValue("Weekly service draft"));
+  expect(await form.findByText("Check gate", { exact: true })).toBeInTheDocument();
 });

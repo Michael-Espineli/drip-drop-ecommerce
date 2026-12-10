@@ -12,7 +12,8 @@ import CompanySetupGuide from "./CompanySetupGuide";
 
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext() }));
 jest.mock("../../../hooks/useFeatureFlagDocument", () => ({ __esModule: true, default: jest.fn() }));
-jest.mock("../../../utils/config", () => ({ db: {} }));
+let mockFirebaseEnvironment = "production";
+jest.mock("../../../utils/config", () => ({ db: {}, get firebaseEnvironment() { return mockFirebaseEnvironment; } }));
 jest.mock("../../../utils/appDialog", () => ({ appConfirm: async () => true }));
 jest.mock("../sales/components/BillingReadinessCard", () => () => null);
 jest.mock("../../dashboard/components/RecentChatsWidget", () => () => null);
@@ -72,6 +73,7 @@ function renderStartup(path, props) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockFirebaseEnvironment = "production";
   useFeatureFlagDocument.mockReturnValue({ loaded: true, enabled: true });
   getDocs.mockResolvedValue(emptySnapshot);
   getDocsFromServer.mockResolvedValue(emptySnapshot);
@@ -90,9 +92,30 @@ test("the Tech Hub create link opens the same company form as signup", async () 
   renderStartup("/company/dashboard");
   fireEvent.click(screen.getByRole("link", { name: "Create Company" }));
   expect(await screen.findByRole("heading", { name: "Create your company" })).toBeInTheDocument();
+  expect(screen.queryByText("Development only")).not.toBeInTheDocument();
   expect(screen.getAllByRole("textbox", { name: "Company address" })).toHaveLength(1);
   expect(screen.getByLabelText("Website URL (optional)")).toBeVisible();
   expect(screen.getByLabelText("Yelp URL (optional)")).toBeVisible();
+});
+
+test("development signup can preload a chosen number of days", async () => {
+  mockFirebaseEnvironment = "development";
+  const create = jest.fn().mockResolvedValue({ data: { companyId: "new-company", devMockData: { days: 12 } } });
+  httpsCallable.mockReturnValue(create);
+  renderStartup("/company/create-new");
+  expect(screen.getByText("Development only")).toBeVisible();
+  expect(screen.queryByRole("spinbutton", { name: "Days of history to generate" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Preload this company with mock data" }));
+  fireChange("Days of history to generate", "12");
+  fireEvent.click(screen.getByRole("button", { name: "Enter address manually" }));
+  fireChange(/Company name/, "Demo Pool Care");
+  fireChange(/Street address/, "10 Example St");
+  fireChange(/City/, "Example");
+  fireChange(/State/, "CA");
+  fireChange(/^ZIP code$/, "90001");
+  fireChange(/Business phone/, "4155550101");
+  fireEvent.click(screen.getByRole("button", { name: "Create company and open guide" }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ devMockData: { days: 12 } })));
 });
 
 test("all prebuilt options are preselected and the saved import choice drives the guide", async () => {

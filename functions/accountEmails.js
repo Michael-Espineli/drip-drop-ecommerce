@@ -15,6 +15,26 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
 })[char]);
 const accepted = () => ({ accepted: true });
 
+function getVerificationLink(origin, firebaseLink, continuePath, companyFacing) {
+  const { searchParams } = new URL(firebaseLink);
+  const code = searchParams.get("oobCode");
+  if (searchParams.get("mode") !== "verifyEmail" || !code) {
+    throw new Error("Firebase did not return an email verification code.");
+  }
+
+  const returnPath = companyFacing ? "/company/selector" : "/client/verify-email";
+  const allowedPrefix = companyFacing ? "/company/" : "/client/";
+  const canUseRequestedPath = typeof continuePath === "string" && continuePath.startsWith(allowedPrefix) && !/[\\\r\n\t]/.test(continuePath);
+  const requested = new URL(canUseRequestedPath ? continuePath : returnPath, origin);
+  const destination = requested.pathname.startsWith(allowedPrefix)
+    ? `${requested.pathname}${requested.search}${requested.hash}`
+    : returnPath;
+
+  const link = new URL("/verify-email", origin);
+  link.hash = new URLSearchParams({ code, returnTo: destination }).toString();
+  return link.href;
+}
+
 function createAccountEmailSender({
   db, accountAuth, sendMail,
   resolveCustomerDelivery = resolveEmailDeliveryRecipient,
@@ -84,16 +104,12 @@ function createAccountEmailSender({
     const profile = await db.collection("users").doc(user.uid).get();
     const companyFacing = COMPANY_ACCOUNT_TYPES.has(String(profile.data()?.accountType || "").trim().toLowerCase());
     const delivery = await (companyFacing ? resolveCompanyDelivery(email) : resolveCustomerDelivery(email));
-    let continuePath = companyFacing ? "/signIn" : "/client/verify-email";
-    if (kind === "verifyEmail" && !companyFacing) {
-      const requestedPath = String(request.data?.continuePath || "");
-      // A relative, client-only path cannot replace the trusted origin or create an open redirect.
-      if (/^\/client\/[a-zA-Z0-9/_?=&%.-]*$/.test(requestedPath) && !/[\\\r\n]/.test(requestedPath)) continuePath = requestedPath;
-    }
-    const settings = { url: new URL(continuePath, origin).href, handleCodeInApp: false };
     const actionUrl = kind === "passwordReset"
-      ? await accountAuth.generatePasswordResetLink(email, settings)
-      : await accountAuth.generateEmailVerificationLink(email, settings);
+      ? await accountAuth.generatePasswordResetLink(email, {
+        url: new URL(companyFacing ? "/signIn" : "/client/verify-email", origin).href,
+        handleCodeInApp: false,
+      })
+      : getVerificationLink(origin, await accountAuth.generateEmailVerificationLink(email), request.data?.continuePath, companyFacing);
     const action = kind === "passwordReset" ? "Reset your password" : "Verify your email";
     const testNotice = delivery.testMode ? `TEST MODE: intended recipient ${delivery.intendedTo}.\n\n` : "";
     await sendMail({
@@ -102,6 +118,7 @@ function createAccountEmailSender({
       subject: `Drip Drop: ${action.toLowerCase()}`,
       text: `${testNotice}${action}\n\n${actionUrl}\n\nIf you did not request this email, you can ignore it.`,
       html: `${testNotice ? `<p>${escapeHtml(testNotice)}</p>` : ""}<h1>${action}</h1><p><a href="${escapeHtml(actionUrl)}">${action}</a></p><p>If you did not request this email, you can ignore it.</p>`,
+      ...(kind === "verifyEmail" ? { trackingSettings: { clickTracking: { enable: false, enableText: false } } } : {}),
     });
     return accepted();
   };

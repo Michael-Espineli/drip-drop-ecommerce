@@ -27,6 +27,31 @@ function identifier(value, label, required = true) {
   return result;
 }
 
+function recurringChecklist(value) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    fail('invalid-argument', 'Invalid recurring service checklist.');
+  }
+  const rawGroupId = value.taskGroupId ?? '';
+  if (typeof rawGroupId !== 'string') fail('invalid-argument', 'Select a valid task group.');
+  const taskGroupId = identifier(rawGroupId, 'Task group', false);
+  const tasks = value.customTasks ?? [];
+  if (!Array.isArray(tasks) || tasks.length > 499) {
+    fail('invalid-argument', 'Provide up to 499 custom tasks.');
+  }
+  const customTasks = tasks.map((task) => {
+    const name = text(task?.name);
+    const description = text(task?.description);
+    const type = text(task?.type);
+    const estimatedTime = task?.estimatedTime;
+    if (!name || !type || !Number.isSafeInteger(estimatedTime) || estimatedTime < 0) {
+      fail('invalid-argument', 'Each custom task needs a name, type and valid estimated minutes.');
+    }
+    return { name, description, type, estimatedTime };
+  });
+  return { taskGroupId, customTasks };
+}
+
 // The handlers still receive a flat operational payload. Authentication belongs to
 // the actual callable request, never to a client-supplied uid/role object.
 function createRecurringAccess(db, { verifyIdToken } = {}) {
@@ -174,7 +199,8 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
         if (action === 'create' && payload.destinationRouteId != null) {
           clean.destinationRouteId = identifier(payload.destinationRouteId, 'Destination route');
         }
-        const explicitSeed = action === 'create' && (clean.destinationRouteId || payload.syncRoute === false);
+        if (action === 'create' && payload.checklist !== undefined) clean.checklist = recurringChecklist(payload.checklist);
+        const explicitSeed = action === 'create' && (clean.destinationRouteId || payload.syncRoute === false || clean.checklist);
         const stop = await template(companyId, record(payload.recurringServiceStop), action === 'create', actor, explicitSeed);
         clean.recurringServiceStop = stop.data;
         if (clean.destinationRouteId) clean.technicianDocumentId = stop.technicianDocumentId;

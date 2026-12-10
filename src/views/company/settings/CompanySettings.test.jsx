@@ -72,3 +72,15 @@ test('the Accounting Mode switch follows both flags and the accounting permissio
     rerender(view({ flags: ['feature_flag_019'] }));
     expect(switchLink()).not.toBeInTheDocument();
 });
+
+test('flag 21 controls Performance History Upload independently of the migration flag', () => {
+    const uploadLink = () => screen.queryByRole('link', { name: /Performance History Upload/ });
+    const exportLink = () => screen.queryByRole('link', { name: /Performance History Export/ });
+    const { rerender } = render(view({ flags: ['feature_flag_008'] }));
+    expect(uploadLink()).not.toBeInTheDocument();
+    expect(exportLink()).toBeInTheDocument();
+
+    rerender(view({ flags: ['feature_flag_021'] }));
+    expect(uploadLink()).toHaveAttribute('href', '/company/migration/performance-history-import');
+    expect(exportLink()).not.toBeInTheDocument();
+});

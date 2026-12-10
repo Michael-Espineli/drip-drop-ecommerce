@@ -76,7 +76,9 @@ const reportSummaryRowsForExport = (section) =>
 
 const reportSummarySheetRows = (reportData) => {
   const rows = [
-    [reportExportTitle(reportData)],
+    [reportData.departmentNumber ? `${reportData.departmentNumber}  ${reportExportTitle(reportData)}` : reportExportTitle(reportData)],
+    ...(reportData.companyName ? [["Company", reportData.companyName]] : []),
+    ...(reportData.preparedBy ? [["Prepared by", reportData.preparedBy]] : []),
     [reportData.description || ""],
     ...(reportData.warnings || []).map((warning) => ["Review", warning]),
     [],
@@ -191,7 +193,15 @@ const printableAverageLineChartSvg = (item = {}, chartRange = {}) => {
 
 const printableReportHtml = (reportData) => {
   const exportTitle = reportExportTitle(reportData);
-  const statsHtml = reportStatsForExport(reportData)
+  const title = [reportData.departmentNumber, reportData.title || "Report"].filter(Boolean).join("  ");
+  const period = reportData.periodLabel || reportData.stats?.find((stat) => stat.label === "Date Range")?.value;
+  const generatedAt = dateFromValue(reportData.generatedAt) || new Date();
+  const metadata = [
+    period && ["Reporting period", period],
+    reportData.preparedBy && ["Prepared by", reportData.preparedBy],
+    ["Date", format(generatedAt, "MM/dd/yyyy")],
+  ].filter(Boolean);
+  const statsHtml = reportStatsForExport(reportData).filter((stat) => stat.Metric !== "Date Range")
     .map((stat) => `
       <div class="stat">
         <span>${escapeHtml(stat.Metric)}</span>
@@ -202,23 +212,29 @@ const printableReportHtml = (reportData) => {
     .join("");
 
   const summarySectionsHtml = reportSummarySections(reportData)
-    .map((section) => `
+    .map((section) => {
+      const columns = section.columns || [];
+      const isDepartmentTable = reportData.departmentNumber && columns[0]?.key === "metric";
+      const firstWidth = columns.length === 2 ? 28 : columns.length === 3 ? 52 : 44;
+      const columnWidth = (index) => index ? (100 - firstWidth) / (columns.length - 1) : firstWidth;
+      return `
       <section class="summary-section">
         <h2>${escapeHtml(section.title || "Summary")}</h2>
-        <table>
+        <table${isDepartmentTable ? ' class="department-table"' : ""}>
           <thead>
-            <tr>${(section.columns || []).map((column) => `<th>${escapeHtml(column.label)}</th>`).join("")}</tr>
+            <tr>${columns.map((column, index) => `<th scope="col"${isDepartmentTable ? ` width="${columnWidth(index)}%"` : ""}
+              ${column.align === "right" ? ' class="numeric"' : ""}${isDepartmentTable && !column.label.includes(" ") ? ' nowrap' : ""}>${escapeHtml(column.label)}</th>`).join("")}</tr>
           </thead>
           <tbody>
             ${(section.rows || []).map((row) => `
               <tr>
-                ${(section.columns || []).map((column) => `<td>${escapeHtml(displayColumnValue(column, row))}</td>`).join("")}
+                ${columns.map((column) => `<td${column.align === "right" ? ' class="numeric"' : ""}>${escapeHtml(displayColumnValue(column, row))}</td>`).join("")}
               </tr>
             `).join("") || `<tr><td colspan="${section.columns?.length || 1}">No summary rows.</td></tr>`}
           </tbody>
         </table>
-      </section>
-    `)
+      </section>`;
+    })
     .join("");
 
   const chartSectionsHtml = (reportData.chartSections || [])
@@ -279,13 +295,19 @@ const printableReportHtml = (reportData) => {
       <head>
         <title>${escapeHtml(exportTitle)}</title>
         <style>
-          body { color: #0f172a; font-family: Arial, sans-serif; margin: 28px; }
-          h1 { font-size: 24px; margin: 0 0 4px; }
-          .generated { color: #64748b; font-size: 12px; margin-bottom: 18px; }
-          .stats { display: grid; gap: 8px; grid-template-columns: repeat(3, 1fr); margin-bottom: 18px; }
-          .stat { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; }
-          .stat span { color: #64748b; display: block; font-size: 10px; font-weight: 700; text-transform: uppercase; }
-          .stat strong { display: block; font-size: 18px; margin-top: 4px; }
+          @page { size: letter; margin: 0.65in; }
+          * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          body { color: #151d23; font-family: "Maven Pro", "Avenir Next", Arial, sans-serif; font-size: 11pt; margin: 28px; }
+          header { break-inside: avoid; }
+          .masthead { font-size: 10pt; text-transform: uppercase; }
+          h1 { color: #1e394e; border-bottom: 1px solid #3c78b4; font-size: 29pt; font-weight: 500; margin: 7pt 0 11pt; padding-bottom: 5pt; white-space: pre-wrap; }
+          .metadata { font-size: 9pt; margin: 0 0 12pt; }
+          .metadata-item { display: inline-block; margin: 0 14pt 3pt 0; }
+          .metadata-item strong { margin-right: 4pt; }
+          .stats { display: grid; gap: 5pt 12pt; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 11pt; }
+          .stat { border-top: 1px solid #b9c8d2; padding: 4pt 0; }
+          .stat span { color: #405563; display: block; font-size: 8pt; font-weight: 700; }
+          .stat strong { display: block; font-size: 12pt; margin-top: 2pt; }
           .stat small { color: #64748b; display: block; margin-top: 2px; }
           .summary-section { margin-bottom: 20px; }
           .chart-section { margin-bottom: 20px; }
@@ -295,21 +317,31 @@ const printableReportHtml = (reportData) => {
           .chart-card p { color: #64748b; font-size: 10px; margin: 3px 0 8px; }
           .print-chart-svg { display: block; width: 100%; }
           .empty-chart { border: 1px dashed #cbd5e1; border-radius: 6px; color: #64748b; font-size: 11px; padding: 24px; text-align: center; }
-          section { break-inside: avoid; margin-top: 18px; }
-          h2 { font-size: 16px; margin-bottom: 8px; }
-          table { border-collapse: collapse; font-size: 11px; width: 100%; }
-          th { background: #f1f5f9; color: #475569; font-size: 10px; text-align: left; text-transform: uppercase; }
-          th, td { border: 1px solid #cbd5e1; padding: 6px; vertical-align: top; }
-          .footer td { background: #f8fafc; font-weight: 700; }
-          @media print { body { margin: 18px; } .stats { grid-template-columns: repeat(2, 1fr); } .chart-grid { grid-template-columns: 1fr; } }
+          section { margin-top: 11pt; }
+          h2 { color: #1e394e; font-size: 14pt; margin: 0 0 4pt; break-after: avoid; }
+          table { border-collapse: collapse; font-size: 9pt; width: 100%; }
+          .department-table { table-layout: fixed; }
+          thead { display: table-header-group; break-after: avoid; }
+          tr { break-inside: avoid; }
+          th { background: #1e394e; color: #fff; text-align: left; }
+          th, td { border: 0.5pt solid #8999a4; padding: 3pt 5pt; vertical-align: top; overflow-wrap: anywhere; }
+          th { overflow-wrap: normal; }
+          .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+          .footer td { background: #e8eff3; font-weight: 700; }
+          .report-note { color: #405563; font-size: 9pt; margin: 5pt 0; }
+          @media print { body { margin: 0; } .chart-grid { grid-template-columns: 1fr; } }
         </style>
       </head>
       <body>
-        <h1>${escapeHtml(exportTitle)}</h1>
-        <p>${escapeHtml(reportData.description || "")}</p>
-        ${(reportData.warnings || []).map((warning) => `<p><strong>Review:</strong> ${escapeHtml(warning)}</p>`).join("")}
-        <div class="generated">Generated ${escapeHtml(format(new Date(), "MM/dd/yyyy h:mm a"))}</div>
-        <div class="stats">${statsHtml}</div>
+        <header>
+          <div class="masthead">${escapeHtml(reportData.companyName || "Drip Drop")} / ${reportData.departmentNumber ? "End-of-month" : "Reports"}</div>
+          <h1>${escapeHtml(reportData.departmentNumber ? title : exportTitle)}</h1>
+          <p class="metadata">${metadata.map(([label, value]) =>
+            `<span class="metadata-item"><strong>${escapeHtml(label)}</strong> ${escapeHtml(value)}</span>`).join(" &ensp; ")}</p>
+        </header>
+        ${reportData.description ? `<p class="report-note">${escapeHtml(reportData.description)}</p>` : ""}
+        ${(reportData.warnings || []).map((warning) => `<p class="report-note">${escapeHtml(warning)}</p>`).join("")}
+        ${statsHtml ? `<div class="stats">${statsHtml}</div>` : ""}
         ${summarySectionsHtml}
         ${chartSectionsHtml}
         ${groupsHtml}

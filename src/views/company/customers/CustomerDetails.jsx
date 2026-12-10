@@ -39,6 +39,7 @@ import { getCallableAuthPayload } from '../../../utils/callableAuth';
 import { RepairRequest, displayRepairRequestStatus, isOpenRepairRequestStatus } from '../../../utils/models/RepairRequest';
 import { loadCustomerTimeline } from '../../../utils/customerTimeline';
 import { deleteCustomerCascade } from '../../../utils/customerCascadeDelete';
+import { normalizeRecurringStopFrequency } from '../../../utils/recurringServiceStopEdit';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import CustomerTimelineGraph from './CustomerTimelineGraph';
 import ProfileAttachments from '../../../components/workspace/ProfileAttachments';
@@ -4025,7 +4026,7 @@ const RecurringTab = ({ customer }) => {
                                         </div>
 
                                         <div className="shrink-0 text-left sm:text-right">
-                                            <p className="text-sm font-semibold text-slate-900">{rs.frequency || '—'}</p>
+                                            <p className="text-sm font-semibold text-slate-900">{normalizeRecurringStopFrequency(rs.frequency) || '—'}</p>
                                             <p className="mt-1 text-xs text-slate-500">{formatRecurringDays(rs)}</p>
                                         </div>
                                     </div>

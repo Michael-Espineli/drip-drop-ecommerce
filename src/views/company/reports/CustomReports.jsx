@@ -1,5 +1,5 @@
 import WorkspaceHeader from "../../../components/workspace/WorkspaceHeader";
-import { reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions } from "../../../utils/reports/reportCatalog";
+import { reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, regionalManagerReportType, companyWideDepartmentTypes } from "../../../utils/reports/reportCatalog";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -356,7 +356,10 @@ const CustomReports = () => {
   };
 
   const handleReportTypeChange = (reportType) => {
-    updateForm(withTemplateDefaults({ reportType }, availableReadingTemplates));
+    updateForm(withTemplateDefaults({ reportType,
+      ...(companyWideDepartmentTypes.has(reportType) || (reportType === regionalManagerReportType && form.selectedCustomerTags.length !== 1)
+        ? { selectedCustomerTags: [] } : {}),
+    }, availableReadingTemplates));
   };
 
   const handleQuickDateRangeChange = (value) => {
@@ -425,7 +428,7 @@ const CustomReports = () => {
     updateForm({
       selectedCustomerTags: form.selectedCustomerTags.includes(tag)
         ? form.selectedCustomerTags.filter((currentTag) => currentTag !== tag)
-        : [...form.selectedCustomerTags, tag],
+        : form.reportType === regionalManagerReportType ? [tag] : [...form.selectedCustomerTags, tag],
     });
   };
 
@@ -435,7 +438,7 @@ const CustomReports = () => {
     groupBy: form.groupBy,
     quickDateRange: form.quickDateRange,
     dateRange: sanitizeDateRange(form.dateRange),
-    selectedCustomerTags: form.selectedCustomerTags,
+    selectedCustomerTags: companyWideDepartmentTypes.has(form.reportType) ? [] : form.selectedCustomerTags,
     readingHealthFilters: {
       templateId: form.readingHealthFilters.templateId || "",
       operator: form.readingHealthFilters.operator || "gt",
@@ -461,6 +464,10 @@ const CustomReports = () => {
 
     if (!canRunReport(form.reportType, can)) {
       toast.error("Your role does not have access to all required report data.");
+      return false;
+    }
+    if (form.reportType === regionalManagerReportType && form.selectedCustomerTags.length !== 1) {
+      toast.error("Select one customer tag for the region.");
       return false;
     }
 
@@ -841,9 +848,9 @@ const CustomReports = () => {
               </div>
             </div>
 
-            <div className="mt-4 border-t border-slate-200 pt-4">
+            {!companyWideDepartmentTypes.has(form.reportType) ? <div className="mt-4 border-t border-slate-200 pt-4">
               <div className="flex items-center justify-between gap-3">
-                <label className="block text-sm font-semibold text-slate-700">Customer Tags</label>
+                <label className="block text-sm font-semibold text-slate-700">{form.reportType === regionalManagerReportType ? "Region tag" : "Customer Tags"}</label>
                 {form.selectedCustomerTags.length ? (
                   <button
                     type="button"
@@ -863,6 +870,7 @@ const CustomReports = () => {
                         key={tag}
                         type="button"
                         onClick={() => toggleCustomerTagFilter(tag)}
+                        aria-pressed={selected}
                         className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${selected
                           ? "border-blue-600 bg-blue-600 text-white"
                           : "border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-200 hover:bg-blue-50"
@@ -876,7 +884,7 @@ const CustomReports = () => {
                   <p className="text-sm text-slate-500">No customer tags found.</p>
                 )}
               </div>
-            </div>
+            </div> : null}
 
             <div className="mt-4 space-y-4">
               {form.reportType === "readingHealth" ? renderReadingHealthControls() : null}

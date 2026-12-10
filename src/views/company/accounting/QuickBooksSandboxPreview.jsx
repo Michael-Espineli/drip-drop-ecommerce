@@ -122,7 +122,7 @@ function PreviewTable({ kind, data }) {
   );
 }
 
-function RecordsPreview({ companyId }) {
+function RecordsPreview({ companyId, mock }) {
   const [kind, setKind] = useState('customers');
   const [dates, setDates] = useState(defaultDates);
   const [request, setRequest] = useState({ kind: 'customers', start: 1 });
@@ -134,13 +134,13 @@ function RecordsPreview({ companyId }) {
 
   useEffect(() => {
     let active = true;
-    call('quickBooksSandboxPreview', { companyId, ...request }).then(data => {
+    call(mock ? 'getDevMockAccountingPreview' : 'quickBooksSandboxPreview', { companyId, ...request }).then(data => {
       if (active) setPage({ request, data });
     }).catch(error => {
       if (active) setPage({ request, error: errorMessage(error, 'Could not load the QuickBooks preview.') });
     });
     return () => { active = false; };
-  }, [companyId, request]);
+  }, [companyId, mock, request]);
 
   function firstPage(nextKind) {
     setKind(nextKind);
@@ -185,6 +185,7 @@ function RecordsPreview({ companyId }) {
 }
 
 function SandboxWorkspace({ companyId }) {
+  const [mock, setMock] = useState(false);
   const [connection, setConnection] = useState(null);
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -228,7 +229,11 @@ function SandboxWorkspace({ companyId }) {
         </button>
       </div>}
     </section>
-    {connected && <RecordsPreview companyId={companyId} />}
+    <section aria-label="Development sample data" className="space-y-2 rounded border border-amber-300 bg-surface p-4">
+      <p className="text-sm">Development only · Preview the mock history from Company Settings without an Intuit connection.</p>
+      <button type="button" className={button} onClick={() => setMock(value => !value)}>{mock ? 'Close mock preview' : 'Preview mock accounting'}</button>
+    </section>
+    {(connected || mock) && <RecordsPreview key={String(mock)} companyId={companyId} mock={mock} />}
   </>;
 }
 

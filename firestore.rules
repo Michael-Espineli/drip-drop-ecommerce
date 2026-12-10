@@ -36,6 +36,25 @@ service cloud.firestore {
       return /databases/$(database)/documents/companies/$(companyId);
     }
 
+    function companyEmailSettingsPath(companyId) {
+      return /databases/$(database)/documents/companies/$(companyId)/settings/emailConfiguration;
+    }
+
+    function validNewEmailSettings() {
+      return request.resource.data.get("emailIsOn", false) == false
+        && !request.resource.data.keys().hasAny(["verifiedReplyToEmail", "replyToVerifiedAt"]);
+    }
+
+    function validUpdatedEmailSettings() {
+      let data = request.resource.data;
+      let changed = data.diff(resource.data).affectedKeys();
+      let verified = resource.data.get("verifiedReplyToEmail", "");
+      return !changed.hasAny(["verifiedReplyToEmail", "replyToVerifiedAt"])
+        && (data.get("emailIsOn", false) == false
+          || (verified is string && verified != "" && data.get("replyToEmail", "") == verified)
+          || !changed.hasAny(["emailIsOn", "replyToEmail"]));
+    }
+
     function isCompanyOwner(companyId) {
       return signedIn()
         && companyId is string
@@ -1007,10 +1026,11 @@ service cloud.firestore {
         }
         allow read: if hasCompanyAccess(companyId) && (settingsId != "payStatements" || canReadPay())
           && (settingsId != "emailConfiguration" || permitted("830"));
-        allow create: if settingsMutation(settingsId, 0);
-        allow update: if settingsMutation(settingsId, 1) || counterWrite();
+        allow create: if settingsMutation(settingsId, 0) && (settingsId != "emailConfiguration" || validNewEmailSettings());
+        allow update: if (settingsMutation(settingsId, 1) || counterWrite())
+          && (settingsId != "emailConfiguration" || validUpdatedEmailSettings());
         allow delete: if settingsMutation(settingsId, 2);
-        match /{nested=**} {
+        match /{subcollection}/{nested=**} {
           allow read: if hasCompanyAccess(companyId) && settingsId != "companyWide" && (settingsId != "payStatements" || canReadPay())
             && (settingsId != "emailConfiguration" || permitted("830"));
           allow create: if settingsId != "companyWide" && settingsMutation(settingsId, 0)
@@ -1706,9 +1726,11 @@ service cloud.firestore {
     }
 
     match /{document=**} {
-      allow read: if isSuperMaster() && !(request.path[3] in ["quickBooksSandboxConnections", "quickBooksSandboxOAuthStates"]);
-      allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets", "quickBooksSandboxConnections", "quickBooksSandboxOAuthStates"])
+      allow read: if isSuperMaster() && !(request.path[3] in ["quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits", "iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries"]);
+      allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets", "quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits"])
+        && !(request.path[3] in ["iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries"])
         && !(request.path[3] == "companies" && request.path == companyPath(request.path[4]) && !preservesStripeBillingFields())
+        && !(request.path[3] == "companies" && request.path == companyEmailSettingsPath(request.path[4]))
         && !(request.path[3] == "companies" && request.path != companyPath(request.path[4]) && request.path[5] in ["subscriptions", "checkoutAttempts", "stripePayouts", "stripeBalanceTransactions"]);
     }
   }

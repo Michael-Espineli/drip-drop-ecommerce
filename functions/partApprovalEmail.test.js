@@ -16,7 +16,7 @@ function fixture(extra={}){
  const records={
   'companies/company':{customerBillingEnabled: true, ownerId:'owner',name:'Pool company'},
   'companies/company/settings/companyWide':{partApprovalAutoSendInvoices:true},
-  'companies/company/settings/emailConfiguration':{emailIsOn:true},
+  'companies/company/settings/emailConfiguration':{emailIsOn:true,replyToEmail:'office@example.test',verifiedReplyToEmail:'office@example.test'},
   'companies/company/customers/customer':{email:'customer@example.test',customerUserId:'homeowner'},
   'customerPartApprovals/approval':{companyId:'company',customerId:'customer',customerUserId:'homeowner',approvalStatus:'approved',status:'approved',shoppingListItemId:'shopping',itemName:'Seal kit',quantity:'2',plannedUnitPriceCents:2000,plannedTotalPriceCents:4000,paymentPreference:'payNow'},
   'companies/company/shoppingList/shopping':{customerId:'customer',partApprovalRequestId:'approval',status:'Need to Purchase'},
@@ -26,7 +26,7 @@ function fixture(extra={}){
 }
 test('automatic approved-part email uses the real invoice builder and existing test-recipient routing',async()=>{
  const service=fixture(),r=await service.ensure({companyId:'company',approvalId:'approval'});await service.processEmail(r.queueId);
- assert.equal(messages.length,1);assert.equal(messages[0].to,'mespineli@dripdrop-poolapp.com');
+ assert.equal(messages.length,1);assert.equal(messages[0].to,'mespineli@dripdrop-poolapp.com');assert.equal(messages[0].replyTo,'office@example.test');
  const invoice=db.records.get(`salesInvoices/${r.invoiceId}`);assert.equal(invoice.status,'open');assert.equal(invoice.emailDelivery.testMode,true);assert.equal(invoice.emailDelivery.intendedTo,'customer@example.test');assert.ok(invoice.emailDelivery.reviewAccessToken);
  assert.equal(db.records.get('customerPartApprovals/approval').invoiced,true);
 });

@@ -80,6 +80,69 @@ test('actual v2 create and retained legacy create accept owner requests and gene
   }
 });
 
+test('a selected group and custom task seed the recurring template and each first visit once', async () => {
+  fixture();
+  const taskGroupPath = c + '/settings/taskGroup/taskGroup';
+  memory.set(taskGroupPath + '/weekly', { name: 'Special weekly service' });
+  memory.set(taskGroupPath + '/weekly/taskItems/brush', { name: 'Brush pool', type: 'Clean', estimatedTime: 10 });
+  memory.set(taskGroupPath + '/com_set_tg_recurring_service_stops/taskItems/default', { name: 'Company default task' });
+  const payload = request({
+    recurringServiceStop: { ...rss, id: 'custom-rss' },
+    checklist: {
+      taskGroupId: 'weekly',
+      customTasks: [{ name: 'Check gate', description: 'Latch before leaving', type: 'Basic', estimatedTime: 3 }],
+    },
+    syncRoute: false,
+  }, 'owner');
+  assert.equal((await general.createFirstRecurringServiceStop2.run(payload)).rssId, 'custom-rss');
+  const recordsFor = prefix => [...memory.records].filter(([path]) => path.startsWith(prefix + '/')).map(([, task]) => task);
+  const recurringTasks = recordsFor(c + '/recurringServiceStop/custom-rss/tasks');
+  assert.deepEqual(recurringTasks.map(task => task.name), ['Brush pool', 'Check gate']);
+  const [groupTask, customTask] = recurringTasks;
+  assert.equal(groupTask.taskGroupId, 'weekly');
+  assert.equal(groupTask.taskGroupTaskId, 'brush');
+  assert.equal(customTask.isTaskGroup, false);
+  assert.equal(customTask.taskGroupId, '');
+  assert.equal(customTask.taskGroupTaskId, '');
+  const visits = recordsFor(c + '/serviceStops').filter(visit => visit.recurringServiceStopId === 'custom-rss');
+  assert.equal(visits.length, 5);
+  for (const visit of visits) {
+    const tasks = recordsFor(c + '/serviceStops/' + visit.id + '/tasks');
+    assert.deepEqual(tasks.map(task => task.recurringServiceStopTaskId), [groupTask.id, customTask.id]);
+    assert.equal(tasks[0].taskGroupId, 'weekly');
+    assert.equal(tasks[1].description, 'Latch before leaving');
+  }
+
+  const saved = [...memory.records];
+  assert.equal((await general.createFirstRecurringServiceStop2.run(payload)).rssId, 'custom-rss');
+  assert.deepEqual([...memory.records], saved);
+});
+
+test('a custom task keeps company defaults and invalid input leaves the schedule untouched', async () => {
+  fixture();
+  memory.set(c + '/settings/taskGroup/taskGroup/com_set_tg_recurring_service_stops/taskItems/default', {
+    name: 'Company default task', type: 'Basic', estimatedTime: 5,
+  });
+  const stop = { ...rss, id: 'custom-rss' };
+  const task = { name: 'Check gate', description: '', type: 'Basic', estimatedTime: 3 };
+  const before = [...memory.records];
+  await assert.rejects(general.createFirstRecurringServiceStop2.run(request({
+    recurringServiceStop: stop, checklist: { customTasks: [{ ...task, estimatedTime: -1 }] },
+  }, 'owner')), { code: 'invalid-argument' });
+  await assert.rejects(general.createFirstRecurringServiceStop2.run(request({
+    recurringServiceStop: stop, checklist: { taskGroupId: 'unknown' },
+  }, 'owner')), { code: 'failed-precondition' });
+  assert.deepEqual([...memory.records], before);
+  await general.createFirstRecurringServiceStop2.run(request({
+    recurringServiceStop: stop, checklist: { customTasks: [task] },
+  }, 'owner'));
+  const names = [...memory.records]
+    .filter(([path]) => path.startsWith(c + '/recurringServiceStop/custom-rss/tasks/'))
+    .map(([, task]) => task.name);
+  assert.deepEqual(names, ['Company default task', 'Check gate']);
+  assert.ok(routeRecord('recurringRoutes', 'route').rssIds.includes('custom-rss'));
+});
+
 test('adding to a selected route preserves ordered and ID-only members and never modifies a sibling', async () => {
   fixture();
   const preceding = { id: 'first', recurringServiceStopId: 'rss', order: 4 };

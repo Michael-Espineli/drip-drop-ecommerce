@@ -6,7 +6,7 @@ const {billingActor}=require('./billingAccess');
 const {documentId,fail}=require('./companyActor');
 const {hash,millis}=require('./billingMath');
 const {randomUUID}=require('node:crypto');
-const {resolveCompanyEmailHeaders,resolveEmailDeliveryRecipient}=require('./emailDelivery');
+const {getCompanyCustomerEmailBlock,resolveCompanyEmailHeaders,resolveEmailDeliveryRecipient}=require('./emailDelivery');
 const posted=row=>row && (row.grossPosted===true || ['posted','partiallyRefunded','refunded','disputed','reversed'].includes(row.status));
 const escape=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -23,7 +23,9 @@ function createSalesPaymentReceipts(db,{now=()=>new Date(),send,resolveDelivery}
       const invoiceSnap=await tx.get(db.collection('salesInvoices').doc(documentId(payment.invoiceId,'Invoice'))),invoice=invoiceSnap.data();
       if(!invoice || invoice.companyId!==payment.companyId || invoice.customerId!==payment.customerId)fail('failed-precondition','Payment and invoice ownership need review.');
       const settings=await tx.get(db.collection('companies').doc(payment.companyId).collection('settings').doc('emailConfiguration'));
-      if(settings.data()?.emailIsOn===false || invoice.receiptsEnabled===false || payment.receiptsEnabled===false)return {status:'skipped',reason:'emailDisabled'};
+      const companyEmailBlock=getCompanyCustomerEmailBlock(settings.data());
+      if(companyEmailBlock)return {status:'skipped',reason:'companyEmailDisabled',message:companyEmailBlock};
+      if(invoice.receiptsEnabled===false || payment.receiptsEnabled===false)return {status:'skipped',reason:'emailDisabled'};
       if(automatic && invoice.stripeInvoiceId)return {status:'skipped',reason:'stripeHostedReceipt'};
       if(automatic && !['email',''].includes(payment.receiptDeliveryMethod || invoice.receiptDeliveryMethod || invoice.deliveryMethod || 'email'))return {status:'skipped',reason:'receiptAvailableInPortal'};
       const email=invoice.email || invoice.billingEmail || invoice.customerEmail;
@@ -46,7 +48,7 @@ function createSalesPaymentReceipts(db,{now=()=>new Date(),send,resolveDelivery}
       if(value.status!=='pending')return null;
       const invoice=await tx.get(db.collection('salesInvoices').doc(value.invoiceId)),company=await tx.get(db.collection('companies').doc(value.companyId)),settings=await tx.get(company.ref.collection('settings').doc('emailConfiguration'));
       if(!posted(payment) || !invoice.exists || !company.exists || payment.companyId!==value.companyId || invoice.data().companyId!==value.companyId || payment.invoiceId!==value.invoiceId || invoice.data().customerId!==payment.customerId)fail('failed-precondition','Receipt ownership changed before delivery.');
-      if(settings.data()?.emailIsOn===false || invoice.data().receiptsEnabled===false || payment.receiptsEnabled===false){tx.set(ref,{status:'canceled',updatedAt:now()},{merge:true});tx.set(paymentRef,{receiptEmailStatus:'canceled'},{merge:true});return null;}
+      if(getCompanyCustomerEmailBlock(settings.data()) || invoice.data().receiptsEnabled===false || payment.receiptsEnabled===false){tx.set(ref,{status:'canceled',updatedAt:now()},{merge:true});tx.set(paymentRef,{receiptEmailStatus:'canceled'},{merge:true});return null;}
       tx.set(ref,{status:'sending',startedAt:now()},{merge:true});tx.set(paymentRef,{receiptEmailStatus:'sending'},{merge:true});
       return {payment,invoice:invoice.data(),company:company.data(),settings:settings.data() || {}};
     });

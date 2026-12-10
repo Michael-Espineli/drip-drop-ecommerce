@@ -1,3 +1,5 @@
+import CreateTaskGroupAction from '../../../components/tasks/CreateTaskGroupAction';
+import TaskDraftEditor, { taskActionClass } from '../../../components/tasks/TaskDraftEditor';
 import { saveWithCurrentWeekReview } from '../../../components/CurrentWeekRouteReview';
 import { displayReferenceValue } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
@@ -22,6 +24,7 @@ import {
     companyUserOptionFromDoc,
     firstRecurringDayValue,
     formatDateInputValue,
+    normalizeRecurringStopFrequency,
     optionForValue,
     optionsWithCurrentValue,
     payTypeOptionFromDoc,
@@ -31,6 +34,7 @@ import {
 } from '../../../utils/recurringServiceStopEdit';
 import { sortCompanyUsersByName } from '../../../utils/companyUsers';
 import {
+    addRecurringTasksToRecurringStopAndFutureStops,
     applyTaskGroupToRecurringServiceStop,
     fetchRecurringTaskGroupOptions,
     loadRecurringServiceStopTasks,
@@ -133,6 +137,7 @@ const RecurringServiceStopList = () => {
     const [loadingEditingStopTasks, setLoadingEditingStopTasks] = useState(false);
     const [selectedTaskTemplate, setSelectedTaskTemplate] = useState(null);
     const [applyingTaskTemplate, setApplyingTaskTemplate] = useState(false);
+    const [addingCustomTask, setAddingCustomTask] = useState(false);
     const [bulkEditMode, setBulkEditMode] = useState(false);
     const [selectedStopIds, setSelectedStopIds] = useState([]);
     const [bulkEditForm, setBulkEditForm] = useState(null);
@@ -235,10 +240,10 @@ const RecurringServiceStopList = () => {
         const stopsQuery = query(collection(db, 'companies', recentlySelectedCompany, 'recurringServiceStop'));
 
         const unsubscribe = onSnapshot(stopsQuery, (snapshot) => {
-            const stopsList = snapshot.docs.map(doc => ({
-                id: doc.id,
-                ...doc.data()
-            })).sort((a, b) => {
+            const stopsList = snapshot.docs.map((doc) => {
+                const stop = doc.data();
+                return { id: doc.id, ...stop, frequency: normalizeRecurringStopFrequency(stop.frequency) };
+            }).sort((a, b) => {
                 const dayDelta = dayOrder.indexOf(a.day) - dayOrder.indexOf(b.day);
                 if (Number.isFinite(dayDelta) && dayDelta !== 0) return dayDelta;
                 return String(a.customerName || "").localeCompare(String(b.customerName || ""));
@@ -412,6 +417,7 @@ const RecurringServiceStopList = () => {
         setEditForm(null);
         setEditingStopTasks([]);
         setSelectedTaskTemplate(null);
+        setAddingCustomTask(false);
     };
 
     const toggleBulkEditMode = () => {
@@ -684,6 +690,38 @@ const RecurringServiceStopList = () => {
         }
     };
 
+    const addCustomRecurringTask = async (task) => {
+        if (!editingStop || !recentlySelectedCompany || applyingTaskTemplate) return false;
+
+        setApplyingTaskTemplate(true);
+        try {
+            const result = await addRecurringTasksToRecurringStopAndFutureStops({
+                db,
+                companyId: recentlySelectedCompany,
+                recurringServiceStop: editingStop,
+                recurringServiceStopId: editingStop.id,
+                recurringTasks: [{
+                    ...task,
+                    id: task.id.replace("com_set_tg_tas_", "com_rss_tas_"),
+                    status: "Not Finished",
+                    serviceLocationId: editingStop.serviceLocationId || "",
+                    isTaskGroup: false,
+                    taskGroupId: "",
+                    taskGroupTaskId: "",
+                }],
+            });
+            setEditingStopTasks((current) => [...result.recurringTasks, ...current]);
+            setAddingCustomTask(false);
+            toast.success("Added task to recurring service and future visits.");
+            return true;
+        } catch (error) {
+            toast.error(userFacingErrorMessage(error, "Could not add the recurring task."));
+            return false;
+        } finally {
+            setApplyingTaskTemplate(false);
+        }
+    };
+
     const saveRecurringStopEdit = async (event) => {
         event.preventDefault();
         if (!editingStop || !editForm) return;
@@ -937,7 +975,7 @@ const RecurringServiceStopList = () => {
                                             <div className="text-sm text-gray-500">{normalizedDay(stop)}</div>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
-                                            <div className="text-sm text-gray-900">{stop.frequency}</div>
+                                            <div className="text-sm text-gray-900">{stop.frequency || "—"}</div>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
                                             <div className="text-sm text-gray-900">{formatDate(stop.startDate)}</div>
@@ -1141,6 +1179,31 @@ const RecurringServiceStopList = () => {
                                         >
                                             {applyingTaskTemplate ? "Applying..." : "Apply Template"}
                                         </button>
+                                    </div>
+
+                                    <div className="mb-3">
+                                        <CreateTaskGroupAction disabled={applyingTaskTemplate} onCreated={(group) => {
+                                            setTaskGroupOptions((current) => [group, ...current]);
+                                            setSelectedTaskTemplate(group);
+                                        }} />
+                                        {addingCustomTask ? (
+                                            <div className="mt-2">
+                                                <TaskDraftEditor
+                                                    disabled={applyingTaskTemplate}
+                                                    onAdd={addCustomRecurringTask}
+                                                    onCancel={() => setAddingCustomTask(false)}
+                                                />
+                                            </div>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                className={`ml-2 ${taskActionClass}`}
+                                                disabled={applyingTaskTemplate || loadingEditingStopTasks}
+                                                onClick={() => setAddingCustomTask(true)}
+                                            >
+                                                Add Custom Task
+                                            </button>
+                                        )}
                                     </div>
 
                                     <div className="mt-3 rounded-md border border-slate-200">
