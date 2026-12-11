@@ -2,7 +2,7 @@ import React, { act } from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
-import { getDocs, getDoc, getCountFromServer, query, where, setDoc, runTransaction, writeBatch } from "firebase/firestore";
+import { getDocs, getDoc, getCountFromServer, query, where, setDoc, runTransaction } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import { appConfirm } from "../../../utils/appDialog";
@@ -43,7 +43,10 @@ beforeEach(() => {
   mockStatements = [];
   query.mockImplementation(ref => ref);
   where.mockImplementation((...args) => args);
-  getDoc.mockResolvedValue({ exists: () => false });
+  getDoc.mockReset().mockImplementation(async ref => {
+    const item = mockStatements.find(statement => ref.endsWith(`/technicianPayStatements/${statement.id}`));
+    return { exists: () => Boolean(item), data: () => item };
+  });
   getDocs.mockImplementation(async ref => {
     if (ref.endsWith("companyUsers")) return docs([{ id: "tech", userId: "tech", userName: "Alex" }]);
     if (!ref.endsWith("technicianPayStatements")) return docs([]);
@@ -289,18 +292,71 @@ test("statement history opens directly and filters paid statements by the overla
 test("recording payment removes a statement from outstanding and makes it available in history", async () => {
   const now = new Date();
   mockStatements = [savedStatement("PS-TO-PAY", "approved", now)];
-  const update = jest.fn();
-  writeBatch.mockReturnValueOnce({ update, commit: async () => {
-    const [, changes] = update.mock.calls[0];
-    mockStatements = [{ ...mockStatements[0], ...changes }];
-  } });
+  technicianWorkflow.mockImplementationOnce(async (_name, { paidAtMillis }) => {
+    mockStatements = [{ ...mockStatements[0], status: "paid", paidAt: paidAtMillis }];
+    return { statement: mockStatements[0], lineItems: [] };
+  });
   await openStatements();
   fireEvent.click(within(screen.getByRole("row", { name: /PS-TO-PAY/ })).getByRole("button", { name: "Mark Paid" }));
   fireEvent.click(within(screen.getByRole("form", { name: "Mark Paid" })).getByRole("button", { name: "Mark Paid" }));
   expect(await screen.findByText("No outstanding statements.")).toBeInTheDocument();
-  expect(update).toHaveBeenCalledWith("companies/company/technicianPayStatements/PS-TO-PAY", expect.objectContaining({ status: "paid" }));
+  expect(technicianWorkflow).toHaveBeenCalledWith("managePayrollStatement",
+    expect.objectContaining({ statementId: "PS-TO-PAY", action: "markPaid", expectedRevision: 0 }));
   fireEvent.click(screen.getByRole("button", { name: "Statement History" }));
   expect(await screen.findByText("PS-TO-PAY")).toBeInTheDocument();
+});
+
+test("statement detail edits a line, adds a custom deduction, and removes work with updated totals", async () => {
+  const now = new Date();
+  const existing = line("Visit pay", { payStatementId: "PS-EDIT" });
+  mockStatements = [savedStatement("PS-EDIT", "approved", now, now, { lineItemIds: [existing.id], subtotalCents: 5000 })];
+  const initial = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async ref => ref.endsWith("technicianPayLineItems") ? docs([existing]) : initial(ref));
+  const edited = { ...existing, statementLineDescription: "Corrected visit", totalAmountCents: 6250 };
+  const custom = line("custom", { statementLineDescription: "Equipment deduction", payrollSource: "statementCustom", totalAmountCents: -255 });
+  const result = (revision, lineItems, changedLine, total) => ({ lineItems, changedLine, statement: {
+    ...mockStatements[0], status: "draft", lineItemIds: lineItems.map(item => item.id), lineItemsRevision: revision, subtotalCents: total, totalCents: total,
+  } });
+  technicianWorkflow.mockResolvedValueOnce(result(1, [edited], edited, 6250))
+    .mockResolvedValueOnce(result(2, [edited, custom], custom, 5995))
+    .mockResolvedValueOnce(result(3, [custom], { ...edited, payStatementId: null }, -255));
+  await openStatements();
+  fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+  const detail = within(await screen.findByRole("dialog", { name: "PS-EDIT" }));
+  fireEvent.click(await detail.findByRole("button", { name: "Edit Visit pay" }));
+  let form = within(detail.getByRole("form", { name: "Edit line item" }));
+  fireEvent.change(form.getByLabelText("Description"), { target: { value: "Corrected visit" } });
+  fireEvent.change(form.getByLabelText("Amount (USD)"), { target: { value: "62.50" } });
+  fireEvent.click(form.getByRole("button", { name: "Save Item" }));
+  expect(await detail.findByRole("button", { name: "Edit Corrected visit" })).toBeEnabled();
+  expect(detail.getByRole("button", { name: "Approve Statement" })).toBeEnabled();
+  expect(technicianWorkflow).toHaveBeenLastCalledWith("managePayrollStatement", expect.objectContaining({
+    statementId: "PS-EDIT", action: "editLineItem", lineItemId: "Visit pay", description: "Corrected visit", amountCents: 6250, expectedRevision: 0,
+  }));
+
+  fireEvent.click(detail.getByRole("button", { name: "Add Custom Item" }));
+  form = within(detail.getByRole("form", { name: "Add custom item" }));
+  fireEvent.change(form.getByLabelText("Description"), { target: { value: "Equipment deduction" } });
+  fireEvent.change(form.getByLabelText("Amount (USD)"), { target: { value: "-2.555" } });
+  fireEvent.click(form.getByRole("button", { name: "Add Item" }));
+  expect(form.getByRole("alert")).toHaveTextContent("up to two decimal places");
+  fireEvent.change(form.getByLabelText("Amount (USD)"), { target: { value: "-2.55" } });
+  fireEvent.click(form.getByRole("button", { name: "Add Item" }));
+  expect(await detail.findByRole("button", { name: "Edit Equipment deduction" })).toBeEnabled();
+  expect(detail.getAllByText("$59.95").length).toBeGreaterThan(0);
+  expect(technicianWorkflow).toHaveBeenLastCalledWith("managePayrollStatement", expect.objectContaining({
+    action: "addLineItem", description: "Equipment deduction", amountCents: -255, expectedRevision: 1,
+  }));
+
+  fireEvent.click(detail.getByRole("button", { name: "Remove Corrected visit" }));
+  form = within(detail.getByRole("form", { name: "Remove line item" }));
+  expect(form.getByText(/return to the payroll line items list/)).toBeInTheDocument();
+  fireEvent.click(form.getByRole("button", { name: "Remove Item" }));
+  await act(async () => { await technicianWorkflow.mock.results.at(-1).value; });
+  expect(detail.queryByRole("button", { name: "Remove Corrected visit" })).not.toBeInTheDocument();
+  expect(technicianWorkflow).toHaveBeenLastCalledWith("managePayrollStatement", expect.objectContaining({
+    action: "removeLineItem", lineItemId: "Visit pay", expectedRevision: 2,
+  }));
 });
 
 test("payroll readers cannot generate previews", async () => {

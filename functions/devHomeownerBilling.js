@@ -6,6 +6,7 @@ const { assertCustomerBillingResetIdle } = require('./companyBillingResetState')
 const { createDevCompanyMockData, mockCompanyKey, requireDevProject } = require('./devCompanyMockData');
 const { createManualRecurringBilling } = require('./manualRecurringBilling');
 const { getStripe, getStripeApiKey } = require('./stripe/stripeClient');
+const { withDevCompanyDataLock } = require('./devCompanyDataLock');
 
 const canTakeCards = account => account?.charges_enabled === true && account.capabilities?.card_payments === 'active';
 const testAddress = line1 => ({ line1, city: 'Schenectady', state: 'NY', postal_code: '12345' });
@@ -156,149 +157,151 @@ function createDevHomeownerBilling(db, {
 
     await requireOwner({ get: ref => ref.get() }, companyRef, auth.uid);
     await seed({ auth, data: { companyId, days: 1 } });
-    const { stripe, account, originalId } = await prepareStripe(companyRef, stateRef, key, auth.uid);
-    const existing = (await stateRef.get()).data()?.stripeCustomer;
-    const stripeCustomerId = existing?.accountId === account.id ? existing.id
-      : (await stripe.customers.create({
-        name: 'Peter Parker (Demo)', email, metadata: { companyId, salesCustomerId: customerRef.id, devMockBilling: 'true' },
-      }, { stripeAccount: account.id, idempotencyKey: `dripdrop-dev-homeowner-customer-${key}` })).id;
-    const scenario = await db.runTransaction(async tx => {
-      const company = await requireOwner(tx, companyRef, auth.uid);
-      const approvalRef = db.collection('customerPartApprovals').doc(`${prefix}_approval`);
-      const [customer, profile, relationship, stored, policy, balancer, approval] = (await tx.getAll(
-        customerRef, profileRef, relationshipRef, stateRef, policyRef,
-        companyRef.collection('settings').doc('dosages').collection('dosages').doc(included), approvalRef,
-      )).map(snap => snap.data());
-      const siteRef = companyRef.collection('serviceLocations').doc(`${prefix}_location_4`);
-      const site = (await tx.get(siteRef)).data();
-      const contact = customer?.linkedCustomerIds || [];
-      if (customer?.devMockData !== true || customer.email !== email || contact.some(id => id !== uid) ||
-        [customer.linkedCustomerUserId, customer.linkedHomeownerUserId].some(id => id && id !== uid) ||
-        profile && (profile.devMockData !== true || profile.email !== email) ||
-        relationship && (relationship.devMockData !== true || relationship.homeownerUserId !== uid) ||
-        balancer && balancer.devMockData !== true || site?.devMockData !== true || site.customerId !== customerRef.id) {
-        fail('failed-precondition', 'The reserved mock homeowner conflicts with existing records.');
-      }
-      if (connectedId(company) !== originalId && connectedId(company) !== account.id) fail('aborted', 'Stripe settings changed. Try again.');
-      const enableChemicals = policy?.enabled !== true || !policy?.enabledAt;
-      if (!billingEnabled(company) || connectedId(company) !== account.id || enableChemicals) {
-        await requireMockBillingOnly(tx, companyId);
-      }
-      const prior = stored?.current;
-      const priorPlanRef = prior && (!afterInvoiceId || prior.invoiceId !== afterInvoiceId)
-        ? db.collection('salesBillingSubscriptions').doc(prior.subscriptionId) : null;
-      const priorPlan = priorPlanRef && (await tx.get(priorPlanRef)).data();
-      if (connectedId(company) !== account.id) {
-        tx.set(stateRef, { previousStripeConnectedAccountId: originalId }, { merge: true });
-        tx.set(companyRef, {
-          stripeConnectedAccountId: account.id, stripeConnectAccountId: account.id,
-          stripeConnectedAccountStatus: 'Active', stripeConnectAccountStatus: 'Active',
-          stripeConnectedAccountOwnerId: auth.uid, stripeConnectedAccountCreatedAt: now(),
-          customerPortalConfigurationId: null,
+    return withDevCompanyDataLock(db, companyId, auth.uid, 'homeowner', async () => {
+      const { stripe, account, originalId } = await prepareStripe(companyRef, stateRef, key, auth.uid);
+      const existing = (await stateRef.get()).data()?.stripeCustomer;
+      const stripeCustomerId = existing?.accountId === account.id ? existing.id
+        : (await stripe.customers.create({
+          name: 'Peter Parker (Demo)', email, metadata: { companyId, salesCustomerId: customerRef.id, devMockBilling: 'true' },
+        }, { stripeAccount: account.id, idempotencyKey: `dripdrop-dev-homeowner-customer-${key}` })).id;
+      const scenario = await db.runTransaction(async tx => {
+        const company = await requireOwner(tx, companyRef, auth.uid);
+        const approvalRef = db.collection('customerPartApprovals').doc(`${prefix}_approval`);
+        const [customer, profile, relationship, stored, policy, balancer, approval] = (await tx.getAll(
+          customerRef, profileRef, relationshipRef, stateRef, policyRef,
+          companyRef.collection('settings').doc('dosages').collection('dosages').doc(included), approvalRef,
+        )).map(snap => snap.data());
+        const siteRef = companyRef.collection('serviceLocations').doc(`${prefix}_location_4`);
+        const site = (await tx.get(siteRef)).data();
+        const contact = customer?.linkedCustomerIds || [];
+        if (customer?.devMockData !== true || customer.email !== email || contact.some(id => id !== uid) ||
+          [customer.linkedCustomerUserId, customer.linkedHomeownerUserId].some(id => id && id !== uid) ||
+          profile && (profile.devMockData !== true || profile.email !== email) ||
+          relationship && (relationship.devMockData !== true || relationship.homeownerUserId !== uid) ||
+          balancer && balancer.devMockData !== true || site?.devMockData !== true || site.customerId !== customerRef.id) {
+          fail('failed-precondition', 'The reserved mock homeowner conflicts with existing records.');
+        }
+        if (connectedId(company) !== originalId && connectedId(company) !== account.id) fail('aborted', 'Stripe settings changed. Try again.');
+        const enableChemicals = policy?.enabled !== true || !policy?.enabledAt;
+        if (!billingEnabled(company) || connectedId(company) !== account.id || enableChemicals) {
+          await requireMockBillingOnly(tx, companyId);
+        }
+        const prior = stored?.current;
+        const priorPlanRef = prior && (!afterInvoiceId || prior.invoiceId !== afterInvoiceId)
+          ? db.collection('salesBillingSubscriptions').doc(prior.subscriptionId) : null;
+        const priorPlan = priorPlanRef && (await tx.get(priorPlanRef)).data();
+        if (connectedId(company) !== account.id) {
+          tx.set(stateRef, { previousStripeConnectedAccountId: originalId }, { merge: true });
+          tx.set(companyRef, {
+            stripeConnectedAccountId: account.id, stripeConnectAccountId: account.id,
+            stripeConnectedAccountStatus: 'Active', stripeConnectAccountStatus: 'Active',
+            stripeConnectedAccountOwnerId: auth.uid, stripeConnectedAccountCreatedAt: now(),
+            customerPortalConfigurationId: null,
+          }, { merge: true });
+        }
+        if (!billingEnabled(company)) tx.set(companyRef, { customerBillingEnabled: true }, { merge: true });
+
+        const stamp = now();
+        if (enableChemicals) tx.set(policyRef, { enabled: true, enabledAt: stamp }, { merge: true });
+        if (!profile) tx.create(profileRef, {
+          id: uid, uid, email, accountType: 'Client', firstName: 'Peter', lastName: 'Parker',
+          name: 'Peter Parker (Demo)', createdAt: stamp, devMockData: true,
+        });
+        if (!relationship) tx.create(relationshipRef, {
+          id: relationshipId, companyId, companyName: company.name || '', companyCustomerId: customerRef.id,
+          companyCustomerName: 'Peter Parker', homeownerUserId: uid, homeownerEmail: email,
+          status: 'active', source: 'devMockData', linkedAt: stamp, createdAt: stamp, devMockData: true,
+          permissions: { companyCanUpdateSharedFields: true, companyCanDeleteHomeownerOwnedRecords: false, homeownerCanEditPortalRecords: true },
+        });
+        if (!contact.includes(uid)) tx.set(customerRef, {
+          linkedCustomerIds: [uid], linkedCustomerUserId: uid, linkedHomeownerUserId: uid, customerCompanyRelationshipId: relationshipId,
         }, { merge: true });
-      }
-      if (!billingEnabled(company)) tx.set(companyRef, { customerBillingEnabled: true }, { merge: true });
-
-      const stamp = now();
-      if (enableChemicals) tx.set(policyRef, { enabled: true, enabledAt: stamp }, { merge: true });
-      if (!profile) tx.create(profileRef, {
-        id: uid, uid, email, accountType: 'Client', firstName: 'Peter', lastName: 'Parker',
-        name: 'Peter Parker (Demo)', createdAt: stamp, devMockData: true,
-      });
-      if (!relationship) tx.create(relationshipRef, {
-        id: relationshipId, companyId, companyName: company.name || '', companyCustomerId: customerRef.id,
-        companyCustomerName: 'Peter Parker', homeownerUserId: uid, homeownerEmail: email,
-        status: 'active', source: 'devMockData', linkedAt: stamp, createdAt: stamp, devMockData: true,
-        permissions: { companyCanUpdateSharedFields: true, companyCanDeleteHomeownerOwnedRecords: false, homeownerCanEditPortalRecords: true },
-      });
-      if (!contact.includes(uid)) tx.set(customerRef, {
-        linkedCustomerIds: [uid], linkedCustomerUserId: uid, linkedHomeownerUserId: uid, customerCompanyRelationshipId: relationshipId,
-      }, { merge: true });
-      if (approval?.devMockData === true && approval.customerId === customerRef.id && !approval.customerUserId) {
-        tx.set(approvalRef, { customerUserId: uid, relationshipId, customerCompanyRelationshipId: relationshipId }, { merge: true });
-      }
-      if (stored?.stripeCustomer?.id !== stripeCustomerId) {
-        tx.set(stateRef, { stripeCustomer: { id: stripeCustomerId, accountId: account.id } }, { merge: true });
-      }
-      if (!balancer) tx.create(companyRef.collection('settings').doc('dosages').collection('dosages').doc(included), {
-        id: included, dosageTemplateId: included, name: 'Demo pH balancer', chemType: 'Demo pH balancer', UOM: 'lb',
-        amount: ['1', '2'], unitPriceCents: 400, priceCents: 400, editable: true, order: 1, devMockData: true,
-      });
-
-      if (priorPlan) {
-        if (priorPlan.devMockBillingScenario !== true || priorPlan.customerId !== customerRef.id) {
-          fail('failed-precondition', 'The previous mock billing plan is unavailable.');
+        if (approval?.devMockData === true && approval.customerId === customerRef.id && !approval.customerUserId) {
+          tx.set(approvalRef, { customerUserId: uid, relationshipId, customerCompanyRelationshipId: relationshipId }, { merge: true });
         }
-        if (priorPlan.stripeCustomerId !== stripeCustomerId || priorPlan.stripeConnectedAccountId !== account.id) {
-          tx.set(priorPlanRef, { stripeCustomerId, stripeConnectedAccountId: account.id }, { merge: true });
+        if (stored?.stripeCustomer?.id !== stripeCustomerId) {
+          tx.set(stateRef, { stripeCustomer: { id: stripeCustomerId, accountId: account.id } }, { merge: true });
         }
-        return prior;
-      }
-      const run = (prior?.run || 0) + 1, runId = `${prefix}_billing_${run}`;
-      const agreementId = `${runId}_agreement`, subscriptionId = `${runId}_plan`, stopId = `${runId}_visit`;
-      const link = {
-        companyId, companyName: company.name || '', customerId: customerRef.id, customerName: 'Peter Parker',
-        customerUserId: uid, relationshipId, customerCompanyRelationshipId: relationshipId, email, devMockData: true,
-      };
-      const siteFields = { serviceLocationId: siteRef.id, bodyOfWaterId: `${prefix}_pool_4` };
-      const chemicalTerms = {
-        chemicalBillingMode: 'mixed', chemicalBillingMixedSelectionMode: 'separatelyBilled',
-        separatelyBilledChemicalIds: [chlorine],
-      };
-      const line = { id: 'service', name: 'Weekly pool care', type: 'service', quantity: 1, unitAmountCents: 14500, totalAmountCents: 14500, taxable: false };
-      const terms = {
-        ...link, ...chemicalTerms, serviceLocationIds: [siteRef.id], lineItems: [line], amountCents: 14500,
-        currency: 'usd', rateType: 'perMonth', billingFrequency: 'monthly', serviceCadence: 'weekly',
-        interval: 'month', intervalCount: 1, paymentTerms: 'net15', invoiceDeliveryMethod: 'none',
-        receiptDeliveryMethod: 'none', receiptsEnabled: false, createdAt: stamp,
-      };
-      tx.create(db.collection('salesAgreements').doc(agreementId), {
-        ...terms, id: agreementId, title: 'Demo chemical billing agreement', sourceType: 'recurringService', status: 'accepted',
-        acceptedAt: stamp, acceptedSnapshot: { chemicalTerms }, startDate: stamp, atWill: true, billingSubscriptionId: subscriptionId,
-        subtotalAmountCents: 14500, totalAmountCents: 14500,
-      });
-      tx.create(db.collection('salesBillingSubscriptions').doc(subscriptionId), {
-        ...terms, id: subscriptionId, agreementId, status: 'active', stripeConnectedAccountId: account.id,
-        stripeCustomerId,
-        devMockBillingScenario: true, billingCollectionMethod: 'manualInvoices', autopayEnabled: false,
-        manualBillingEnabled: false, manualBillingAutoSendEnabled: false, currentPeriodStart: stamp,
-        manualBillingNextPeriodStart: stamp, manualBillingNextInvoiceAt: stamp,
-      });
-      tx.create(companyRef.collection('serviceStops').doc(stopId), {
-        ...link, ...siteFields, id: stopId, salesAgreementId: agreementId, salesBillingSubscriptionId: subscriptionId,
-        address: site.address, type: 'Recurring Service Stop', internalId: `DEMO-CHEM-${run}`,
-        serviceDate: stamp, completedAt: stamp, endTime: stamp, dateCreated: stamp,
-        operationStatus: 'Finished', billingStatus: 'Not Invoiced', includeDosages: true,
-      });
-      const dataId = `com_sd_${stopId}_${siteFields.bodyOfWaterId}`;
-      tx.create(companyRef.collection('stopData').doc(dataId), {
-        ...siteFields, id: dataId, companyId, customerId: customerRef.id, serviceStopId: stopId,
-        date: stamp, observation: ['Demo visit for the chemical billing agreement.'], devMockData: true,
-        dosages: [
-          { id: 'chlorine', templateId: chlorine, name: 'Demo liquid chlorine', amount: '2.5', UOM: 'gal', bodyOfWaterId: siteFields.bodyOfWaterId },
-          { id: 'included', templateId: included, name: 'Demo pH balancer', amount: '1', UOM: 'lb', bodyOfWaterId: siteFields.bodyOfWaterId },
-        ],
-      });
-      const current = { run, subscriptionId, periodStart: stamp.getTime(), invoiceId: '' };
-      tx.set(stateRef, { current }, { merge: true });
-      return current;
-    });
+        if (!balancer) tx.create(companyRef.collection('settings').doc('dosages').collection('dosages').doc(included), {
+          id: included, dosageTemplateId: included, name: 'Demo pH balancer', chemType: 'Demo pH balancer', UOM: 'lb',
+          amount: ['1', '2'], unitPriceCents: 400, priceCents: 400, editable: true, order: 1, devMockData: true,
+        });
 
-    const invoice = await billing.generate({
-      subscriptionId: scenario.subscriptionId, companyId, expectedPeriodStartMillis: scenario.periodStart,
-      uid: auth.uid, devMockScenario: true, memo: 'Demonstration invoice for Stripe sandbox payments.',
+        if (priorPlan) {
+          if (priorPlan.devMockBillingScenario !== true || priorPlan.customerId !== customerRef.id) {
+            fail('failed-precondition', 'The previous mock billing plan is unavailable.');
+          }
+          if (priorPlan.stripeCustomerId !== stripeCustomerId || priorPlan.stripeConnectedAccountId !== account.id) {
+            tx.set(priorPlanRef, { stripeCustomerId, stripeConnectedAccountId: account.id }, { merge: true });
+          }
+          return prior;
+        }
+        const run = (prior?.run || 0) + 1, runId = `${prefix}_billing_${run}`;
+        const agreementId = `${runId}_agreement`, subscriptionId = `${runId}_plan`, stopId = `${runId}_visit`;
+        const link = {
+          companyId, companyName: company.name || '', customerId: customerRef.id, customerName: 'Peter Parker',
+          customerUserId: uid, relationshipId, customerCompanyRelationshipId: relationshipId, email, devMockData: true,
+        };
+        const siteFields = { serviceLocationId: siteRef.id, bodyOfWaterId: `${prefix}_pool_4` };
+        const chemicalTerms = {
+          chemicalBillingMode: 'mixed', chemicalBillingMixedSelectionMode: 'separatelyBilled',
+          separatelyBilledChemicalIds: [chlorine],
+        };
+        const line = { id: 'service', name: 'Weekly pool care', type: 'service', quantity: 1, unitAmountCents: 14500, totalAmountCents: 14500, taxable: false };
+        const terms = {
+          ...link, ...chemicalTerms, serviceLocationIds: [siteRef.id], lineItems: [line], amountCents: 14500,
+          currency: 'usd', rateType: 'perMonth', billingFrequency: 'monthly', serviceCadence: 'weekly',
+          interval: 'month', intervalCount: 1, paymentTerms: 'net15', invoiceDeliveryMethod: 'none',
+          receiptDeliveryMethod: 'none', receiptsEnabled: false, createdAt: stamp,
+        };
+        tx.create(db.collection('salesAgreements').doc(agreementId), {
+          ...terms, id: agreementId, title: 'Demo chemical billing agreement', sourceType: 'recurringService', status: 'accepted',
+          acceptedAt: stamp, acceptedSnapshot: { chemicalTerms }, startDate: stamp, atWill: true, billingSubscriptionId: subscriptionId,
+          subtotalAmountCents: 14500, totalAmountCents: 14500,
+        });
+        tx.create(db.collection('salesBillingSubscriptions').doc(subscriptionId), {
+          ...terms, id: subscriptionId, agreementId, status: 'active', stripeConnectedAccountId: account.id,
+          stripeCustomerId,
+          devMockBillingScenario: true, billingCollectionMethod: 'manualInvoices', autopayEnabled: false,
+          manualBillingEnabled: false, manualBillingAutoSendEnabled: false, currentPeriodStart: stamp,
+          manualBillingNextPeriodStart: stamp, manualBillingNextInvoiceAt: stamp,
+        });
+        tx.create(companyRef.collection('serviceStops').doc(stopId), {
+          ...link, ...siteFields, id: stopId, salesAgreementId: agreementId, salesBillingSubscriptionId: subscriptionId,
+          address: site.address, type: 'Recurring Service Stop', internalId: `DEMO-CHEM-${run}`,
+          serviceDate: stamp, completedAt: stamp, endTime: stamp, dateCreated: stamp,
+          operationStatus: 'Finished', billingStatus: 'Not Invoiced', includeDosages: true,
+        });
+        const dataId = `com_sd_${stopId}_${siteFields.bodyOfWaterId}`;
+        tx.create(companyRef.collection('stopData').doc(dataId), {
+          ...siteFields, id: dataId, companyId, customerId: customerRef.id, serviceStopId: stopId,
+          date: stamp, observation: ['Demo visit for the chemical billing agreement.'], devMockData: true,
+          dosages: [
+            { id: 'chlorine', templateId: chlorine, name: 'Demo liquid chlorine', amount: '2.5', UOM: 'gal', bodyOfWaterId: siteFields.bodyOfWaterId },
+            { id: 'included', templateId: included, name: 'Demo pH balancer', amount: '1', UOM: 'lb', bodyOfWaterId: siteFields.bodyOfWaterId },
+          ],
+        });
+        const current = { run, subscriptionId, periodStart: stamp.getTime(), invoiceId: '' };
+        tx.set(stateRef, { current }, { merge: true });
+        return current;
+      });
+
+      const invoice = await billing.generate({
+        subscriptionId: scenario.subscriptionId, companyId, expectedPeriodStartMillis: scenario.periodStart,
+        uid: auth.uid, devMockScenario: true, memo: 'Demonstration invoice for Stripe sandbox payments.',
+      });
+      await db.runTransaction(async tx => {
+        const state = (await tx.get(stateRef)).data();
+        if (state?.current?.run === scenario.run) tx.set(stateRef, { current: { ...scenario, invoiceId: invoice.invoiceId } }, { merge: true });
+      });
+      const value = (await db.collection('salesInvoices').doc(invoice.invoiceId).get()).data();
+      const password = await makePassword(uid, email);
+      return {
+        email, password, invoiceId: invoice.invoiceId, invoiceNumber: invoice.invoiceNumber,
+        amountCents: value.totalAmountCents, invoiceStatus: value.status,
+        achAvailable: account.capabilities?.us_bank_account_ach_payments === 'active',
+      };
     });
-    await db.runTransaction(async tx => {
-      const state = (await tx.get(stateRef)).data();
-      if (state?.current?.run === scenario.run) tx.set(stateRef, { current: { ...scenario, invoiceId: invoice.invoiceId } }, { merge: true });
-    });
-    const value = (await db.collection('salesInvoices').doc(invoice.invoiceId).get()).data();
-    const password = await makePassword(uid, email);
-    return {
-      email, password, invoiceId: invoice.invoiceId, invoiceNumber: invoice.invoiceNumber,
-      amountCents: value.totalAmountCents, invoiceStatus: value.status,
-      achAvailable: account.capabilities?.us_bank_account_ach_payments === 'active',
-    };
   };
 }
 

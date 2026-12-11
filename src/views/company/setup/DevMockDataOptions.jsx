@@ -16,10 +16,9 @@ export function DevMockDataOptions({ children, days, onDaysChange, showDays = tr
       </div>
       <div className="space-y-3 p-5">
         <p className="text-sm text-slate-700">
-          Add fictional customers from Lord of the Rings, Star Wars, and Marvel, plus leads, pools, equipment,
-          routes, service visits, chemical logs, jobs, agreements, invoices, payments, and operations history.
+          Set up 75 fictional customers from Lord of the Rings, Star Wars, and Marvel, three technicians, and
+          15 pool visits each weekday across their planned routes.
         </p>
-        {children}
         {showDays && (
           <label className="block text-sm font-medium text-slate-800">
             Days of history to generate
@@ -36,52 +35,110 @@ export function DevMockDataOptions({ children, days, onDaysChange, showDays = tr
             />
           </label>
         )}
+        {children}
       </div>
     </section>
   );
 }
 
 export function DevMockDataSettings({ companyId }) {
+  const daysInputId = useId();
   const [days, setDays] = useState(DEFAULT_MOCK_HISTORY_DAYS);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState('');
   const [status, setStatus] = useState(null);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [confirmation, setConfirmation] = useState('');
+  const [resetVersion, setResetVersion] = useState(0);
+  const primaryClass = 'rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60';
+  const warningClass = 'rounded-md border border-rose-700 px-4 py-2 text-sm font-semibold text-rose-800 disabled:opacity-60';
 
-  const generate = async (event) => {
-    event.preventDefault();
+  const generate = async (action) => {
     if (busy) return;
-    setBusy(true);
+    const count = Number(days);
+    if (action === 'history' && (!Number.isInteger(count) || count < 1 || count > MAX_MOCK_HISTORY_DAYS)) {
+      setStatus({ error: true, message: `Choose a whole number of days from 1 to ${MAX_MOCK_HISTORY_DAYS}.` });
+      return;
+    }
+    setBusy(action);
     setStatus(null);
     try {
-      const { data } = await httpsCallable(functions, 'generateDevCompanyMockData', { timeout: 120000 })({
-        companyId, days: Number(days),
+      const { data } = await httpsCallable(functions, 'generateDevCompanyMockData', { timeout: 540000 })({
+        companyId, action, ...(action === 'history' ? { days: count } : {}),
       });
-      setStatus({ message: data.created
-        ? `Added ${data.created} mock records. Existing records were kept.`
-        : 'This history is already loaded.' });
+      if (action === 'setup') {
+        setStatus({ message: `Ready to use. ${data.customers} mock customers, ${data.technicians} technicians, and ${data.plannedRoutes} planned routes.` });
+      } else {
+        setStatus({ message: data.historyWeekdays
+          ? `History is ready for ${data.historyWeekdays} weekdays in the past ${data.days} calendar days.`
+          : 'The selected date range has no weekdays. Choose more days to generate completed visits.' });
+      }
     } catch (error) {
       setStatus({ error: true, message: userFacingErrorMessage(error, error.message || 'Could not generate mock data. Try again.') });
     } finally {
-      setBusy(false);
+      setBusy('');
+    }
+  };
+
+  const reset = async (event) => {
+    event.preventDefault();
+    if (busy || confirmation !== 'RESET') return;
+    setBusy('reset');
+    setStatus(null);
+    try {
+      await httpsCallable(functions, 'resetDevCompanyData', { timeout: 540000 })({ companyId, confirmation });
+      setConfirmingReset(false);
+      setConfirmation('');
+      setResetVersion(version => version + 1);
+      setStatus({ message: 'The company was reset. You can load new mock setup data whenever you’re ready.' });
+    } catch (error) {
+      setStatus({ error: true, message: userFacingErrorMessage(error, error.message || 'Could not finish the reset. Try again.') });
+    } finally {
+      setBusy('');
     }
   };
 
   return (
     <div className="mb-6 space-y-5">
-      <form onSubmit={generate} className="space-y-3">
-        <DevMockDataOptions days={days} onDaysChange={setDays} disabled={busy} />
-        <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={busy} className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
-            {busy ? 'Generating…' : 'Generate mock history'}
+      <DevMockDataOptions days={days} onDaysChange={setDays} disabled={Boolean(busy)}>
+        <div className="flex flex-wrap items-start gap-3">
+          <button type="button" disabled={Boolean(busy) || confirmingReset} onClick={() => generate('setup')} className={primaryClass}>
+            {busy === 'setup' ? 'Adding setup data…' : 'Add mock setup data'}
           </button>
-          {status && <p role={status.error ? 'alert' : 'status'} className={status.error ? 'text-sm text-rose-800' : 'text-sm text-slate-700'}>{status.message}</p>}
+          <button type="button" disabled={Boolean(busy) || confirmingReset} onClick={() => generate('history')} className={primaryClass}>
+            {busy === 'history' ? 'Generating history…' : 'Generate mock history'}
+          </button>
+          <button type="button" disabled={Boolean(busy) || confirmingReset} onClick={() => setConfirmingReset(true)} className={warningClass}>
+            Reset dev company
+          </button>
         </div>
-      </form>
-      <DevHomeownerBilling key={companyId} companyId={companyId} />
+        <p className="text-sm text-slate-700">Setup adds customers, properties, pools, staff, equipment, and routes. History adds completed weekday visits and sample activity. It also loads setup data if needed.</p>
+        {confirmingReset && (
+          <form onSubmit={reset} className="space-y-3 rounded-md border border-rose-300 bg-rose-50 p-4">
+            <p className="text-sm font-semibold text-rose-950">Reset this development company to its starter settings?</p>
+            <p className="text-sm text-rose-900">
+              This clears company records, uploads, and staff access, including data you entered yourself.
+              Your owner login, company profile, and Stripe sandbox connection are kept.
+            </p>
+            <label htmlFor={daysInputId} className="block text-sm font-medium text-rose-950">Type RESET to confirm</label>
+            <input id={daysInputId} autoFocus value={confirmation} onChange={event => setConfirmation(event.target.value)}
+              disabled={Boolean(busy)} className="rounded-md border border-rose-300 px-3 py-2 text-sm" />
+            <div className="flex flex-wrap gap-3">
+              <button type="submit" disabled={Boolean(busy) || confirmation !== 'RESET'} className={warningClass}>
+                {busy === 'reset' ? 'Resetting company…' : 'Confirm company reset'}
+              </button>
+              <button type="button" disabled={Boolean(busy)} onClick={() => { setConfirmingReset(false); setConfirmation(''); }}
+                className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold">Cancel</button>
+            </div>
+          </form>
+        )}
+        {status && <p role={status.error ? 'alert' : 'status'} className={status.error ? 'text-sm text-rose-800' : 'text-sm text-slate-700'}>{status.message}</p>}
+      </DevMockDataOptions>
+      <DevHomeownerBilling key={`${companyId}-${resetVersion}`} companyId={companyId} disabled={Boolean(busy) || confirmingReset} />
     </div>
   );
 }
 
-function DevHomeownerBilling({ companyId }) {
+function DevHomeownerBilling({ companyId, disabled }) {
   const titleId = useId();
   const [busy, setBusy] = useState(false);
   const [scenario, setScenario] = useState(null);
@@ -112,11 +169,11 @@ function DevHomeownerBilling({ companyId }) {
         chemical billing for a mock company if needed.
       </p>
       <div className="flex flex-wrap gap-3">
-        <button type="button" disabled={busy} onClick={() => prepare()} className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
+        <button type="button" disabled={busy || disabled} onClick={() => prepare()} className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
           {busy ? 'Preparing…' : scenario ? 'Generate a new password' : 'Prepare homeowner billing test'}
         </button>
         {scenario && (
-          <button type="button" disabled={busy} onClick={() => prepare(scenario.invoiceId)} className="rounded-md border border-blue-700 px-4 py-2 text-sm font-semibold text-blue-800 disabled:opacity-60">
+          <button type="button" disabled={busy || disabled} onClick={() => prepare(scenario.invoiceId)} className="rounded-md border border-blue-700 px-4 py-2 text-sm font-semibold text-blue-800 disabled:opacity-60">
             Create another test invoice
           </button>
         )}

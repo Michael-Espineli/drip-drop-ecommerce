@@ -6,6 +6,7 @@ import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import { buildCompanyPayType, defaultStopPayCategories, emptyWorkTypeForm, rateTypeOptions, resolveStopPayCategories, stackBehaviorOptions, supportedRateType, workCategoryOptions } from "../../../utils/payroll/payTypeSetup";
 import PayRequestsPanel from './PayRequestsPanel';
 import PayStatementDailySummary from "./PayStatementDailySummary";
+import StatementLineItemForm from "./StatementLineItemForm";
 import PayrollStopCompletion from "./PayrollStopCompletion";
 import CompanyPayrollRuns from "./CompanyPayrollRuns";
 import { EMPLOYEE_PAYROLL_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
@@ -649,6 +650,7 @@ const effectiveRateStatus = (rate, now) => {
 const rateStartMillis = (rate) => dateFromValue(rate.effectiveStartDate)?.getTime() || 0;
 
 const displayWorkTitle = (item) => {
+  if (item?.statementLineDescription) return item.statementLineDescription;
   if (item?.source === "workOfferIncentive") {
     return item.displayTitle || "Work Offer Incentive";
   }
@@ -680,6 +682,11 @@ const isLineItemVoided = (item) => Boolean(item?.voidedAt) || item?.calculationS
 const isStatementPaid = (statement) => Boolean(statement?.paidAt) || statement?.status === "paid";
 
 const isStatementVoided = (statement) => Boolean(statement?.voidedAt) || statement?.status === "voided";
+
+const canReviseStatement = (statement) => ["draft", "readyForReview", "approved"].includes(statement.status || "draft") &&
+  !isStatementPaid(statement) && !isStatementVoided(statement) && !statement.exportedAt;
+
+const isEmptyRevisedStatement = (statement) => statement.lineItemsRevision > 0 && !statement.lineItemIds?.length;
 
 const isStatementApproved = (statement) =>
   Boolean(statement?.approvedAt) || statement?.status === "approved" || isStatementPaid(statement);
@@ -1151,6 +1158,7 @@ const Payroll = ({ mode = "payroll" }) => {
   const [detailLineItem, setDetailLineItem] = useState(null);
   const lineReviewActionRef = useRef(false);
   const [detailStatement, setDetailStatement] = useState(null);
+  const statementDetailLoadRef = useRef(0);
   const [showZeroAmountStatementLines, setShowZeroAmountStatementLines] = useState(false);
   const [stopPayModal, setStopPayModal] = useState(null);
   const [rateMatrixEditMode, setRateMatrixEditMode] = useState(false);
@@ -1661,14 +1669,6 @@ const Payroll = ({ mode = "payroll" }) => {
     };
   };
 
-  const statementLineItemIds = (statement) => {
-    const ids = new Set(Array.isArray(statement.lineItemIds) ? statement.lineItemIds : []);
-    lineItems
-      .filter((item) => item.payStatementId === statement.id)
-      .forEach((item) => ids.add(item.id));
-    return [...ids];
-  };
-
   const setActionNotice = (message = "") => {
     notifyPayroll("success", message);
   };
@@ -1697,10 +1697,6 @@ const Payroll = ({ mode = "payroll" }) => {
       transaction.update(lineRef, changes);
       return changes;
     });
-  };
-
-  const updateLocalStatement = (id, payload) => {
-    setStatements((items) => items.map((item) => (item.id === id ? { ...item, ...payload } : item)));
   };
 
   const workerName = (technicianId) => {
@@ -2818,46 +2814,44 @@ const Payroll = ({ mode = "payroll" }) => {
     }
   };
 
-  const approveStatement = async (statement) => {
-    if (!recentlySelectedCompany || !statement?.id) return;
-    const actionKey = `approve-statement-${statement.id}`;
+  const saveStatementAction = async (statement, change, actionKey) => {
+    if (!recentlySelectedCompany || !statement?.id || !canManagePayroll || savingAction || statementActionRef.current) {
+      throw new Error("Wait for the current payroll action to finish and check your payroll access.");
+    }
+    statementActionRef.current = true;
+    const scope = previewScopeKey;
     setSavingAction(actionKey);
-    setActionNotice();
-
     try {
-      const approvalPayload = buildApprovalPayload();
-      const statementPayload = { ...approvalPayload, status: "approved" };
-      const linePayload = { ...approvalPayload, calculationStatus: "approved" };
-      const batch = writeBatch(db);
-      const statementRef = doc(db, "companies", recentlySelectedCompany, "technicianPayStatements", statement.id);
-      batch.update(statementRef, statementPayload);
+      const result = await technicianWorkflow("managePayrollStatement", { companyId: recentlySelectedCompany,
+        statementId: statement.id, expectedRevision: statement.lineItemsRevision ?? 0, ...change });
+      if (previewScopeRef.current !== scope) return;
+      const changedLines = new Map(result.lineItems.map(item => [item.id, item]));
+      if (result.changedLine) changedLines.set(result.changedLine.id, result.changedLine);
+      setStatements(items => items.map(item => item.id === statement.id ? result.statement : item));
+      setDetailStatement(current => current?.type === "statement" && current.statement.id === statement.id
+        ? { type: "statement", statement: result.statement, lineItems: [...result.lineItems].sort(
+            (a, b) => (dateFromValue(a.completedDate)?.getTime() || 0) - (dateFromValue(b.completedDate)?.getTime() || 0)
+          ) } : current);
+      setLineItems(items => items.map(item => changedLines.get(item.id) || item));
+      setDetailLineItem(item => changedLines.get(item?.id) || item);
+      if (result.changedLine) {
+        setStatementPreview(null);
+        resetLineItemPaging();
+        if (change.amountCents === 0) setShowZeroAmountStatementLines(true);
+      }
+    } finally {
+      statementActionRef.current = false;
+      setSavingAction("");
+    }
+  };
 
-      const eligibleLineIds = statementLineItemIds(statement).filter((id) => {
-        const line = lineItems.find((item) => item.id === id);
-        return !line || (line.calculationStatus !== "paid" && line.calculationStatus !== "voided");
-      });
-
-      eligibleLineIds.forEach((id) => {
-        const lineRef = doc(db, "companies", recentlySelectedCompany, "technicianPayLineItems", id);
-        batch.update(lineRef, linePayload);
-      });
-
-      await batch.commit();
-      updateLocalStatement(statement.id, statementPayload);
-      setDetailStatement((current) =>
-        current?.type === "statement" && current?.statement?.id === statement.id
-          ? { ...current, statement: { ...current.statement, ...statementPayload } }
-          : current
-      );
-      setLineItems((items) =>
-        items.map((item) => (eligibleLineIds.includes(item.id) ? { ...item, ...linePayload } : item))
-      );
+  const approveStatement = async (statement) => {
+    setActionNotice();
+    try {
+      await saveStatementAction(statement, { action: "approve" }, `approve-statement-${statement.id}`);
       setActionNotice("Statement approved.");
     } catch (err) {
-      console.error("Error approving payroll statement:", err);
-      setActionFailure("Could not approve that payroll statement.");
-    } finally {
-      setSavingAction("");
+      setActionFailure(userFacingErrorMessage(err, err.message || "Could not approve that payroll statement."));
     }
   };
 
@@ -2908,64 +2902,15 @@ const Payroll = ({ mode = "payroll" }) => {
   };
 
   const markStatementPaid = async (statement) => {
-    if (!recentlySelectedCompany || !statement?.id) return;
-    const actionKey = `pay-statement-${statement.id}`;
-    setSavingAction(actionKey);
     setActionNotice();
-
     try {
-      const paymentPayload = buildPaymentPayload();
-      const approvalPayload = statement.approvedAt ? {} : buildApprovalPayload();
-      const statementPayload = {
-        ...approvalPayload,
-        ...paymentPayload,
-        status: "paid",
-      };
-      const linePaymentPayload = {
-        ...paymentPayload,
-        calculationStatus: "paid",
-        payStatementId: statement.id,
-      };
-      const batch = writeBatch(db);
-      const statementRef = doc(db, "companies", recentlySelectedCompany, "technicianPayStatements", statement.id);
-      batch.update(statementRef, statementPayload);
-
-      const linkedLineIds = statementLineItemIds(statement);
-      linkedLineIds.forEach((id) => {
-        const line = lineItems.find((item) => item.id === id);
-        const lineApprovalPayload = line?.approvedAt ? {} : approvalPayload;
-        const lineRef = doc(db, "companies", recentlySelectedCompany, "technicianPayLineItems", id);
-        batch.update(lineRef, {
-          ...lineApprovalPayload,
-          ...linePaymentPayload,
-        });
-      });
-
-      await batch.commit();
-      updateLocalStatement(statement.id, statementPayload);
-      setDetailStatement((current) =>
-        current?.type === "statement" && current?.statement?.id === statement.id
-          ? { ...current, statement: { ...current.statement, ...statementPayload } }
-          : current
-      );
-      setLineItems((items) =>
-        items.map((item) =>
-          linkedLineIds.includes(item.id)
-            ? {
-              ...item,
-              ...(item.approvedAt ? {} : approvalPayload),
-              ...linePaymentPayload,
-            }
-            : item
-        )
-      );
+      const { paidAt, paymentReference, paidNotes } = buildPaymentPayload();
+      await saveStatementAction(statement, { action: "markPaid", paidAtMillis: paidAt.getTime(),
+        paymentReference, paidNotes }, `pay-statement-${statement.id}`);
       setPaymentModal(null);
       setActionNotice("Statement marked paid.");
     } catch (err) {
-      console.error("Error marking payroll statement paid:", err);
-      setActionFailure("Could not mark that payroll statement paid.");
-    } finally {
-      setSavingAction("");
+      setActionFailure(userFacingErrorMessage(err, err.message || "Could not mark that payroll statement paid."));
     }
   };
 
@@ -3078,51 +3023,57 @@ const Payroll = ({ mode = "payroll" }) => {
   };
 
   const openStatementDetail = async (statement) => {
+    const loadId = ++statementDetailLoadRef.current;
+    const scope = previewScopeKey;
+    const currentLoad = () => statementDetailLoadRef.current === loadId && previewScopeRef.current === scope;
     setShowZeroAmountStatementLines(false);
-    const knownLines = lineItemsForStatement(statement);
-    const knownLineIds = new Set(knownLines.map((item) => item.id));
-    const statementLineIds = Array.isArray(statement.lineItemIds) ? statement.lineItemIds : [];
-    const missingLineIds = statementLineIds.filter((id) => id && !knownLineIds.has(id));
-
     setDetailStatement({
       type: "statement",
       statement,
-      lineItems: knownLines,
-      loadingLineItems: missingLineIds.length > 0,
+      lineItems: lineItemsForStatement(statement),
+      loadingLineItems: true,
     });
 
-    if (missingLineIds.length === 0) return;
-
     try {
+      const root = ["companies", recentlySelectedCompany];
+      const [latest, linked] = await Promise.all([
+        getDoc(doc(db, ...root, "technicianPayStatements", statement.id)),
+        getDocs(query(collection(db, ...root, "technicianPayLineItems"), where("payStatementId", "==", statement.id))),
+      ]);
+      if (!currentLoad()) return;
+      if (!latest.exists()) throw new Error("This pay statement no longer exists.");
+      const fresh = { ...latest.data(), id: statement.id };
+      const linesById = new Map(linked.docs.map(row => [row.id, { ...row.data(), id: row.id }]));
+      const missingLineIds = (fresh.lineItemIds || []).filter(id => !linesById.has(id));
       const fetchedLines = await fetchLineItemsByIds(missingLineIds);
-      const linesById = new Map([...knownLines, ...fetchedLines].map((item) => [item.id, item]));
+      if (!currentLoad()) return;
+      fetchedLines.forEach(item => linesById.set(item.id, item));
       const nextLines = [...linesById.values()].sort(
         (a, b) => (dateFromValue(a.completedDate)?.getTime() || 0) - (dateFromValue(b.completedDate)?.getTime() || 0)
       );
-
-      setDetailStatement((current) =>
-        current?.type === "statement" && current?.statement?.id === statement.id
-          ? { ...current, lineItems: nextLines, loadingLineItems: false }
-          : current
-      );
+      setStatements(items => items.map(item => item.id === statement.id ? fresh : item));
+      setDetailStatement(current => current?.type === "statement" && current.statement.id === statement.id
+        ? { type: "statement", statement: fresh, lineItems: nextLines, lineLoadFailed: missingLineIds.some(id => !linesById.has(id)) }
+        : current);
     } catch (err) {
+      if (!currentLoad()) return;
       console.error("Error loading statement line items:", err);
       setDetailStatement((current) =>
         current?.type === "statement" && current?.statement?.id === statement.id
-          ? { ...current, loadingLineItems: false }
+          ? { ...current, loadingLineItems: false, lineLoadFailed: true }
           : current
       );
-      setActionFailure("Could not load that statement's line items.");
     }
   };
 
   const closeStatementDetail = () => {
     if (savingAction) return;
+    statementDetailLoadRef.current += 1;
     setDetailStatement(null);
     setShowZeroAmountStatementLines(false);
   };
 
-  const renderStatementLineItemsTable = (items, emptyMessage = "No line items found.") => (
+  const renderStatementLineItemsTable = (items, emptyMessage, onEdit, editing) => (
     <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
       <table className="min-w-full divide-y divide-slate-200 text-sm">
         <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -3132,23 +3083,33 @@ const Payroll = ({ mode = "payroll" }) => {
             <th className="px-4 py-3">Customer</th>
             <th className="px-4 py-3">Status</th>
             <th className="px-4 py-3 text-right">Amount</th>
+            {onEdit && <th className="px-4 py-3 text-right">Actions</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
           {items.length === 0 ? (
             <tr>
-              <td colSpan={5} className="px-4 py-6 text-center text-slate-500">{emptyMessage}</td>
+              <td colSpan={onEdit ? 6 : 5} className="px-4 py-6 text-center text-slate-500">{emptyMessage}</td>
             </tr>
           ) : items.map((item) => (
             <tr key={item.id} className="even:bg-slate-50/70">
               <td className="whitespace-nowrap px-4 py-3 text-slate-600">{shortDate(item.completedDate)}</td>
               <td className="px-4 py-3 text-slate-700">
                 <div className="font-medium text-slate-900">{displayWorkTitle(item)}</div>
-                <div className="text-xs text-slate-500">{rateTypeLabel(item)} · {Number(item.quantity || 0)} {item.quantityUnit || "each"}</div>
+                <div className="text-xs text-slate-500">{item.payrollSource === "statementCustom" ? "Custom item"
+                  : item.statementLineDescription ? "Manually edited" : `${rateTypeLabel(item)} · ${Number(item.quantity || 0)} ${item.quantityUnit || "each"}`}</div>
               </td>
               <td className="px-4 py-3 text-slate-600">{item.customerName || item.serviceLocationAddress || "-"}</td>
               <td className="whitespace-nowrap px-4 py-3"><StatusPill status={isLineItemPaid(item) ? "paid" : item.calculationStatus} /></td>
               <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">{moneyFromCents(item.totalAmountCents)}</td>
+              {onEdit && <td className="px-4 py-3">
+                {!isLineItemVoided(item) && <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => onEdit("editLineItem", item)} aria-label={`Edit ${displayWorkTitle(item)}`}
+                    disabled={Boolean(editing || savingAction)} className="rounded px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50">Edit</button>
+                  <button type="button" onClick={() => onEdit("removeLineItem", item)} aria-label={`Remove ${displayWorkTitle(item)}`}
+                    disabled={Boolean(editing || savingAction)} className="rounded px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">Remove</button>
+                </div>}
+              </td>}
             </tr>
           ))}
         </tbody>
@@ -3585,7 +3546,7 @@ const Payroll = ({ mode = "payroll" }) => {
                           <button
                             type="button"
                             onClick={() => approveStatement(statement)}
-                            disabled={!canManagePayroll || isApproved || Boolean(savingAction)}
+                            disabled={!canManagePayroll || isApproved || isEmptyRevisedStatement(statement) || Boolean(savingAction)}
                             className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {savingAction === `approve-statement-${statement.id}` ? "Saving" : "Approve"}
@@ -3593,7 +3554,7 @@ const Payroll = ({ mode = "payroll" }) => {
                           <button
                             type="button"
                             onClick={() => openPaymentModal("statement", statement)}
-                            disabled={!canManagePayroll || Boolean(savingAction)}
+                            disabled={!canManagePayroll || isEmptyRevisedStatement(statement) || Boolean(savingAction)}
                             className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             Mark Paid
@@ -3632,6 +3593,11 @@ const Payroll = ({ mode = "payroll" }) => {
     const group = detail.group || {};
     const isPaid = !isCandidate && isStatementPaid(statement);
     const isApproved = !isCandidate && isStatementApproved(statement);
+    const canEditItems = !isCandidate && canManagePayroll && canReviseStatement(statement) && !detail.loadingLineItems &&
+      !detail.lineLoadFailed && !summary.lines.some(item => isLineItemPaid(item) || item.exportBatchId);
+    const statementActionsDisabled = !canManagePayroll || Boolean(savingAction || detail.editor || detail.loadingLineItems || detail.lineLoadFailed) || isEmptyRevisedStatement(statement);
+    const openLineEditor = (action, item) => setDetailStatement(current => ({ ...current,
+      editor: { action, item, title: item ? displayWorkTitle(item) : "" } }));
     const createActionKey = `create-statement-${group.key}`;
 
     return (
@@ -3662,7 +3628,7 @@ const Payroll = ({ mode = "payroll" }) => {
                   <button
                     type="button"
                     onClick={() => approveStatement(statement)}
-                    disabled={!canManagePayroll || isApproved || Boolean(savingAction)}
+                    disabled={statementActionsDisabled || isApproved}
                     className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {savingAction === `approve-statement-${statement.id}` ? "Saving" : "Approve Statement"}
@@ -3674,7 +3640,7 @@ const Payroll = ({ mode = "payroll" }) => {
                       setDetailStatement(null);
                       openPaymentModal("statement", statement);
                     }}
-                    disabled={!canManagePayroll || Boolean(savingAction)}
+                    disabled={statementActionsDisabled}
                     className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Mark Paid
@@ -3684,7 +3650,8 @@ const Payroll = ({ mode = "payroll" }) => {
               <button
                 type="button"
                 onClick={closeStatementDetail}
-                className="rounded-md px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100"
+                disabled={Boolean(savingAction)}
+                className="rounded-md px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
               >
                 Close
               </button>
@@ -3714,22 +3681,35 @@ const Payroll = ({ mode = "payroll" }) => {
                       Review each payroll line before {isCandidate ? "creating" : "approving"} this statement.
                     </p>}
                   </div>
-                  {zeroAmountLines.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowZeroAmountStatementLines((value) => !value)}
-                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      {showZeroAmountStatementLines ? "Hide 0 Amount Line Items" : "Show 0 Amount Line Items"}
-                    </button>
-                  ) : null}
+                  <div className="flex flex-wrap gap-2">
+                    {zeroAmountLines.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowZeroAmountStatementLines((value) => !value)}
+                        className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        {showZeroAmountStatementLines ? "Hide 0 Amount Line Items" : "Show 0 Amount Line Items"}
+                      </button>
+                    )}
+                    {canEditItems && <button type="button" onClick={() => openLineEditor("addLineItem")}
+                      disabled={Boolean(detail.editor || savingAction)}
+                      className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50">
+                      Add Custom Item
+                    </button>}
+                  </div>
                 </div>
+                {detail.lineLoadFailed && <p role="alert" className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  Some statement items could not be loaded. Close and reopen the statement to try again.
+                </p>}
                 {detail.loadingLineItems ? (
                   <div className="mb-3 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700">
                     Loading statement line items...
                   </div>
                 ) : null}
-                {renderStatementLineItemsTable(visibleStatementLines, lineItemsEmptyMessage)}
+                {detail.editor && <StatementLineItemForm editor={detail.editor} saving={Boolean(savingAction)} resetsApproval={isApproved}
+                  onCancel={() => setDetailStatement(current => ({ ...current, editor: null }))}
+                  onSave={change => saveStatementAction(statement, change, "save-statement-item")} />}
+                {renderStatementLineItemsTable(visibleStatementLines, lineItemsEmptyMessage, canEditItems ? openLineEditor : null, detail.editor)}
               </div>
             </div>
 

@@ -36,7 +36,7 @@ function createPayrollStatements(db) {
     if (!company.exists || company.data().ownerId !== uid && !active) fail("permission-denied", "Active company payroll access is required.");
     const administrator = company.data().ownerId === uid || ["owner", "admin", "manager"].includes(String(member.roleName || "").trim().toLowerCase());
     const role = !administrator && active && validId(member.roleId) ? await transaction.get(companyRef.collection("roles").doc(member.roleId)) : null;
-    if (!administrator && !(role?.data()?.permissionIdList || []).map(String).includes("424")) fail("permission-denied", "Manage Payroll permission is required to generate statements.");
+    if (!administrator && !(role?.data()?.permissionIdList || []).map(String).includes("424")) fail("permission-denied", "Manage Payroll permission is required.");
   }
 
   async function preview(request) {
@@ -155,7 +155,156 @@ function createPayrollStatements(db) {
     });
   }
 
-  return { preview, create };
+  async function manage(request) {
+    const uid = request.auth?.uid;
+    if (!uid) fail("unauthenticated", "Sign in to manage payroll statements.");
+    const { companyId, statementId, action, expectedRevision, lineItemId, requestId, amountCents, paidAtMillis } = request.data || {};
+    const revising = ["addLineItem", "editLineItem", "removeLineItem"].includes(action);
+    const writingAmount = action === "addLineItem" || action === "editLineItem";
+    const description = typeof request.data?.description === "string" ? request.data.description.trim() : "";
+    if (!validId(companyId) || !validId(statementId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+      (!revising && !["approve", "markPaid"].includes(action)) ||
+      (revising && (typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(requestId))) ||
+      (["editLineItem", "removeLineItem"].includes(action) && !validId(lineItemId)) ||
+      (writingAmount && (!description || description.length > 160 || !Number.isSafeInteger(amountCents))) ||
+      (action === "markPaid" && (!Number.isSafeInteger(paidAtMillis) || !Number.isFinite(new Date(paidAtMillis).getTime()) ||
+        [request.data.paymentReference, request.data.paidNotes].some(value => value != null && typeof value !== "string")))) {
+      fail("invalid-argument", "Provide a valid statement and line item or payment details.");
+    }
+    const companyRef = db.collection("companies").doc(companyId);
+    const statementRef = companyRef.collection("technicianPayStatements").doc(statementId);
+    const pay = companyRef.collection("technicianPayLineItems");
+    const fingerprint = revising ? JSON.stringify([action, expectedRevision, lineItemId, description, amountCents]) : null;
+
+    return db.runTransaction(async transaction => {
+      await authorize(transaction, companyRef, uid);
+      const snapshot = await transaction.get(statementRef);
+      if (!snapshot.exists) fail("not-found", "This pay statement no longer exists.");
+      const statement = { ...snapshot.data(), id: snapshot.id };
+      const revision = statement.lineItemsRevision ?? 0;
+      const previousChange = revising && statement.lastLineItemChange?.requestId === requestId ? statement.lastLineItemChange : null;
+      if (previousChange && (previousChange.fingerprint !== fingerprint || previousChange.changedByUserId !== uid)) {
+        fail("already-exists", "This statement change request has already been used.");
+      }
+      const retry = previousChange && revision === expectedRevision + 1;
+      if (!retry && revision !== expectedRevision) fail("aborted", "This statement changed. Reopen it to review the latest items and total.");
+      if (statement.paidAt || statement.voidedAt || ["paid", "voided"].includes(statement.status)) {
+        fail("failed-precondition", "This statement is already paid or voided.");
+      }
+      if (revising && (statement.exportedAt || !["draft", "readyForReview", "approved"].includes(statement.status || "draft"))) {
+        fail("failed-precondition", "Only draft, review, or approved statements can be edited before export.");
+      }
+
+      if (!validId(statement.technicianId) || (statement.companyId && statement.companyId !== companyId) ||
+        (statement.lineItemIds != null && (!Array.isArray(statement.lineItemIds) || !statement.lineItemIds.every(validId)))) {
+        fail("failed-precondition", "The statement's payroll links need review.");
+      }
+      const ids = [...new Set(statement.lineItemIds || [])];
+      const limit = revising ? STATEMENT_LINE_LIMIT : 499;
+      const linked = await transaction.get(pay.where("payStatementId", "==", statementId).limit(limit + 1));
+      const lines = new Map(linked.docs.map(doc => [doc.id, { ...doc.data(), id: doc.id }]));
+      if (new Set([...ids, ...lines.keys()]).size > limit) {
+        fail("failed-precondition", `This statement exceeds the ${limit}-item limit.`);
+      }
+      const missing = await Promise.all(ids.filter(id => !lines.has(id)).map(id => transaction.get(pay.doc(id))));
+      missing.forEach(doc => {
+        if (!doc.exists) fail("failed-precondition", "A linked payroll item is missing from this statement.");
+        lines.set(doc.id, { ...doc.data(), id: doc.id });
+      });
+      for (const line of lines.values()) {
+        if (line.technicianId !== statement.technicianId || (line.companyId && line.companyId !== companyId) ||
+          (line.payStatementId && line.payStatementId !== statementId)) {
+          fail("failed-precondition", "A payroll item belongs to another statement or technician.");
+        }
+      }
+      const result = (updatedStatement, changedLine = null) => jsonValue({ statement: updatedStatement,
+        lineItems: [...lines.values()].sort((a, b) => a.id.localeCompare(b.id)), changedLine });
+      if (retry) {
+        const id = previousChange.lineItemId;
+        const savedLine = lines.get(id) || (await transaction.get(pay.doc(id))).data();
+        return result(statement, savedLine ? { ...savedLine, id } : null);
+      }
+
+      const now = new Date();
+      const approval = { approvedAt: now, approvedByUserId: uid };
+      const live = line => !line.voidedAt && line.calculationStatus !== "voided";
+      const paid = line => line.paidAt || line.calculationStatus === "paid";
+      if (!revising) {
+        const activeLines = [...lines.values()].filter(live);
+        if (revision > 0 && !activeLines.length) fail("failed-precondition", "Add a line item before approving or marking this statement paid.");
+        const payment = action === "markPaid" ? {
+          paidAt: new Date(paidAtMillis), paidByUserId: uid, paymentMode: "manual", paymentSource: "manual",
+          paymentReference: request.data.paymentReference?.trim() || null,
+          externalReferenceId: request.data.paymentReference?.trim() || null, paidNotes: request.data.paidNotes?.trim() || null,
+        } : null;
+        const statementPatch = payment ? { ...(statement.approvedAt ? {} : approval), ...payment, status: "paid" }
+          : { ...approval, status: "approved" };
+        for (const line of activeLines.filter(line => !paid(line))) {
+          if (typeof line.exportBatchId === "string" && line.exportBatchId.startsWith("payrollRun_")) {
+            fail("failed-precondition", "This item is reserved for a payroll run.");
+          }
+          const patch = payment ? { ...(line.approvedAt || statement.approvedAt ? {} : approval), ...payment,
+            calculationStatus: "paid", payStatementId: statementId } : { ...approval, calculationStatus: "approved" };
+          lines.set(line.id, { ...line, ...patch });
+          transaction.set(pay.doc(line.id), patch, { merge: true });
+        }
+        transaction.set(statementRef, statementPatch, { merge: true });
+        return result({ ...statement, ...statementPatch });
+      }
+
+      if ([...lines.values()].some(line => paid(line) || line.exportBatchId)) {
+        fail("failed-precondition", "This statement contains a paid or exported line item.");
+      }
+      const id = action === "addLineItem" ? `comp_pay_stmt_manual_${createHash("sha256").update(JSON.stringify([statementId, requestId])).digest("hex")}` : lineItemId;
+      const before = lines.get(id);
+      let patch;
+      if (action === "addLineItem") {
+        if (lines.size >= STATEMENT_LINE_LIMIT) fail("failed-precondition", `A statement can contain up to ${STATEMENT_LINE_LIMIT} items.`);
+        const completedDate = asTimestamp(statement.endDate);
+        if (!completedDate?.toDate) fail("failed-precondition", "The statement needs a valid end date before adding custom items.");
+        if ((await transaction.get(pay.doc(id))).exists) fail("already-exists", "This custom payroll item already exists.");
+        patch = {
+          id, companyId, technicianId: statement.technicianId, technicianName: statement.technicianName || "",
+          workerType: statement.workerType || "notAssigned", source: "manualAdjustment", payrollSource: "statementCustom",
+          rateType: "manual", payBasis: "manualAdjustment", quantity: 1, quantityUnit: "each", calculationStatus: "approved",
+          completedDate, calculatedAt: now, ...approval,
+        };
+      } else if (!before || !live(before)) {
+        fail("failed-precondition", "This line item is no longer available on the statement.");
+      }
+
+      const custom = action === "addLineItem" || before?.payrollSource === "statementCustom";
+      if (action === "removeLineItem") {
+        patch = { payStatementId: null, payStatementReference: null,
+          ...(custom ? { calculationStatus: "voided", voidedAt: now, voidedByUserId: uid } : {}) };
+      } else {
+        patch = { ...patch, payStatementId: statementId, totalAmountCents: amountCents, statementLineDescription: description,
+          ...(custom ? { rateAmountCents: amountCents, payTypeName: description, workTypeName: description } : {}) };
+      }
+      patch.statementLineChangedAt = now;
+      patch.statementLineChangedByUserId = uid;
+      if (before && before.originalStatementLineAmountCents === undefined) {
+        patch.originalStatementLineAmountCents = before.totalAmountCents ?? null;
+      }
+      const after = { ...before, ...patch };
+      if (action === "removeLineItem") lines.delete(id);
+      else lines.set(id, after);
+      const amounts = [...lines.values()].filter(live).map(line => Number(line.totalAmountCents));
+      const subtotalCents = amounts.reduce((sum, amount) => sum + amount, 0);
+      const totalCents = subtotalCents + Number(statement.adjustmentCents ?? 0);
+      if (!amounts.every(Number.isSafeInteger) || !Number.isSafeInteger(totalCents) || !Number.isSafeInteger(subtotalCents)) {
+        fail("failed-precondition", "The statement contains an invalid pay amount.");
+      }
+      const statementPatch = { lineItemIds: [...lines.keys()], subtotalCents, totalCents, lineItemsRevision: revision + 1,
+        lastLineItemChange: { requestId, fingerprint, lineItemId: id, changedAt: now, changedByUserId: uid },
+        ...(statement.approvedAt || statement.status === "approved" ? { status: "draft", approvedAt: null, approvedByUserId: null } : {}) };
+      transaction.set(pay.doc(id), patch, { merge: true });
+      transaction.set(statementRef, statementPatch, { merge: true });
+      return result({ ...statement, ...statementPatch }, after);
+    });
+  }
+
+  return { preview, create, manage };
 }
 
 module.exports = { createPayrollStatements, PREVIEW_PAGE_SIZE, STATEMENT_LINE_LIMIT };

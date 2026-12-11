@@ -22,7 +22,7 @@ function fixture() {
   return db;
 }
 
-const request = (days, uid = owner) => ({ auth: { uid }, data: { companyId, days } });
+const request = (days, uid = owner, action) => ({ auth: { uid }, data: { companyId, days, action } });
 const generator = (db, now = today, projectId = 'the-pool-app-dev') => createDevCompanyMockData(db, { projectId, now: () => now });
 const mockRows = (db, prefix) => [...db.records].filter(([path, record]) =>
   path.startsWith(prefix) && !path.slice(prefix.length).includes('/') && record.devMockData).map(([, record]) => record);
@@ -39,17 +39,36 @@ test('only the development project and the company owner can add mock data', asy
 
 test('the requested history uses linked, non-deliverable records and is safe to repeat or extend', async () => {
   const db = fixture();
-  const [initial, concurrent] = await Promise.all([generator(db)(request(2)), generator(db)(request(2))]);
-  assert.ok(initial.created + concurrent.created > 0);
-  assert.equal(initial.created * concurrent.created, 0);
+  const running = generator(db)(request(2, owner, 'setup'));
+  await assert.rejects(generator(db)(request(2)), { code: 'aborted' });
+  const initial = await running;
+  assert.ok(initial.created > 0);
+  assert.equal(mockRows(db, `companies/${companyId}/stopData/`).length, 0);
+  assert.equal(mockRows(db, 'salesInvoices/').length, 0);
+  const history = await generator(db)(request(2, owner, 'history'));
+  assert.equal(history.historyWeekdays, 1);
+  assert.equal((await generator(db)(request(2))).created, 0);
   const customers = mockRows(db, `companies/${companyId}/customers/`);
-  assert.deepEqual(customers.map(row => row.lastName), ['Baggins', 'Gamgee', 'Organa', 'Skywalker', 'Parker', 'Khan']);
+  assert.equal(customers.length, 75);
+  assert.equal(new Set(customers.map(row => row.email)).size, 75);
+  assert.deepEqual(customers.slice(0, 6).map(row => row.lastName), ['Baggins', 'Gamgee', 'Organa', 'Skywalker', 'Parker', 'Khan']);
   assert.ok(customers.every(row => row.email.endsWith('.example.test')));
   const settings = mockRows(db, `companies/${companyId}/settings/emailConfiguration/customerConfiguration/`);
-  assert.equal(settings.length, 6);
+  assert.equal(settings.length, 75);
   assert.ok(settings.every(row => row.emailIsOn === false));
   const recurringStops = mockRows(db, `companies/${companyId}/recurringServiceStop/`);
   assert.equal(recurringStops.length, customers.length);
+  const routes = mockRows(db, `companies/${companyId}/recurringRoutes/`);
+  const technicians = mockRows(db, `companies/${companyId}/companyUsers/`);
+  assert.equal(technicians.length, 3);
+  assert.equal(routes.length, 15);
+  assert.equal(new Set(routes.flatMap(route => route.rssIds)).size, 75);
+  for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']) {
+    const daily = routes.filter(route => route.day === day);
+    assert.equal(new Set(daily.map(route => route.techId)).size, 3);
+    assert.equal(daily.reduce((count, route) => count + route.rssIds.length, 0), 15);
+    assert.ok(new Set(daily.map(route => route.rssIds.length)).size > 1);
+  }
   for (const stop of recurringStops) {
     assert.equal(stop.frequency, 'Weekly');
     assert.ok(stop.day);
@@ -74,11 +93,11 @@ test('the requested history uses linked, non-deliverable records and is safe to 
   db.set(`companies/${companyId}/customers/${customers[0].id}`, { billingNotes: 'Edited sample' }, { merge: true });
   const dosagePath = `companies/${companyId}/stopData/`;
   const stopPath = `companies/${companyId}/serviceStops/`;
-  assert.equal(mockRows(db, dosagePath).length, 2);
+  assert.equal(mockRows(db, dosagePath).length, 15);
   const result = await generator(db)(request(5));
   assert.ok(result.created > 0);
-  assert.equal(mockRows(db, dosagePath).length, 5);
-  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus === 'Finished').length, 5);
+  assert.equal(mockRows(db, dosagePath).length, 45);
+  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus === 'Finished').length, 45);
   assert.equal(mockRows(db, `companies/${companyId}/customers/`)[0].billingNotes, 'Edited sample');
   assert.equal(db.records.get(`companies/${companyId}/customers/real`).billingNotes, 'Keep this');
   const invoices = mockRows(db, 'salesInvoices/');
@@ -94,19 +113,19 @@ test('the requested history uses linked, non-deliverable records and is safe to 
   }
   const nextDay = new Date('2026-12-10T03:00:00Z');
   await generator(db, nextDay)(request(5));
-  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus === 'Finished').length, 6);
-  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus !== 'Finished').length, 1);
+  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus === 'Finished').length, 60);
+  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus !== 'Finished').length, 75);
   assert.ok(mockRows(db, dosagePath).every(row => db.records.get(stopPath + row.serviceStopId).operationStatus === 'Finished'));
 });
 
-test('ninety days of history fit in one transaction and do not reuse another company’s IDs', async () => {
+test('ninety days of weekday history can span transactions and does not reuse another company’s IDs', async () => {
   const db = fixture();
   const result = await generator(db)(request(90));
-  assert.ok(result.created < 450);
-  assert.equal(mockRows(db, `companies/${companyId}/stopData/`).length, 90);
+  assert.ok(result.created > 2000);
+  assert.equal(mockRows(db, `companies/${companyId}/stopData/`).length, result.historyWeekdays * 15);
   db.set('companies/second-company', company);
   await generator(db)({ ...request(90), data: { companyId: 'second-company', days: 90 } });
-  assert.equal(mockRows(db, 'companies/second-company/stopData/').length, 90);
+  assert.equal(mockRows(db, 'companies/second-company/stopData/').length, result.historyWeekdays * 15);
   const invoices = mockRows(db, 'salesInvoices/');
   assert.ok(invoices.some(row => row.companyId === companyId));
   assert.ok(invoices.some(row => row.companyId === 'second-company'));

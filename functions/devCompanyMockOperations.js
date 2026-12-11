@@ -1,6 +1,6 @@
 const DEMO_ASSETS = 'https://the-pool-app-dev.web.app/dev-fixtures';
 
-function addMockOperations({ add, nested, company, companyName, households, prefix, techId, techName, day, dateSuffix }) {
+function addMockOperations({ add, nested, company, companyName, households, prefix, techId, techName, day, tripRouteId, tripDay }) {
   const date = day(-1, 10), end = day(-1, 11);
   const { site } = households[4];
   const { site: maintenanceSite } = households[0];
@@ -8,7 +8,7 @@ function addMockOperations({ add, nested, company, companyName, households, pref
   const equipmentId = `${prefix}_filter_0`, repairId = `${prefix}_repair`;
   const itemId = `${prefix}_shopping`, approvalId = `${prefix}_approval`;
   const receiptId = `${prefix}_receipt`, purchaseId = `${prefix}_purchase_receipt`;
-  const routeId = `${prefix}_fleet_trip`, shiftId = `${prefix}_shift`;
+  const shiftId = `${prefix}_shift`;
   const photoUrl = `${DEMO_ASSETS}/filter-inspection.png`;
   const reportUrl = `${DEMO_ASSETS}/inspection.html`;
 
@@ -58,22 +58,19 @@ function addMockOperations({ add, nested, company, companyName, households, pref
     nickName: 'Demo service van', make: 'Ford', model: 'Transit', year: '2022', plate: 'DEMO01',
     miles: 18420, status: 'Active', datePurchased: day(-2), assignedTechId: techId,
   });
-  nested('activeRoutes', routeId, {
-    techId, techName, name: 'Demo fleet trip', date, serviceDate: date, status: 'Finished',
-    serviceStopsIds: [`${prefix}_stop_${dateSuffix}`], totalStops: 1, finishedStops: 1,
-    vehicleId, vehicalId: vehicleId, vehicleLabel: 'Demo service van', distanceMiles: 3.4,
-    startTime: date, endTime: end, durationSeconds: 3600,
-  });
-  nested('activeRouteLogs', `${prefix}_trip_log`, {
-    activeRouteId: routeId, userId: techId, userName: techName, techId, techName, type: 'Driving', startTime: date,
-    endTime: end, startLatitude: 33.7475, startLongitude: -118.1782, endLatitude: 33.749, endLongitude: -118.176,
-    durationSeconds: 3600, current: false,
-  });
-  [[33.7475, -118.1782], [33.7483, -118.1772], [33.749, -118.176]].forEach(([latitude, longitude], index) => {
-    nested('activeRouteLocations', `${prefix}_track_${index}`, {
-      activeRouteId: routeId, userId: techId, latitude, longitude, time: new Date(date.getTime() + index * 600000),
+  if (tripRouteId) {
+    const tripStart = day(tripDay, 8), tripEnd = day(tripDay, 9);
+    nested('activeRouteLogs', `${prefix}_trip_log_${tripRouteId}`, {
+      activeRouteId: tripRouteId, userId: techId, userName: techName, techId, techName, type: 'Driving', startTime: tripStart,
+      endTime: tripEnd, startLatitude: 33.7475, startLongitude: -118.1782, endLatitude: 33.749, endLongitude: -118.176,
+      durationSeconds: 3600, current: false,
     });
-  });
+    [[33.7475, -118.1782], [33.7483, -118.1772], [33.749, -118.176]].forEach(([latitude, longitude], index) => {
+      nested('activeRouteLocations', `${prefix}_track_${tripRouteId}_${index}`, {
+        activeRouteId: tripRouteId, userId: techId, latitude, longitude, time: new Date(tripStart.getTime() + index * 600000),
+      });
+    });
+  }
   nested('shifts', shiftId, {
     techId, techName, date, startTime: date, endTime: end, isCurrent: false,
     hourlyRateSnapshot: 25, employeePayBasis: 'hourly',

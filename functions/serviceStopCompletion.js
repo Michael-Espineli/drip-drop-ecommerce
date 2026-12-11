@@ -393,3 +393,6 @@ exports.previewPayrollStatements = require("firebase-functions/v2/https").onCall
 exports.createPayrollStatement = require("firebase-functions/v2/https").onCall(
   { timeoutSeconds: 120 }, request => payrollStatements.create(request)
 );
+exports.managePayrollStatement = require("firebase-functions/v2/https").onCall(
+  { timeoutSeconds: 120 }, request => payrollStatements.manage(request)
+);

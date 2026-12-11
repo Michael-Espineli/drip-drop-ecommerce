@@ -15,10 +15,85 @@ const fixture = (extra = {}) => {
   const db = new MemoryFirestore({ [company]: { ownerId: "owner" }, ...extra });
   return { db, ...createPayrollStatements(db) };
 };
+const statementPath = `${company}/technicianPayStatements/statement`;
+const savedStatement = (extra = {}) => ({
+  companyId: "company", technicianId: "tech", technicianName: "Alex", startDate: new Date(start), endDate: new Date(end - 1),
+  status: "approved", approvedAt: new Date(start), approvedByUserId: "owner", lineItemIds: ["one"],
+  subtotalCents: 5000, adjustmentCents: 250, totalCents: 5250, ...extra,
+});
+const management = (action, extra = {}, uid = "owner") => ({ auth: uid ? { uid } : null, data: {
+  companyId: "company", statementId: "statement", action, expectedRevision: 0, ...extra,
+} });
 const summaryState = lines => ({
   technicianIds: [...new Set(lines.map(line => line.technicianId).filter(Boolean))],
   serviceStopIds: [...new Set(lines.map(line => line.serviceStopId).filter(Boolean))],
   totalAmountCents: lines.reduce((sum, line) => sum + Number(line.totalAmountCents), 0),
+});
+
+test("statement edits update cents and totals, preserve work, and return approved statements to draft", async () => {
+  const { db, manage } = fixture({ [statementPath]: savedStatement(), [pay + "one"]: row({ taskName: "Visit", serviceStopId: "stop" }),
+    [pay + "legacy"]: row({ payStatementId: "statement", totalAmountCents: 1200 }) });
+  const updated = await manage(management("editLineItem", { lineItemId: "one", amountCents: 6250, description: " Corrected visit ", requestId: "edit" }));
+  assert.equal(updated.statement.status, "draft");
+  assert.equal(updated.statement.approvedAt, null);
+  assert.equal(updated.statement.totalCents, 7700);
+  assert.deepEqual(new Set(updated.statement.lineItemIds), new Set(["one", "legacy"]));
+  assert.equal(updated.changedLine.statementLineDescription, "Corrected visit");
+  assert.equal(updated.changedLine.originalStatementLineAmountCents, 5000);
+  assert.equal(updated.changedLine.taskName, "Visit");
+  assert.equal(updated.changedLine.serviceStopId, "stop");
+
+  const removed = await manage(management("removeLineItem", { lineItemId: "one", expectedRevision: 1, requestId: "remove-work" }));
+  assert.equal(removed.statement.totalCents, 1450);
+  assert.deepEqual(removed.statement.lineItemIds, ["legacy"]);
+  assert.equal(db.records.get(pay + "one").payStatementId, null);
+  assert.equal(db.records.get(pay + "one").calculationStatus, "approved");
+});
+
+test("custom deductions are linked to the worker and period, retry safely, and are voided on removal", async () => {
+  const { db, manage } = fixture({ [statementPath]: savedStatement(), [pay + "one"]: row({ payStatementId: "statement" }) });
+  const add = management("addLineItem", { amountCents: -255, description: "Equipment deduction", requestId: "deduction" });
+  const first = await manage(add);
+  assert.deepEqual(await manage(add), first);
+  assert.equal(first.statement.totalCents, 4995);
+  const item = first.changedLine;
+  assert.equal(item.technicianId, "tech");
+  assert.equal(item.completedDate, end - 1);
+  assert.equal(item.rateAmountCents, -255);
+  assert.equal(item.payStatementId, "statement");
+  assert.equal(first.statement.lineItemsRevision, 1);
+  await assert.rejects(manage(management("markPaid", { paidAtMillis: start })), { code: "aborted" });
+  const remove = management("removeLineItem", { lineItemId: item.id, requestId: "remove-deduction", expectedRevision: 1 });
+  const removed = await manage(remove);
+  assert.deepEqual(await manage(remove), removed);
+  assert.equal(removed.statement.totalCents, 5250);
+  assert.equal(db.records.get(pay + item.id).calculationStatus, "voided");
+  assert.equal(db.records.get(pay + item.id).payStatementId, null);
+  const paid = await manage(management("markPaid", { paidAtMillis: start, expectedRevision: 2 }));
+  assert.equal(paid.statement.status, "paid");
+  assert.equal(db.records.get(pay + "one").calculationStatus, "paid");
+  assert.equal(db.records.get(pay + item.id).calculationStatus, "voided");
+});
+
+test("statement changes reject unauthorized, stale, finalized and inconsistent records without partial writes", async () => {
+  const edit = management("editLineItem", { lineItemId: "one", amountCents: 6200, description: "Corrected", requestId: "edit" });
+  const { db, manage } = fixture({ [statementPath]: savedStatement(), [pay + "one"]: row(),
+    "users/staff/userAccess/company": { roleId: "reader" }, [`${company}/roles/reader`]: { permissionIdList: [420] } });
+  await assert.rejects(manage({ ...edit, auth: { uid: "staff" } }), { code: "permission-denied" });
+  db.beforeCommit = () => db.set(statementPath, { status: "paid" }, { merge: true });
+  await assert.rejects(manage(edit), { code: "failed-precondition" });
+  assert.equal(db.records.get(pay + "one").totalAmountCents, 5000);
+  db.set(statementPath, savedStatement());
+  db.commitError = new Error("Transaction interrupted");
+  await assert.rejects(manage(edit), /Transaction interrupted/);
+  assert.equal(db.records.get(statementPath).totalCents, 5250);
+  assert.equal(db.records.get(pay + "one").totalAmountCents, 5000);
+  for (const change of [{ status: "exported" }, { exportedAt: new Date() }, { status: "voided" }]) {
+    await assert.rejects(fixture({ [statementPath]: savedStatement(change), [pay + "one"]: row() }).manage(edit), { code: "failed-precondition" });
+  }
+  for (const change of [{ technicianId: "foreign" }, { payStatementId: "other" }, { exportBatchId: "payrollRun_other" }, { paidAt: new Date() }]) {
+    await assert.rejects(fixture({ [statementPath]: savedStatement(), [pay + "one"]: row(change) }).manage(edit), { code: "failed-precondition" });
+  }
 });
 
 test("previews collect every eligible approved item beyond the first page and only record completion at the end", async () => {

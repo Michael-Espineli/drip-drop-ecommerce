@@ -2,7 +2,8 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
 const { initializeApp, deleteApp } = require('firebase/app');
-const { getFirestore, connectFirestoreEmulator, collection, getDocs, query, where, doc, writeBatch, terminate } = require('firebase/firestore');
+const { getFirestore, connectFirestoreEmulator, collection, getDocs, query, where, doc, writeBatch, updateDoc, terminate } = require('firebase/firestore');
+const { createPayrollStatements } = require('./payrollStatements');
 
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw Error('Local Firestore emulator required.');
 const projectId = 'demo-payroll-finish';
@@ -125,6 +126,52 @@ test('payroll-only, ordinary tech, revoked and outside users cannot bulk finish 
     await denied(getDocs(query(collection(store, prefix + 'serviceStops'), where('serviceDate', '>=', serviceDate))));
     await denied(finish(store, id));
   }
+});
+
+test('older clients cannot overwrite saved statement edits or relink removed work to that statement', async () => {
+  await seeded;
+  const statementPath = prefix + 'technicianPayStatements/revised', nextPath = prefix + 'technicianPayStatements/next';
+  const workPath = prefix + 'technicianPayLineItems/removed-work', customPath = prefix + 'technicianPayLineItems/removed-custom';
+  const batch = db.batch();
+  batch.set(db.doc(statementPath), { lineItemsRevision: 1, lineItemIds: ['retained'], subtotalCents: 1000, totalCents: 1000 });
+  batch.set(db.doc(nextPath), { lineItemIds: ['removed-work'], subtotalCents: 6000, totalCents: 6000 });
+  batch.set(db.doc(workPath), { statementLineChangedAt: completedAt, totalAmountCents: 6000, calculationStatus: 'approved', payStatementId: null });
+  batch.set(db.doc(customPath), { statementLineChangedAt: completedAt, payrollSource: 'statementCustom', calculationStatus: 'voided', voidedAt: completedAt });
+  await batch.commit();
+
+  await denied(updateDoc(doc(payroll, statementPath), { totalCents: 7000, lineItemIds: ['retained', 'removed-work'], status: 'paid' }));
+  await denied(updateDoc(doc(payroll, workPath), { totalAmountCents: 5000 }));
+  await denied(updateDoc(doc(payroll, workPath), { payStatementId: 'revised', calculationStatus: 'paid' }));
+  await denied(updateDoc(doc(payroll, customPath), { calculationStatus: 'approved' }));
+  await updateDoc(doc(payroll, workPath), { payStatementId: 'next' });
+  await updateDoc(doc(payroll, statementPath), { status: 'approved' });
+});
+
+test('statement management updates real Firestore links and rejects a stale payment after an edit', async () => {
+  await seeded;
+  const statementId = 'emulator-edit', workId = 'emulator-work';
+  const statement = db.doc(`${prefix}technicianPayStatements/${statementId}`);
+  const work = db.doc(`${prefix}technicianPayLineItems/${workId}`);
+  const batch = db.batch();
+  batch.set(statement, { companyId: 'company', technicianId: 'tech', technicianName: 'Alex', status: 'approved',
+    approvedAt: completedAt, startDate: serviceDate, endDate: completedAt, lineItemIds: [workId], subtotalCents: 2000, totalCents: 2000 });
+  batch.set(work, { companyId: 'company', technicianId: 'tech', calculationStatus: 'approved', totalAmountCents: 2000, payStatementId: statementId });
+  await batch.commit();
+
+  const { manage } = createPayrollStatements(db);
+  const command = (action, expectedRevision, data) => manage({ auth: { uid: 'payroll' }, data: {
+    companyId: 'company', statementId, action, expectedRevision, ...data,
+  } });
+  const deduction = await command('addLineItem', 0, { description: 'Deduction', amountCents: -125, requestId: 'deduction' });
+  assert.equal(deduction.statement.totalCents, 1875);
+  assert.equal(deduction.statement.status, 'draft');
+  await assert.rejects(command('markPaid', 0, { paidAtMillis: completedAt.getTime() }), { code: 'aborted' });
+  const removal = await command('removeLineItem', 1, { lineItemId: deduction.changedLine.id, requestId: 'remove' });
+  assert.equal(removal.statement.totalCents, 2000);
+  const paid = await command('markPaid', 2, { paidAtMillis: completedAt.getTime() });
+  assert.equal(paid.statement.status, 'paid');
+  assert.equal((await work.get()).data().calculationStatus, 'paid');
+  assert.equal((await db.doc(`${prefix}technicianPayLineItems/${deduction.changedLine.id}`).get()).data().calculationStatus, 'voided');
 });
 
 after(async () => {

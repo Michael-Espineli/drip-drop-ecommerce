@@ -15,10 +15,11 @@ const millis = value => date(value)?.getTime() ?? null;
 const unique = values => [...new Map(values.map(value => [value.path || value.id, value])).values()];
 const completion = value => date(value.completedAt || value.finishedAt || value.endTime || value.serviceDate);
 const inPeriod = (value, start, end) => value && value >= start && value < end;
-const title = value => value.taskName || value.payTypeName || value.workTypeName || value.displayTitle || value.serviceStopTypeName || 'Work pay';
+const title = value => value.statementLineDescription || value.taskName || value.payTypeName || value.workTypeName || value.displayTitle || value.serviceStopTypeName || 'Work pay';
 
 function rateLabel(line) {
   if (review(line)) return 'Amount pending review';
+  if (line.statementLineDescription) return 'Statement amount set by payroll';
   if (line.source === 'manualAdjustment' || line.rateType === 'manual') return line.notes || 'Custom pay / adjustment';
   const money = value => '$' + (cents(value) / 100).toFixed(2);
   if (line.rateType === 'percentage') return `${Number(line.rateAmountCents) / 100}% of agreed base`;

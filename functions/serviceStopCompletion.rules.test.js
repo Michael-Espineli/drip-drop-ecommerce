@@ -121,6 +121,19 @@ test('queue reads follow stop access and deletes and forged backend fields are d
   await denied(updateDoc(doc(tech, prefix + 'serviceStops/' + id), { completionWorkStatus: 'completed' }));
   await updateDoc(doc(tech, prefix + 'serviceStops/' + id), { notes: 'Ordinary execution still works' });
 });
+test('assigned technicians can save and clear canonical service notes', async () => {
+  const id = await stop();
+  const path = prefix + 'serviceStops/' + id;
+  const ref = doc(tech, path);
+  await updateDoc(ref, { serviceNotes: 'Filter cleaned' });
+  assert.equal((await getDoc(ref)).data().serviceNotes, 'Filter cleaned');
+  await denied(updateDoc(ref, { serviceNotes: ['Invalid'] }));
+  await denied(updateDoc(ref, { serviceNotes: 'Changed owner', techId: 'outsider' }));
+  await denied(updateDoc(doc(outsider, path), { serviceNotes: 'Wrong technician' }));
+  await denied(updateDoc(doc(revoked, path), { serviceNotes: 'Revoked membership' }));
+  await updateDoc(ref, { serviceNotes: '' });
+  assert.equal((await getDoc(ref)).data().serviceNotes, '');
+});
 after(async () => {
   for (const { app, store } of clients) { await terminate(store); await deleteApp(app); }
   await admin.app().delete();

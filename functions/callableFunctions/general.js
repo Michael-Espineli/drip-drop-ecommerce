@@ -2857,6 +2857,124 @@ const parseCompanyStartupOptions = (options) => {
   };
 };
 
+const defaultCompanyStartupOptions = {
+  userOnboarding: true, weeklyService: true, waterChemistry: true, payroll: true,
+};
+
+async function writeCompanyStartupDefaults({ firestore, batch, companyRef, ownerId, ownerName, companyName,
+  dateCreated, now, startupOptions, included = startupOptions?.defaults ?? defaultCompanyStartupOptions }) {
+  const companyId = companyRef.id;
+  const settings = companyRef.collection("settings");
+  const companyUserId = "com_cu" + uuidv4();
+
+  writeNewCompanyOnboardingTemplate(batch, firestore, companyId, now, included.userOnboarding);
+  await ensureCompanyCustomerPipelineTemplates({ firestore, companyId, now, companyCreationBatch: batch });
+
+  if (included.waterChemistry) {
+    await copyUniversalReadingAndDosageTemplatesToCompany(companyId, batch);
+  }
+
+  const weeklyServiceTasks = included.weeklyService ? [
+    ["Brush", "Brush pool surface"],
+    ["Skim", "Skim pool surface"],
+    ["Vacuum", "Vacuum pool surface"],
+    ["Empty Baskets", "Empty skimmer and pump baskets"],
+    ["Check Equipment", "Check equipment"],
+  ].map(([name, description]) => ({
+    id: "com_set_tg_tas_" + uuidv4(),
+    name,
+    description,
+    typeId: "univ_tt_XN5ZMDfEiqGfFiCYoZWr",
+    type: "Clean",
+    estimatedTime: 0,
+  })) : [];
+  await seedDefaultRecurringTaskGroup(firestore, companyId, weeklyServiceTasks, {
+    createdAt: Timestamp.now(),
+    createdByUserId: ownerId,
+    batch,
+  });
+
+  batch.set(companyRef.collection("companyUsers").doc(companyUserId), {
+    id: companyUserId, userId: ownerId, userName: ownerName, roleId: "1", roleName: "Owner",
+    dateCreated, status: "Active", workerType: "Employee",
+  });
+
+  const { seedPermissions } = require("../companyRoleSeeds");
+  const roles = [
+    ["Owner", "All Permissions Enabled"],
+    ["Tech", "Basic Permissions For Techs"],
+    ["Manager", "Basic Permissions For Manager"],
+    ["Admin", "Basic Permissions For Admin"],
+    ["Office", "Basic Permissions For Office Personnel"],
+  ];
+  for (const [name, description] of roles) {
+    const id = name === "Owner" ? "1" : "comp_role_" + uuidv4();
+    batch.set(companyRef.collection("roles").doc(id), {
+      id, name, description, color: "red", listOfUserIdsToManage: [], permissionIdList: seedPermissions(name),
+    });
+  }
+
+  const counterSettings = [
+    "payStatements", "payLineItems", "workOrders", "serviceStops",
+    "receipts", "recurringServiceStops", "vendors", "toDos",
+  ];
+  for (const category of counterSettings) {
+    batch.set(settings.doc(category), { category, increment: 0 });
+  }
+
+  batch.set(companyRef.collection("paySettings").doc("main"), {
+    ...defaultPaySettings(companyId),
+    payrollEnabled: included.payroll,
+  });
+  batch.set(settings.doc("companyWide"), {
+    payrollEnabled: included.payroll,
+    customerBillingEnabled: false,
+    salesCreateBillingSubscriptionOnAcceptanceDefault: true,
+    workOffersGoLiveByDefault: true,
+    workOffersRequireApprovalBeforePosting: false,
+    workOffersAutoAssignOnAcceptance: true,
+    workOffersRequireApprovalBeforeAssignment: false,
+    technicianCanOfferFullRoutes: true,
+    technicianCanOfferPartialRoutes: true,
+    technicianCanOfferOneOffJobs: true,
+    technicianCanOfferRecurringWork: false,
+    managementCanOfferAnyWork: true,
+    workOfferIncentivesCreatePayrollLines: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (included.payroll) {
+    for (const [index, payType] of DEFAULT_COMPANY_PAY_TYPES.entries()) {
+      batch.set(companyRef.collection("companyPayTypes").doc(payType.id), {
+        ...payType,
+        imageName: payType.iconName,
+        companyId,
+        isActive: true,
+        sortOrder: index,
+        payTypeModelVersion: 1,
+        createdAt: dateCreated,
+        createdByUserId: ownerId,
+      });
+    }
+  }
+
+  batch.set(settings.doc("emailConfiguration"), {
+    id: uuidv4(),
+    emailIsOn: false,
+    emailBody: "Thank you For letting " + companyName + " service your pool",
+    requirePhoto: false,
+    serviceStopCategorySettings: defaultServiceStopCategoryEmailSettings(companyName),
+  });
+
+  if (startupOptions) {
+    batch.set(settings.doc("startupGuide"), {
+      id: "startupGuide", companyId, status: "active", startupOptions, createdAt: now, updatedAt: now,
+    });
+  }
+}
+
+exports.writeCompanyStartupDefaults = writeCompanyStartupDefaults;
+
 exports.createCompanyAfterSignUp = onCall({ timeoutSeconds: 120 }, async (request) => {
   const input = getCallablePayload(request.data);
   const ownerId = request.auth?.uid;
@@ -2886,7 +3004,6 @@ exports.createCompanyAfterSignUp = onCall({ timeoutSeconds: 120 }, async (reques
     : uuidv4());
   const firestore = getFirestore();
   const companyRef = firestore.collection("companies").doc(companyId);
-  const settings = companyRef.collection("settings");
   const userRef = firestore.collection("users").doc(ownerId);
   const result = { status: "success", statusCode: 200, companyId };
   const finishCreation = async () => {
@@ -2921,118 +3038,12 @@ exports.createCompanyAfterSignUp = onCall({ timeoutSeconds: 120 }, async (reques
     ]);
     if (!owner.exists) throw new HttpsError("failed-precondition", "Finish setting up your user profile first.");
 
-    const included = startupOptions?.defaults ?? {
-      userOnboarding: true, weeklyService: true, waterChemistry: true, payroll: true,
-    };
+    const included = startupOptions?.defaults ?? defaultCompanyStartupOptions;
     const batch = firestore.batch();
     const dateCreated = new Date();
     const now = FieldValue.serverTimestamp();
-    const companyUserId = "com_cu" + uuidv4();
-
-    writeNewCompanyOnboardingTemplate(batch, firestore, companyId, now, included.userOnboarding);
-    await ensureCompanyCustomerPipelineTemplates({ firestore, companyId, now, companyCreationBatch: batch });
-
-    if (included.waterChemistry) {
-      await copyUniversalReadingAndDosageTemplatesToCompany(companyId, batch);
-    }
-
-    const weeklyServiceTasks = included.weeklyService ? [
-      ["Brush", "Brush pool surface"],
-      ["Skim", "Skim pool surface"],
-      ["Vacuum", "Vacuum pool surface"],
-      ["Empty Baskets", "Empty skimmer and pump baskets"],
-      ["Check Equipment", "Check equipment"],
-    ].map(([name, description]) => ({
-      id: "com_set_tg_tas_" + uuidv4(),
-      name,
-      description,
-      typeId: "univ_tt_XN5ZMDfEiqGfFiCYoZWr",
-      type: "Clean",
-      estimatedTime: 0,
-    })) : [];
-    await seedDefaultRecurringTaskGroup(firestore, companyId, weeklyServiceTasks, {
-      createdAt: Timestamp.now(),
-      createdByUserId: ownerId,
-      batch,
-    });
-
-    batch.set(companyRef.collection("companyUsers").doc(companyUserId), {
-      id: companyUserId, userId: ownerId, userName: ownerName, roleId: "1", roleName: "Owner",
-      dateCreated, status: "Active", workerType: "Employee",
-    });
-
-    const { seedPermissions } = require("../companyRoleSeeds");
-    const roles = [
-      ["Owner", "All Permissions Enabled"],
-      ["Tech", "Basic Permissions For Techs"],
-      ["Manager", "Basic Permissions For Manager"],
-      ["Admin", "Basic Permissions For Admin"],
-      ["Office", "Basic Permissions For Office Personnel"],
-    ];
-    for (const [name, description] of roles) {
-      const id = name === "Owner" ? "1" : "comp_role_" + uuidv4();
-      batch.set(companyRef.collection("roles").doc(id), {
-        id, name, description, color: "red", listOfUserIdsToManage: [], permissionIdList: seedPermissions(name),
-      });
-    }
-
-    const counterSettings = [
-      "payStatements", "payLineItems", "workOrders", "serviceStops",
-      "receipts", "recurringServiceStops", "vendors", "toDos",
-    ];
-    for (const category of counterSettings) {
-      batch.set(settings.doc(category), { category, increment: 0 });
-    }
-
-    batch.set(companyRef.collection("paySettings").doc("main"), {
-      ...defaultPaySettings(companyId),
-      payrollEnabled: included.payroll,
-    });
-    batch.set(settings.doc("companyWide"), {
-      payrollEnabled: included.payroll,
-      customerBillingEnabled: false,
-      salesCreateBillingSubscriptionOnAcceptanceDefault: true,
-      workOffersGoLiveByDefault: true,
-      workOffersRequireApprovalBeforePosting: false,
-      workOffersAutoAssignOnAcceptance: true,
-      workOffersRequireApprovalBeforeAssignment: false,
-      technicianCanOfferFullRoutes: true,
-      technicianCanOfferPartialRoutes: true,
-      technicianCanOfferOneOffJobs: true,
-      technicianCanOfferRecurringWork: false,
-      managementCanOfferAnyWork: true,
-      workOfferIncentivesCreatePayrollLines: true,
-      createdAt: now,
-      updatedAt: now,
-    });
-    if (included.payroll) {
-      for (const [index, payType] of DEFAULT_COMPANY_PAY_TYPES.entries()) {
-        batch.set(companyRef.collection("companyPayTypes").doc(payType.id), {
-          ...payType,
-          imageName: payType.iconName,
-          companyId,
-          isActive: true,
-          sortOrder: index,
-          payTypeModelVersion: 1,
-          createdAt: dateCreated,
-          createdByUserId: ownerId,
-        });
-      }
-    }
-
-    batch.set(settings.doc("emailConfiguration"), {
-      id: uuidv4(),
-      emailIsOn: false,
-      emailBody: "Thank you For letting " + companyName + " service your pool",
-      requirePhoto: false,
-      serviceStopCategorySettings: defaultServiceStopCategoryEmailSettings(companyName),
-    });
-
-    if (startupOptions) {
-      batch.set(settings.doc("startupGuide"), {
-        id: "startupGuide", companyId, status: "active", startupOptions, createdAt: now, updatedAt: now,
-      });
-    }
+    await writeCompanyStartupDefaults({ firestore, batch, companyRef, ownerId, ownerName, companyName,
+      dateCreated, now, startupOptions, included });
 
     const customer = await stripe.customers.create({
       email, name: ownerName, metadata: { userId: ownerId, companyId },

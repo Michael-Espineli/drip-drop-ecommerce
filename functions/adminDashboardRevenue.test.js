@@ -42,6 +42,15 @@ function fixture() {
       yield fee({ amount: 100, amount_refunded: 20 });
       yield fee({ currency: 'eur' });
     } },
+    balanceTransactions: { async *list(params) {
+      calls.push(['balance', params]);
+      yield { currency: 'usd', type: 'charge', amount: 5000, fee: 175, reporting_category: 'charge' };
+      yield { currency: 'usd', type: 'stripe_fee', amount: -30, fee: 0, reporting_category: 'fee' };
+      yield { currency: 'usd', type: 'stripe_fee', amount: 5, fee: 0, reporting_category: 'fee' };
+      yield { currency: 'usd', type: 'application_fee_refund', amount: -20, fee: 0, reporting_category: 'fee' };
+      yield { currency: 'usd', type: 'payout', amount: -800, fee: 0, reporting_category: 'payout' };
+      yield { currency: 'eur', type: 'stripe_fee', amount: -200, fee: 0, reporting_category: 'fee' };
+    } },
   };
   return { stripe, calls };
 }
@@ -53,6 +62,7 @@ test('isolates captured platform payments from company funds and subtracts refun
   assert.equal(report.subscriptionCents, 3500);
   assert.equal(report.directSalesCents, 9250);
   assert.equal(report.processingFeeCents, 130);
+  assert.equal(report.stripeCostCents, 200);
   assert.equal(report.currency, 'usd');
   assert.equal(report.asOf, timestamp);
   assert.deepEqual(report.feePolicy, { achPercent: 0.19, cardMaxCents: 5, recurringCardPercent: 0 });
@@ -60,6 +70,7 @@ test('isolates captured platform payments from company funds and subtracts refun
   assert.deepEqual(calls, [
     ['charges', { created: { gte: end - 30 * 86_400, lte: end }, limit: 100, expand: ['data.invoice'] }],
     ['fees', { created: { gte: end - 30 * 86_400, lte: end }, limit: 100 }],
+    ['balance', { created: { gte: end - 30 * 86_400, lte: end }, limit: 100 }],
   ]);
 });
 
@@ -82,9 +93,17 @@ test('shares concurrent reports and refreshes them after the cache expires', asy
   const [first, second] = await Promise.all([read(admin), read(admin)]);
   assert.equal(second, first);
   assert.equal(await read(admin), first);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 
   now += 60_000;
   assert.equal((await read(admin)).asOf, now);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
+});
+
+test('keeps Stripe revenue available when the platform balance fee query fails', async () => {
+  const { stripe } = fixture();
+  stripe.balanceTransactions.list = async function* () { throw Error('Balance transactions unavailable'); };
+  const report = await createAdminDashboardRevenue(stripe, () => timestamp)(admin);
+  assert.equal(report.subscriptionCents, 3500);
+  assert.equal(report.stripeCostCents, null);
 });

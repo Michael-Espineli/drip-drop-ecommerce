@@ -36,10 +36,15 @@ exports.getPublicPoolHistory = onCall(poolHistory.read);
 const firebaseProject = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
 if (firebaseProject === 'the-pool-app-dev') {
   Object.assign(exports, require('./quickBooksSandbox').createQuickBooksSandboxFunctions(db, firebaseProject));
-  exports.generateDevCompanyMockData = onCall({ timeoutSeconds: 120 },
+  exports.generateDevCompanyMockData = onCall({ timeoutSeconds: 540 },
     require('./devCompanyMockData').createDevCompanyMockData(db, { projectId: firebaseProject }));
   exports.prepareDevHomeownerBilling = onCall({ timeoutSeconds: 120 },
     require('./devHomeownerBilling').createDevHomeownerBilling(db, { projectId: firebaseProject }));
+  exports.resetDevCompanyData = onCall({ timeoutSeconds: 540 },
+    require('./devCompanyReset').createDevCompanyReset(db, {
+      projectId: firebaseProject,
+      restoreDefaults: options => require('./callableFunctions/general').writeCompanyStartupDefaults(options),
+    }));
   exports.getDevMockAccountingPreview = onCall(
     require('./devMockAccountingPreview').createDevMockAccountingPreview(db, firebaseProject));
 }
@@ -221,6 +226,7 @@ exports.updateCompanyAdminFlags = callableGeneral.updateCompanyAdminFlags;
 exports.resetCompanyBilling = onCall({ timeoutSeconds: 120 }, require('./companyBillingReset').createCompanyBillingReset(db));
 exports.getAdminCompanyListStats = callableGeneral.getAdminCompanyListStats;
 exports.getAdminUserListStats = callableGeneral.getAdminUserListStats;
+exports.getAdminDashboardChatPreview = require('./adminDashboardChatPreview').getAdminDashboardChatPreview;
 exports.deleteUser = callableGeneral.deleteUser;
 exports.acceptTechInvite = callableGeneral.acceptTechInvite;
 exports.checkCompanyInviteCode = callableGeneral.checkCompanyInviteCode;
@@ -373,6 +379,7 @@ exports.clearZeroDollarPayrollTasks = serviceStopCompletion.clearZeroDollarPayro
 exports.approvePayrollDateRange = serviceStopCompletion.approvePayrollDateRange;
 exports.previewPayrollStatements = serviceStopCompletion.previewPayrollStatements;
 exports.createPayrollStatement = serviceStopCompletion.createPayrollStatement;
+exports.managePayrollStatement = serviceStopCompletion.managePayrollStatement;
 
 
 

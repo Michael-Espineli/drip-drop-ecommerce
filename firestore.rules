@@ -991,10 +991,21 @@ service cloud.firestore {
               line.get("jobTaskId", "") != "" && line.get("jobTaskId", null) != null ||
               line.get("sourceTaskId", "") != "" && line.get("sourceTaskId", null) != null);
         }
+        function preservesStatementLineEdit() {
+          let changed = request.resource.data.diff(resource.data).affectedKeys();
+          let target = request.resource.data.get("payStatementId", null);
+          return resource.data.get("statementLineChangedAt", null) == null || (
+            !changed.hasAny(["totalAmountCents", "rateAmountCents", "statementLineDescription", "statementLineChangedAt", "statementLineChangedByUserId", "originalStatementLineAmountCents"]) &&
+            (resource.data.get("payrollSource", "") != "statementCustom" || resource.data.get("calculationStatus", "") != "voided" ||
+              !changed.hasAny(["calculationStatus", "voidedAt", "payStatementId"])) &&
+            (!changed.hasAny(["payStatementId"]) || target == null || target == "" ||
+              (target is string && lineId in getAfter(/databases/$(database)/documents/companies/$(companyId)/technicianPayStatements/$(target)).data.get("lineItemIds", [])))
+          );
+        }
         allow read: if hasCompanyAccess(companyId) && (resource.data.technicianId == request.auth.uid || canReadPay());
         allow create: if canManagePay() && !isTaskEarning(request.resource.data) && !reservedForPayrollRun(request.resource.data);
         allow delete: if canManagePay() && !reservedForPayrollRun(resource.data);
-        allow update: if canManagePay() && !reservedForPayrollRun(resource.data) && !reservedForPayrollRun(request.resource.data) &&
+        allow update: if canManagePay() && !reservedForPayrollRun(resource.data) && !reservedForPayrollRun(request.resource.data) && preservesStatementLineEdit() &&
           ((!isTaskEarning(resource.data) && !isTaskEarning(request.resource.data)) ||
             isTaskEarning(resource.data) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["approvedAt", "paidAt", "payStatementId", "exportBatchId", "calculationStatus"]) ||
             request.resource.data.get("calculationStatus", "") == "voided" ||
@@ -1002,7 +1013,9 @@ service cloud.firestore {
       }
       match /technicianPayStatements/{statementId} {
         allow read: if hasCompanyAccess(companyId) && (resource.data.technicianId == request.auth.uid || canReadPay());
-        allow write: if canManagePay();
+        allow create, delete: if canManagePay();
+        allow update: if canManagePay() && (resource.data.get("lineItemsRevision", 0) == 0 ||
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(["lineItemIds", "subtotalCents", "adjustmentCents", "totalCents", "lineItemsRevision", "lastLineItemChange"]));
       }
       match /paySettings/{settingsId} {
         allow read: if hasCompanyAccess(companyId);
@@ -1202,11 +1215,18 @@ service cloud.firestore {
         allow read: if permitted("240") || assignedStop(resource.data);
         allow create: if !request.resource.data.keys().hasAny(["employeePayBasis"]) && !request.resource.data.keys().hasAny(routeOccurrenceFields()) && ((request.resource.data.get("startTime", null) == null && request.resource.data.get("endTime", null) == null && request.resource.data.get("operationStatus", "") != "Finished") || onboardingStopReady(request.resource.data))
           && canCreateServiceStop(stopId, request.resource.data) && validStopPayCreate(request.resource.data);
-        allow update: if ((assignedStop(resource.data) && (executionUpdate() || stopCompletionUpdate() || fieldSurveyUpdate())) || permitted("244")) && (preservesPayTerms() || canManagePay())
+        // Only completion fields can change here, so the post-write onboarding check
+        // in validCompletionRequest also covers the unchanged onboarding inputs.
+        allow update: if stopCompletionUpdate()
+          && (assignedStop(resource.data) || permitted("244"))
+          && validCompletionRequest(stopId);
+        allow update: if ((assignedStop(resource.data) && (executionUpdate() || fieldSurveyUpdate())) || permitted("244")) && (preservesPayTerms() || canManagePay())
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(routeOccurrenceFields())
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["employeePayBasis"])
           && preservesCompletionResults() && onboardingExecutionAllowed(resource.data, request.resource.data)
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(completionRequestFields()) || validCompletionRequest(stopId));
+        allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(["serviceNotes"])
+          && request.resource.data.serviceNotes is string && assignedStop(resource.data);
         allow delete: if isCompanyAdmin(companyId) || hasCompanyRolePermission(companyId, "246");
         match /{subcollection}/{nested=**} {
           allow read: if subcollection != "tasks" && (permitted("240") || assignedStop(get(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)).data));
@@ -1712,6 +1732,16 @@ service cloud.firestore {
       allow read, create, update: if isDripDropAdmin();
     }
 
+    match /adminDashboardSettings/operatingCosts {
+      allow get: if isDripDropAdmin();
+      allow create, update: if isDripDropAdmin()
+        && request.resource.data.keys().hasOnly(["otherCostsCents", "updatedAt"])
+        && request.resource.data.otherCostsCents is int
+        && request.resource.data.otherCostsCents >= 0
+        && request.resource.data.otherCostsCents <= 9007199254740991
+        && request.resource.data.updatedAt == request.time;
+    }
+
     match /appErrors/{errorId} {
       allow create: if validAppErrorCreate(request.resource.data) || isDripDropAdmin();
       allow read, update, delete: if isDripDropAdmin();
@@ -1729,6 +1759,7 @@ service cloud.firestore {
       allow read: if isSuperMaster() && !(request.path[3] in ["quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits", "iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries"]);
       allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets", "quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits"])
         && !(request.path[3] in ["iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries"])
+        && request.path[3] != "adminDashboardSettings"
         && !(request.path[3] == "companies" && request.path == companyPath(request.path[4]) && !preservesStripeBillingFields())
         && !(request.path[3] == "companies" && request.path == companyEmailSettingsPath(request.path[4]))
         && !(request.path[3] == "companies" && request.path != companyPath(request.path[4]) && request.path[5] in ["subscriptions", "checkoutAttempts", "stripePayouts", "stripeBalanceTransactions"]);

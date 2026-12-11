@@ -1,20 +1,13 @@
 const { createHash } = require('node:crypto');
 const { documentId, fail } = require('./companyActor');
-const { assertCustomerBillingResetIdle } = require('./companyBillingResetState');
 const { dateKey, parts, zonedDate } = require('./billingCalendar');
 const { addMockOperations } = require('./devCompanyMockOperations');
+const { withDevCompanyDataLock } = require('./devCompanyDataLock');
+const { newActiveRoute, started } = require('./routeState');
+const { WEEKDAYS, STOPS_PER_TECHNICIAN, technicians, customers, weekdayIndex } = require('./devMockRoster');
 
 const DEV_PROJECT = 'the-pool-app-dev';
 const MAX_HISTORY_DAYS = 90;
-const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const customers = [
-  ['Frodo', 'Baggins', 'Bag End'],
-  ['Samwise', 'Gamgee', 'Shire'],
-  ['Leia', 'Organa', 'Alderaan'],
-  ['Luke', 'Skywalker', 'Tatooine'],
-  ['Peter', 'Parker', 'Queens'],
-  ['Kamala', 'Khan', 'Jersey City'],
-];
 const leads = [
   ['Arwen', 'Undómiel', 'Weekly service quote'],
   ['Ahsoka', 'Tano', 'Pool inspection'],
@@ -50,12 +43,13 @@ function makeMockRecords(companyId, company, days, now) {
   const day = (offset = 0, hour = 0) => zonedDate({
     ...today, day: today.day + offset, hour, minute: 0, second: 0,
   }, timeZone);
-  const firstDay = day(-days);
+  const firstDay = day(-MAX_HISTORY_DAYS);
   const key = mockCompanyKey(companyId);
   const prefix = `dev_mock_${key}`;
   const companyPath = `companies/${companyId}`;
   const companyName = company.name || company.companyName || 'Demo pool company';
-  const records = [];
+  const setup = [], history = [], schedule = [];
+  let records = setup;
   const add = (collection, id, fields) => records.push({
     path: `${collection}/${id}`, data: { id, companyId, devMockData: true, ...fields },
   });
@@ -65,10 +59,19 @@ function makeMockRecords(companyId, company, days, now) {
   });
   const chlorine = `${prefix}_chlorine`;
   const ph = `${prefix}_ph`;
-  const techId = `${prefix}_technician`;
-  const techName = 'Maya Chen (Demo)';
-  nested('companyUsers', techId, { userId: techId, userName: techName, firstName: 'Maya', lastName: 'Chen',
-    roleName: 'Technician', workerType: 'Employee', status: 'Active', dateCreated: firstDay });
+  const staff = technicians.map(([firstName, lastName], index) => ({
+    id: `${prefix}_technician${index ? `_${index + 1}` : ''}`,
+    name: `${firstName} ${lastName} (Demo)`, firstName, lastName,
+  }));
+  for (const { id, name, firstName, lastName } of staff) {
+    nested('companyUsers', id, { userId: id, userName: name, firstName, lastName,
+      roleName: 'Technician', workerType: 'Employee', status: 'Active', dateCreated: firstDay });
+  }
+  const routes = WEEKDAYS.map((weekday, dayIndex) => STOPS_PER_TECHNICIAN[dayIndex].map((count, index) => ({
+    id: `${prefix}_planned_${dayIndex}_${index}`, weekday, count, tech: staff[index], stops: [],
+  })));
+  const assignments = routes.flatMap(group => group.flatMap(route => Array(route.count).fill(route)));
+  const { id: techId, name: techName } = staff[0];
   nested('settings/dosages/dosages', chlorine, {
     ...template(chlorine, 'Demo liquid chlorine', 'gal', ['0.5', '1', '1.5', '2']),
     dosageTemplateId: chlorine, cost: '2.00', rate: '2.00', costCents: 200, unitCostCents: 200,
@@ -79,7 +82,7 @@ function makeMockRecords(companyId, company, days, now) {
     readingsTemplateId: ph, lowWarning: 7.2, highWarning: 7.8,
   });
 
-  const households = customers.map(([firstName, lastName, nickName], index) => {
+  const households = customers.map(([firstName, lastName, nickName = `${lastName} home`], index) => {
     const customerId = `${prefix}_customer_${index}`;
     const serviceLocationId = `${prefix}_location_${index}`;
     const bodyOfWaterId = `${prefix}_pool_${index}`;
@@ -87,10 +90,15 @@ function makeMockRecords(companyId, company, days, now) {
     const recurringServiceStopId = `${prefix}_recurring_${index}`;
     const subscriptionId = `sbs_${agreementId}`;
     const customerName = `${firstName} ${lastName}`;
-    const email = `${firstName.toLowerCase()}.${lastName.toLowerCase()}@${key}.example.test`;
+    const emailPart = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/ +/g, '-');
+    const email = `${emailPart(firstName)}.${emailPart(lastName)}@${key}.example.test`;
     const phoneNumber = `(415) 555-01${String(index).padStart(2, '0')}`;
-    const address = { streetAddress: `${100 + index} Example Pool Lane`, city: 'Example City', state: 'CA', zip: '90000' };
-    const amount = 12500 + index * 500;
+    const address = {
+      streetAddress: `${100 + index} Example Pool Lane`, city: 'Example City', state: 'CA', zip: '90000', zipCode: '90000',
+      latitude: Number((33.75 + Math.floor(index / 15) * .022 + index % 5 * .0027).toFixed(5)),
+      longitude: Number((-118.21 + index % 15 * .0041).toFixed(5)),
+    };
+    const amount = 12500 + index % 12 * 500;
     const link = { companyName, customerId, customerName, customerUserId: null, email };
     const site = { customerId, customerName, serviceLocationId, bodyOfWaterId };
     const line = { id: 'service', name: 'Weekly pool care', type: 'service', quantity: 1, unitAmountCents: amount, totalAmountCents: amount, taxable: false };
@@ -106,11 +114,11 @@ function makeMockRecords(companyId, company, days, now) {
     });
     nested('settings/emailConfiguration/customerConfiguration', customerId, { customerId, email, emailIsOn: false, createdAt: firstDay });
     nested('serviceLocations', serviceLocationId, { customerId, customerName, nickName, address, active: true, isActive: true, estimatedTime: 30, bodiesOfWaterId: [bodyOfWaterId] });
-    nested('bodiesOfWater', bodyOfWaterId, { customerId, serviceLocationId, name: `${nickName} pool`, type: 'Pool', gallons: 12000 + index * 1000, isActive: true });
+    nested('bodiesOfWater', bodyOfWaterId, { customerId, serviceLocationId, name: `${nickName} pool`, type: 'Pool', gallons: 12000 + index % 14 * 1000, isActive: true });
     nested('equipment', `${prefix}_filter_${index}`, {
       ...site, name: 'Demo cartridge filter', type: 'Filter', make: 'Example Pool Equipment',
       model: 'Cartridge 100', status: 'Active', isActive: true, cleanFilterPressure: 12,
-      currentPressure: 12 + index, dateInstalled: firstDay, photoUrls: [],
+      currentPressure: 12 + index % 6, dateInstalled: firstDay, photoUrls: [],
     });
     add('salesAgreements', agreementId, {
       ...link, ...chemicalTerms, sourceType: 'recurringService', title: 'Weekly pool care agreement',
@@ -129,19 +137,38 @@ function makeMockRecords(companyId, company, days, now) {
       manualBillingEnabled: false, manualBillingAutoSendEnabled: false, billingCollectionMethod: 'manualInvoices',
       autopayEnabled: false, autopayStatus: 'unavailable', invoiceDeliveryMethod: 'none', receiptsEnabled: false, createdAt: firstDay,
     });
+    const route = assignments[index];
     nested('recurringServiceStop', recurringServiceStopId, {
       ...site, address, salesAgreementId: agreementId, type: 'Recurring Service Stop', internalId: `DEMO-WEEKLY-${index + 1}`,
-      frequency: 'Weekly', day: WEEKDAYS[index], daysOfWeek: [WEEKDAYS[index]], techId, tech: techName,
-      startDate: firstDay, endDate: day(-1), noEndDate: false, active: false, dateCreated: firstDay, estimatedTime: 30,
+      frequency: 'Weekly', day: route.weekday, daysOfWeek: [route.weekday], techId: route.tech.id, tech: route.tech.name,
+      recurringRouteId: route.id, routeScheduleTimeZone: timeZone, routeScheduleRevision: 0,
+      startDate: day(), endDate: null, noEndDate: true, active: true, dateCreated: firstDay, estimatedTime: 30,
+      includeReadings: true, includeDosages: true,
     });
-    return { link, site, agreementId, subscriptionId: hasPlan ? subscriptionId : '', recurringServiceStopId, address, line };
+    const household = { link, site, agreementId, subscriptionId: hasPlan ? subscriptionId : '', recurringServiceStopId, address, line, index };
+    route.stops.push(household);
+    return household;
   });
 
+  for (const route of routes.flat()) {
+    const order = route.stops.map(({ site, recurringServiceStopId, address }, index) => ({
+      id: `${recurringServiceStopId}_order`, recurringServiceStopId, order: index + 1,
+      customerId: site.customerId, customerName: site.customerName, locationId: site.serviceLocationId, address,
+      type: 'Recurring Service Stop',
+    }));
+    nested('recurringRoutes', route.id, {
+      day: route.weekday, description: `Demo ${route.weekday} route`, name: `Demo ${route.weekday} route`,
+      tech: route.tech.name, techId: route.tech.id, order, recurringRouteOrder: order,
+      rssIds: order.map(item => item.recurringServiceStopId), createdAt: firstDay,
+    });
+  }
+
+  records = history;
   leads.forEach(([firstName, lastName, description], index) => add('homeownerServiceRequests', `${prefix}_lead_${index}`, {
     companyName, homeownerName: `${firstName} ${lastName}`, homeownerEmail: `lead${index + 1}@${key}.example.test`,
     homeownerPhone: `(415) 555-012${index}`, serviceName: description, serviceDescription: 'Synthetic inquiry for pool service.',
     status: index === 2 ? 'In Progress' : 'Pending',
-    source: 'Manual', leadSource: 'Manual', createdAt: firstDay, creatorId: company.ownerId,
+    source: 'Manual', leadSource: 'Manual', createdAt: day(-1), creatorId: company.ownerId,
   }));
 
   function addInvoice(suffix, household, issuedAt, dueDate, status, withChemicals) {
@@ -174,12 +201,12 @@ function makeMockRecords(companyId, company, days, now) {
   nested('workOrders', `${prefix}_job_open`, {
     ...households[4].site, internalId: 'DEMO-JOB-OPEN', type: 'Equipment Repair', name: 'Diagnose pool pump',
     description: 'Diagnose pool pump after a report of unusual noise.', operationStatus: 'Unscheduled', billingStatus: 'Accepted',
-    dateCreated: firstDay, createdAt: firstDay, adminId: company.ownerId, serviceStopIds: [], tasks: [], rate: 18500,
+    dateCreated: day(-1), createdAt: day(-1), adminId: company.ownerId, serviceStopIds: [], tasks: [], rate: 18500,
   });
   nested('todoItems', `${prefix}_todo`, {
     title: 'Review the demo chemical invoice', description: 'Compare the chlorine dosage with the invoice line.',
-    status: 'open', scope: 'team', assignmentType: 'team', priority: 'normal', createdAt: firstDay,
-    createdByUserId: company.ownerId, updatedAt: firstDay, dueAt: day(), reminderEnabled: false,
+    status: 'open', scope: 'team', assignmentType: 'team', priority: 'normal', createdAt: day(-1),
+    createdByUserId: company.ownerId, updatedAt: day(-1), dueAt: day(), reminderEnabled: false,
   });
 
   function addPurchase(suffix, date) {
@@ -191,47 +218,160 @@ function makeMockRecords(companyId, company, days, now) {
     });
   }
   addPurchase('receipt', day(-1, 9));
-  const sampleTripDate = dateKey(day(-1), timeZone);
+  let tripOffset = -1;
+  while (!routes[weekdayIndex(dateKey(day(tripOffset), timeZone))]) tripOffset -= 1;
+  const tripDay = Math.abs(tripOffset) <= days ? tripOffset : null;
+  const tripStamp = tripDay == null ? '' : dateKey(day(tripDay), timeZone);
+  const activeRouteId = (stamp, workerId) => `com_ar_${stamp}_${workerId}`;
   addMockOperations({ add, nested, company: { ...company, id: companyId }, companyName, households, prefix,
-    techId, techName, day, dateSuffix: sampleTripDate });
+    techId, techName, day, tripRouteId: tripStamp ? activeRouteId(tripStamp, techId) : '', tripDay });
 
-  for (let offset = -days; offset <= 0; offset += 1) {
-    const serviceDate = day(offset);
-    const stamp = dateKey(serviceDate, timeZone);
-    const ordinal = Math.round(Date.UTC(Number(stamp.slice(0, 4)), Number(stamp.slice(4, 6)) - 1, Number(stamp.slice(6))) / 86400000);
-    const household = households[ordinal % 5];
-    const { site, agreementId, recurringServiceStopId, address } = household;
+  const historicalDates = [];
+  for (let offset = -days; offset <= 6; offset += 1) {
+    const serviceDate = day(offset), stamp = dateKey(serviceDate, timeZone);
+    const weekdayRoutes = routes[weekdayIndex(stamp)];
+    if (!weekdayRoutes) continue;
+    const dayKey = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6)}`;
     const completed = offset < 0;
-    const suffix = completed ? stamp : 'sample-scheduled';
-    const stopId = `${prefix}_stop_${suffix}`;
-    const startTime = day(offset, 10);
-    const completedAt = new Date(startTime.getTime() + 1800000);
-    const routeId = `${prefix}_route_${suffix}`;
-    nested('serviceStops', stopId, {
-      ...site, companyName, address, serviceDate, dateCreated: serviceDate, internalId: `DEMO-STOP-${stamp}`,
-      type: 'Recurring Service Stop', recurringServiceStopId, salesAgreementId: agreementId, activeRouteId: routeId,
-      tech: techName, techId, estimatedDuration: 30, includeDosages: true, includeReadings: true,
-      operationStatus: completed ? 'Finished' : 'Not Finished', billingStatus: 'Not Invoiced',
-      ...(completed ? { completedAt, startTime, endTime: completedAt, duration: 30 } : {}),
-    });
-    nested('activeRoutes', routeId, {
-      techId, techName, name: 'Demo service route', date: serviceDate, serviceDate,
-      serviceStopsIds: [stopId], order: [{ id: stopId, serviceStopId: stopId, order: 1 }],
-      totalStops: 1, finishedStops: completed ? 1 : 0, status: completed ? 'Finished' : 'Not Started',
-      ...(completed ? { startTime, endTime: completedAt, durationSeconds: 1800 } : {}),
-    });
-    if (!completed) continue;
-    const stopDataId = `com_sd_${stopId}_${site.bodyOfWaterId}`;
-    nested('stopData', stopDataId, {
-      ...site, serviceStopId: stopId, userId: techId, date: completedAt, observation: ['Synthetic service visit.'],
-      readings: [{ id: 'demo_ph', templateId: ph, bodyOfWaterId: site.bodyOfWaterId, name: 'Demo pH', amount: ['7.2', '7.4', '7.6'][ordinal % 3], UOM: 'pH' }],
-      dosages: [{ id: 'demo_chlorine', templateId: chlorine, bodyOfWaterId: site.bodyOfWaterId, name: 'Demo liquid chlorine', amount: ['0.5', '1', '1.5', '2'][ordinal % 4], UOM: 'gal', costCents: 200 }],
-    });
-    if (ordinal % 7 !== 0) continue;
-    addInvoice(stamp, households[ordinal % 4], serviceDate, serviceDate, 'paid', ordinal % 2 === 0);
-    addPurchase(stamp, serviceDate);
+    records = [];
+    if (completed) historicalDates.push(records);
+    else schedule.push(records);
+
+    for (const route of weekdayRoutes) {
+      const routeId = activeRouteId(stamp, route.tech.id);
+      const order = [];
+      const routeStart = day(offset, 8);
+      let routeEnd = routeStart;
+      for (const [position, household] of route.stops.entries()) {
+        const { site, agreementId, recurringServiceStopId, address, index } = household;
+        // Match the scheduled worker's occurrence ID so it can reuse the same dated visit.
+        const occurrenceKey = `${recurringServiceStopId}|${dayKey}`;
+        const stopHash = createHash('sha256').update(`${companyId}|${occurrenceKey}`).digest('hex').slice(0, 32);
+        const stopId = `com_ss_rss_${stopHash}`;
+        const startTime = new Date(routeStart.getTime() + position * 45 * 60000);
+        const completedAt = new Date(startTime.getTime() + 30 * 60000);
+        routeEnd = completedAt;
+        order.push({ id: `${stopId}_order`, serviceStopId: stopId, recurringServiceStopId, order: position + 1 });
+        nested('serviceStops', stopId, {
+          ...site, companyName, address, serviceDate: day(offset, 12), dateCreated: serviceDate,
+          internalId: `DEMO-${stamp}-${index + 1}`, type: 'Recurring Service Stop', recurringServiceStopId,
+          recurringServiceStopDateKey: dayKey, recurringServiceStopDedupKey: occurrenceKey,
+          recurringRouteId: route.id, recurringRouteDocId: route.id, plannedRouteId: route.id, activeRouteId: routeId,
+          tech: route.tech.name, techId: route.tech.id, estimatedDuration: 30, includeDosages: true, includeReadings: true,
+          operationStatus: completed ? 'Finished' : 'Not Finished', billingStatus: 'Not Invoiced',
+          devMockPhase: completed ? 'history' : 'scheduled',
+          ...(completed ? { completedAt, startTime, endTime: completedAt, duration: 30 } : {}),
+        });
+        if (!completed) continue;
+        nested('stopData', `com_sd_${stopId}_${site.bodyOfWaterId}`, {
+          ...site, serviceStopId: stopId, userId: route.tech.id, date: completedAt, observation: ['Synthetic service visit.'],
+          readings: [{ id: 'demo_ph', templateId: ph, bodyOfWaterId: site.bodyOfWaterId,
+            name: 'Demo pH', amount: ['7.2', '7.4', '7.6'][(index - offset) % 3], UOM: 'pH' }],
+          dosages: [{ id: 'demo_chlorine', templateId: chlorine, bodyOfWaterId: site.bodyOfWaterId,
+            name: 'Demo liquid chlorine', amount: ['0.5', '1', '1.5', '2'][(index - offset) % 4], UOM: 'gal', costCents: 200 }],
+        });
+      }
+      nested('activeRoutes', routeId, {
+        ...newActiveRoute({ companyId, workerId: route.tech.id, workerName: route.tech.name, dayKey, zone: timeZone }),
+        name: `Demo ${route.weekday} route`, serviceDate, recurringRouteId: route.id, plannedRouteId: route.id,
+        serviceStopsIds: order.map(item => item.serviceStopId), order, totalStops: order.length,
+        devMockPhase: completed ? 'history' : 'scheduled',
+        ...(completed ? { finishedStops: order.length, status: 'Finished', startTime: routeStart, endTime: routeEnd,
+          durationSeconds: (routeEnd - routeStart) / 1000 } : {}),
+        ...(completed && routeId === activeRouteId(tripStamp, techId) ? {
+          vehicleId: `${prefix}_van`, vehicalId: `${prefix}_van`, vehicleLabel: 'Demo service van', distanceMiles: 3.4,
+        } : {}),
+      });
+    }
+
+    if (completed && weekdayIndex(stamp) === 0) {
+      addInvoice(stamp, households[(Number(stamp) % 4)], serviceDate, serviceDate, 'paid', true);
+      addPurchase(stamp, serviceDate);
+    }
   }
-  return records;
+  return { setup, history, historicalDates, schedule };
+}
+
+function isSameMockVisit(existing, next) {
+  return existing.recurringServiceStopDedupKey === next.recurringServiceStopDedupKey &&
+    existing.techId === next.techId && (existing.serviceDate?.toMillis?.() ?? existing.serviceDate?.getTime?.()) === next.serviceDate.getTime() &&
+    !existing.routeScheduleException && !existing.oneTimeRouteMove;
+}
+
+async function saveMockRecords(db, records, companyId) {
+  const refs = records.map(({ path }) => db.doc(path));
+  return db.runTransaction(async tx => {
+    const snapshots = await tx.getAll(...refs);
+    const nonDemoStops = new Set();
+    const eligibleStops = new Set();
+    for (const [index, { path, data }] of records.entries()) {
+      if (!path.includes('/serviceStops/')) continue;
+      const existing = snapshots[index].data();
+      if (!existing || existing.devMockPhase === 'history' || existing.companyId === companyId &&
+        isSameMockVisit(existing, data) && !started(existing)) eligibleStops.add(data.id);
+      if (existing && existing.devMockData !== true && existing.companyId === companyId &&
+        isSameMockVisit(existing, data)) nonDemoStops.add(data.id);
+    }
+    let created = 0, updated = 0;
+    for (const [index, { path, data }] of records.entries()) {
+      const snapshot = snapshots[index], existing = snapshot.data();
+      if (path.includes('/stopData/') && !eligibleStops.has(data.serviceStopId)) continue;
+      if (!snapshot.exists) {
+        tx.create(refs[index], data);
+        created += 1;
+        continue;
+      }
+      if (existing.devMockData !== true && !nonDemoStops.has(data.id)) {
+        // A staff member can build the canonical daily route before this tool runs.
+        if (path.includes('/activeRoutes/') && existing.companyId === companyId) continue;
+        fail('already-exists', 'A record conflicts with the mock data. Review it before retrying.');
+      }
+      if (path.includes('/recurringServiceStop/') && !existing.recurringRouteId) {
+        const { techId, tech, day, daysOfWeek, recurringRouteId, startDate, endDate, noEndDate, active, routeScheduleTimeZone } = data;
+        tx.set(refs[index], { techId, tech, day, daysOfWeek, recurringRouteId, startDate, endDate, noEndDate, active, routeScheduleTimeZone }, { merge: true });
+        updated += 1;
+      }
+      if (data.devMockPhase !== 'history') continue;
+      if (path.includes('/serviceStops/') && eligibleStops.has(data.id) && !started(existing)) {
+        const { operationStatus, completedAt, startTime, endTime, duration, devMockPhase } = data;
+        tx.set(refs[index], { operationStatus, completedAt, startTime, endTime, duration, devMockPhase,
+          devMockData: true, activeRouteId: data.activeRouteId }, { merge: true });
+        updated += 1;
+      }
+      if (path.includes('/activeRoutes/') && existing.devMockPhase === 'scheduled' && !existing.startTime &&
+        existing.serviceStopsIds?.join('|') === data.serviceStopsIds.join('|') &&
+        data.serviceStopsIds.every(id => eligibleStops.has(id))) {
+        const { status, finishedStops, startTime, endTime, durationSeconds, devMockPhase } = data;
+        tx.set(refs[index], { status, finishedStops, startTime, endTime, durationSeconds, devMockPhase,
+          ...(data.vehicleId ? { vehicleId: data.vehicleId, vehicalId: data.vehicalId, vehicleLabel: data.vehicleLabel, distanceMiles: data.distanceMiles } : {}) }, { merge: true });
+        updated += 1;
+      }
+    }
+    return { created, updated, existing: records.length - created - updated };
+  });
+}
+
+async function seedDevCompany(db, companyId, company, days, now, mode) {
+  const { setup, history, historicalDates, schedule } = makeMockRecords(companyId, company, days, now);
+  const totals = { created: 0, updated: 0, existing: 0 };
+  const seed = async groups => {
+    // Keep related visits together while limiting concurrent Firestore transactions.
+    for (let i = 0; i < groups.length; i += 3) {
+      for (const result of await Promise.all(groups.slice(i, i + 3).map(rows => saveMockRecords(db, rows, companyId)))) {
+        for (const key of Object.keys(totals)) totals[key] += result[key];
+      }
+    }
+  };
+  const setupBatches = [];
+  for (let index = 0; index < setup.length; index += 180) setupBatches.push(setup.slice(index, index + 180));
+  await seed(setupBatches);
+  await seed(schedule);
+  if (mode !== 'setup') {
+    await seed(historicalDates);
+    await seed([history]);
+  }
+  return { ...totals, ...(mode === 'setup' ? {} : { days }), customers: customers.length,
+    technicians: technicians.length, plannedRoutes: WEEKDAYS.length * technicians.length, historyWeekdays: mode === 'setup' ? 0 : historicalDates.length };
 }
 
 function createDevCompanyMockData(db, { projectId, now = () => new Date() }) {
@@ -239,26 +379,11 @@ function createDevCompanyMockData(db, { projectId, now = () => new Date() }) {
     requireDevProject(projectId);
     if (!auth?.uid) fail('unauthenticated', 'Sign in to generate mock data.');
     const companyId = documentId(data.companyId, 'Company');
-    const days = validateHistoryDays(data.days);
-    const stamp = now();
-    return db.runTransaction(async tx => {
-      const company = (await tx.get(db.collection('companies').doc(companyId))).data();
-      if (!company || company.ownerId !== auth.uid) fail('permission-denied', 'Only the company owner can generate mock data.');
-      await assertCustomerBillingResetIdle(db, tx, companyId);
-      const records = makeMockRecords(companyId, company, days, stamp);
-      const refs = records.map(({ path }) => db.doc(path));
-      const snapshots = await tx.getAll(...refs);
-      let created = 0;
-      snapshots.forEach((snapshot, index) => {
-        if (snapshot.exists) {
-          if (snapshot.data().devMockData !== true) fail('already-exists', 'A record conflicts with the mock data. No data was added.');
-          return;
-        }
-        tx.create(refs[index], records[index].data);
-        created += 1;
-      });
-      return { days, created, existing: records.length - created };
-    });
+    const mode = data.action || 'all';
+    if (!['all', 'setup', 'history'].includes(mode)) fail('invalid-argument', 'Choose mock setup or history.');
+    const days = mode === 'setup' ? 0 : validateHistoryDays(data.days);
+    return withDevCompanyDataLock(db, companyId, auth.uid, mode, company =>
+      seedDevCompany(db, companyId, company, days, now(), mode));
   };
 }
 

@@ -2,7 +2,7 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
 const { initializeApp, deleteApp } = require('firebase/app');
-const { getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, collection, query, where, writeBatch, arrayUnion, arrayRemove, terminate } = require('firebase/firestore');
+const { getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, collection, query, where, writeBatch, arrayUnion, arrayRemove, serverTimestamp, terminate } = require('firebase/firestore');
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw Error('Local emulator required.');
 const projectId = 'demo-company-permissions';
 admin.initializeApp({ projectId }); const db = admin.firestore(), clients = [];
@@ -46,6 +46,19 @@ const seeded = (async () => {
   const batch = db.batch(); Object.entries(records).forEach(([key, value]) => batch.set(db.doc(key), value)); await batch.commit();
 })();
 const denied = fn => assert.rejects(fn, error => error.code === 'permission-denied');
+test('only platform admins can read and save a valid dashboard cost estimate', async () => {
+  const settingsPath = 'adminDashboardSettings/operatingCosts';
+  const values = { otherCostsCents: 30000, updatedAt: serverTimestamp() };
+  const estimate = doc(platform, settingsPath);
+  await setDoc(estimate, values);
+  assert.equal((await getDoc(estimate)).data().otherCostsCents, 30000);
+  await denied(() => getDoc(doc(owner, settingsPath)));
+  await denied(() => setDoc(doc(owner, settingsPath), values));
+  await denied(() => updateDoc(estimate, { otherCostsCents: -1, updatedAt: serverTimestamp() }));
+  await denied(() => updateDoc(estimate, { otherCostsCents: 2.5, updatedAt: serverTimestamp() }));
+  await updateDoc(estimate, { otherCostsCents: 0, updatedAt: serverTimestamp() });
+  assert.equal((await getDoc(estimate)).data().otherCostsCents, 0);
+});
 test('profile create/update cannot grant platform authority; trusted claims can administer flags', async () => {
   await seeded;
   await denied(() => updateDoc(doc(outsider, 'users/outsider'), { accountType: 'Admin' }));

@@ -7,6 +7,7 @@ const { CUSTOMER_PAYMENT_FEE_POLICY, stripeSubscriptionApplicationFeePercent } =
 const { createStripeProxy } = require('./stripe/stripeClient');
 
 const REPORT_DAYS = 30;
+const DAY_SECONDS = 86_400;
 const CACHE_MS = 60_000;
 const CURRENCY = 'usd';
 
@@ -53,21 +54,40 @@ async function readProcessingFees(stripe, created) {
   return processingFeeCents;
 }
 
+async function readStripeCosts(stripe, created) {
+  let stripeCostCents = 0;
+  for await (const transaction of stripe.balanceTransactions.list({ created, limit: 100 })) {
+    if (transaction.currency !== CURRENCY
+      || ['application_fee', 'application_fee_refund'].includes(transaction.type)) continue;
+
+    stripeCostCents += transaction.fee;
+    // Stripe records some fees and fee credits as standalone balance movements.
+    if (transaction.reporting_category === 'fee'
+      || ['stripe_fee', 'stripe_fx_fee', 'tax_fee'].includes(transaction.type)) stripeCostCents -= transaction.amount;
+  }
+  return stripeCostCents;
+}
+
 function createAdminDashboardRevenue(stripe, now = Date.now) {
   let cached;
   let pending;
 
   async function readRevenue(asOf) {
     const end = Math.floor(asOf / 1000);
-    const created = { gte: end - REPORT_DAYS * 86_400, lte: end };
-    const [charges, processingFeeCents] = await Promise.all([
+    const created = { gte: end - REPORT_DAYS * DAY_SECONDS, lte: end };
+    const [charges, processingFeeCents, stripeCostCents] = await Promise.all([
       readPlatformCharges(stripe, created),
       readProcessingFees(stripe, created),
+      readStripeCosts(stripe, created).catch((error) => {
+        logger.warn('Could not read Stripe platform costs', { code: error.code });
+        return null;
+      }),
     ]);
 
     return {
       ...charges,
       processingFeeCents,
+      stripeCostCents,
       asOf,
       days: REPORT_DAYS,
       currency: CURRENCY,

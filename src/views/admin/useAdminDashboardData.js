@@ -17,8 +17,14 @@ const companiesRef = collection(db, 'companies');
 const flagsRef = collection(db, 'featureFlags');
 const contactsRef = collection(db, CONTACT_MESSAGES_COLLECTION);
 const feedbackRef = collection(db, PRODUCT_FEEDBACK_COLLECTION);
+const complaintsRef = collection(db, COMPLAINTS_COLLECTION);
+const chatsRef = collection(db, 'chats');
 const errorsRef = collection(db, APP_ERRORS_COLLECTION);
-const recentContactsQuery = query(contactsRef, orderBy('createdAt', 'desc'), limit(3));
+
+const latestThree = (ref, dateField = 'createdAt') => query(ref, orderBy(dateField, 'desc'), limit(3));
+const recentContactsQuery = latestThree(contactsRef);
+const recentComplaintsQuery = latestThree(complaintsRef);
+const recentFeedbackQuery = latestThree(feedbackRef);
 
 const newItems = (ref) => query(ref, where('status', '==', 'New'));
 const countQueries = {
@@ -31,13 +37,14 @@ const countQueries = {
   newContacts: newItems(contactsRef),
   errors: errorsRef,
   newErrors: newItems(errorsRef),
-  complaints: query(collection(db, COMPLAINTS_COLLECTION), where('status', 'in', UNRESOLVED_COMPLAINT_STATUSES)),
+  complaints: query(complaintsRef, where('status', 'in', UNRESOLVED_COMPLAINT_STATUSES)),
 };
 const countReaders = Object.fromEntries(Object.entries(countQueries).map(([key, target]) => [
   key, async () => (await getCountFromServer(target)).data().count,
 ]));
 const chatReaders = {
-  chats: async () => (await getCountFromServer(collection(db, 'chats'))).data().count,
+  chats: async () => (await getCountFromServer(chatsRef)).data().count,
+  recentChats: async () => (await httpsCallable(functions, 'getAdminDashboardChatPreview')()).data,
 };
 const revenueReaders = {
   report: async () => (await httpsCallable(functions, 'getAdminDashboardRevenue')()).data,
@@ -95,15 +102,18 @@ export function useDashboardSnapshot(target) {
 
   useEffect(() => {
     if (!target) return undefined;
-    const timeout = window.setTimeout(() => setResult({ unavailable: true }), 10_000);
+    const timeout = window.setTimeout(() => setResult({ target, unavailable: true }), 10_000);
     const unsubscribe = onSnapshot(target, { includeMetadataChanges: true }, (snapshot) => {
       if (snapshot.metadata.fromCache) return;
       window.clearTimeout(timeout);
-      setResult({ value: snapshot.docs.map((item) => ({ ...item.data(), id: item.id })) });
+      const value = target.type === 'document'
+        ? snapshot.data() ?? null
+        : snapshot.docs.map((item) => ({ ...item.data(), id: item.id }));
+      setResult({ target, value });
     }, (error) => {
       window.clearTimeout(timeout);
       console.error('Admin dashboard: could not load updates', error);
-      setResult({ unavailable: true });
+      setResult({ target, unavailable: true });
     });
 
     return () => {
@@ -112,16 +122,18 @@ export function useDashboardSnapshot(target) {
     };
   }, [target]);
 
-  return result;
+  return target && result.target === target ? result : {};
 }
 
 export default function useAdminDashboardData() {
   const companies = useDashboardSnapshot(companiesRef);
   const flags = useDashboardSnapshot(flagsRef);
   const recentContacts = useDashboardSnapshot(recentContactsQuery);
+  const recentComplaints = useDashboardSnapshot(recentComplaintsQuery);
+  const recentFeedback = useDashboardSnapshot(recentFeedbackQuery);
   const counts = usePolling(countReaders, COUNT_REFRESH_MS);
   const messagingEnabled = flags.value?.some((flag) => flag.id === FeatureFlag.documentId(1) && flag.enabled === true);
-  const { chats } = usePolling(chatReaders, COUNT_REFRESH_MS, messagingEnabled === true);
+  const { chats, recentChats = {} } = usePolling(chatReaders, COUNT_REFRESH_MS, messagingEnabled === true);
   const { report } = usePolling(revenueReaders, REVENUE_REFRESH_MS);
 
   const companyStats = useMemo(() => companies.value?.reduce((stats, company) => {
@@ -140,7 +152,10 @@ export default function useAdminDashboardData() {
     counts,
     messagingEnabled,
     chats,
+    recentChats,
     recentContacts,
+    recentComplaints,
+    recentFeedback,
     revenue: report,
   };
 }
