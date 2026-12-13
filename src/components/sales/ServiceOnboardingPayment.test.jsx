@@ -28,6 +28,15 @@ test('invoice customers see their approved day and terms instead of an enabled p
   mount(); expect(await screen.findByText(/invoice sends on day 31/)).toBeInTheDocument();
   expect(screen.queryByRole('button', {name: 'Continue to Secure Payment Setup'})).not.toBeInTheDocument();
 });
+
+test('the signup banner sends a customer to the first invoice while routing is on hold', async () => {
+  const firstInvoicePath = '/customer/invoices/first?accessToken=private-invoice';
+  commands.manageServiceOnboarding.mockResolvedValue({data: {billingReady: true, paymentRequiredBeforeRouting: true, routingPaymentBlocked: true,
+    firstInvoicePath, config: {collectionMethod: 'invoice', invoiceSendDay: 1, paymentTerms: 'dueOnReceipt'}}});
+  mount();
+  expect(await screen.findByRole('heading', {name: 'Pay your first service invoice'})).toBeInTheDocument();
+  expect(screen.getByRole('link', {name: 'View and pay invoice'})).toHaveAttribute('href', firstInvoicePath);
+});
 test('pending bank authorization exposes verification and does not claim billing is complete', async () => {
   commands.manageServiceOnboarding.mockResolvedValue({data: {billingReady: false, config: {}, verificationUrl: 'https://verify.stripe.com/test'}});
   mount(); expect(await screen.findByRole('link', {name: 'Complete Bank Verification'})).toHaveAttribute('href', 'https://verify.stripe.com/test');

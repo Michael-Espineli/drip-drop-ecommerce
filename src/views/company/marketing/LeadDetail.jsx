@@ -31,7 +31,7 @@ import {
 } from 'react-icons/fa';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import useLeadIntakeQuestions from '../../../hooks/useLeadIntakeQuestions';
-import { blankIntakeAnswers, emptyPrivateNotes, privateNotesChanges, readPrivateNotes } from '../../../utils/leads/leadIntake';
+import { privateNotesWriteFields, readPrivateNotes } from '../../../utils/leads/leadIntake';
 import { SERVICE_STOP_TYPE_USE_CASES } from '../../../utils/serviceStopTypes/serviceStopTypeResolver';
 import {
     DEFAULT_LEAD_SOURCES,
@@ -41,7 +41,7 @@ import {
     pipelineLeadSourcesRef,
 } from '../../../utils/customerPipeline';
 import LeadCancellationDialog from './LeadCancellationDialog';
-import LeadPrivateNotesFields from './LeadPrivateNotesFields';
+import LeadPrivateNotesField from './LeadPrivateNotesField';
 import {
     cancelLeadWithOptions,
     normalizeLeadCancellationKey,
@@ -386,15 +386,13 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
     const [savingDescription, setSavingDescription] = useState(false);
     const [descriptionDraft, setDescriptionDraft] = useState('');
     const [savingPrivateNotes, setSavingPrivateNotes] = useState(false);
-    const [privateNotesDraft, setPrivateNotesDraft] = useState(emptyPrivateNotes);
-    const [savedPrivateNotes, setSavedPrivateNotes] = useState(emptyPrivateNotes);
+    const [privateNotesDraft, setPrivateNotesDraft] = useState('');
+    const [savedPrivateNotes, setSavedPrivateNotes] = useState(null);
     const [privateNotesDocExists, setPrivateNotesDocExists] = useState(false);
     const [privateNotesLoadError, setPrivateNotesLoadError] = useState('');
     const { questions, error: questionsError } = useLeadIntakeQuestions(db, recentlySelectedCompany);
-    const notesChanges = privateNotesChanges(savedPrivateNotes, privateNotesDraft);
-    const notesChanged = Object.keys(notesChanges).length > 0;
+    const notesChanged = savedPrivateNotes !== null && privateNotesDraft !== savedPrivateNotes.notes;
     const canEditPrivateNotes = can('614') && !privateNotesLoadError;
-    const canAddIntakeQuestions = canEditPrivateNotes && !privateNotesDraft.intakeAnswers && questions.length > 0;
     const [savingStatus, setSavingStatus] = useState(false);
     const [showCancelReason, setShowCancelReason] = useState(false);
     const [cancelReasonDraft, setCancelReasonDraft] = useState('');
@@ -474,7 +472,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                         if (!active) return;
                         const privateNotes = readPrivateNotes(privateNotesSnap.data());
                         setPrivateNotesDocExists(privateNotesSnap.exists());
-                        setPrivateNotesDraft(privateNotes);
+                        setPrivateNotesDraft(privateNotes.notes);
                         setSavedPrivateNotes(privateNotes);
                     } catch (error) {
                         if (active) setPrivateNotesLoadError(userFacingErrorMessage(error, 'Could not load private notes.'));
@@ -1044,7 +1042,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                 id: leadId,
                 leadId,
                 companyId: recentlySelectedCompany,
-                ...notesChanges,
+                ...privateNotesWriteFields(privateNotesDraft, savedPrivateNotes),
                 visibility: 'companyOnly',
                 updatedAt: serverTimestamp(),
             };
@@ -1055,7 +1053,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
 
             await setDoc(privateNotesRef, payload, { merge: true });
             setPrivateNotesDocExists(true);
-            setSavedPrivateNotes(privateNotesDraft);
+            setSavedPrivateNotes({ notes: privateNotesDraft, hasLegacyIntakeAnswers: false });
             toast.success('Private notes saved.');
         } catch (error) {
             console.error('Error updating private lead notes:', error);
@@ -1458,6 +1456,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
 
                 <div className="grid min-h-[calc(100vh-13rem)] gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.65fr)]">
                     <section
+                        aria-labelledby="leadPrivateNotesLabel"
                         className="flex min-w-0 min-h-[32rem] flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm xl:min-h-[calc(100vh-13rem)]"
                         onBlur={(event) => {
                             if (canEditPrivateNotes && !event.currentTarget.contains(event.relatedTarget)) savePrivateNotes();
@@ -1465,9 +1464,9 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                     >
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                             <div className="flex flex-wrap items-center gap-2">
-                                {privateNotesLoadError || privateNotesDraft.intakeAnswers
-                                    ? <h2 className="text-lg font-bold text-slate-950">Company Private Notes</h2>
-                                    : <label htmlFor="leadPrivateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>}
+                                {privateNotesLoadError
+                                    ? <h2 id="leadPrivateNotesLabel" className="text-lg font-bold text-slate-950">Company Private Notes</h2>
+                                    : <label id="leadPrivateNotesLabel" htmlFor="leadPrivateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>}
                                 <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-xs font-semibold text-amber-700">
                                     Company only
                                 </span>
@@ -1485,15 +1484,12 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                         </div>
                         {privateNotesLoadError ? <p role="alert" className="text-sm text-rose-700">{privateNotesLoadError}</p> : (
                             <>
-                                {questionsError && !privateNotesDraft.intakeAnswers && canEditPrivateNotes && <p role="status" className="mb-3 text-sm text-amber-800">Could not load intake questions. You can still add private notes.</p>}
-                                <LeadPrivateNotesFields
+                                {questionsError && !savedPrivateNotes?.hasLegacyIntakeAnswers && canEditPrivateNotes && <p role="status" className="mb-3 text-sm text-amber-800">Could not load intake questions. You can still add private notes.</p>}
+                                <LeadPrivateNotesField
                                     id="leadPrivateNotes"
-                                    notes={privateNotesDraft.notes}
-                                    onNotesChange={(notes) => setPrivateNotesDraft((previous) => ({ ...previous, notes }))}
-                                    intakeAnswers={privateNotesDraft.intakeAnswers}
-                                    onIntakeAnswersChange={(intakeAnswers) => setPrivateNotesDraft((previous) => ({ ...previous, intakeAnswers }))}
-                                    onAddQuestions={canAddIntakeQuestions
-                                        ? () => setPrivateNotesDraft((previous) => ({ ...previous, intakeAnswers: blankIntakeAnswers(questions) })) : undefined}
+                                    value={privateNotesDraft}
+                                    onChange={setPrivateNotesDraft}
+                                    templateQuestions={savedPrivateNotes?.hasLegacyIntakeAnswers ? undefined : questions}
                                     readOnly={!canEditPrivateNotes}
                                 />
                             </>

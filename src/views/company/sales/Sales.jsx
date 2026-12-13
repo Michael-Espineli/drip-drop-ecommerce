@@ -20,6 +20,12 @@ import {
 } from 'react-icons/fa';
 import { Context } from '../../../context/AuthContext';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import {
+  CREATE_SERVICE_AGREEMENTS_PERMISSION_ID,
+  FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
+  FINISHED_JOBS_PERMISSION_ID,
+  SERVICE_AGREEMENTS_PERMISSION_ID,
+} from '../../../utils/companyPermissions';
 import { db } from '../../../utils/config';
 import { PNL_VIEWER_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
 import {
@@ -197,6 +203,11 @@ const Sales = () => {
   const { recentlySelectedCompany, stripeConnectedAccountId, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
   const { can } = useCompanyPermissions();
   const showPnlViewer = featureFlagsLoaded && isFeatureEnabled(PNL_VIEWER_FEATURE_FLAG_ID) && can('420');
+  const canManageBilling = can('404');
+  const canViewAgreements = can(SERVICE_AGREEMENTS_PERMISSION_ID) || canManageBilling;
+  const canCreateAgreement = can(CREATE_SERVICE_AGREEMENTS_PERMISSION_ID) ||
+    can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) || canManageBilling;
+  const showFinishedJobs = featureFlagsLoaded && isFeatureEnabled('feature_flag_007') && can(FINISHED_JOBS_PERMISSION_ID);
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState([]);
   const [agreements, setAgreements] = useState([]);
@@ -221,7 +232,7 @@ const Sales = () => {
     }
 
     setLoading(true);
-    let firstSnapshotsRemaining = 6;
+    let firstSnapshotsRemaining = 4 + Number(canViewAgreements) + Number(showFinishedJobs);
 
     const handleSnapshot = (setter) => (snapshot) => {
       setter(snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
@@ -240,11 +251,6 @@ const Sales = () => {
 
     const companyFilter = where('companyId', '==', recentlySelectedCompany);
     const subscriptions = [
-      onSnapshot(
-        query(collection(db, salesCollectionNames.agreements), companyFilter),
-        handleSnapshot(setAgreements),
-        handleError(salesCollectionNames.agreements)
-      ),
       onSnapshot(
         query(collection(db, salesCollectionNames.billingProfiles), companyFilter),
         handleSnapshot(setBillingProfiles),
@@ -265,29 +271,35 @@ const Sales = () => {
         handleSnapshot(setPayments),
         handleError(salesCollectionNames.payments)
       ),
-      onSnapshot(
+    ];
+
+    if (canViewAgreements) {
+      subscriptions.push(onSnapshot(
+        query(collection(db, salesCollectionNames.agreements), companyFilter),
+        handleSnapshot(setAgreements),
+        handleError(salesCollectionNames.agreements)
+      ));
+    } else {
+      setAgreements([]);
+    }
+
+    if (showFinishedJobs) {
+      subscriptions.push(onSnapshot(
         query(
           collection(db, 'companies', recentlySelectedCompany, 'workOrders'),
           where('operationStatus', '==', JOB_OPERATION_STATUS.finished)
         ),
         (snapshot) => {
-          setFinishedJobs(
-            snapshot.docs
-              .map((doc) => ({ id: doc.id, ...doc.data() }))
-              .filter(isFinishedOutstandingJob)
-          );
-          firstSnapshotsRemaining -= 1;
-
-          if (firstSnapshotsRemaining <= 0) {
-            setLoading(false);
-          }
+          handleSnapshot((rows) => setFinishedJobs(rows.filter(isFinishedOutstandingJob)))(snapshot);
         },
         handleError('finished jobs')
-      ),
-    ];
+      ));
+    } else {
+      setFinishedJobs([]);
+    }
 
     return () => subscriptions.forEach((unsubscribe) => unsubscribe());
-  }, [recentlySelectedCompany]);
+  }, [recentlySelectedCompany, canViewAgreements, showFinishedJobs]);
 
   const billingProfileByCustomerId = useMemo(() => {
     const profileMap = new Map();
@@ -408,20 +420,20 @@ const Sales = () => {
                 PNL Viewer
               </Link>
             )}
-            <Link
+            {canManageBilling && <Link
               to="/company/sales/invoices/new"
               className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <FaFileInvoiceDollar className="text-xs" />
               Invoice
-            </Link>
-            <Link
+            </Link>}
+            {canCreateAgreement && <Link
               to="/company/sales/agreements/new"
               className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
             >
               <FaPlus className="text-xs" />
               Agreement
-            </Link>
+            </Link>}
           </div>}
         />
 
@@ -450,10 +462,10 @@ const Sales = () => {
               <div className="space-y-5">
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                   <PulseMetric to="/company/sales/subscriptions" icon={FaCreditCard} label="Monthly Recurring" value={formatCurrency(salesSummary.mrrCents)} helper={`${activeSubscriptions.length} active subs`} tone="blue" />
-                  <PulseMetric to="/company/jobs/billing" icon={FaCheckCircle} label="Finished Jobs" value={finishedJobs.length} helper="ready for billing" tone={finishedJobs.length ? 'amber' : 'emerald'} />
+                  {showFinishedJobs && <PulseMetric to="/company/jobs/billing" icon={FaCheckCircle} label="Finished Jobs" value={finishedJobs.length} helper="ready for billing" tone={finishedJobs.length ? 'amber' : 'emerald'} />}
                   <PulseMetric to="/company/sales/invoices" icon={FaFileInvoiceDollar} label="Receivable" value={formatCurrency(salesSummary.accountsReceivableCents)} helper={`${openInvoices.length} open invoices`} tone={openInvoices.length ? 'amber' : 'emerald'} />
                   <PulseMetric to="/company/sales/payments" icon={FaReceipt} label="Received" value={formatCurrency(salesSummary.postedPaymentCents)} helper={`${collectionsPercent}% of issued`} tone="emerald" />
-                  <PulseMetric to="/company/sales/agreements" icon={FaFileSignature} label="Accepted" value={salesSummary.acceptedAgreementCount} helper={`${pendingBillingAgreements.length} need billing`} tone={pendingBillingAgreements.length ? 'amber' : 'emerald'} />
+                  {canViewAgreements && <PulseMetric to="/company/sales/agreements" icon={FaFileSignature} label="Accepted" value={salesSummary.acceptedAgreementCount} helper={`${pendingBillingAgreements.length} need billing`} tone={pendingBillingAgreements.length ? 'amber' : 'emerald'} />}
                 </div>
 
                 <div>
@@ -486,9 +498,9 @@ const Sales = () => {
                   <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Sales Flow</h3>
                   <span className="text-xs font-semibold text-slate-400">{activeSubscriptions.length} active</span>
                 </div>
-                <PipelineRow label="Sent" value={salesSummary.sentAgreementCount} maxValue={pipelineMax} helper="waiting on customer" tone="blue" />
-                <PipelineRow label="Accepted" value={salesSummary.acceptedAgreementCount} maxValue={pipelineMax} helper="signed agreements" tone="emerald" />
-                <PipelineRow label="Pending Billing" value={pendingBillingAgreements.length} maxValue={pipelineMax} helper="accepted but not active" tone="amber" />
+                {canViewAgreements && <PipelineRow label="Sent" value={salesSummary.sentAgreementCount} maxValue={pipelineMax} helper="waiting on customer" tone="blue" />}
+                {canViewAgreements && <PipelineRow label="Accepted" value={salesSummary.acceptedAgreementCount} maxValue={pipelineMax} helper="signed agreements" tone="emerald" />}
+                {canViewAgreements && <PipelineRow label="Pending Billing" value={pendingBillingAgreements.length} maxValue={pipelineMax} helper="accepted but not active" tone="amber" />}
                 <PipelineRow label="Active Subs" value={activeSubscriptions.length} maxValue={pipelineMax} helper={formatCurrency(salesSummary.mrrCents)} tone="emerald" />
               </div>
             </div>
@@ -497,7 +509,7 @@ const Sales = () => {
 
         <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_390px]">
           <div className="space-y-5">
-            <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
+            {canViewAgreements && <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
               <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
                 <div>
                   <h2 className="text-lg font-bold text-slate-950">Agreement Pipeline</h2>
@@ -552,7 +564,7 @@ const Sales = () => {
                   </table>
                 )}
               </div>
-            </div>
+            </div>}
 
             <div className="grid gap-6 xl:grid-cols-3">
               <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -685,7 +697,7 @@ const Sales = () => {
                   </span>
                   <FaExternalLinkAlt className="text-xs" />
                 </Link>
-                <Link
+                {canViewAgreements && <Link
                   to="/company/sales/agreements"
                   className="flex items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-semibold text-slate-800 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
                 >
@@ -694,7 +706,7 @@ const Sales = () => {
                     Service Agreements
                   </span>
                   <FaExternalLinkAlt className="text-xs" />
-                </Link>
+                </Link>}
                 <Link
                   to="/company/sales/invoices"
                   className="flex items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-semibold text-slate-800 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
@@ -725,7 +737,7 @@ const Sales = () => {
                   </span>
                   <FaExternalLinkAlt className="text-xs" />
                 </Link>
-                <Link
+                {can('880') && <Link
                   to="/company/settings/terms-templates"
                   className="flex items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-semibold text-slate-800 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
                 >
@@ -734,7 +746,7 @@ const Sales = () => {
                     Service Agreement Templates
                   </span>
                   <FaExternalLinkAlt className="text-xs" />
-                </Link>
+                </Link>}
               </div>
             </div>
 

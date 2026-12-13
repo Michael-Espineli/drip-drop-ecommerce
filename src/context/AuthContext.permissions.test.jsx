@@ -17,6 +17,8 @@ jest.mock('firebase/firestore',()=>({
 }));
 function Probe(){const value=useContext(Context);return <div>
   <span data-testid="access">{String(value.hasCompanyPermission('10'))}</span>
+  <span data-testid="billing-access">{String(value.hasCompanyPermission('400'))}</span>
+  <span data-testid="todo-access">{String(value.hasCompanyPermission('312'))}</span>
   <span data-testid="account">{value.accountType||'none'}</span>
   <span data-testid="ready">{String(value.companyRoleLoaded)}</span>
   <span data-testid="sales-enabled">{String(value.isFeatureEnabled('feature_flag_004'))}</span>
@@ -24,6 +26,7 @@ function Probe(){const value=useContext(Context);return <div>
   <span data-testid="tester-strips-enabled">{String(value.isFeatureEnabled('feature_flag_018'))}</span>
   <span data-testid="accounting-enabled">{String(value.isFeatureEnabled('feature_flag_019'))}</span>
   <span data-testid="performance-upload-enabled">{String(value.isFeatureEnabled('feature_flag_021'))}</span>
+  <span data-testid="chemical-dispensers-enabled">{String(value.isFeatureEnabled('feature_flag_022'))}</span>
 </div>;}
 const emit=async(path,data)=>{await act(async()=>{await mockListeners.get(path).next(snapshot(path.split('/').pop(),data));});};
 test('role changes apply live and revoked access clears authority, including late role callbacks',async()=>{
@@ -36,6 +39,14 @@ test('role changes apply live and revoked access clears authority, including lat
   const oldRole=mockListeners.get('companies/company/roles/viewer');
   await emit('companies/company/roles/viewer',{name:'Viewer',permissionIdList:[]});expect(screen.getByTestId('access')).toHaveTextContent('false');
   await emit('companies/company/roles/viewer',{name:'Viewer',permissionIdList:['10']});expect(screen.getByTestId('access')).toHaveTextContent('true');
+  await emit('companies/company/roles/viewer', { name: 'Viewer', permissionIdList: ['10', '400'] });
+  expect(screen.getByTestId('billing-access')).toHaveTextContent('true');
+  await emit('companies/company/roles/viewer', { name: 'Viewer', permissionIdList: ['10'] });
+  expect(screen.getByTestId('billing-access')).toHaveTextContent('false');
+  expect(screen.getByTestId('todo-access')).toHaveTextContent('true');
+  await emit('companies/company/roles/viewer', { name: 'Viewer', permissionIdList: ['10'], workspacePermissionsConfigured: true });
+  expect(screen.getByTestId('todo-access')).toHaveTextContent('false');
+  expect(screen.getByTestId('access')).toHaveTextContent('true');
   await emit('users/tech/userAccess/company',{roleId:'viewer',roleName:'Viewer',active:false});expect(screen.getByTestId('access')).toHaveTextContent('false');
   await act(async()=>oldRole.next(snapshot('viewer',{name:'Manager',permissionIdList:['10']})));
   expect(screen.getByTestId('access')).toHaveTextContent('false');
@@ -62,6 +73,7 @@ test.each([
   ['tester-strips-enabled', 'feature_flag_018'],
   ['accounting-enabled', 'feature_flag_019'],
   ['performance-upload-enabled', 'feature_flag_021'],
+  ['chemical-dispensers-enabled', 'feature_flag_022'],
 ])('%s requires an explicitly enabled flag, including when offline', async (testId, flagId) => {
   window.localStorage.removeItem('dripdrop.featureFlags.v1');
   render(<AuthContext><Probe /></AuthContext>);

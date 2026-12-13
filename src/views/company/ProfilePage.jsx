@@ -15,8 +15,10 @@ import { HiOutlineUserCircle, HiOutlineBuildingOffice2, HiOutlineWallet, HiOutli
 
 import { ProfilePaySnapshot } from "./personalPay/Paysheet";
 import { canViewOwnPay } from "../../utils/myPay";
+import { canUsePersonalRouteVehicle } from "../../utils/models/CompanyUser";
 import { isRouteContractor, routeHasClosed, useRouteMileagePreference } from "../../utils/routeMileage";
 import RouteMileageControls from "./routing/RouteMileageControls";
+import PersonalVehicleForm from "./routing/PersonalVehicleForm";
 import "./ProfilePage.css";
 import toast from 'react-hot-toast';
 import { appConfirm } from "../../utils/appDialog";
@@ -167,6 +169,7 @@ export default function ProfilePage() {
     const mileagePreference = useRouteMileagePreference();
 
     const [editMode, setEditMode] = useState(false);
+    const [personalVehicleEditScope, setPersonalVehicleEditScope] = useState("");
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [formData, setFormData] = useState({});
     const [profileSaving, setProfileSaving] = useState(false);
@@ -677,6 +680,36 @@ export default function ProfilePage() {
         );
     };
 
+    const renderPersonalVehicle = () => {
+        if (!recentlySelectedCompany || !companyProfile.companyUser) return null;
+        const vehicle = companyProfile.companyUser.personalVehicle;
+        const editing = personalVehicleEditScope === profileScope;
+        const label = vehicle?.nickName || [vehicle?.year, vehicle?.make, vehicle?.model].filter(Boolean).join(" ") || vehicle?.plate;
+        return (
+            <ProfileCard title="Personal Vehicle">
+                {editing ? (
+                    <PersonalVehicleForm key={profileScope} companyId={recentlySelectedCompany} initialVehicle={vehicle}
+                        onCancel={() => setPersonalVehicleEditScope("")}
+                        onSaved={(personalVehicle) => {
+                            setCompanyProfile((current) => current.scope !== profileScope ? current : {
+                                ...current, companyUser: { ...current.companyUser, personalVehicle },
+                            });
+                            setPersonalVehicleEditScope("");
+                        }} />
+                ) : (
+                    <div className="space-y-2">
+                        <p>{label || "No personal vehicle saved."}{vehicle?.miles != null ? ` · ${vehicle.miles.toLocaleString()} mi` : ""}</p>
+                        {!canUsePersonalRouteVehicle(companyProfile.companyUser) &&
+                            <p className="text-sm text-theme-muted">Your company currently allows fleet vehicles for your routes.</p>}
+                        <button type="button" className={secondaryButtonClass} onClick={() => setPersonalVehicleEditScope(profileScope)}>
+                            {label ? "Edit Personal Vehicle" : "Add Personal Vehicle"}
+                        </button>
+                    </div>
+                )}
+            </ProfileCard>
+        );
+    };
+
     const canManageStripeAccount = Boolean(
         recentlySelectedCompany &&
         user?.uid &&
@@ -742,6 +775,7 @@ export default function ProfilePage() {
                         </ProfileCard>
 
                         {renderWorkHistory()}
+                        {renderPersonalVehicle()}
 
                     </div>
                     <aside className="profile-aside">

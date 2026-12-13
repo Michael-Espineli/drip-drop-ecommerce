@@ -1,5 +1,18 @@
 const cleanString = (value) => String(value || "").trim();
 
+export const getCurrentCompanyUserIds = ({ user, dataBaseUser, companyUserAccess, companyId }) => new Set([
+  user?.uid,
+  user?.id,
+  dataBaseUser?.uid,
+  dataBaseUser?.id,
+  dataBaseUser?.userId,
+  companyUserAccess?.id,
+  companyUserAccess?.uid,
+  companyUserAccess?.userId,
+  companyUserAccess?.companyUserId,
+  companyUserAccess?.companyUserDocId,
+].map(cleanString).filter((id) => id && id !== companyId));
+
 export const getCompanyUserDisplayName = (user = {}, fallback = "Company User") => (
   cleanString(user.userName)
   || cleanString(user.displayName)

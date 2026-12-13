@@ -23,6 +23,21 @@ export const JOB_BILLING_STATUS = {
   rejected: "Rejected",
 };
 
+export const JOB_OPERATIONS_STATUSES = [
+  JOB_OPERATION_STATUS.estimatePending,
+  JOB_OPERATION_STATUS.unscheduled,
+  JOB_OPERATION_STATUS.scheduled,
+  JOB_OPERATION_STATUS.waitingForParts,
+  JOB_OPERATION_STATUS.inProgress,
+];
+
+export const JOB_OPERATIONS_BILLING_STATUSES = [
+  JOB_BILLING_STATUS.draft,
+  JOB_BILLING_STATUS.estimate,
+  JOB_BILLING_STATUS.accepted,
+  JOB_BILLING_STATUS.inProgress,
+];
+
 const NON_OUTSTANDING_FINISHED_BILLING_STATUSES = [
   JOB_BILLING_STATUS.invoiced,
   JOB_BILLING_STATUS.paid,
@@ -38,6 +53,11 @@ export const normalizeJobStatus = (value) => String(value || "").trim().toLowerC
 
 export const jobStatusMatches = (value, status) => (
   normalizeJobStatus(value) === normalizeJobStatus(status)
+);
+
+export const isOperationsListJob = (job) => (
+  JOB_OPERATIONS_STATUSES.some((status) => jobStatusMatches(job.operationStatus, status)) &&
+  JOB_OPERATIONS_BILLING_STATUSES.some((status) => jobStatusMatches(job.billingStatus, status))
 );
 
 export const isCanceledJob = (job = {}) => (

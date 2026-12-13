@@ -29,7 +29,7 @@ function mockCompanyKey(companyId) {
   return createHash('sha256').update(companyId).digest('hex').slice(0, 24);
 }
 
-function makeMockRecords(companyId, company, days, now) {
+function makeMockRecords(companyId, company, days, now, technicianRole) {
   const requestedZone = company.billingTimeZone || company.timeZone || 'America/Los_Angeles';
   let timeZone = requestedZone;
   let today;
@@ -65,7 +65,7 @@ function makeMockRecords(companyId, company, days, now) {
   }));
   for (const { id, name, firstName, lastName } of staff) {
     nested('companyUsers', id, { userId: id, userName: name, firstName, lastName,
-      roleName: 'Technician', workerType: 'Employee', status: 'Active', dateCreated: firstDay });
+      ...technicianRole, workerType: 'Employee', status: 'Active', dateCreated: firstDay });
   }
   const routes = WEEKDAYS.map((weekday, dayIndex) => STOPS_PER_TECHNICIAN[dayIndex].map((count, index) => ({
     id: `${prefix}_planned_${dayIndex}_${index}`, weekday, count, tech: staff[index], stops: [],
@@ -74,12 +74,12 @@ function makeMockRecords(companyId, company, days, now) {
   const { id: techId, name: techName } = staff[0];
   nested('settings/dosages/dosages', chlorine, {
     ...template(chlorine, 'Demo liquid chlorine', 'gal', ['0.5', '1', '1.5', '2']),
-    dosageTemplateId: chlorine, cost: '2.00', rate: '2.00', costCents: 200, unitCostCents: 200,
+    dosageTemplateId: chlorine, strength: 0, cost: '2.00', rate: '2.00', costCents: 200, unitCostCents: 200,
     price: '6.00', priceCents: 600, unitPriceCents: 600,
   });
   nested('settings/readings/readings', ph, {
     ...template(ph, 'Demo pH', 'pH', ['7.2', '7.4', '7.6']),
-    readingsTemplateId: ph, lowWarning: 7.2, highWarning: 7.8,
+    readingsTemplateId: ph, linkedDosage: '', lowWarning: 7.2, highWarning: 7.8,
   });
 
   const households = customers.map(([firstName, lastName, nickName = `${lastName} home`], index) => {
@@ -326,6 +326,22 @@ async function saveMockRecords(db, records, companyId) {
         if (path.includes('/activeRoutes/') && existing.companyId === companyId) continue;
         fail('already-exists', 'A record conflicts with the mock data. Review it before retrying.');
       }
+      const repairs = {};
+      if (path.includes('/companyUsers/') &&
+        (typeof existing.roleId !== 'string' || (!existing.roleId && data.roleId))) {
+        repairs.roleId = data.roleId;
+        repairs.roleName = data.roleName;
+      }
+      if (path.includes('/settings/readings/readings/') && typeof existing.linkedDosage !== 'string') {
+        repairs.linkedDosage = data.linkedDosage;
+      }
+      if (path.includes('/settings/dosages/dosages/') && typeof existing.strength !== 'number') {
+        repairs.strength = data.strength;
+      }
+      if (Object.keys(repairs).length) {
+        tx.set(refs[index], repairs, { merge: true });
+        updated += 1;
+      }
       if (path.includes('/recurringServiceStop/') && !existing.recurringRouteId) {
         const { techId, tech, day, daysOfWeek, recurringRouteId, startDate, endDate, noEndDate, active, routeScheduleTimeZone } = data;
         tx.set(refs[index], { techId, tech, day, daysOfWeek, recurringRouteId, startDate, endDate, noEndDate, active, routeScheduleTimeZone }, { merge: true });
@@ -352,7 +368,12 @@ async function saveMockRecords(db, records, companyId) {
 }
 
 async function seedDevCompany(db, companyId, company, days, now, mode) {
-  const { setup, history, historicalDates, schedule } = makeMockRecords(companyId, company, days, now);
+  const roles = await db.collection('companies').doc(companyId).collection('roles')
+    .where('name', 'in', ['Tech', 'Technician']).get();
+  const technicianRole = roles.size === 1
+    ? { roleId: roles.docs[0].id, roleName: roles.docs[0].data().name }
+    : { roleId: '', roleName: 'Technician' };
+  const { setup, history, historicalDates, schedule } = makeMockRecords(companyId, company, days, now, technicianRole);
   const totals = { created: 0, updated: 0, existing: 0 };
   const seed = async groups => {
     // Keep related visits together while limiting concurrent Firestore transactions.

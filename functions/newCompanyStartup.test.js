@@ -38,6 +38,7 @@ firestore.batch = () => {
 const { createCompanyAfterSignUp } = require("./callableFunctions/general");
 
 const builtIns = { userOnboarding: true, weeklyService: true, waterChemistry: true, payroll: true };
+const defaultIntakeQuestions = ["Name:", "Phone Number:", "Email:", "Address:", "What kind of service do they want?"];
 const companyInput = {
   companyName: "Example Pool Care",
   address: { streetAddress: "10 Example St", city: "Example", state: "CA", zipCode: "90001" },
@@ -72,6 +73,7 @@ test("the authenticated callable provisions all prebuilt options and selects the
   assert.equal(memory.records.get(root).stripeConnectedAccountStatus, "Not Started");
   assert.equal(memory.records.get(settings + "/emailConfiguration").emailIsOn, false);
   assert.equal(memory.records.get(settings + "/companyWide").customerBillingEnabled, false);
+  assert.deepEqual(memory.records.get(settings + "/leadIntake").questions, defaultIntakeQuestions);
   assert.equal(memory.records.get("users/owner").recentlySelectedCompany, companyId);
   assert.equal(memory.records.get("users/owner/userAccess/" + companyId).roleId, "1");
   assert.equal(memory.records.get(settings + "/startupGuide").startupOptions.mode, "defaults");
@@ -93,6 +95,7 @@ test("import-first setup respects deselected options and preserves a customizabl
   const root = "companies/" + companyId;
   const settings = root + "/settings";
   assert.deepEqual(memory.records.get(settings + "/startupGuide").startupOptions, { mode: "import", defaults });
+  assert.deepEqual(memory.records.get(settings + "/leadIntake").questions, defaultIntakeQuestions);
   assert.equal(memory.records.get(root).payrollEnabled, false);
   assert.equal(memory.records.get(root + "/paySettings/main").payrollEnabled, false);
   assert.equal(documentCount(root + "/companyPayTypes"), 0);
@@ -122,6 +125,8 @@ test("a Stripe or Firestore failure publishes no partial company and retry reuse
   const [firstResponse, secondResponse] = await Promise.all([create(payload), create(payload)]);
   assert.deepEqual(firstResponse, secondResponse);
   assert.equal(new Set(stripeCalls).size, 2);
+  const templatePath = `companies/${firstResponse.companyId}/settings/leadIntake`;
+  memory.set(templatePath, { questions: [] }, { merge: true });
   const before = new Map(memory.records);
   assert.deepEqual(await create(payload), firstResponse);
   assert.deepEqual(memory.records, before);
@@ -137,6 +142,7 @@ test("the previous native payload receives the original defaults and the launch 
 
   const { companyId } = await create({ address: { line1: "10 Example St", postalCode: "90001" } });
   assert.equal(memory.records.get("companies/" + companyId).payrollEnabled, true);
+  assert.deepEqual(memory.records.get(`companies/${companyId}/settings/leadIntake`).questions, defaultIntakeQuestions);
   assert.equal(memory.records.get("users/owner").recentlySelectedCompany, "");
   assert.equal(documentCount("companies/" + companyId + "/companyPayTypes") > 0, true);
 });

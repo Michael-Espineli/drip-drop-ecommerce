@@ -12,6 +12,7 @@ import { Equipment } from '../../../utils/models/Equipment';
 import { ClipLoader } from 'react-spinners';
 import toast from 'react-hot-toast';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import useCustomerLimitOverride from '../../../hooks/useCustomerLimitOverride';
 import {
     findDuplicateCustomerSuggestions,
     getCustomerDuplicateDisplayName,
@@ -255,6 +256,7 @@ export default function Customers() {
         selectedCustomerRegionTag,
         featureFlagsLoaded,
         isFeatureEnabled,
+        customerLimitOverride,
     } = useContext(Context);
     const { can } = useCompanyPermissions();
     const [allCustomers, setAllCustomers] = useState([]);
@@ -277,7 +279,8 @@ export default function Customers() {
     const customerAreaFilteringEnabled = featureFlagsLoaded && isFeatureEnabled(CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID);
     const canMergeCustomers = can("14") && can("16");
     const activeCustomerCount = useMemo(() => allCustomers.filter(customer => customer.active).length, [allCustomers]);
-    const upgradeState = getUpgradeState(customerLimit, activeCustomerCount);
+    const customerLimitWaived = useCustomerLimitOverride(customerLimitOverride);
+    const upgradeState = getUpgradeState(customerLimitWaived ? null : customerLimit, activeCustomerCount);
 
     const visibleCustomers = useMemo(
         () => filterCustomersByRegionalAccess(allCustomers, {

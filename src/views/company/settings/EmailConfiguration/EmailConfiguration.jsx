@@ -14,7 +14,7 @@ import {
   FaUserFriends,
 } from "react-icons/fa";
 import { Context } from "../../../../context/AuthContext";
-import { db, functions } from "../../../../utils/config";
+import { db, firebaseEnvironment, functions } from "../../../../utils/config";
 import { Customer } from "../../../../utils/models/Customer";
 import { httpsCallable } from "firebase/functions";
 import {
@@ -243,9 +243,11 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
   const [emailIsOn, setEmailIsOn] = useState(false);
   const [emailBody, setEmailBody] = useState("");
   const [requirePhoto, setRequirePhoto] = useState(false);
-  const [fromEmail, setFromEmail] = useState("");
   const [replyToEmail, setReplyToEmail] = useState("");
+  const [testInbox, setTestInbox] = useState("");
+  const [changingSender, setChangingSender] = useState(false);
   const [challenge, setChallenge] = useState(null);
+  const [sendGridPending, setSendGridPending] = useState(false);
   const [verificationCode, setVerificationCode] = useState("");
   const [verificationAction, setVerificationAction] = useState("");
   const [serviceStopCategorySettings, setServiceStopCategorySettings] = useState({});
@@ -274,7 +276,6 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
   const customerEmailsEnabledCount = customerConfigList.filter((customer) => customer.emailIsOn === true).length;
   const allCustomersSelected = customerConfigList.length > 0 && customerConfigList.every((customer) => customer.emailIsOn === true);
   const verifiedReplyToEmail = emailConfig?.verifiedReplyToEmail || "";
-  const senderDetailsAreSet = Boolean(fromEmail.trim() || verifiedReplyToEmail);
   const selectedTemplateDescription = selectedBucket.fallbackCategoryKey
     ? `${selectedBucket.label} uses the ${selectedCategoryKey} template.`
     : selectedBucket.helper;
@@ -291,7 +292,14 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
       try {
         setIsLoading(true);
 
-        const docSnap = await getDoc(emailConfigurationRef(recentlySelectedCompany));
+        const [docSnap, setup] = await Promise.all([
+          getDoc(emailConfigurationRef(recentlySelectedCompany)),
+          firebaseEnvironment === "development"
+            ? httpsCallable(functions, "verifyCompanyReplyToEmail")({ companyId: recentlySelectedCompany, action: "setup" })
+              .catch(() => null)
+            : null,
+        ]);
+        const devInbox = setup?.data?.testInbox || "";
         const configData = docSnap.exists() ? docSnap.data() : {};
         const mergedCategorySettings = {
           ...defaultCategorySettings,
@@ -299,13 +307,13 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
         };
 
         const verifiedEmail = configData.verifiedReplyToEmail && configData.verifiedReplyToEmail === configData.replyToEmail
+          && configData.sendGridVerifiedEmail === configData.replyToEmail
           ? configData.verifiedReplyToEmail : "";
         const result = {
           id: configData.id || recentlySelectedCompany,
           emailIsOn: configData.emailIsOn === true && Boolean(verifiedEmail),
           emailBody: configData.emailBody || "",
           requirePhoto: configData.requirePhoto === true,
-          fromEmail: configData.fromEmail || "",
           replyToEmail: configData.replyToEmail || "",
           verifiedReplyToEmail: verifiedEmail,
           serviceStopCategorySettings: mergedCategorySettings,
@@ -315,8 +323,8 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
         setEmailIsOn(result.emailIsOn);
         setEmailBody(result.emailBody);
         setRequirePhoto(result.requirePhoto);
-        setFromEmail(result.fromEmail);
-        setReplyToEmail(result.replyToEmail);
+        setTestInbox(devInbox);
+        setReplyToEmail(verifiedEmail || devInbox || result.replyToEmail);
         setServiceStopCategorySettings(mergedCategorySettings);
 
         const customerQuery = query(
@@ -397,7 +405,6 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
         id: emailConfig?.id || recentlySelectedCompany,
         emailBody,
         requirePhoto,
-        fromEmail: fromEmail.trim(),
         serviceStopCategorySettings,
         updatedAt: serverTimestamp(),
       };
@@ -426,28 +433,43 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
     }
   };
 
-  const verifyReplyTo = async (action) => {
+  const verifyReplyTo = async (action, register = false) => {
     setVerificationAction(action);
     try {
       const verify = httpsCallable(functions, "verifyCompanyReplyToEmail");
-      const { data } = await verify({ companyId: recentlySelectedCompany, action, ...(action === "request"
-        ? { email: replyToEmail.trim() }
-        : { challengeId: challenge.challengeId, code: verificationCode }) });
+      const payload = action === "request"
+        ? { email: replyToEmail.trim(), register }
+        : { challengeId: challenge.challengeId, ...(action === "confirm" && { code: verificationCode }) };
+      const { data } = await verify({ companyId: recentlySelectedCompany, action, ...payload });
       setVerificationCode("");
       if (action === "request") {
-        setChallenge(data);
-      } else {
+        setSendGridPending(data.sendGridPending === true);
+        setChallenge(data.challengeId ? data : null);
+      } else if (action === "confirm") {
         setChallenge(null);
+        setSendGridPending(false);
         setReplyToEmail(data.verifiedReplyToEmail);
         setEmailConfig(current => ({ ...current, replyToEmail: data.verifiedReplyToEmail, verifiedReplyToEmail: data.verifiedReplyToEmail }));
         setEmailIsOn(data.emailIsOn === true);
-        toast.success("Reply-to inbox verified.");
+        setChangingSender(false);
+        toast.success(changingSender ? "Company sender changed." : "Company inbox verified.");
       }
     } catch (error) {
       toast.error(userFacingErrorMessage(error));
+      return false;
     } finally {
       setVerificationAction("");
     }
+    return true;
+  };
+
+  const cancelSenderChange = async () => {
+    if (challenge && !await verifyReplyTo("cancel")) return;
+    setChallenge(null);
+    setSendGridPending(false);
+    setVerificationCode("");
+    setReplyToEmail(verifiedReplyToEmail || testInbox);
+    setChangingSender(false);
   };
 
   const saveCategorySetting = async (categoryKey) => {
@@ -638,7 +660,62 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
           </div>
         ) : (
           <div className="space-y-6">
-            <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <section className="rounded-lg border border-blue-200 bg-white p-5 shadow-sm" aria-labelledby="company-sender-title">
+              <h2 id="company-sender-title" className="text-lg font-semibold text-slate-950">{verifiedReplyToEmail ? "Company sender" : "Verify your company email with SendGrid"}</h2>
+              <p className="mt-1 text-sm text-slate-600" id="company-sender-help">
+                {verifiedReplyToEmail ? "This address sends company emails and receives customer replies." : "This address sends company emails and receives customer replies. Verify it to unlock email settings."}
+              </p>
+              {verifiedReplyToEmail && <p className="mt-2 text-sm font-semibold text-emerald-700">Verified sender and reply-to: {verifiedReplyToEmail}</p>}
+              {testInbox && <p className="mt-2 text-sm text-slate-600">Development uses {testInbox} for email verification and test delivery.</p>}
+              {verifiedReplyToEmail && !changingSender && testInbox !== verifiedReplyToEmail && (
+                <button type="button" className="mt-3 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-blue-700"
+                  onClick={() => { setReplyToEmail(testInbox); setChangingSender(true); }}>Change company email</button>
+              )}
+              {(!verifiedReplyToEmail || changingSender) && <div className="mt-4 max-w-md">
+                {changingSender && <p id="replacement-sender-help" className="mb-2 text-sm text-slate-600">
+                  Customer emails and replies keep using {verifiedReplyToEmail} until you verify the new address.
+                </p>}
+                <label htmlFor="company-reply-to-email" className="text-sm font-semibold text-slate-800">{changingSender ? "New company email address" : "Company email address"}</label>
+                <input id="company-reply-to-email" className={inputClass} value={replyToEmail}
+                  onChange={event => {
+                    setReplyToEmail(event.target.value);
+                    setChallenge(null);
+                    setSendGridPending(false);
+                    setVerificationCode("");
+                  }}
+                  placeholder="office@example.com" type="email" readOnly={Boolean(testInbox)} disabled={Boolean(verificationAction) || Boolean(challenge) || sendGridPending}
+                  aria-describedby={changingSender ? "replacement-sender-help" : "company-sender-help"} />
+                {replyToEmail.trim() !== verifiedReplyToEmail || !verifiedReplyToEmail ? (
+                  <div className="mt-3 flex flex-wrap gap-3">
+                    <button type="button" className="rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                      onClick={() => verifyReplyTo("request", !sendGridPending && !challenge)} disabled={Boolean(verificationAction) || !replyToEmail.trim()}>
+                      {verificationAction === "request" ? "Checking…" : challenge ? "Resend code" : sendGridPending ? "Check SendGrid and send inbox code" : "Start SendGrid verification"}
+                    </button>
+                    {sendGridPending && <button type="button" className="text-sm font-semibold text-blue-700 disabled:opacity-50"
+                      onClick={() => verifyReplyTo("request", true)} disabled={Boolean(verificationAction)}>Resend SendGrid email</button>}
+                  </div>
+                ) : null}
+                {sendGridPending && <p role="status" className="mt-2 text-sm text-slate-700">Open the verification link SendGrid sends to this address, then return here to check SendGrid and request your inbox code.</p>}
+                {challenge && (
+                  <div className="mt-4">
+                    <label htmlFor="company-email-verification-code" className="text-sm font-medium text-slate-800">Code sent to {challenge.email}</label>
+                    <input id="company-email-verification-code" className={inputClass} value={verificationCode}
+                      onChange={event => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                      inputMode="numeric" autoComplete="one-time-code" disabled={Boolean(verificationAction)} />
+                    <button type="button" className="mt-2 rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                      onClick={() => verifyReplyTo("confirm")} disabled={Boolean(verificationAction) || verificationCode.length !== 6}>
+                      {verificationAction === "confirm" ? "Verifying…" : changingSender ? "Verify and switch sender" : "Verify inbox and unlock settings"}
+                    </button>
+                  </div>
+                )}
+                {(changingSender || challenge || sendGridPending) && (
+                  <button type="button" className="mt-3 block text-sm font-semibold text-slate-700 disabled:opacity-50"
+                    onClick={cancelSenderChange} disabled={Boolean(verificationAction)}>{changingSender ? "Cancel address change" : "Use a different address"}</button>
+                )}
+              </div>}
+            </section>
+            {verifiedReplyToEmail && <>
+            <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <SummaryCard
                 label="Company sending"
                 value={enabledLabel(emailIsOn)}
@@ -656,12 +733,6 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
                 value={customerConfigList.length ? `${customerEmailsEnabledCount}/${customerConfigList.length}` : "0"}
                 helper="active customers with emails enabled"
                 tone={customerEmailsEnabledCount > 0 ? "emerald" : "slate"}
-              />
-              <SummaryCard
-                label="Sender details"
-                value={senderDetailsAreSet ? "Set" : "Not set"}
-                helper="from and reply-to addresses"
-                tone={senderDetailsAreSet ? "blue" : "slate"}
               />
             </section>
 
@@ -685,61 +756,6 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
 
               <div className="grid gap-5 p-5 lg:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="grid gap-4 md:grid-cols-2">
-                  <div>
-                    <label htmlFor="company-from-email" className="text-sm font-semibold text-slate-800">From email address</label>
-                    <input
-                      id="company-from-email"
-                      className={inputClass}
-                      value={fromEmail}
-                      onChange={(event) => setFromEmail(event.target.value)}
-                      placeholder="office@example.com"
-                      type="email"
-                      aria-describedby="company-from-email-help"
-                    />
-                    <p id="company-from-email-help" className="mt-1 text-xs text-slate-500">DripDrop uses this address after SendGrid verification and company setup.</p>
-                  </div>
-
-                  <div>
-                    <label htmlFor="company-reply-to-email" className="text-sm font-semibold text-slate-800">Reply-to email address</label>
-                    <input
-                      id="company-reply-to-email"
-                      className={inputClass}
-                      value={replyToEmail}
-                      onChange={(event) => {
-                        setReplyToEmail(event.target.value);
-                        setChallenge(null);
-                        setVerificationCode("");
-                      }}
-                      placeholder="office@example.com"
-                      type="email"
-                      disabled={Boolean(verificationAction)}
-                      aria-describedby="company-reply-to-help"
-                    />
-                    <p id="company-reply-to-help" className="mt-1 text-xs text-slate-600" aria-live="polite">
-                      {verifiedReplyToEmail ? `Verified reply-to inbox: ${verifiedReplyToEmail}` : "Verify a reply-to inbox before turning on customer emails."}
-                    </p>
-                    {replyToEmail.trim() !== verifiedReplyToEmail && (
-                      <button type="button" className="mt-2 text-sm font-semibold text-blue-700 disabled:opacity-50"
-                        disabled={Boolean(verificationAction) || !replyToEmail.trim() || isSavingGeneral}
-                        onClick={() => verifyReplyTo("request")}>
-                        {verificationAction === "request" ? "Sending code…" : challenge ? "Resend code" : "Send verification code"}
-                      </button>
-                    )}
-                    {challenge && (
-                      <div className="mt-3">
-                        <label htmlFor="company-email-verification-code" className="text-sm font-medium text-slate-800">Code sent to {challenge.email}</label>
-                        <input id="company-email-verification-code" className={inputClass} value={verificationCode}
-                          onChange={event => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
-                          inputMode="numeric" autoComplete="one-time-code" disabled={Boolean(verificationAction)} />
-                        <button type="button" className="mt-2 text-sm font-semibold text-blue-700 disabled:opacity-50"
-                          onClick={() => verifyReplyTo("confirm")}
-                          disabled={Boolean(verificationAction) || verificationCode.length !== 6 || isSavingGeneral}>
-                          {verificationAction === "confirm" ? "Verifying…" : "Verify inbox"}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
                   <label className="block md:col-span-2">
                     <span className="text-sm font-semibold text-slate-800">Default message</span>
                     <textarea
@@ -1031,7 +1047,7 @@ function CompanyEmailConfiguration({ recentlySelectedCompany, recentlySelectedCo
               </div>
             </section>
 
-            <div className="h-2" />
+            </>}
           </div>
         )}
       </div>

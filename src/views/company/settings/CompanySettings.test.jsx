@@ -7,11 +7,11 @@ import CompanySettings from './CompanySettings';
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../../../utils/config', () => ({ db: {} }));
 
-const view = ({ flags = [], loaded = true, canAccessAccounting = true } = {}) => (
+const view = ({ flags = [], loaded = true, canAccessAccounting = true, canConfigureCompany = true, canManageJobTemplates = true } = {}) => (
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Context.Provider value={{
             companyRoleLoaded: true,
-            hasCompanyPermission: (permissionId) => permissionId !== '400' || canAccessAccounting,
+            hasCompanyPermission: (permissionId) => ({ '400': canAccessAccounting, '900': canConfigureCompany, '920': canManageJobTemplates }[permissionId] ?? true),
             featureFlagsLoaded: loaded,
             isFeatureEnabled: (flagId) => flags.includes(flagId),
         }}>
@@ -24,7 +24,7 @@ const linksInSection = (name) => within(screen.getByRole('region', { name }))
     .getAllByRole('link').map((link) => link.getAttribute('href'));
 
 test('groups and orders the settings links under their new headers', () => {
-    render(view());
+    render(view({ flags: ['feature_flag_004', 'feature_flag_006'] }));
 
     expect(linksInSection('General')).toEqual([
         '/company/setup-guide',
@@ -41,9 +41,11 @@ test('groups and orders the settings links under their new headers', () => {
         '/company/readingsAndDosages',
         '/Company/Roles',
         '/company/settings/user-onboarding-checklist',
+        '/company/leads/settings',
         '/company/settings/customer-onboarding-pipeline',
     ]);
     expect(screen.getByRole('link', { name: /User Onboarding Checklist/ })).toHaveAttribute('href', '/company/settings/user-onboarding-checklist');
+    expect(screen.getByRole('link', { name: /Lead Settings/ })).toHaveAttribute('href', '/company/leads/settings');
     expect(screen.getByRole('link', { name: /Customer Onboarding Pipeline/ })).toHaveAttribute('href', '/company/settings/customer-onboarding-pipeline');
     expect(linksInSection('Billing & Payroll')).toEqual([
         '/company/settings/payroll-setup',
@@ -55,6 +57,19 @@ test('groups and orders the settings links under their new headers', () => {
     expect(screen.queryByRole('heading', { name: 'Products & Services' })).not.toBeInTheDocument();
     expect(linksInSection('Data Exports')).toEqual(['/company/settings/stop-data']);
     expect(screen.queryByRole('link', { name: /^Reports\b/i })).not.toBeInTheDocument();
+});
+
+test('Job Templates and Task Groups use independent grants', () => {
+    const { rerender } = render(view({ canManageJobTemplates: false }));
+    expect(screen.getByRole('link', { name: /Task Groups/ })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Job Templates/ })).not.toBeInTheDocument();
+    rerender(view());
+    expect(screen.getByRole('link', { name: /Job Templates/ })).toBeInTheDocument();
+});
+
+test('shows Lead Settings only with General Company Configuration permission', () => {
+    render(view({ canConfigureCompany: false }));
+    expect(screen.queryByRole('link', { name: /Lead Settings/ })).not.toBeInTheDocument();
 });
 
 test('the Accounting Mode switch follows both flags and the accounting permission', () => {

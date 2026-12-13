@@ -9,6 +9,14 @@ const docId = (snapshot = {}) => (
   snapshot?.id || docData(snapshot)?.id || ''
 );
 
+export const getJobAdminId = (job) => [
+  job.adminId,
+  job.admin?.id,
+  job.admin?.userId,
+  job.assignedAdminId,
+  job.assignedAdminUserId,
+].map((id) => String(id || '').trim()).find(Boolean) || '';
+
 const toDate = (value) => {
   if (!value) return null;
   if (typeof value.toDate === 'function') return value.toDate();
@@ -129,7 +137,7 @@ export class Job {
       data.serviceLocationId ?? '',
       data.serviceStopIds ?? [],
       data.laborContractIds ?? [],
-      data.adminId ?? '',
+      getJobAdminId(data),
       data.adminName ?? '',
       data.purchasedItemsIds ?? [],
       tasks,

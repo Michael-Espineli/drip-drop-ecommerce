@@ -11,12 +11,12 @@ const mailbox = (value) => {
 
 const getVerifiedCompanyReplyTo = (settings = {}) => {
   const verified = mailbox(settings.verifiedReplyToEmail);
-  return verified && settings.replyToEmail === verified ? verified : "";
+  return verified && settings.replyToEmail === verified && settings.sendGridVerifiedEmail === verified ? verified : "";
 };
 
 const getCompanyCustomerEmailBlock = (settings = {}) => {
   if (settings.emailIsOn !== true) return "Company email is turned off";
-  if (!getVerifiedCompanyReplyTo(settings)) return "Verify the company reply-to inbox in Email Configuration before sending customer emails.";
+  if (!getVerifiedCompanyReplyTo(settings)) return "Verify your sender with SendGrid in Email Configuration before sending customer emails.";
   return "";
 };
 
@@ -45,14 +45,15 @@ const resolveCompanyEmailHeaders = ({ companyId, company = {}, settings = {}, us
   const configuredFrom = mailbox(settings.fromEmail);
   // The server binds a verified SendGrid mailbox to its company. Editable settings
   // alone cannot authorize a company to send from an address on the shared account.
-  const verifiedFrom = getVerifiedCompanySender(companyId);
-  const companyFrom = !configuredFrom || configuredFrom.toLowerCase() === verifiedFrom.toLowerCase()
-    ? verifiedFrom
+  const verifiedInbox = getVerifiedCompanyReplyTo(settings);
+  const legacySender = getVerifiedCompanySender(companyId);
+  const legacyFrom = !configuredFrom || configuredFrom.toLowerCase() === legacySender.toLowerCase()
+    ? legacySender
     : "";
 
   return {
-    from: usePlatformFrom ? platformFrom : companyFrom || platformFrom,
-    replyTo: getVerifiedCompanyReplyTo(settings) || mailbox(settings.replyToEmail) || companyFrom || getCompanyContactEmail(company) || configuredFrom || platformFrom,
+    from: usePlatformFrom ? platformFrom : verifiedInbox || legacyFrom || platformFrom,
+    replyTo: verifiedInbox || mailbox(settings.replyToEmail) || legacyFrom || getCompanyContactEmail(company) || configuredFrom || platformFrom,
   };
 };
 

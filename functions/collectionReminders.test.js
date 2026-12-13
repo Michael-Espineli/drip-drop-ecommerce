@@ -4,7 +4,7 @@ const {MemoryFirestore}=require('./testSupport/memoryFirestore');
 const {createCollectionReminders}=require('./collectionReminders');
 const now=new Date('2026-11-06T20:00:00Z');
 const settingsPath='companies/company/settings/emailConfiguration';
-const verifiedSettings={emailIsOn:true,replyToEmail:'office@example.test',verifiedReplyToEmail:'office@example.test'};
+const verifiedSettings={emailIsOn:true,replyToEmail:'office@example.test',verifiedReplyToEmail:'office@example.test', sendGridVerifiedEmail: 'office@example.test'};
 function fixture(){const db=new MemoryFirestore({'companies/company':{ownerId:'owner',name:'Pool Company'},[settingsPath]:verifiedSettings,'salesInvoices/invoice':{companyId:'company',customerId:'customer',status:'partiallyPaid',totalAmountCents:10000,amountPaidCents:2000,creditAmountCents:1000,amountDueCents:7000,email:'home@example.test',sentAt:new Date('2026-10-01'),dueDate:new Date('2026-10-02'),emailDelivery:{reviewAccessToken:'keep-original-link'}}});let sends=0,lost=false;const worker=createCollectionReminders(db,{now:()=>now,send:async message=>{sends++;assert.match(message.text, /\$70.00/);assert.match(message.text,/keep-original-link/);assert.equal(message.to,'internal@example.test');assert.equal(message.replyTo,verifiedSettings.verifiedReplyToEmail);if(lost)throw Error('Response lost');return [];},resolveDelivery:async intendedTo=>({intendedTo,actualTo:'internal@example.test',testMode:true})});return {db,worker,sends:()=>sends,lose:()=>{lost=true;}};}
 const configure=enabled=>({auth:{uid:'owner'},data:{companyId:'company',enabled}});
 test('reminders are opt-in, use credited outstanding money, preserve existing links and send only once',async()=>{

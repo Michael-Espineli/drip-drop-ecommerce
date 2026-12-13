@@ -72,6 +72,10 @@ class MemoryFirestore {
       const transaction = {
         get: async (ref) => { assert.equal(writes.length, 0, 'transaction reads must precede writes'); return this.read(ref, records); },
         set: (ref, data, options) => writes.push({ ref, data, options }), delete: (ref) => writes.push({ ref, remove: true }),
+        update: (ref, data) => {
+          assert(records.has(ref.path), `Cannot update missing document ${ref.path}`);
+          writes.push({ ref, data, options: { merge: true } });
+        },
       };
       const result = await callback(transaction);
       if (this.beforeCommit) { const hook = this.beforeCommit; this.beforeCommit = null; hook(); }

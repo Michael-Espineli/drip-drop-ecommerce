@@ -20,6 +20,7 @@ const { documentId } = require("../companyActor");
 const {
     getCompanyCustomerEmailBlock,
     getCompanyContactEmail,
+    getVerifiedCompanyReplyTo,
     resolveCompanyEmailHeaders,
     resolveEmailDeliveryRecipient,
     resolveCompanyEmailDeliveryRecipient,
@@ -39,6 +40,11 @@ const DEFAULT_SERVICE_AGREEMENT_TEMPLATE_ID = "d-866f4368544048aeabf108413f8b8c5
 const FINANCE_PERMISSION_ID = "404";
 const SEND_SERVICE_AGREEMENTS_PERMISSION_ID = "438";
 const FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID = "628";
+const SERVICE_AGREEMENT_SEND_PERMISSIONS = [
+    FINANCE_PERMISSION_ID,
+    SEND_SERVICE_AGREEMENTS_PERMISSION_ID,
+    FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
+];
 const SERVICE_STOP_CATEGORIES = {
     route: "Route",
     job: "Job",
@@ -409,6 +415,7 @@ const buildCustomerAccessTemplateData = async ({
         ? buildUrl(appBaseUrl, "/client/dashboard")
         : "";
     const customerActionUrl = actionUrl || customerPortalUrl || claimAccountUrl || homeownerSignInUrl;
+    const hasGuestReviewUrl = Boolean(actionUrl && /^\/customer\/(service-agreements|invoices)\//.test(new URL(actionUrl, appBaseUrl).pathname));
 
     return {
         ...relationshipContext,
@@ -419,7 +426,7 @@ const buildCustomerAccessTemplateData = async ({
         claimAccountUrl: relationshipContext.hasLinkedCustomerAccount ? "" : claimAccountUrl,
         homeownerSignInUrl,
         homeownerSignUpUrl,
-        primaryCustomerUrl: relationshipContext.hasLinkedCustomerAccount
+        primaryCustomerUrl: hasGuestReviewUrl || relationshipContext.hasLinkedCustomerAccount
             ? customerActionUrl
             : claimAccountUrl || customerActionUrl,
         shouldShowClaimAccountLink: !relationshipContext.hasLinkedCustomerAccount && Boolean(claimAccountUrl),
@@ -996,8 +1003,8 @@ const buildServiceAgreementTemplateData = ({
         acceptanceRequiresAccount: false,
         reviewAccessText: `No account is required to review the ${documentLabelLower} from this email link.`,
         accountAccessText: customerAccess.hasLinkedCustomerAccount
-            ? "Sign in to your homeowner account when you want portal access and billing setup."
-            : "Create or connect a homeowner account when you want portal access and billing setup.",
+            ? "Sign in to your homeowner account for portal access."
+            : "Create or connect a homeowner account for future portal access.",
         ...customerAccess,
         includeInspectionReport: Boolean(includeInspectionReport),
         hasInspectionReport: Boolean(includeInspectionReport && inspectionReportUrl),
@@ -1168,6 +1175,7 @@ const publicServiceAgreementSnapshot = (agreement = {}, options = {}) => {
         renewalSourceAgreementId: agreement.renewalSourceAgreementId || "",
         billingSubscriptionId: agreement.billingSubscriptionId || "",
         onboardingWorkflowVersion: agreement.onboardingWorkflowVersion || 0,
+        onboardingRequirePaymentBeforeRouting: agreement.onboardingRequirePaymentBeforeRouting === true,
         billingFlowStatus: agreement.billingFlowStatus || "",
         billingFlowNextAction: agreement.billingFlowNextAction || "",
         customerCanPayImmediately: agreement.customerCanPayImmediately === true,
@@ -1422,6 +1430,9 @@ const buildPublicInspectionReportSnapshot = async (agreement = {}) => {
         id: serviceStopDoc.id,
         ...serviceStopDoc.data(),
     };
+    if (agreement.customerId && serviceStopData.customerId && serviceStopData.customerId !== agreement.customerId) {
+        throw new HttpsError("not-found", "No linked inspection report was found for this service agreement.");
+    }
     const mainCompanyId = serviceStopData.mainCompanyId || companyId;
     const stopDataSnapshot = await db
         .collection("companies")
@@ -1449,6 +1460,9 @@ const buildPublicInspectionReportSnapshot = async (agreement = {}) => {
         ]);
 
         serviceLocation = docToPublicData(serviceLocationDoc);
+        if (agreement.customerId && serviceLocation?.customerId && serviceLocation.customerId !== agreement.customerId) {
+            throw new HttpsError("not-found", "No linked inspection report was found for this service agreement.");
+        }
         bodiesOfWater = docsToPublicData(bodyOfWaterSnapshot);
         equipment = docsToPublicData(equipmentSnapshot);
     }
@@ -1463,55 +1477,76 @@ const buildPublicInspectionReportSnapshot = async (agreement = {}) => {
         companyName: agreement.companyName || companyData.name || companyData.companyName || "Your Pool Company",
         customerName: agreement.customerName || serviceStopData.customerName || "",
         serviceStopId,
-        serviceStop: serializePublicValue(serviceStopData),
-        serviceLocation,
-        bodiesOfWater,
-        equipment,
-        stopDataRecords,
-        tasks: docsToPublicData(tasksSnapshot),
+        ...require("../publicSurveyReport").publicSurveyReport({
+            serviceStop: serializePublicValue(serviceStopData),
+            serviceLocation,
+            bodiesOfWater,
+            equipment,
+            stopDataRecords,
+            tasks: docsToPublicData(tasksSnapshot),
+        }),
     };
 };
 
-exports.getPublicServiceAgreement = legacyCallable(async (data) => {
-    const payload = getCallableData(data);
-    const agreementId = String(payload.agreementId || "").trim();
-    const accessToken = String(payload.accessToken || payload.reviewToken || "").trim();
-    const agreement = await loadPublicServiceAgreementForToken({
-        agreementId,
-        accessToken,
-        email: payload.email,
-    });
-
-    const document = publicServiceAgreementSnapshot(agreement, {
-        accessToken,
-        baseUrl: payload.baseUrl || payload.appBaseUrl || "",
-    });
-    const terms = require("../recurringChemicalCharges").chemicalTerms(agreement.status === "accepted" && agreement.acceptedSnapshot?.chemicalTerms
+const serviceAgreementChemicalLabels = async (agreement) => {
+    const terms = require("../recurringChemicalCharges").chemicalTerms(normalizeStatusKey(agreement.status) === "accepted" && agreement.acceptedSnapshot?.chemicalTerms
         ? agreement.acceptedSnapshot.chemicalTerms : agreement);
     const lists = ["included", "separatelyBilled", "customerPurchased"];
-    const hasSelections = lists.some(prefix => terms[prefix + "ChemicalIds"].length > 0);
+    const selectedIds = new Set(lists.flatMap(prefix => terms[prefix + "ChemicalIds"]));
     const dosageNames = new Map();
-    if (hasSelections && agreement.companyId) {
+    if (selectedIds.size && agreement.companyId) {
         const templates = await db.collection("companies").doc(agreement.companyId)
             .collection("settings").doc("dosages").collection("dosages").get();
         for (const snap of templates.docs) {
             const template = snap.data();
             if (template.name) {
-                for (const alias of [snap.id, template.dosageTemplateId, template.universalTemplateId].filter(Boolean)) {
+                for (const alias of [snap.id, template.id, template.templateId, template.dosageTemplateId, template.universalTemplateId].filter(Boolean)) {
                     dosageNames.set(alias, template.name);
                 }
             }
         }
+        const universal = db.collection("universal").doc("settings").collection("dosageTemplates");
+        const missingIds = [...selectedIds].filter(id => !dosageNames.has(id) && id !== "." && id !== ".." && !id.includes("/") && Buffer.byteLength(id) <= 1500 && !/^__.*__$/.test(id));
+        await Promise.all(missingIds.map(async id => {
+            const { name } = (await universal.doc(id).get()).data() || {};
+            if (name) dosageNames.set(id, name);
+        }));
     }
+    const labels = { chemicalBillingMode: terms.chemicalBillingMode, chemicalBillingMixedSelectionMode: terms.chemicalBillingMixedSelectionMode };
     for (const prefix of lists) {
-        const names = terms[prefix + "ChemicalIds"].map(id => dosageNames.get(id)).filter(Boolean);
-        document[prefix + "ChemicalNames"] = [...new Set([...names, ...terms[prefix + "ChemicalKeywords"]])];
+        const ids = terms[prefix + "ChemicalIds"];
+        const names = ids.map(id => dosageNames.get(id)).filter(Boolean);
+        labels[prefix + "ChemicalNames"] = [...new Set([...names, ...terms[prefix + "ChemicalKeywords"]])];
+        labels[prefix + "ChemicalNamesUnavailable"] = names.length < ids.length;
     }
-    document.chemicalBillingMode = terms.chemicalBillingMode;
-    document.chemicalBillingMixedSelectionMode = terms.chemicalBillingMixedSelectionMode;
+    return labels;
+};
+
+exports.getPublicServiceAgreement = legacyCallable(async (data, context) => {
+    const payload = getCallableData(data);
+    const agreementId = require("../companyActor").documentId(payload.agreementId, "Agreement");
+    const accessToken = String(payload.accessToken || payload.reviewToken || "").trim();
+    if (payload.chemicalLabelsOnly === true) {
+        const actor = context.auth;
+        if (!actor?.uid) throw new HttpsError("unauthenticated", "Sign in to view chemical billing details.");
+        const agreement = (await db.collection("salesAgreements").doc(agreementId).get()).data();
+        const actorEmail = normalizeEmail(actor.token?.email);
+        const matchesVerifiedEmail = !agreement?.customerUserId && actor.token?.email_verified === true && actorEmail &&
+            [agreement?.email, agreement?.customerEmail, agreement?.billingEmail].some(email => normalizeEmail(email) === actorEmail);
+        if (!agreement || !["sent", "revised", "accepted", "superseded", "canceled", "rejected", "expired"].includes(normalizeStatusKey(agreement.status)) ||
+            (agreement.customerUserId !== actor.uid && !matchesVerifiedEmail)) {
+            throw new HttpsError("permission-denied", "This service agreement does not belong to your account.");
+        }
+        return { chemicalLabels: await serviceAgreementChemicalLabels(agreement) };
+    }
+
+    const agreement = await loadPublicServiceAgreementForToken({ agreementId, accessToken, email: payload.email });
     return {
         status: 200,
-        agreement: document,
+        agreement: {
+            ...publicServiceAgreementSnapshot(agreement, { accessToken, baseUrl: payload.baseUrl || payload.appBaseUrl || "" }),
+            ...await serviceAgreementChemicalLabels(agreement),
+        },
     };
 });
 
@@ -1605,6 +1640,21 @@ exports.getPublicSalesInvoice = legacyCallable(async (data) => {
 });
 
 //----------Send Grid Functions//----------Send Grid Functions
+exports.getServiceAgreementEmailStatus = onCall(async ({ auth, data }) => {
+    if (!auth?.uid) {
+        throw new HttpsError("unauthenticated", "Sign in to check company email settings.");
+    }
+
+    const companyId = documentId(data?.companyId, "Company");
+    if (!(await userHasAnyCompanyPermission(auth.uid, companyId, SERVICE_AGREEMENT_SEND_PERMISSIONS))) {
+        throw new HttpsError("permission-denied", "You do not have permission to send service agreements for this company.");
+    }
+
+    const settings = await db.collection("companies").doc(companyId).collection("settings").doc("emailConfiguration").get();
+    const config = settings.data();
+    return { enabled: !getCompanyCustomerEmailBlock(config), senderVerified: Boolean(getVerifiedCompanyReplyTo(config)) };
+});
+
 exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
     console.log("Send Service Agreement Email");
 
@@ -1629,11 +1679,7 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
         throw new HttpsError("invalid-argument", "Missing agreementId.");
     }
 
-    if (!(await userHasAnyCompanyPermission(callableAuth.uid, companyId, [
-        FINANCE_PERMISSION_ID,
-        SEND_SERVICE_AGREEMENTS_PERMISSION_ID,
-        FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
-    ]))) {
+    if (!(await userHasAnyCompanyPermission(callableAuth.uid, companyId, SERVICE_AGREEMENT_SEND_PERMISSIONS))) {
         throw new HttpsError("permission-denied", "You do not have permission to send service agreements for this company.");
     }
 
@@ -1777,6 +1823,10 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
             const providerMessage = providerErrors.length
                 ? providerErrors.map((item) => item.message).filter(Boolean).join("; ")
                 : error.message || "SendGrid rejected the request.";
+
+            if (providerMessage.includes("verified Sender Identity")) {
+                throw new HttpsError("failed-precondition", "SendGrid no longer accepts the company sender. Check SendGrid verification in Email Configuration.");
+            }
 
             console.error("Unable to send service agreement email through SendGrid", {
                 message: error.message,

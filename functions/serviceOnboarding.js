@@ -5,6 +5,7 @@ const {billingActor, companyBillingMembership} = require('./billingAccess');
 const {documentId, fail} = require('./companyActor');
 const {key, millis, hash} = require('./billingMath');
 const policy = require('./onboardingPolicy');
+const {recurringInvoiceId} = require('./billingCalendar');
 const {assertCustomerBillingResetIdle, customerBillingResetActive} = require('./companyBillingResetState');
 const canonical = value => value instanceof Date || typeof value?.toMillis === 'function' ? millis(value) :
   Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
@@ -16,6 +17,60 @@ const authorizationHash = agreement => hash(canonical({id: agreement.id, revisio
   terms: agreement.terms || '', termsList: agreement.termsList || [], config: agreement.onboardingBilling || {}}));
 const prorationReviewExpired = (agreement, company, stamp) => agreement.onboardingBilling?.prorationEnabled === true &&
   millis(agreement.onboardingBilling.reviewedStartAt) !== require('./billingCalendar').dayStart(stamp, agreement.onboardingBilling.timeZone || company.billingTimeZone || company.timeZone || 'UTC').getTime();
+const paymentHoldApplies = agreement => agreement.onboardingRequirePaymentBeforeRouting === true && !agreement.onboardingReleasedAt &&
+  policy.isNewOnboarding(agreement) && ['draft', 'sent', 'revised', 'accepted'].includes(key(agreement.status));
+const subscriptionIdFor = agreement => agreement.billingSubscriptionId || `sbs_${agreement.id}`;
+
+async function readFirstInvoice(db, reader, agreement, subscription) {
+  if (agreement.onboardingRequirePaymentBeforeRouting !== true || !millis(subscription.onboardingInitialPeriodStart)) return null;
+  const subscriptionId = subscriptionIdFor(agreement);
+  const id = recurringInvoiceId(subscriptionId, subscription.onboardingInitialPeriodStart, subscription.billingTimeZone || 'UTC');
+  const invoice = (await reader.get(db.collection('salesInvoices').doc(id))).data();
+  return invoice?.sourceType === 'manualBillingSubscription' && millis(invoice.billingPeriodStart) === millis(subscription.onboardingInitialPeriodStart) &&
+    invoice.agreementId === agreement.id && invoice.companyId === agreement.companyId &&
+    invoice.customerId === agreement.customerId && invoice.billingSubscriptionId === subscriptionId ? {...invoice, id} : null;
+}
+
+const firstInvoicePaid = invoice => key(invoice?.status) === 'paid' && Number(invoice.amountPaidCents) >= Number(invoice.totalAmountCents) &&
+  Number(invoice.amountDueCents ?? 0) === 0 && !Number(invoice.writeOffAmountCents || invoice.writtenOffAmountCents || 0);
+
+async function assertRoutingPaymentReady(db, reader, companyId, stop) {
+  if (!policy.routeAssigned(stop)) return;
+  const locationId = typeof stop.serviceLocationId === 'string' && !stop.serviceLocationId.includes('/') ? stop.serviceLocationId : '';
+  const location = locationId && (await reader.get(db.collection('companies').doc(companyId)
+    .collection('serviceLocations').doc(locationId))).data();
+  const customerId = location?.customerId || stop.customerId;
+  if (!customerId) return;
+  const agreements = await reader.get(db.collection('salesAgreements').where('companyId', '==', companyId)
+    .where('customerId', '==', customerId).where('onboardingRequirePaymentBeforeRouting', '==', true));
+  for (const snapshot of agreements.docs) {
+    const agreement = {...snapshot.data(), id: snapshot.id};
+    const locations = agreement.serviceLocationIds || [];
+    if (!paymentHoldApplies(agreement) || (locationId && locations.length && !locations.includes(locationId))) continue;
+    const subscription = (await reader.get(db.collection('salesBillingSubscriptions').doc(subscriptionIdFor(agreement)))).data() || {};
+    if (subscription.onboardingAuthorizationHash !== authorizationHash(agreement) ||
+        !firstInvoicePaid(await readFirstInvoice(db, reader, agreement, subscription))) {
+      fail('failed-precondition', 'The first service invoice must be paid before assigning this customer to a recurring route.');
+    }
+  }
+}
+
+async function updateRoutingPaymentHolds(db, tx, agreement, locations, blocked) {
+  const previous = new Set(agreement.onboardingReadiness?.routingPaymentLocationIds || []);
+  const next = new Set(blocked && paymentHoldApplies(agreement) ? locations.map(location => location.id) : []);
+  const changed = [...new Set([...previous, ...next])].filter(id => next.has(id) !== previous.has(id));
+  if (!changed.length) return [...next];
+  const collection = db.collection('companies').doc(agreement.companyId).collection('serviceLocations');
+  const snapshots = await Promise.all(changed.map(id => tx.get(collection.doc(id))));
+  for (const location of snapshots) {
+    if (!location.exists) continue;
+    const holds = new Set(location.data().onboardingRoutingPaymentHolds || []);
+    if (next.has(location.id)) holds.add(agreement.id);
+    else holds.delete(agreement.id);
+    tx.set(location.ref, {onboardingRoutingPaymentHolds: [...holds]}, {merge: true});
+  }
+  return [...next];
+}
 
 async function agreementAccess(db, reader, request, agreement, {office = false} = {}) {
   const uid = request.auth?.uid, data = request.data || {};
@@ -86,7 +141,7 @@ function createServiceOnboarding(db, now = () => new Date()) {
     return {agreement, ref, actor, company};
   }
   async function sources(reader, agreement) {
-    const subscriptionId = agreement.billingSubscriptionId || `sbs_${agreement.id}`;
+    const subscriptionId = subscriptionIdFor(agreement);
     const [sub, locations, stops] = await Promise.all([
       reader.get(db.collection('salesBillingSubscriptions').doc(subscriptionId)),
       Promise.all((agreement.serviceLocationIds || []).map(id => reader.get(db.collection('companies').doc(agreement.companyId).collection('serviceLocations').doc(documentId(id, 'Service location'))))),
@@ -95,26 +150,49 @@ function createServiceOnboarding(db, now = () => new Date()) {
     const subscription = sub.data() || {};
     if (sub.exists && (subscription.companyId !== agreement.companyId || subscription.customerId !== agreement.customerId || subscription.agreementId !== agreement.id)) fail('permission-denied', 'Billing setup does not match this agreement.');
     subscription.onboardingAgreementCurrent = !sub.exists || subscription.onboardingAuthorizationHash === authorizationHash(agreement);
+    const initialInvoice = await readFirstInvoice(db, reader, agreement, subscription);
     const ownedLocations = locations.filter(s => s.exists && s.data().customerId === agreement.customerId).map(s => ({...s.data(), id: s.id}));
     const surveyId = agreement.inspectionServiceStopId || agreement.serviceAgreementEstimateServiceStopId;
     const survey = surveyId ? await reader.get(db.collection('companies').doc(agreement.companyId).collection('serviceStops').doc(documentId(surveyId, 'Survey'))) : null;
     const surveyData = survey?.data();
     const surveyComplete = surveyData?.customerId === agreement.customerId && (Boolean(surveyData.endTime) || ['finished', 'completed', 'complete'].includes(key(surveyData.operationStatus)));
-    return {subscription, locations: ownedLocations, recurringStops: stops.docs.map(s => ({...s.data(), id: s.id})), surveyComplete};
+    return {subscription, locations: ownedLocations, recurringStops: stops.docs.map(s => ({...s.data(), id: s.id})), surveyComplete, initialInvoice};
   }
+  const checklistFor = (agreement, source) => policy.onboardingChecklist(agreement, source.subscription, source.locations,
+    source.recurringStops, source.surveyComplete, source.subscription.onboardingAgreementCurrent && firstInvoicePaid(source.initialInvoice));
   async function status(request) {
-    const {agreement, company} = await context(request);
+    const {agreement, company, actor} = await context(request);
     const source = await sources({get: ref => ref.get()}, agreement);
     const connected = company.stripeConnectedAccountId || '';
     const attempts = connected ? await db.collection('salesPaymentProfiles').doc(hash(`${agreement.companyId}:${agreement.customerId}:${connected}`)).collection('setupAttempts').where('onboardingAgreementId', '==', agreement.id).get() : {docs: []};
     const verification = attempts.docs.map(snapshot => snapshot.data()).find(attempt => attempt.status === 'requires_action' && attempt.verificationUrl);
-    return {agreementId: agreement.id, config: agreement.onboardingBilling || {},
-      ...policy.onboardingChecklist(agreement, source.subscription, source.locations, source.recurringStops, source.surveyComplete),
+    const config = agreement.onboardingBilling || {}, invoice = source.initialInvoice;
+    const invoiceEmail = String(invoice?.email || '').trim().toLowerCase();
+    const sameRecipient = invoiceEmail && invoiceEmail === String(agreement.email || '').trim().toLowerCase();
+    const invoiceQuery = invoice?.emailDelivery?.reviewAccessToken && sameRecipient && new URLSearchParams({email: invoiceEmail, accessToken: invoice.emailDelivery.reviewAccessToken});
+    const firstInvoicePath = invoiceQuery && ['open', 'overdue', 'partiallypaid'].includes(key(invoice.status))
+      ? `/customer/invoices/${invoice.id}?${invoiceQuery}` : '';
+    return {agreementId: agreement.id, config: actor.permissions ? config : {collectionMethod: config.collectionMethod || 'autopay',
+      invoiceSendDay: config.invoiceSendDay || null, paymentTerms: config.paymentTerms || 'dueOnReceipt'},
+      ...checklistFor(agreement, source), firstInvoicePath,
       released: Boolean(agreement.onboardingReleasedAt),
       paymentSetupPending: !source.subscription.onboardingPaymentMethodId && agreement.onboardingBilling?.collectionMethod !== 'invoice',
       prorationReviewRequired: !source.subscription.onboardingCollectionMethod && prorationReviewExpired(agreement, company, now()),
       verificationUrl: verification?.verificationUrl || '',
       preview: policy.onboardingSchedule(agreement, company, source.subscription.currentPeriodStart || now())};
+  }
+  async function setRoutingPaymentRequirement(request) {
+    if (typeof request.data.required !== 'boolean') fail('invalid-argument', 'Choose whether payment is required before routing.');
+    return db.runTransaction(async tx => {
+      const {agreement, ref, actor} = await context(request, tx, true);
+      if (agreement.onboardingReleasedAt) fail('failed-precondition', 'First service has already been released.');
+      const value = {...agreement, onboardingRequirePaymentBeforeRouting: request.data.required};
+      const source = await sources(tx, value), checklist = checklistFor(value, source);
+      const routingPaymentLocationIds = await updateRoutingPaymentHolds(db, tx, value, source.locations, checklist.routingPaymentBlocked);
+      tx.set(ref, {onboardingRequirePaymentBeforeRouting: request.data.required, onboardingRoutingPaymentUpdatedByUserId: actor.uid,
+        onboardingReadiness: {...checklist, routingPaymentLocationIds, released: false}, updatedAt: now()}, {merge: true});
+      return {required: request.data.required};
+    });
   }
   async function configure(request) {
     return db.runTransaction(async tx => {
@@ -173,8 +251,9 @@ function createServiceOnboarding(db, now = () => new Date()) {
       const value = {...fresh.data(), id: fresh.id};
       const source = await sources(tx, value);
       const customer = await tx.get(db.collection('companies').doc(value.companyId).collection('customers').doc(value.customerId));
-      const checklist = policy.onboardingChecklist(value, source.subscription, source.locations, source.recurringStops, source.surveyComplete);
-      const summary = {...checklist, released: Boolean(value.onboardingReleasedAt && checklist.ready)};
+      const checklist = checklistFor(value, source);
+      const routingPaymentLocationIds = await updateRoutingPaymentHolds(db, tx, value, source.locations, checklist.routingPaymentBlocked);
+      const summary = {...checklist, routingPaymentLocationIds, released: Boolean(value.onboardingReleasedAt && checklist.ready)};
       if (JSON.stringify(value.onboardingReadiness || {}) !== JSON.stringify(summary)) tx.set(ref, {onboardingReadiness: summary}, {merge: true});
       for (const location of customer.data()?.onboardingRequired && !customer.data().firstServiceCompletedAt ? source.locations : []) {
         const gate = location.serviceOnboarding || {};
@@ -191,14 +270,15 @@ function createServiceOnboarding(db, now = () => new Date()) {
   async function release(request) {
     const result = await db.runTransaction(async tx => {
       const {agreement, ref, actor} = await context(request, tx, true);
-      const source = await sources(tx, agreement), checklist = policy.onboardingChecklist(agreement, source.subscription, source.locations, source.recurringStops, source.surveyComplete);
+      const source = await sources(tx, agreement), checklist = checklistFor(agreement, source);
       if (!checklist.ready) fail('failed-precondition', checklist.checks.filter(check => !check.complete).map(check => check.label).join('; '));
       const customerRef = db.collection('companies').doc(agreement.companyId).collection('customers').doc(agreement.customerId);
       const customer = await tx.get(customerRef);
       if (!customer.exists) fail('failed-precondition', 'The customer is unavailable.');
       const stamp = now();
+      const routingPaymentLocationIds = await updateRoutingPaymentHolds(db, tx, agreement, source.locations, false);
       tx.set(ref, {onboardingReleasedAt: agreement.onboardingReleasedAt || stamp, onboardingReleasedByUserId: actor.uid,
-        onboardingReadiness: {...checklist, released: true}}, {merge: true});
+        onboardingReadiness: {...checklist, routingPaymentLocationIds, released: true}}, {merge: true});
       for (const location of customer.data().onboardingRequired && !customer.data().firstServiceCompletedAt ? source.locations : []) tx.set(db.collection('companies').doc(agreement.companyId).collection('serviceLocations').doc(location.id), {
         serviceOnboarding: {required: true, agreementId: agreement.id, status: 'ready', billingReady: true, updatedAt: stamp},
       }, {merge: true});
@@ -235,13 +315,14 @@ function createServiceOnboarding(db, now = () => new Date()) {
     await sync(agreementId);
     return {billingSubscriptionId: `sbs_${agreementId}`};
   }
-  return {context, status, configure, release, sync, activatePayment};
+  return {context, status, configure, setRoutingPaymentRequirement, release, sync, activatePayment};
 }
 
 exports.createServiceOnboarding = createServiceOnboarding;
 exports.agreementAccess = agreementAccess;
 exports.subscriptionFromAgreement = subscriptionFromAgreement;
 exports.authorizationHash = authorizationHash;
+exports.assertRoutingPaymentReady = assertRoutingPaymentReady;
 async function linkExistingLeadCustomer(db, request) {
   const data = request.data || {}, companyId = documentId(data.companyId, 'Company'), leadId = documentId(data.leadId, 'Lead');
   const customerId = documentId(data.customerId, 'Customer'), locationId = data.serviceLocationId ? documentId(data.serviceLocationId, 'Service location') : '';
@@ -270,14 +351,28 @@ exports.linkLeadToExistingCustomer = onCall({cors: true}, request => linkExistin
 exports.manageServiceOnboarding = onCall({cors: true}, async request => {
   const workflow = createServiceOnboarding(admin.firestore());
   const action = request.data?.action || 'status';
-  if (!['status', 'configure', 'release'].includes(action)) fail('invalid-argument', 'Choose a valid onboarding action.');
+  if (!['status', 'configure', 'setRoutingPaymentRequirement', 'release'].includes(action)) fail('invalid-argument', 'Choose a valid onboarding action.');
   return workflow[action](request);
 });
-exports.onServiceOnboardingAgreementWritten = onDocumentWritten('salesAgreements/{agreementId}', event =>
-  createServiceOnboarding(admin.firestore()).sync(event.params.agreementId));
+exports.onServiceOnboardingAgreementWritten = onDocumentWritten('salesAgreements/{agreementId}', event => {
+  const db = admin.firestore(), {agreementId} = event.params;
+  if (event.data?.after?.exists) return createServiceOnboarding(db).sync(agreementId);
+  const before = event.data?.before?.data();
+  return before?.onboardingReadiness?.routingPaymentLocationIds?.length
+    ? db.runTransaction(tx => updateRoutingPaymentHolds(db, tx, {...before, id: agreementId}, [], false)) : null;
+});
 exports.onServiceOnboardingSubscriptionWritten = onDocumentWritten('salesBillingSubscriptions/{subscriptionId}', event => {
-  const record = event.data?.after?.data();
+  const record = event.data?.after?.data() || event.data?.before?.data();
   return record?.onboardingWorkflowVersion === 1 && record.agreementId ? createServiceOnboarding(admin.firestore()).sync(record.agreementId) : null;
+});
+exports.onServiceOnboardingInvoiceWritten = onDocumentWritten('salesInvoices/{invoiceId}', async event => {
+  const invoice = event.data?.after?.data() || event.data?.before?.data();
+  if (invoice?.sourceType !== 'manualBillingSubscription' || !invoice.agreementId) return null;
+  const db = admin.firestore(), agreement = (await db.collection('salesAgreements').doc(invoice.agreementId).get()).data();
+  if (paymentHoldApplies(agreement || {}) && invoice.companyId === agreement.companyId && invoice.customerId === agreement.customerId) {
+    return createServiceOnboarding(db).sync(invoice.agreementId);
+  }
+  return null;
 });
 exports.onServiceOnboardingRouteWritten = onDocumentWritten('companies/{companyId}/recurringServiceStop/{stopId}', async event => {
   const record = event.data?.after?.data() || event.data?.before?.data();

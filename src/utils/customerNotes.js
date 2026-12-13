@@ -18,8 +18,7 @@ const optionalObjectField = (fieldName, value) => (
   value && typeof value === "object" && Object.keys(value).length ? { [fieldName]: value } : {}
 );
 
-export const createCustomerNote = async ({
-  db,
+export const buildCustomerNote = ({
   companyId,
   customerId,
   customerName = "",
@@ -48,10 +47,10 @@ export const createCustomerNote = async ({
   attachedReports = [],
   attachments = [],
   extraFields = {},
-} = {}) => {
+} = {}, noteId) => {
   const noteText = cleanText(note || comment || text);
 
-  if (!db || !companyId || !customerId) {
+  if (!companyId || !customerId) {
     throw new Error("Missing customer note destination.");
   }
 
@@ -59,7 +58,7 @@ export const createCustomerNote = async ({
     throw new Error("Customer note text is required.");
   }
 
-  const id = customerNoteId();
+  const id = noteId || customerNoteId();
   const nowMillis = Date.now();
   const normalizedAudience = cleanText(audience) || "office";
   const normalizedAuthorName = cleanText(authorName || userName) || "Unknown";
@@ -104,6 +103,14 @@ export const createCustomerNote = async ({
     ...extraFields,
   };
 
+  return { id, payload };
+};
+
+export const createCustomerNote = async ({ db, ...noteInput } = {}) => {
+  if (!db) throw new Error("Missing customer note destination.");
+
+  const { companyId, customerId } = noteInput;
+  const { id, payload } = buildCustomerNote(noteInput);
   await setDoc(
     doc(db, "companies", companyId, "customers", customerId, "notes", id),
     payload

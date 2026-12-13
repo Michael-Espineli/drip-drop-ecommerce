@@ -1,3 +1,4 @@
+import useCompanyPermissions from '../../hooks/useCompanyPermissions';
 import { userFacingErrorMessage } from '../../utils/permissionErrors';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -184,6 +185,8 @@ const ServiceAreaMap = ({ company, mapLocations, mapError }) => {
 };
 
 export default function PublicPage() {
+    const { can } = useCompanyPermissions();
+    const canEdit = can("814") || can("900");
     const { recentlySelectedCompany } = useContext(Context);
     const { company, loading, error } = useCompanyProfile();
     const [formData, setFormData] = useState(() => normalizeCompany({}, recentlySelectedCompany));
@@ -299,6 +302,7 @@ export default function PublicPage() {
     };
 
     const handleSave = async () => {
+        if (!canEdit) return;
         if (!recentlySelectedCompany) {
             toast.error('Select a company before saving.');
             return;
@@ -404,7 +408,7 @@ export default function PublicPage() {
                         <button
                             type="button"
                             onClick={handleSave}
-                            disabled={!hasChanges || saving}
+                            disabled={!canEdit || !hasChanges || saving}
                             className="rounded-md bg-cyan-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-cyan-700 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                             {saving ? 'Saving...' : 'Save changes'}

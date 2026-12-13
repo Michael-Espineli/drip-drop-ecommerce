@@ -1,4 +1,4 @@
-import { SurveyEquipmentAudit, SurveyPropertyAccess, SurveyWaterFeatures } from "../../../components/fieldSurvey/FieldSurveyDetails";
+import FieldSurveyDetails, { SurveyEquipmentAudit, SurveyFields, SurveyPropertyAccess, SurveyWaterFeatures } from "../../../components/fieldSurvey/FieldSurveyDetails";
 import { displayReferenceValue } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
@@ -38,6 +38,8 @@ import { functions, storage } from '../../../utils/config';
 import { getCallableAuthPayload } from '../../../utils/callableAuth';
 import { RepairRequest, displayRepairRequestStatus, isOpenRepairRequestStatus } from '../../../utils/models/RepairRequest';
 import { loadCustomerTimeline } from '../../../utils/customerTimeline';
+import { createCustomerNote } from '../../../utils/customerNotes';
+import { SERVICE_STOP_TYPE_USE_CASES, serviceStopTypeMatchesUseCase } from '../../../utils/serviceStopTypes/serviceStopTypeResolver';
 import { deleteCustomerCascade } from '../../../utils/customerCascadeDelete';
 import { normalizeRecurringStopFrequency } from '../../../utils/recurringServiceStopEdit';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
@@ -95,6 +97,7 @@ import { endCustomerPipelineRowsForInactiveCustomer } from '../../../utils/custo
 import ShareItemButton from '../../components/share/ShareItemButton';
 import CreateJobFlowLauncher from '../jobs/CreateJobFlowLauncher';
 import PoolHistoryShareDialog from './PoolHistoryShareDialog';
+import CustomerNoteTodoButton from './CustomerNoteTodoButton';
 import {
     CREATE_JOBS_PERMISSION_ID,
     CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID,
@@ -103,7 +106,7 @@ import {
 
 const customerSections = [
     { id: 'profile', label: 'Profile', helper: 'Contact, attachments, billing, and account status' },
-    { id: 'locations', label: 'Service Locations', helper: 'Properties, bodies of water, equipment, and recent stops' },
+    { id: 'locations', label: 'Service Locations', helper: 'Properties, initial surveys, equipment, and recent stops' },
     { id: 'operations', label: 'Operations', helper: 'Jobs, repair requests, recurring service, and part approvals' },
     { id: 'history', label: 'History', helper: 'Service, job, lead, chemistry, equipment, and notes timeline' },
 ];
@@ -469,9 +472,26 @@ const CustomerNotesSection = ({ customer, compact = false }) => {
         return () => unsubscribe();
     }, [customer?.id, recentlySelectedCompany, db]);
 
+    const selectedBody = bodyOfWaterOptions.find((body) => body.id === selectedBodyOfWaterId);
+    const noteDraft = {
+        companyId: recentlySelectedCompany,
+        customerId: customer?.id,
+        customerName: getCustomerName(customer) || '',
+        bodyOfWaterId: selectedBody?.id || '',
+        bodyOfWaterName: selectedBody ? getBodyOfWaterLabel(selectedBody) : '',
+        serviceLocationId: selectedBody?.serviceLocationId || '',
+        userId: user?.uid || dataBaseUser?.id || '',
+        authorName: getAuthorName(),
+        text: newNote.trim(),
+    };
+
+    const finishAddingNote = () => {
+        setNewNote('');
+        setSelectedAudience('all');
+    };
+
     const addCustomerNote = async () => {
-        const trimmedNote = newNote.trim();
-        if (!trimmedNote) {
+        if (!noteDraft.text) {
             toast.error('Write a note first.');
             return;
         }
@@ -481,46 +501,15 @@ const CustomerNotesSection = ({ customer, compact = false }) => {
             return;
         }
 
-        const userId = user?.uid || dataBaseUser?.id || '';
-        if (!userId) {
+        if (!noteDraft.userId) {
             toast.error('Missing signed-in user.');
             return;
         }
 
-        const selectedBody = bodyOfWaterOptions.find((body) => body.id === selectedBodyOfWaterId) || null;
-        const nowMillis = Date.now();
-        const noteId = `comp_cus_note_${uuidv4()}`;
-        const authorName = getAuthorName();
-
         try {
             setAddingNote(true);
-            await setDoc(doc(db, 'companies', recentlySelectedCompany, 'customers', customer.id, 'notes', noteId), {
-                id: noteId,
-                companyId: recentlySelectedCompany,
-                customerId: customer.id,
-                customerName: getCustomerName(customer) || '',
-                bodyOfWaterId: selectedBody?.id || '',
-                bodyOfWaterName: selectedBody ? getBodyOfWaterLabel(selectedBody) : '',
-                serviceLocationId: selectedBody?.serviceLocationId || '',
-                userId,
-                userName: authorName,
-                authorId: userId,
-                authorName,
-                note: trimmedNote,
-                comment: trimmedNote,
-                audience: selectedAudience,
-                visibility: selectedAudience,
-                resolved: false,
-                date: serverTimestamp(),
-                dateMillis: nowMillis,
-                createdAt: serverTimestamp(),
-                createdAtMillis: nowMillis,
-                updatedAt: serverTimestamp(),
-                updatedAtMillis: nowMillis,
-            });
-
-            setNewNote('');
-            setSelectedAudience('all');
+            await createCustomerNote({ db, ...noteDraft, audience: selectedAudience });
+            finishAddingNote();
             toast.success('Customer note added.');
         } catch (error) {
             console.error('Failed to add customer note:', error);
@@ -572,6 +561,7 @@ const CustomerNotesSection = ({ customer, compact = false }) => {
             />
             <div className="space-y-2">
                 <select
+                    aria-label="Pool"
                     value={selectedBodyOfWaterId}
                     onChange={(event) => setSelectedBodyOfWaterId(event.target.value)}
                     className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
@@ -584,6 +574,7 @@ const CustomerNotesSection = ({ customer, compact = false }) => {
                     ))}
                 </select>
                 <select
+                    aria-label="Note audience"
                     value={selectedAudience}
                     onChange={(event) => setSelectedAudience(event.target.value)}
                     className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
@@ -602,6 +593,13 @@ const CustomerNotesSection = ({ customer, compact = false }) => {
                 >
                     {addingNote ? 'Adding...' : 'Add Note'}
                 </button>
+                <CustomerNoteTodoButton
+                    key={`${recentlySelectedCompany}/${noteDraft.customerId}/${noteDraft.userId}`}
+                    db={db}
+                    draft={noteDraft}
+                    disabled={addingNote}
+                    onSaved={finishAddingNote}
+                />
             </div>
         </div>
     );
@@ -1188,29 +1186,31 @@ const ServiceLocationsTab = ({ customer }) => {
     const [contactMode, setContactMode] = useState('new');
     const [selectedContactId, setSelectedContactId] = useState('');
     const { recentlySelectedCompany } = useContext(Context);
-    const { requirePermission } = useCompanyPermissions();
+    const { can, requirePermission } = useCompanyPermissions();
     const db = getFirestore();
 
     useEffect(() => {
-        const fetchLocations = async () => {
-            setLoading(true);
-            try {
-                const q = query(collection(db, 'companies', recentlySelectedCompany, 'serviceLocations'), where("customerId", "==", customer.id));
-                const snapshot = await getDocs(q);
-                const fetchedLocations = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                setLocations(fetchedLocations);
-                if (fetchedLocations.length > 0) {
-                    setSelectedLocation(fetchedLocations[0]);
-                }
-            } catch (error) {
-                toast.error(userFacingErrorMessage(error, "Failed to fetch service locations."));
-            } finally {
-                setLoading(false);
-            }
-        };
-        if (customer.id && recentlySelectedCompany) {
-            fetchLocations();
+        setLocations([]);
+        setSelectedLocation(null);
+        if (!customer.id || !recentlySelectedCompany) {
+            setLoading(false);
+            return undefined;
         }
+
+        setLoading(true);
+        const locationsQuery = query(
+            collection(db, 'companies', recentlySelectedCompany, 'serviceLocations'),
+            where('customerId', '==', customer.id),
+        );
+        return onSnapshot(locationsQuery, (snapshot) => {
+            const next = snapshot.docs.map(locationDoc => ({ ...locationDoc.data(), id: locationDoc.id }));
+            setLocations(next);
+            setSelectedLocation(current => next.find(location => location.id === current?.id) || next[0] || null);
+            setLoading(false);
+        }, (error) => {
+            toast.error(userFacingErrorMessage(error, 'Failed to fetch service locations.'));
+            setLoading(false);
+        });
     }, [customer.id, recentlySelectedCompany, db]);
 
     useEffect(() => {
@@ -1858,13 +1858,15 @@ const ServiceLocationsTab = ({ customer }) => {
                     {loading ? <ClipLoader size={30} /> : (
                         <ul className="divide-y divide-gray-200">
                             {locations.map(loc => (
-                                <li
-                                    key={loc.id}
-                                    onClick={() => setSelectedLocation(loc)}
-                                    className={`cursor-pointer rounded-lg border px-2.5 py-2 transition
-                                        ${selectedLocation?.id === loc.id ? 'bg-blue-50 border-blue-200' : 'hover:bg-slate-50 border-transparent'}
-                                    `}
-                                >
+                                <li key={loc.id}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedLocation(loc)}
+                                        aria-pressed={selectedLocation?.id === loc.id}
+                                        className={`w-full rounded-lg border px-2.5 py-2 text-left transition
+                                            ${selectedLocation?.id === loc.id ? 'bg-blue-50 border-blue-200' : 'hover:bg-slate-50 border-transparent'}
+                                        `}
+                                    >
                                     <div className="flex items-center justify-between gap-3">
                                         <p className="truncate text-sm font-semibold text-gray-800">{loc.nickName || 'Service location'}</p>
                                         {(loc.isActive ?? loc.active ?? true) === false && (
@@ -1873,7 +1875,10 @@ const ServiceLocationsTab = ({ customer }) => {
                                             </span>
                                         )}
                                     </div>
-                                    <p className="mt-0.5 truncate text-xs text-gray-600">{loc.address?.streetAddress}, {loc.address?.city}</p>
+                                        <p className="mt-0.5 truncate text-xs text-gray-600">
+                                            {[loc.address?.streetAddress, loc.address?.city].filter(Boolean).join(', ')}
+                                        </p>
+                                    </button>
                                 </li>
                             ))}
                             {locations.length === 0 && <p className="text-gray-500">No locations found.</p>}
@@ -2177,18 +2182,129 @@ const ServiceLocationsTab = ({ customer }) => {
 
                     </InfoCard>
                 }
+                {selectedLocation && can('240') && (
+                    <InitialSurveyCard
+                        key={`${recentlySelectedCompany}/${customer.id}/${selectedLocation.id}`}
+                        companyId={recentlySelectedCompany}
+                        customerId={customer.id}
+                        locationId={selectedLocation.id}
+                    />
+                )}
                 {customerContactsPanel}
                 {selectedLocation && <RecentServiceHistoryCard location={selectedLocation} />}
 
             </div>
                 <div className="min-w-0 space-y-3 sm:space-y-4">
-                    {selectedLocation && <LocationDetails location={selectedLocation} customer={customer} customerId={customer.id} />}
+                    {selectedLocation && (
+                        <LocationDetails key={selectedLocation.id} location={selectedLocation} customer={customer} customerId={customer.id} />
+                    )}
                 </div>
 
 
             </div>
             {locationPhotoGallery}
         </div>
+    );
+};
+
+const SurveyRecordPhotos = ({ photos = [], title }) => {
+    const images = (Array.isArray(photos) ? photos : []).flatMap((photo, index) => {
+        const url = getServiceLocationPhotoUrl(photo);
+        return /^https?:\/\//i.test(url) ? [{ url, caption: photo?.description || photo?.name || `${title} ${index + 1}` }] : [];
+    });
+    if (!images.length) return null;
+
+    return (
+        <details className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
+            <summary className="cursor-pointer text-sm font-semibold text-slate-800">{title} ({images.length})</summary>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+                {images.map(({ url, caption }) => (
+                    <a key={url} href={url} target="_blank" rel="noreferrer">
+                        <img src={url} alt={caption} loading="lazy" className="aspect-[4/3] w-full rounded-md bg-slate-50 object-contain" />
+                    </a>
+                ))}
+            </div>
+        </details>
+    );
+};
+
+const surveyDimension = (value) => {
+    const entries = (Array.isArray(value) ? value : [value]).filter(entry => entry != null && String(entry).trim());
+    return entries.length ? `${entries.join(' / ')} ft` : '';
+};
+
+const InitialSurveyCard = ({ companyId, customerId, locationId }) => {
+    const db = getFirestore();
+    const [surveys, setSurveys] = useState([]);
+    const [selectedSurveyId, setSelectedSurveyId] = useState('');
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
+
+    useEffect(() => {
+        const stopsQuery = query(
+            collection(db, 'companies', companyId, 'serviceStops'),
+            where('serviceLocationId', '==', locationId),
+        );
+        return onSnapshot(stopsQuery, (snapshot) => {
+            setSurveys(snapshot.docs.map(stop => ({ ...stop.data(), id: stop.id }))
+                .filter(stop => (!stop.customerId || stop.customerId === customerId) && (
+                    Boolean(stop.fieldSurvey) ||
+                    serviceStopTypeMatchesUseCase({ ...stop, name: stop.type, id: stop.typeId }, SERVICE_STOP_TYPE_USE_CASES.serviceAgreementEstimate)
+                ))
+                .sort((left, right) => toMillis(right.serviceDate || right.dateCreated) - toMillis(left.serviceDate || left.dateCreated)));
+            setError('');
+            setLoading(false);
+        }, (loadError) => {
+            setSurveys([]);
+            setError(userFacingErrorMessage(loadError, 'Could not load initial surveys.'));
+            setLoading(false);
+        });
+    }, [companyId, customerId, db, locationId]);
+
+    const surveyStop = surveys.find(stop => stop.id === selectedSurveyId) || surveys[0];
+
+    return (
+        <InfoCard compact title="Initial Survey">
+            {loading && <p role="status" className="text-sm text-slate-500">Loading surveys…</p>}
+            {error && <p role="alert" className="text-sm text-slate-600">{error}</p>}
+            {!loading && !error && !surveyStop && <p className="text-sm text-slate-500">No initial survey for this location yet.</p>}
+            {surveyStop && (
+                <>
+                    {surveys.length > 1 && (
+                        <label className="block text-sm font-semibold text-slate-700">
+                            Survey Visit
+                            <select
+                                value={surveyStop.id}
+                                onChange={event => setSelectedSurveyId(event.target.value)}
+                                className="mt-1 block w-full rounded-md border border-slate-300 bg-white p-2 font-normal"
+                            >
+                                {surveys.map(stop => (
+                                    <option key={stop.id} value={stop.id}>
+                                        {[formatDateValue(stop.serviceDate || stop.dateCreated), stop.internalId || stop.tech].filter(Boolean).join(' · ')}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm text-slate-600">
+                            {[formatDateValue(surveyStop.serviceDate || surveyStop.dateCreated), surveyStop.tech, surveyStop.operationStatus].filter(Boolean).join(' · ')}
+                        </p>
+                        <Link className="text-sm font-semibold text-blue-700 hover:underline" to={`/company/serviceStops/detail/${surveyStop.id}`}>
+                            Open Survey Stop
+                        </Link>
+                    </div>
+                    <details key={surveyStop.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                        <summary className="cursor-pointer text-sm font-semibold text-slate-900">Survey Details</summary>
+                        <div className="mt-3">
+                            <FieldSurveyDetails survey={surveyStop.fieldSurvey || {}} stop={surveyStop} />
+                            <SurveyFields rows={[['Technician Service Notes', surveyStop.serviceNotes || surveyStop.technicianServiceNotes]]} />
+                            <SurveyRecordPhotos title="Visit Photos" photos={surveyStop.photoUrls || surveyStop.photos} />
+                        </div>
+                    </details>
+                </>
+            )}
+        </InfoCard>
     );
 };
 
@@ -2267,7 +2383,7 @@ const RecentServiceHistoryCard = ({ location }) => {
 const LocationDetails = ({ location, customer = {}, customerId }) => {
     const [bodiesOfWater, setBodiesOfWater] = useState([]);
     const [customerServiceLocations, setCustomerServiceLocations] = useState([]);
-    const [customerBodiesOfWater, setCustomerBodiesOfWater] = useState([]);
+    const [otherBodiesOfWater, setOtherBodiesOfWater] = useState([]);
     const [equipment, setEquipment] = useState([]);
     const [showPastEquipment, setShowPastEquipment] = useState(false);
     const [loading, setLoading] = useState(true);
@@ -2296,49 +2412,69 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
         can(SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID);
 
     useEffect(() => {
-        const fetchDetails = async () => {
-            setLoading(true);
+        if (!recentlySelectedCompany) return undefined;
+        let remaining = 2;
+        const loaded = () => {
+            remaining -= 1;
+            if (remaining === 0) setLoading(false);
+        };
+        const watch = (collectionName, setRecords) => {
+            let received = false;
+            const locationQuery = query(
+                collection(db, 'companies', recentlySelectedCompany, collectionName),
+                where('serviceLocationId', '==', location.id),
+            );
+            const finishLoading = () => {
+                if (!received) loaded();
+                received = true;
+            };
+            return onSnapshot(locationQuery, (snapshot) => {
+                setRecords(snapshot.docs);
+                finishLoading();
+            }, (error) => {
+                toast.error(userFacingErrorMessage(error, 'Failed to load location details.'));
+                finishLoading();
+            });
+        };
+
+        setLoading(true);
+        const unsubscribeWater = watch('bodiesOfWater', (docs) => setBodiesOfWater(docs
+            .map(bodyDoc => ({ ...bodyDoc.data(), id: bodyDoc.id, isActive: getBodyOfWaterIsActive(bodyDoc.data()) }))
+            .sort((left, right) => getBodyOfWaterLabel(left).localeCompare(getBodyOfWaterLabel(right)))));
+        const unsubscribeEquipment = watch('equipment', (docs) => setEquipment(docs.map(equipmentDoc => ({
+            ...equipmentDoc.data(), id: equipmentDoc.id,
+        }))));
+        return () => {
+            unsubscribeWater();
+            unsubscribeEquipment();
+        };
+    }, [db, location.id, recentlySelectedCompany]);
+
+    useEffect(() => {
+        if (!recentlySelectedCompany || !customerId) return undefined;
+        let active = true;
+        const fetchMoveOptions = async () => {
             try {
-                const serviceLocationQ = query(collection(db, 'companies', recentlySelectedCompany, 'serviceLocations'), where("customerId", "==", customerId));
-                const customerBowQ = query(collection(db, 'companies', recentlySelectedCompany, 'bodiesOfWater'), where("customerId", "==", customerId));
-                const locationBowQ = query(collection(db, 'companies', recentlySelectedCompany, 'bodiesOfWater'), where("serviceLocationId", "==", location.id));
-                const equipmentQ = query(collection(db, 'companies', recentlySelectedCompany, 'equipment'), where("serviceLocationId", "==", location.id));
-                const [serviceLocationSnap, customerBowSnap, locationBowSnap, equipSnap] = await Promise.all([
-                    getDocs(serviceLocationQ),
-                    getDocs(customerBowQ),
-                    getDocs(locationBowQ),
-                    getDocs(equipmentQ),
+                const customerQuery = (collectionName) => query(
+                    collection(db, 'companies', recentlySelectedCompany, collectionName),
+                    where('customerId', '==', customerId),
+                );
+                const [locationsSnap, watersSnap] = await Promise.all([
+                    getDocs(customerQuery('serviceLocations')),
+                    getDocs(customerQuery('bodiesOfWater')),
                 ]);
-                const locationsById = new Map(serviceLocationSnap.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
-                locationsById.set(location.id, { ...location, id: location.id });
-                const nextCustomerLocations = Array.from(locationsById.values())
-                    .sort((left, right) => getLocationLabel(left).localeCompare(getLocationLabel(right)));
-                const bodiesById = new Map([
-                    ...customerBowSnap.docs,
-                    ...locationBowSnap.docs,
-                ].map((bodyDoc) => {
-                    const body = bodyDoc.data();
-                    return [bodyDoc.id, { ...body, id: bodyDoc.id, isActive: getBodyOfWaterIsActive(body) }];
-                }));
-                const nextCustomerBodiesOfWater = Array.from(bodiesById.values())
-                    .sort((left, right) => getBodyOfWaterLabel(left).localeCompare(getBodyOfWaterLabel(right)));
-
-                setCustomerServiceLocations(nextCustomerLocations);
-                setCustomerBodiesOfWater(nextCustomerBodiesOfWater);
-                setBodiesOfWater(nextCustomerBodiesOfWater.filter((bow) => bow.serviceLocationId === location.id));
-                setEquipment(equipSnap.docs.map(d => ({ id: d.id, ...d.data() })));
-
-            } catch (err) {
-                toast.error(userFacingErrorMessage(err, "Failed to load location details."));
-                console.log(err)
-            } finally {
-                setLoading(false);
+                if (!active) return;
+                setCustomerServiceLocations(locationsSnap.docs.map(item => ({ ...item.data(), id: item.id }))
+                    .sort((left, right) => getLocationLabel(left).localeCompare(getLocationLabel(right))));
+                setOtherBodiesOfWater(watersSnap.docs.map(item => ({ ...item.data(), id: item.id }))
+                    .filter(item => item.serviceLocationId !== location.id));
+            } catch (error) {
+                if (active) toast.error(userFacingErrorMessage(error, 'Failed to load equipment move options.'));
             }
         };
-        if (location.id && recentlySelectedCompany) {
-            fetchDetails();
-        }
-    }, [location, location.id, customerId, recentlySelectedCompany, db]);
+        fetchMoveOptions();
+        return () => { active = false; };
+    }, [customerId, db, location.id, recentlySelectedCompany]);
 
     useEffect(() => {
         setMovingEquipmentId('');
@@ -2356,6 +2492,10 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
         setSavingEquipmentCreate(false);
     }, [location.id]);
 
+    const customerBodiesOfWater = useMemo(
+        () => [...bodiesOfWater, ...otherBodiesOfWater].sort((left, right) => getBodyOfWaterLabel(left).localeCompare(getBodyOfWaterLabel(right))),
+        [bodiesOfWater, otherBodiesOfWater]
+    );
     const bodyOfWaterNameById = useMemo(
         () => new Map(customerBodiesOfWater.map((bow) => [bow.id, getBodyOfWaterLabel(bow)])),
         [customerBodiesOfWater]
@@ -2385,10 +2525,7 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
         () => customerBodiesOfWater.filter((bow) => bow.serviceLocationId === equipmentMoveForm.serviceLocationId),
         [customerBodiesOfWater, equipmentMoveForm.serviceLocationId]
     );
-    const locationBodiesOfWater = useMemo(
-        () => customerBodiesOfWater.filter((bow) => bow.serviceLocationId === location.id),
-        [customerBodiesOfWater, location.id]
-    );
+    const locationBodiesOfWater = bodiesOfWater;
     const equipmentEditNextServiceDate = useMemo(() => {
         if (!equipmentEditForm.needsService) return '';
 
@@ -2485,9 +2622,6 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
                 updates
             );
             setBodiesOfWater((current) => current.map((item) => (
-                item.id === selectedEditingBodyOfWater.id ? { ...item, ...updates } : item
-            )));
-            setCustomerBodiesOfWater((current) => current.map((item) => (
                 item.id === selectedEditingBodyOfWater.id ? { ...item, ...updates } : item
             )));
             setEditingBodyOfWaterId('');
@@ -2649,7 +2783,9 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
             }
             await copyCatalogPartsToEquipment(equipmentId, catalogEquipmentId, newEquipment);
 
-            setEquipment((currentEquipment) => [...currentEquipment, newEquipment]);
+            setEquipment((currentEquipment) => currentEquipment.some(item => item.id === equipmentId)
+                ? currentEquipment
+                : [...currentEquipment, newEquipment]);
             setShowEquipmentCreate(false);
             setEquipmentCreateForm(getDefaultEquipmentCreateForm(locationBodiesOfWater[0]?.id || ''));
             toast.success('Equipment created.');
@@ -3032,6 +3168,14 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
                                     </div>
                                 </div>
 
+                                <div className="mt-3">
+                                    <SurveyFields title="Measurements" rows={[
+                                        ['Shape', bow.shape], ['Length', surveyDimension(bow.length)], ['Width', surveyDimension(bow.width)],
+                                        ['Depth', surveyDimension(bow.depth)], ['Shallow Depth', surveyDimension(bow.shallowEndDepth ?? bow.shallowDepth)],
+                                        ['Deep Depth', surveyDimension(bow.deepEndDepth ?? bow.deepDepth)], ['Sanitizer', bow.sanitizer],
+                                    ]} />
+                                </div>
+                                <SurveyRecordPhotos photos={bow.photoUrls || bow.photos} title="Pool Photos" />
                                 {bow.fieldSurveyProfile && (
                                     <div className="mt-3">
                                         <SurveyWaterFeatures profile={bow.fieldSurveyProfile} />
@@ -3188,6 +3332,7 @@ const LocationDetails = ({ location, customer = {}, customerId }) => {
                                         </p>
                                     )}
                                 </Link>
+                                <SurveyRecordPhotos photos={eq.photoUrls || eq.photos} title="Equipment Photos" />
 
                                 <div className="mt-2 border-t border-slate-100 pt-2">
                                     {movingEquipmentId === eq.id ? (

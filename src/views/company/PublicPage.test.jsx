@@ -22,7 +22,11 @@ test('public page editor displays readable services and accepts a new multiword 
     });
     render(
         <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-            <Context.Provider value={{ recentlySelectedCompany: 'pool-care' }}>
+            <Context.Provider value={{
+                recentlySelectedCompany: 'pool-care',
+                companyRoleLoaded: true,
+                hasCompanyPermission: id => id === '640' || id === '814',
+            }}>
                 <PublicPage />
             </Context.Provider>
         </MemoryRouter>
@@ -45,4 +49,21 @@ test('public page editor displays readable services and accepts a new multiword 
     expect(updateDoc).toHaveBeenLastCalledWith('companies/pool-care', expect.objectContaining({
         services: ['pool_cleaning', 'Spa pH check'],
     }));
+});
+
+test('the Public Page view grant does not enable saving company information', () => {
+    useCompanyProfile.mockReturnValue({ company: { id: 'pool-care', name: 'Pool Care' } });
+    render(
+        <MemoryRouter>
+            <Context.Provider value={{
+                recentlySelectedCompany: 'pool-care',
+                companyRoleLoaded: true,
+                hasCompanyPermission: id => id === '640',
+            }}>
+                <PublicPage />
+            </Context.Provider>
+        </MemoryRouter>
+    );
+    fireEvent.change(screen.getByRole('textbox', { name: 'Bio' }), { target: { value: 'New bio' } });
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
 });

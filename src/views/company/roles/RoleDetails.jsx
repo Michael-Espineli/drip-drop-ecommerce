@@ -1,5 +1,6 @@
+import { appAlert } from '../../../utils/appDialog';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
-import { canDelegateCompanyRole } from "../../../utils/companyPermissionAccess";
+import { canDelegateCompanyRole, getEffectiveCompanyRolePermissionIds } from "../../../utils/companyPermissionAccess";
 import React, { useState, useEffect, useContext } from "react";
 import { Link, useParams } from "react-router-dom";
 import { collection, doc, getDoc, getDocs, updateDoc } from "firebase/firestore";
@@ -18,9 +19,10 @@ import { Context } from "../../../context/AuthContext";
 import {
   OFFERED_WORK_PERMISSION_ID,
   companyPermissionCategoryGroups,
+  companyPermissions,
   getCategorySelectionState,
   normalizePermissionSelection,
-  togglePermissionCategorySelection,
+  setPermissionCategorySelection,
   togglePermissionSelection,
 } from "../../../utils/companyPermissions";
 import { getCustomerTagOptions, normalizeCustomerTag, normalizeCustomerTags } from "../../../utils/customerTags";
@@ -75,7 +77,7 @@ const getPermissionActionColumnKey = (permission) => {
 
 const getStandalonePermissionColumnKey = (permission) => {
   const permissionName = permission?.name || "";
-  if (/^view(?: all)?\s/i.test(permissionName)) return "view";
+  if (/^view(?: all)?\s/i.test(permissionName) || ["420", "430"].includes(permission.id)) return "view";
   return getPermissionActionColumnKey(permission);
 };
 
@@ -251,7 +253,8 @@ const RoleDetails = () => {
           const roleData = docSnap.data();
           const normalizedRole = {
             ...roleData,
-            permissionIdList: normalizePermissionSelection(roleData.permissionIdList || []),
+            id: docSnap.id,
+            permissionIdList: normalizePermissionSelection(getEffectiveCompanyRolePermissionIds(roleData)),
             customerTagAccess: normalizeCustomerTags(roleData.customerTagAccess || []),
             dashboardScopeAccess: getDashboardScopeAccessList(roleData),
           };
@@ -304,10 +307,10 @@ const RoleDetails = () => {
     }));
   };
 
-  const handleCategoryChange = (category) => {
+  const handleCategoryChange = (category, enabled) => {
     setFormData((prev) => ({
       ...prev,
-      permissionIdList: togglePermissionCategorySelection(category, prev.permissionIdList || []),
+      permissionIdList: setPermissionCategorySelection(category, enabled, prev.permissionIdList || []),
     }));
   };
 
@@ -361,10 +364,15 @@ const RoleDetails = () => {
 
     const payload = {
       ...formData,
+      workspacePermissionsConfigured: true,
       permissionIdList: normalizePermissionSelection(formData.permissionIdList || []),
       customerTagAccess: normalizeCustomerTags(formData.customerTagAccess || []),
       dashboardScopeAccess: normalizeDashboardScopeAccess(formData.dashboardScopeAccess),
     };
+    if (!canDelegateCompanyRole({ currentRole: companyRole, targetRole: payload, userId: user?.uid, companyOwnerId })) {
+      appAlert({ title: "Permission required", message: "You can only assign permissions you have authority to delegate." });
+      return;
+    }
 
     const docRef = doc(db, "companies", recentlySelectedCompany, "roles", roleId);
     try {
@@ -558,12 +566,19 @@ const RoleDetails = () => {
             />
           </aside>
 
-          <PermissionMatrixPanel
-            editMode={editMode}
-            selectedIds={selectedPermissionIds}
-            onToggleCategory={handleCategoryChange}
-            onTogglePermission={handlePermissionChange}
-          />
+          <div className="min-w-0 space-y-3">
+            {["owner", "admin", "manager"].includes(String(role.name).toLowerCase()) && (
+              <p className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
+                Company owners and members with a matching Owner, Admin, or Manager assignment have administrative access through their membership.
+              </p>
+            )}
+            <PermissionMatrixPanel
+              editMode={editMode}
+              selectedIds={selectedPermissionIds}
+              onToggleCategory={handleCategoryChange}
+              onTogglePermission={handlePermissionChange}
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -600,10 +615,7 @@ const SectionHeader = ({ title, icon: Icon }) => (
 );
 
 const PermissionCoverageSection = ({ selectedIds }) => {
-  const totalPermissions = companyPermissionCategoryGroups.reduce(
-    (total, group) => total + group.permissions.length,
-    0
-  );
+  const totalPermissions = companyPermissions.length;
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
@@ -834,7 +846,7 @@ const PermissionMatrixPanel = ({
           <p className="mt-1 text-sm text-slate-200">
             {editMode
               ? "Turn on an entire category or tune each access level across the row."
-              : "Scan what this role can view, create, update, delete, and do through special workflows."}
+              : "See which permissions are assigned to this role."}
           </p>
         </div>
 
@@ -912,22 +924,37 @@ const PermissionMatrixCategoryDivider = ({
             <p className="mt-1 text-sm font-normal text-slate-200">
               {selectedCount} of {categoryGroup.permissions.length} permissions enabled
             </p>
+            {categoryGroup.category === "Operations" && (
+              <p className="mt-1 text-xs font-normal text-slate-200">Purchasing and Service Stops grants are shared with Finance and Management.</p>
+            )}
           </div>
 
-          {editMode ? (
-            <button
-              type="button"
-              onClick={() => onToggleCategory(categoryGroup.category)}
-              className={`inline-flex w-fit items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition ${
-                state === "selected"
-                  ? "border border-white/25 bg-slate-700 text-white hover:bg-slate-600"
-                  : "bg-white text-slate-900 hover:bg-slate-100"
-              }`}
-            >
-              {state === "selected" ? <XMarkIcon className="h-4 w-4" /> : <CheckIcon className="h-4 w-4" />}
-              {state === "selected" ? "Clear Category" : "Allow Category"}
-            </button>
-          ) : null}
+          {editMode && (
+            <div className="flex flex-wrap gap-2">
+              {state !== "selected" && (
+                <button
+                  type="button"
+                  aria-label={`Allow all ${categoryGroup.category} permissions`}
+                  onClick={() => onToggleCategory(categoryGroup.category, true)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-900 hover:bg-slate-100"
+                >
+                  <CheckIcon className="h-4 w-4" />
+                  Allow Category
+                </button>
+              )}
+              {state !== "empty" && (
+                <button
+                  type="button"
+                  aria-label={`Clear all ${categoryGroup.category} permissions`}
+                  onClick={() => onToggleCategory(categoryGroup.category, false)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-white/25 bg-slate-700 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-600"
+                >
+                  <XMarkIcon className="h-4 w-4" />
+                  Clear Category
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </th>
     </tr>

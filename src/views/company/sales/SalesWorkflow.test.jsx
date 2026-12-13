@@ -2,10 +2,12 @@ import React, { Suspense } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { Context } from '../../../context/AuthContext';
+import Sidebar from '../../../layout/Sidebar';
 import { sellerRoutes } from '../../../routes/routes/sellerRoutes';
 import { SERVICE_AGREEMENTS_PERMISSION_ID } from '../../../utils/companyPermissions';
 
 jest.mock('../../../utils/config', () => ({ db: {}, functions: {} }));
+jest.mock('firebase/auth', () => ({ ...jest.requireActual('firebase/auth'), getAuth: jest.fn() }));
 jest.mock('firebase/firestore', () => ({
   collection: (_, ...parts) => parts.join('/'),
   query: (path) => path,
@@ -23,8 +25,9 @@ const workflowPaths = [
 ];
 const testRoutes = sellerRoutes.filter(({ path }) => workflowPaths.includes(path) || path === '/company/sales');
 
-const renderWorkflow = ({ path, permissions = ['400', '620', '622'], flags = ['feature_flag_004', 'feature_flag_007'] }) => render(
+const renderWorkflow = ({ path, permissions = ['400', '430', '620', '622'], flags = ['feature_flag_004', 'feature_flag_007'] }) => render(
   <Context.Provider value={{
+    role: 'Company',
     recentlySelectedCompany: 'company',
     companyRoleLoaded: true,
     featureFlagsLoaded: true,
@@ -32,29 +35,31 @@ const renderWorkflow = ({ path, permissions = ['400', '620', '622'], flags = ['f
     isFeatureEnabled: (id) => flags.includes(id),
   }}>
     <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <Suspense fallback={null}>
-        <Routes>
-          {testRoutes.map(({ path: routePath, element }) => <Route key={routePath} path={routePath} element={element} />)}
-        </Routes>
-      </Suspense>
+      <Sidebar showSidebar setShowSidebar={jest.fn()} isCollapsed={false} />
+      <main>
+        <Suspense fallback={null}>
+          <Routes>
+            {testRoutes.map(({ path: routePath, element }) => <Route key={routePath} path={routePath} element={element} />)}
+          </Routes>
+        </Suspense>
+      </main>
     </MemoryRouter>
   </Context.Provider>
 );
 
-const workflow = () => within(screen.getByRole('navigation', { name: 'Sales workflow' }));
+const sidebar = () => within(screen.getByRole('navigation', { name: '' }));
 
-test('the five existing routes are linked in order with the current page selected', async () => {
+test('the five sales pages are reachable from the sidebar without duplicating its links', async () => {
   renderWorkflow({ path: '/company/estimates?status=draft' });
-  await screen.findByRole('heading', { level: 1, name: 'Estimates' });
-  expect(workflow().getAllByRole('link').map((link) => link.textContent)).toEqual(workflowTitles);
-  expect(workflow().getByRole('link', { current: 'page' })).toHaveTextContent('Estimates');
+  const page = within(screen.getByRole('main'));
+  await page.findByRole('heading', { level: 1, name: 'Estimates' });
   expect(screen.getByRole('combobox', { name: 'Estimate status' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'New Job Estimate' })).toHaveAttribute('href', '/company/jobs/createNew');
 
-  for (const title of workflowTitles.slice(1)) {
-    fireEvent.click(workflow().getByRole('link', { name: title }));
-    await screen.findByRole('heading', { level: 1, name: title });
-    expect(workflow().getByRole('link', { current: 'page' })).toHaveTextContent(title);
+  for (const title of workflowTitles) {
+    fireEvent.click(sidebar().getByRole('link', { name: title }));
+    await page.findByRole('heading', { level: 1, name: title });
+    expect(page.queryByRole('navigation', { name: 'Sales workflow' })).not.toBeInTheDocument();
     if (title === 'Invoices') {
       fireEvent.change(screen.getByPlaceholderText('Search customer or source'), { target: { value: 'Example customer' } });
       fireEvent.change(screen.getByRole('combobox'), { target: { value: 'overdue' } });
@@ -65,10 +70,11 @@ test('the five existing routes are linked in order with the current page selecte
   expect(screen.getByRole('combobox')).toHaveValue('all');
 });
 
-test('an agreement-only role sees its authorized enabled workflow links', async () => {
+test('an agreement-only role can still reach Service Agreements from the sidebar', async () => {
   renderWorkflow({ path: '/company/sales/agreements', permissions: [SERVICE_AGREEMENTS_PERMISSION_ID, '620'], flags: ['feature_flag_004'] });
   await screen.findByRole('heading', { level: 1, name: 'Service Agreements' });
-  expect(workflow().getAllByRole('link').map((link) => link.textContent)).toEqual(['Service Agreements']);
+  expect(sidebar().getByRole('link', { name: 'Service Agreements' })).toHaveAttribute('href', '/company/sales/agreements');
+  expect(within(screen.getByRole('main')).queryByRole('navigation', { name: 'Sales workflow' })).not.toBeInTheDocument();
 });
 
 test.each([
@@ -78,7 +84,7 @@ test.each([
 ])('Sales Dashboard shows the PNL Viewer link only when authorized (%j, %j)', async (flags, permissions, allowed) => {
   renderWorkflow({ path: '/company/sales', flags, permissions });
   await screen.findByRole('heading', { level: 1, name: 'Sales Dashboard' });
-  const link = screen.queryByRole('link', { name: 'PNL Viewer' });
+  const link = within(screen.getByRole('main')).queryByRole('link', { name: 'PNL Viewer' });
   if (allowed) {
     expect(link).toHaveAttribute('href', '/company/sales/pnl-viewer');
   } else {

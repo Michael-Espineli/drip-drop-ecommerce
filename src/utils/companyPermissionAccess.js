@@ -1,4 +1,14 @@
 import {
+  COMPANY_WIDE_MESSAGES_PERMISSION_ID,
+  DASHBOARD_PERMISSION_ID,
+  ESTIMATES_PERMISSION_ID,
+  LEGACY_WORKSPACE_PERMISSION_IDS,
+  MESSAGES_PERMISSION_ID,
+  PART_APPROVALS_PERMISSION_ID,
+  PUBLIC_PAGE_PERMISSION_ID,
+  TODO_ALL_BOARDS_PERMISSION_ID,
+  TODO_LIST_PERMISSION_ID,
+  FINISHED_JOBS_PERMISSION_ID,
   OFFERED_WORK_PERMISSION_ID,
   SERVICE_AGREEMENTS_PERMISSION_ID,
   SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID,
@@ -7,7 +17,11 @@ import {
 const routePermissionRules = [
   [/^\/company\/shopping-list\/create/i, "102"],
   [/^\/company\/(shopping-list|shopping-purchase-reconciliation)/i, "100"],
-  [/^\/company\/part-approvals/i, "400"],
+  [/^\/company\/part-approvals/i, PART_APPROVALS_PERMISSION_ID],
+  [/^\/company\/dashboard(?:\/|$)/i, DASHBOARD_PERMISSION_ID],
+  [/^\/company\/messages(?:\/|$)/i, MESSAGES_PERMISSION_ID],
+  [/^\/company\/todo(?:-list|-history|s)(?:\/|$)/i, TODO_LIST_PERMISSION_ID],
+  [/^\/company\/public-profile(?:\/|$)/i, PUBLIC_PAGE_PERMISSION_ID],
   [/^\/company\/suggested-work/i, "30"],
   [/^\/company\/(chemicalHistory|serviceHistory)/i, "10"],
   [/^\/company\/(StripeProfile|stripe-subscriptions)/i, "408"],
@@ -19,6 +33,7 @@ const routePermissionRules = [
 
   [/^\/company\/jobs\/basic-create/i, SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID],
   [/^\/company\/jobs\/createnew/i, "22"],
+  [/^\/company\/jobs\/billing(?:\/|$)/i, FINISHED_JOBS_PERMISSION_ID],
   [/^\/company\/jobs/i, "20"],
   [/^\/company\/offered-work/i, OFFERED_WORK_PERMISSION_ID],
 
@@ -60,6 +75,7 @@ const routePermissionRules = [
   [/^\/company\/accounting/i, "400"],
   [/^\/company\/sales\/pnl-viewer/i, "420"],
   [/^\/company\/sales\/agreements/i, SERVICE_AGREEMENTS_PERMISSION_ID],
+  [/^\/company\/sales\/invoices\/new(?:\/|$)/i, "404"],
   [/^\/company\/sales/i, "400"],
   [/^\/company\/purchased-items/i, "100"],
   [/^\/company\/purchaseditems/i, "100"],
@@ -73,10 +89,10 @@ const routePermissionRules = [
   [/^\/company\/leads\/[^/]+\/edit/i, "614"],
   [/^\/company\/leads/i, "610"],
   [/^\/company\/pipeline/i, "630"],
-  [/^\/company\/initial-estimates/i, "620"],
+  [/^\/company\/initial-estimates/i, ESTIMATES_PERMISSION_ID],
   [/^\/company\/estimates\/create/i, "622"],
   [/^\/company\/estimates\/schedule/i, "622"],
-  [/^\/company\/estimates/i, "620"],
+  [/^\/company\/estimates/i, ESTIMATES_PERMISSION_ID],
   [/^\/company\/vendors/i, "600"],
 
   [/^\/company\/taskgroups\/createnew/i, "822"],
@@ -111,13 +127,10 @@ const routePermissionRules = [
 ];
 
 const publicCompanyRoutePatterns = [
-  /^\/company\/dashboard/i,
   /^\/company\/selector/i,
   /^\/company\/selection/i,
   /^\/company\/profile/i,
   /^\/company\/my-pay(?:\/|$)/i,
-  /^\/company\/messages/i,
-  /^\/company\/public-profile/i,
   /^\/company\/reviews/i,
   /^\/success/i,
   /^\/cancel/i,
@@ -130,13 +143,35 @@ export const getCompanyPermissionForPath = (path = "") => {
   return match ? match[1] : null;
 };
 
+export const getCompanyPermissionIds = ({ path, permissionId, permissionIds }) => {
+  const explicitIds = [permissionId, ...(Array.isArray(permissionIds) ? permissionIds : [])].filter(Boolean);
+  const mappedId = explicitIds.length ? null : getCompanyPermissionForPath(path);
+  return mappedId ? [mappedId] : explicitIds;
+};
+
+export const getEffectiveCompanyRolePermissionIds = (role) => {
+  if (!Array.isArray(role?.permissionIdList)) return [];
+  const permissions = new Set(role.permissionIdList.map(String));
+  if (role.workspacePermissionsConfigured !== true) {
+    LEGACY_WORKSPACE_PERMISSION_IDS.forEach(id => permissions.add(id));
+    if (permissions.has("400") || permissions.has("404")) permissions.add(PART_APPROVALS_PERMISSION_ID);
+  }
+  return [...permissions];
+};
+
+const impliedBy = {
+  [MESSAGES_PERMISSION_ID]: [COMPANY_WIDE_MESSAGES_PERMISSION_ID],
+  [TODO_LIST_PERMISSION_ID]: [TODO_ALL_BOARDS_PERMISSION_ID],
+  "400": ["404"],
+  "420": ["424"],
+  "860": ["862", "864", "866"],
+};
+
 export const roleHasCompanyPermission = (companyRole, permissionId) => {
   if (permissionId === undefined || permissionId === null || permissionId === "") return true;
-  if (!companyRole) return false;
-  if (!Array.isArray(companyRole.permissionIdList)) return false;
-
-  const permissions = companyRole.permissionIdList.map(String);
-  return permissions.includes(String(permissionId)) || (String(permissionId) === '400' && permissions.includes('404')) || (String(permissionId) === '420' && permissions.includes('424')) || (String(permissionId) === '860' && ['862','864','866'].some(id => permissions.includes(id)));
+  const permissions = getEffectiveCompanyRolePermissionIds(companyRole);
+  const id = String(permissionId);
+  return permissions.includes(id) || Boolean(impliedBy[id]?.some(grant => permissions.includes(grant)));
 };
 
 export const canManageCustomerBilling = (context = {}) => {
@@ -155,6 +190,7 @@ export const canDelegateCompanyRole = ({ currentRole, targetRole, userId, compan
   if (!currentRole || !targetRole || currentRole.id === targetRole.id || targetRole.id === "1") return false;
   if (["owner", "admin", "manager"].includes(String(targetRole.name || "").toLowerCase())) return false;
   const protectedIds = ["262","264","266","274","404","408","424","862","864","866","890"];
+  const currentIds = getEffectiveCompanyRolePermissionIds(currentRole);
   return Array.isArray(targetRole.permissionIdList) && Array.isArray(currentRole.permissionIdList) &&
-    targetRole.permissionIdList.every(id => !protectedIds.includes(String(id)) && currentRole.permissionIdList.map(String).includes(String(id)));
+    getEffectiveCompanyRolePermissionIds(targetRole).every(id => !protectedIds.includes(id) && currentIds.includes(id));
 };

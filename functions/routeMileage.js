@@ -14,6 +14,85 @@ const isClosed = route => Boolean(routeClosedAt(route) ||
   (['finished', 'completed'].includes(key(route.status)) && routeEnd(route) !== null));
 
 const workerType = worker => key(worker?.workerType?.rawValue ?? worker?.workerType?.value ?? worker?.workerType);
+const vehicleFields = ['nickName', 'vehicalType', 'year', 'make', 'model', 'color', 'plate'];
+const vehicleDetails = vehicle => Object.fromEntries(vehicleFields.map(field => [
+  field, typeof vehicle?.[field] === 'string' ? vehicle[field].trim() : '',
+]));
+const vehicleLabel = vehicle => {
+  const details = vehicleDetails(vehicle);
+  return details.nickName || [details.year, details.make, details.model].filter(Boolean).join(' ') || details.plate;
+};
+const currentSelection = route => route.vehicleSource === 'Personal' ? 'personal'
+  : route.vehicalId ? `fleet:${route.vehicalId}` : '';
+
+function vehicleAccess(member) {
+  const mode = String(member?.routeVehicleAccess ?? '').trim().toLowerCase();
+  return ['company', 'personal', 'both'].includes(mode) ? mode : member?.allowPersonalVehicle ? 'both' : 'company';
+}
+
+function canSelectVehicle(selection, member) {
+  const access = vehicleAccess(member);
+  return selection === 'personal' ? access !== 'company' : access !== 'personal';
+}
+
+function samePersonalVehicle(first, second) {
+  if (!vehicleLabel(first) || !vehicleLabel(second)) return false;
+  const identity = vehicle => {
+    const { plate, year, make, model, nickName } = vehicleDetails(vehicle);
+    return [plate, year, make, model, plate || make || model ? '' : nickName].map(value => value.toLowerCase());
+  };
+  const other = identity(second);
+  return identity(first).every((value, index) => value === other[index]);
+}
+
+function previousMileage(vehicle, route, company, data, at) {
+  const serviceDate = date(route.date);
+  if (!serviceDate) return null;
+  const lastRouteDate = date(vehicle.lastRouteDate);
+  if (lastRouteDate && lastRouteDate < serviceDate) return reading(vehicle.miles);
+  if (lastRouteDate) {
+    const lastEnd = date(vehicle.lastRouteEndTime);
+    const routeStartTime = date(route.startTime) || (!isClosed(route) ? at : null);
+    return lastRouteDate.getTime() === serviceDate.getTime() && lastEnd && routeStartTime &&
+      vehicle.lastRouteId !== route.id && lastEnd <= routeStartTime ? reading(vehicle.miles) : null;
+  }
+  const zone = timeZone(company, data.timeZone);
+  return !isClosed(route) && dateKey(serviceDate, zone) === dateKey(at, zone) ? reading(vehicle.miles) : null;
+}
+
+function vehicleSummary(selection, vehicle, route, company, data, now) {
+  const label = vehicleLabel(vehicle) || 'Company Vehicle';
+  const plate = vehicleDetails(vehicle).plate;
+  return {
+    selection,
+    label: plate && plate !== label ? `${label} (${plate})` : label,
+    previousMileage: previousMileage(vehicle, route, company, data, now),
+  };
+}
+
+function vehiclePatch(selection, vehicle, uid) {
+  const personal = selection === 'personal';
+  const details = vehicleDetails(vehicle);
+  return {
+    vehicalId: personal ? '' : selection.slice('fleet:'.length),
+    vehicleSource: personal ? 'Personal' : 'Company Fleet',
+    personalVehicleOwnerId: personal ? uid : '',
+    vehicleLabel: vehicleLabel(vehicle) || 'Company Vehicle',
+    vehiclePlate: details.plate,
+    vehicleKind: details.vehicalType,
+    vehicleMake: details.make,
+    vehicleModel: details.model,
+    personalVehicle: personal ? { ...details, miles: reading(vehicle.miles) } : null,
+  };
+}
+
+function updatesOdometer(vehicle, routeDate, routeEndTime, routeId, end) {
+  if (!vehicle || end < (reading(vehicle.miles) ?? 0)) return false;
+  const lastRouteDate = date(vehicle.lastRouteDate);
+  const lastEnd = date(vehicle.lastRouteEndTime);
+  return !lastRouteDate || routeDate > lastRouteDate || vehicle.lastRouteId === routeId ||
+    (routeDate.getTime() === lastRouteDate.getTime() && lastEnd && routeEndTime > lastEnd);
+}
 
 function inputReading(data, field, saved) {
   if (!Object.hasOwn(data, field)) return saved;
@@ -33,14 +112,11 @@ function mileageFields(start, end) {
   return fields;
 }
 
-async function routeWorker(db, transaction, company, uid, actor) {
-  if (uid === actor.uid && actor.user.workerType) return actor.user;
-  const accessRef = db.collection('users').doc(uid).collection('userAccess').doc(company.id);
-  const [members, access] = await Promise.all([
-    uid === actor.uid ? null : transaction.get(company.collection('companyUsers').where('userId', '==', uid)),
-    transaction.get(accessRef),
-  ]);
-  return members?.docs.map(doc => doc.data()).find(member => active(member) && member.workerType) || access.data();
+async function routeMember(transaction, company, uid, actor) {
+  if (!uid) return {};
+  if (uid === actor.uid) return actor.user;
+  const members = await transaction.get(company.collection('companyUsers').where('userId', '==', uid));
+  return members.docs.map(doc => ({ ...doc.data(), id: doc.id })).find(active) || {};
 }
 
 function createRouteMileage(db, now = () => new Date()) {
@@ -49,9 +125,31 @@ function createRouteMileage(db, now = () => new Date()) {
     if (!uid) fail('unauthenticated', 'Sign in to manage route mileage.');
     const data = request.data || {};
     const companyId = documentId(data.companyId, 'Company');
-    const routeId = documentId(data.routeId, 'Route');
-    if (!['start', 'finish', 'mileage'].includes(data.action)) fail('invalid-argument', 'Choose a route action.');
     const company = db.collection('companies').doc(companyId);
+    if (data.action === 'savePersonalVehicle') {
+      return db.runTransaction(async transaction => {
+        const actor = await companyActor(db, transaction, companyId, uid, request.auth.token);
+        if (!actor.user.id) fail('failed-precondition', 'Your company membership is unavailable.');
+        const details = vehicleDetails(data.personalVehicle);
+        if (!vehicleLabel(details) || Object.values(details).some(value => value.length > 100)) {
+          fail('invalid-argument', 'Enter a vehicle nickname, make, model, or plate. Use 100 characters or fewer per field.');
+        }
+        const miles = data.personalVehicle?.miles;
+        const vehicle = { ...details, plate: details.plate.toUpperCase() };
+        if (miles != null && miles !== '') vehicle.miles = inputReading(data.personalVehicle, 'miles', null);
+        const saved = actor.user.personalVehicle;
+        if (samePersonalVehicle(vehicle, saved)) {
+          if (vehicle.miles == null && reading(saved.miles) !== null) vehicle.miles = reading(saved.miles);
+          if (saved.lastRouteDate) vehicle.lastRouteDate = saved.lastRouteDate;
+          if (saved.lastRouteId) vehicle.lastRouteId = saved.lastRouteId;
+          if (saved.lastRouteEndTime) vehicle.lastRouteEndTime = saved.lastRouteEndTime;
+        }
+        transaction.update(company.collection('companyUsers').doc(actor.user.id), { personalVehicle: vehicle });
+        return { personalVehicle: { ...details, plate: vehicle.plate, miles: vehicle.miles ?? null } };
+      });
+    }
+    const routeId = documentId(data.routeId, 'Route');
+    if (!['start', 'finish', 'mileage', 'vehicles'].includes(data.action)) fail('invalid-argument', 'Choose a route action.');
     const routeRef = company.collection('activeRoutes').doc(routeId);
 
     return db.runTransaction(async transaction => {
@@ -60,32 +158,89 @@ function createRouteMileage(db, now = () => new Date()) {
         transaction.get(routeRef),
       ]);
       if (!snapshot.exists) fail('not-found', 'This route no longer exists.');
-      const route = snapshot.data();
+      const route = { ...snapshot.data(), id: routeId };
       const ownsRoute = route.techId === uid;
       if (!ownsRoute && (!can(actor, '234') || data.action === 'start')) {
         fail('permission-denied', 'You can only update your own route.');
       }
       if (route.duplicateOf) fail('failed-precondition', 'Open the current route to make changes.');
       const closed = isClosed(route);
-      // A lost finish response can be retried without overwriting newer mileage or the original clock.
-      if (data.action === 'finish' && closed) return { route: publicFields(route, {}) };
+      const at = now();
+      const selected = currentSelection(route);
       const savedStart = routeStart(route);
       const savedEnd = routeEnd(route);
+      const selectionLocked = Boolean(selected && (savedStart !== null || savedEnd !== null));
+      if (data.action === 'vehicles') {
+        const member = await routeMember(transaction, company, route.techId, actor);
+        const fleet = canSelectVehicle('fleet:', member) && !selectionLocked
+          ? await transaction.get(company.collection('vehicals')) : null;
+        const options = (fleet?.docs || []).filter(doc => key(doc.data().status) !== 'retired')
+          .map(doc => vehicleSummary(`fleet:${doc.id}`, doc.data(), route, actor.company, data, at));
+        if (canSelectVehicle('personal', member) && vehicleLabel(member.personalVehicle) && !selectionLocked) {
+          options.push(vehicleSummary('personal', member.personalVehicle, route, actor.company, data, at));
+        }
+        if (selected && !options.some(option => option.selection === selected)) {
+          options.push({ selection: selected, label: route.vehicleLabel ||
+            (selected === 'personal' ? 'Personal Vehicle' : 'Assigned Company Vehicle'), previousMileage: null });
+        }
+        return { options, selectionLocked, canEditPersonalVehicle: ownsRoute && Boolean(member.id),
+          companyAllowed: canSelectVehicle('fleet:', member),
+          personalAllowed: canSelectVehicle('personal', member), personalVehicle: ownsRoute && member.personalVehicle
+            ? { ...vehicleDetails(member.personalVehicle), miles: reading(member.personalVehicle.miles) } : null };
+      }
+      // A lost finish response can be retried without overwriting newer mileage or the original clock.
+      if (data.action === 'finish' && closed) return { route: publicFields(route, {}) };
       const start = inputReading(data, 'startMileage', savedStart);
       const end = data.action === 'start' ? savedEnd : inputReading(data, 'endMileage', savedEnd);
       if (start !== null && end !== null && end < start) {
         fail('invalid-argument', 'End mileage must be greater than or equal to start mileage.');
       }
 
-      const at = now();
       const patch = {};
+      const selection = data.vehicleSelection;
+      const changedVehicle = Object.hasOwn(data, 'vehicleSelection') && selection !== (selected || 'none');
+      let member;
+      let fleetRef;
+      let fleetVehicle;
+      if (changedVehicle) {
+        if (selectionLocked) fail('failed-precondition', 'This route already has mileage for its assigned vehicle.');
+        if (typeof selection !== 'string' || (!['personal', 'none'].includes(selection) && !selection.startsWith('fleet:'))) {
+          fail('invalid-argument', 'Choose a valid route vehicle.');
+        }
+        if (selection !== 'none') member = await routeMember(transaction, company, route.techId, actor);
+        if (selection !== 'none' && !canSelectVehicle(selection, member)) {
+          fail('failed-precondition', 'Company settings do not allow this vehicle for the assigned technician.');
+        }
+        if (selection === 'none') {
+          Object.assign(patch, {
+            vehicalId: '', vehicleSource: '', personalVehicleOwnerId: '', vehicleLabel: '',
+            vehiclePlate: '', vehicleKind: '', vehicleMake: '', vehicleModel: '', personalVehicle: null,
+          });
+        } else if (selection === 'personal') {
+          if (!vehicleLabel(member.personalVehicle)) fail('failed-precondition', 'Save a personal vehicle first.');
+          Object.assign(patch, vehiclePatch(selection, member.personalVehicle, route.techId));
+        } else {
+          const id = documentId(selection.slice('fleet:'.length), 'Vehicle');
+          fleetRef = company.collection('vehicals').doc(id);
+          fleetVehicle = (await transaction.get(fleetRef)).data();
+          if (!fleetVehicle || key(fleetVehicle.status) === 'retired') {
+            fail('failed-precondition', 'This company vehicle is no longer available.');
+          }
+          Object.assign(patch, vehiclePatch(`fleet:${id}`, fleetVehicle, route.techId));
+        }
+      }
       if (data.action === 'start') {
         if (closed) fail('failed-precondition', 'This route has already finished.');
-        if (!route.startTime) Object.assign(patch, { startTime: at, status: 'In Progress' });
+        if (!route.startTime) patch.startTime = at;
+        if (!route.startTime || key(route.status) === 'didnotstart') patch.status = 'In Progress';
       } else if (data.action === 'finish' && !closed) {
         const settings = await transaction.get(company.collection('settings').doc('companyWide'));
         if (settings.data()?.requireEmployeeRouteMileage === true && (start === null || end === null)) {
-          const worker = route.techId ? await routeWorker(db, transaction, company, documentId(route.techId, 'Technician'), actor) : null;
+          let worker = route.techId ? member || await routeMember(transaction, company, route.techId, actor) : null;
+          if (route.techId && !worker?.workerType) {
+            const access = db.collection('users').doc(documentId(route.techId, 'Technician')).collection('userAccess').doc(companyId);
+            worker = (await transaction.get(access)).data();
+          }
           if (workerType(worker) === 'employee') {
             fail('failed-precondition', 'Your company requires both starting and ending mileage for employee routes.');
           }
@@ -111,21 +266,26 @@ function createRouteMileage(db, now = () => new Date()) {
         patch.completionNotes = data.completionNotes.slice(0, 10000);
       }
 
-      if (route.vehicleSource === 'Personal' && route.personalVehicle && end !== null &&
-          (data.action === 'finish' || (closed && end !== savedEnd))) {
-        patch.personalVehicle = { ...route.personalVehicle, miles: end };
-      }
-      if (route.vehicalId && route.vehicleSource !== 'Personal' && end !== null &&
-          (data.action === 'finish' || (closed && end !== savedEnd))) {
-        const vehicleRef = company.collection('vehicals').doc(documentId(route.vehicalId, 'Vehicle'));
-        const vehicle = await transaction.get(vehicleRef);
-        const vehicleData = vehicle.data();
-        const lastRouteDate = date(vehicleData?.lastRouteDate);
+      if (end !== null && (data.action === 'finish' || (closed && (end !== savedEnd || changedVehicle)))) {
+        const savedRoute = { ...route, ...patch };
         const routeDate = date(route.date) || routeClosedAt(route) || at;
-        if (vehicleData && (!lastRouteDate || routeDate >= lastRouteDate) && end >= (reading(vehicleData.miles) ?? 0)) {
-          transaction.set(vehicleRef, {
-            miles: end, lastRouteId: routeId, lastRouteDate: routeDate, lastRouteMileageUpdatedAt: at,
-          }, { merge: true });
+        const routeEndTime = routeClosedAt(savedRoute) || at;
+        const odometer = { miles: end, lastRouteId: routeId, lastRouteDate: routeDate, lastRouteEndTime: routeEndTime };
+        if (savedRoute.vehicleSource === 'Personal' && savedRoute.personalVehicle) {
+          patch.personalVehicle = { ...savedRoute.personalVehicle, miles: end };
+          if (!savedRoute.personalVehicleOwnerId || savedRoute.personalVehicleOwnerId === route.techId) {
+            member ||= await routeMember(transaction, company, route.techId, actor);
+            const vehicle = member.personalVehicle;
+            if (member.id && samePersonalVehicle(vehicle, savedRoute.personalVehicle) && updatesOdometer(vehicle, routeDate, routeEndTime, routeId, end)) {
+              transaction.update(company.collection('companyUsers').doc(member.id), { personalVehicle: { ...vehicle, ...odometer } });
+            }
+          }
+        } else if (savedRoute.vehicalId) {
+          fleetRef ||= company.collection('vehicals').doc(documentId(savedRoute.vehicalId, 'Vehicle'));
+          fleetVehicle ||= (await transaction.get(fleetRef)).data();
+          if (updatesOdometer(fleetVehicle, routeDate, routeEndTime, routeId, end)) {
+            transaction.set(fleetRef, { ...odometer, lastRouteMileageUpdatedAt: at }, { merge: true });
+          }
         }
       }
       if (Object.keys(patch).length) transaction.set(routeRef, { ...patch, updatedAt: at }, { merge: true });
@@ -139,6 +299,7 @@ function publicFields(route, patch) {
   const fields = [
     'status', 'operationStatus', 'startTime', 'endTime', 'completedAt', 'completedDate', 'durationSeconds',
     'startMilage', 'startMileage', 'endMilage', 'endMileage', 'distance', 'distanceMiles', 'mileageStatus', 'completionNotes',
+    'vehicalId', 'vehicleSource', 'personalVehicleOwnerId', 'vehicleLabel', 'vehiclePlate', 'vehicleKind', 'vehicleMake', 'vehicleModel', 'personalVehicle',
   ];
   return Object.fromEntries(fields.filter(field => Object.hasOwn(data, field)).map(field => [
     field, dateFields.has(field) ? date(data[field])?.getTime() ?? null : data[field],

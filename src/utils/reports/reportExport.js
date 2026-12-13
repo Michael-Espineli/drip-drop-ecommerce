@@ -289,6 +289,15 @@ const printableReportHtml = (reportData) => {
     })
     .join("");
 
+  const photos = (reportData.photos || []).filter((photo) => /^https?:\/\//i.test(photo.url));
+  const photosHtml = photos.length ? `
+    <section>
+      <h2>Site Photos</h2>
+      <div class="report-photos">${photos.map(({ url, caption }) => `
+        <figure><img src="${escapeHtml(url)}" alt="${escapeHtml(caption)}" referrerpolicy="no-referrer" />
+        <figcaption>${escapeHtml(caption)}</figcaption></figure>`).join("")}</div>
+    </section>` : "";
+
   return `
     <!doctype html>
     <html>
@@ -329,6 +338,11 @@ const printableReportHtml = (reportData) => {
           .numeric { text-align: right; font-variant-numeric: tabular-nums; }
           .footer td { background: #e8eff3; font-weight: 700; }
           .report-note { color: #405563; font-size: 9pt; margin: 5pt 0; }
+          .summary-section td { white-space: pre-wrap; }
+          .report-photos { display: grid; gap: 8pt; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .report-photos figure { margin: 0; break-inside: avoid; border: 0.5pt solid #8999a4; }
+          .report-photos img { display: block; width: 100%; height: 124pt; object-fit: contain; }
+          .report-photos figcaption { padding: 3pt 5pt; font-size: 9pt; }
           @media print { body { margin: 0; } .chart-grid { grid-template-columns: 1fr; } }
         </style>
       </head>
@@ -345,6 +359,7 @@ const printableReportHtml = (reportData) => {
         ${summarySectionsHtml}
         ${chartSectionsHtml}
         ${groupsHtml}
+        ${photosHtml}
       </body>
     </html>
   `;

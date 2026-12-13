@@ -86,3 +86,16 @@ test('an open customer review is cleared if the agreement returns to draft', asy
   expect(screen.queryByText('Sent weekly service')).not.toBeInTheDocument();
   expect(screen.queryByText('Private draft pricing')).not.toBeInTheDocument();
 });
+
+test('the profile agreement displays dosage names in place of billed and customer-supplied IDs', async () => {
+  detail = {...published, separatelyBilledChemicalIds: ['internal-chlorine-id'], customerPurchasedChemicalIds: ['internal-tablets-id']};
+  const getLabels = jest.fn().mockResolvedValue({data: {chemicalLabels: {
+    separatelyBilledChemicalNames: ['Liquid chlorine'], customerPurchasedChemicalNames: ['Chlorine tablets'],
+  }}});
+  httpsCallable.mockReturnValue(getLabels);
+  mount(null, '/client/service-agreements/sent');
+  expect(await screen.findByText('Liquid chlorine')).toBeInTheDocument();
+  expect(screen.getByText('Chlorine tablets')).toBeInTheDocument();
+  expect(screen.queryByText(/internal-(chlorine|tablets)-id/)).not.toBeInTheDocument();
+  expect(getLabels).toHaveBeenCalledWith({agreementId: 'sent', chemicalLabelsOnly: true});
+});

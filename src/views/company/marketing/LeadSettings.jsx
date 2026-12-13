@@ -1,6 +1,7 @@
 import React, { useContext, useState } from 'react';
 import { getFirestore, serverTimestamp, setDoc } from 'firebase/firestore';
 import { ClipboardDocumentListIcon } from '@heroicons/react/24/outline';
+import { useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
 import WorkspaceSectionHeader from '../../../components/workspace/WorkspaceSectionHeader';
@@ -59,17 +60,21 @@ function LeadIntakeSettingsForm({ db, companyId, questions }) {
 
 export default function LeadSettings() {
     const { recentlySelectedCompany: companyId } = useContext(Context);
+    const { state } = useLocation();
     const db = getFirestore();
     const { questions, loading, error } = useLeadIntakeQuestions(db, companyId);
+    const backLink = state?.fromCompanySettings
+        ? { to: '/company/settings', label: 'Back to Settings' }
+        : { to: '/company/leads', label: 'Back to Leads' };
 
     return (
         <div className="min-h-screen space-y-6 bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
-            <WorkspaceHeader title="Lead Settings" backLink={{ to: '/company/leads', label: 'Back to Leads' }} />
+            <WorkspaceHeader title="Lead Settings" backLink={backLink} />
             <section className="max-w-3xl rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                 <WorkspaceSectionHeader
                     icon={ClipboardDocumentListIcon}
                     title="Company Private Notes Template"
-                    subtitle="New leads start with these questions. Staff can also add them to an existing lead."
+                    subtitle="This text appears in the private notes box on new leads. Staff can also insert it into an existing lead’s notes."
                 />
                 {error && <p role="alert" className="text-sm text-rose-700">{userFacingErrorMessage(error, 'Could not load lead settings.')}</p>}
                 {!companyId && <p className="text-sm text-slate-600">Select a company to edit its lead settings.</p>}

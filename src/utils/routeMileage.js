@@ -20,12 +20,23 @@ export const routeHasStarted = (route) => Boolean(route.startTime || route.finis
 export const routeHasClosed = (route) => Boolean(route.endTime || route.completedAt || route.completedDate ||
     (["finished", "completed"].includes(String(route.status).toLowerCase()) && endReading(route) !== ""));
 
-export const updateRouteMileage = async (companyId, routeId, action, fields) => {
+const routeMileageCommand = async (companyId, action, fields) => {
     const response = await httpsCallable(functions, "updateRouteMileage")({
-        companyId, routeId, action, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...fields,
+        companyId, action, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...fields,
     });
-    return response.data.route;
+    return response.data;
 };
+
+export const updateRouteMileage = async (companyId, routeId, action, fields) =>
+    (await routeMileageCommand(companyId, action, { routeId, ...fields })).route;
+
+export const loadRouteVehicles = (companyId, routeId) => routeMileageCommand(companyId, "vehicles", { routeId });
+
+export const savePersonalVehicle = async (companyId, personalVehicle) =>
+    (await routeMileageCommand(companyId, "savePersonalVehicle", { personalVehicle })).personalVehicle;
+
+export const routeVehicleSelection = (route) => route.vehicleSource === "Personal" ? "personal"
+    : route.vehicalId ? `fleet:${route.vehicalId}` : "";
 
 export const useRequireEmployeeRouteMileage = (companyId) => {
     const [policy, setPolicy] = useState(null);

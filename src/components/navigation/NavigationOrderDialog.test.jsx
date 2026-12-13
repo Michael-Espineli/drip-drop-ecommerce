@@ -155,7 +155,7 @@ test('shows only permitted feature-enabled links in every editor section', () =>
     expect(within(dialog).queryByRole('button', { name: /Move Customers/ })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: /Move Messages/ })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: /Move Setup Guide/ })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: 'Move Dashboard to All the rest' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Move Dashboard to All the rest' })).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Book Marks', exact: true }));
     expect(within(dialog).queryByRole('checkbox', { name: 'Bookmark Customers' })).not.toBeInTheDocument();
 });

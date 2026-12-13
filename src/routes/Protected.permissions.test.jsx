@@ -5,7 +5,8 @@ import { Context } from '../context/AuthContext';
 import { Protected } from './Protected';
 import { sellerRoutes } from './routes/sellerRoutes';
 import { allNav } from '../navigation/allNav';
-import { roleHasCompanyPermission } from '../utils/companyPermissionAccess';
+import { getCompanyPermissionForPath, getCompanyPermissionIds, roleHasCompanyPermission } from '../utils/companyPermissionAccess';
+import { companyPermissionCategoryGroups, setPermissionCategorySelection } from '../utils/companyPermissions';
 jest.mock('../utils/config',()=>({db:{}}));
 jest.mock('firebase/auth',()=>({getAuth:()=>({currentUser:{uid:'tech',emailVerified:true}})}));
 
@@ -13,16 +14,99 @@ function mount({permissions=[],audience='company',subscription=null,loading=fals
   const route=routeConfig || {path,role:audience};
   const context={user:{uid:'tech',emailVerified:true},accountType:'Company',recentlySelectedCompany:'company',companySubscription:subscription,
     companyRoleLoading:loading,companyRoleLoaded:!loading,featureFlagsLoaded:true,isFeatureEnabled:id=>enabledFlags.includes(id),
-    hasCompanyPermission:id=>roleHasCompanyPermission({permissionIdList:permissions},id)};
+    hasCompanyPermission:id=>roleHasCompanyPermission({permissionIdList:permissions, workspacePermissionsConfigured:true},id)};
   return render(<Context.Provider value={context}><MemoryRouter initialEntries={[path]}><Routes>
     <Route path={path} element={<Protected route={route}>{content}</Protected>} />
-    <Route path="/company/dashboard" element={<div>Dashboard</div>} />
+    {path !== '/company/dashboard' && <Route path="/company/dashboard" element={<div>Dashboard</div>} />}
+    <Route path="/company/profile" element={<div>Profile</div>} />
   </Routes></MemoryRouter></Context.Provider>);
 }
 test('null subscription does not bypass a company permission',()=>{mount();expect(screen.getByText('Dashboard')).toBeInTheDocument();expect(screen.queryByText('Authorized payroll')).not.toBeInTheDocument();});
 test('null subscription does not bypass the route audience',()=>{mount({permissions:['420'],audience:'admin'});expect(screen.getByText('Dashboard')).toBeInTheDocument();});
 test('payroll managers can read payroll regardless of subscription loading state',()=>{mount({permissions:['424']});expect(screen.getByText('Authorized payroll')).toBeInTheDocument();});
 test('permissions stay closed until loaded',()=>{mount({permissions:['420'],loading:true});expect(screen.queryByText('Authorized payroll')).not.toBeInTheDocument();});
+
+test('every Finance navigation grant is in the role editor and matches its route', () => {
+  const finance = companyPermissionCategoryGroups.find(group => group.category === 'Finance');
+  const granted = setPermissionCategorySelection('Finance', true, ['10']);
+  const cleared = setPermissionCategorySelection('Finance', false, granted);
+  expect(cleared).toEqual(['10']);
+  expect(setPermissionCategorySelection('Finance', false, ['10', '410', '620', '850'])).toEqual(['10']);
+
+  for (const item of allNav.filter(entry => entry.category === 'Finance' && entry.role === 'Company')) {
+    const route = sellerRoutes.find(entry => entry.path === item.path);
+    const navigationPermissions = item.permissionIds || [item.permissionId];
+    const routePermissions = route.permissionIds || [route.permissionId || getCompanyPermissionForPath(route.path)];
+    expect(new Set(navigationPermissions)).toEqual(new Set(routePermissions));
+    for (const id of routePermissions) {
+      expect(finance.permissions.some(permission => permission.id === id)).toBe(true);
+      expect(roleHasCompanyPermission({ permissionIdList: granted }, id)).toBe(true);
+      expect(roleHasCompanyPermission({ permissionIdList: cleared }, id)).toBe(false);
+    }
+  }
+});
+
+test('each company sidebar destination and its deep link use the same catalog grant and feature flags', () => {
+  const catalogIds = new Set(companyPermissionCategoryGroups.flatMap(group => group.permissions.map(permission => permission.id)));
+  const featureIds = entry => [entry.featureFlagId, ...(entry.featureFlagIds || [])].filter(Boolean).sort();
+
+  for (const item of allNav.filter(entry => entry.role === 'Company' && entry.path !== '/company/alerts')) {
+    const route = sellerRoutes.find(entry => entry.path.toLowerCase() === item.path.toLowerCase()) ||
+      sellerRoutes.find(entry => entry.path.split('/').length === item.path.split('/').length &&
+        entry.path.split('/').every((segment, index) => segment.startsWith(':') || segment.toLowerCase() === item.path.split('/')[index].toLowerCase()));
+    expect(route).toBeDefined();
+    const permissions = getCompanyPermissionIds(route);
+    expect(permissions.length).toBeGreaterThan(0);
+    expect(new Set(getCompanyPermissionIds(item))).toEqual(new Set(permissions));
+    expect(featureIds(item)).toEqual(featureIds(route));
+    for (const id of permissions) expect(catalogIds.has(id)).toBe(true);
+  }
+});
+
+test.each(['Operations', 'Management', 'Settings'])('%s sidebar grants can be cleared from the role category', (category) => {
+  const items = allNav.filter(item => item.role === 'Company' && item.category === category);
+  const granted = setPermissionCategorySelection(category, true, []);
+  const cleared = setPermissionCategorySelection(category, false, granted);
+  expect(items.length).toBeGreaterThan(0);
+  for (const item of items) {
+    for (const id of getCompanyPermissionIds(item)) expect(granted).toContain(id);
+  }
+  expect(cleared).toEqual([]);
+});
+
+test.each([
+  ['/company/dashboard', '2', [], 'Profile'],
+  ['/company/settings', '800', [], 'Dashboard'],
+  ['/company/settings/job-templates', '920', [], 'Dashboard'],
+  ['/company/todo-history', '312', ['feature_flag_010'], 'Dashboard'],
+  ['/company/messages', '302', ['feature_flag_001'], 'Dashboard'],
+  ['/company/public-profile', '640', ['feature_flag_007'], 'Dashboard'],
+  ['/company/part-approvals/history', '108', [], 'Dashboard'],
+])('%s closes when its grant is removed', (path, grant, enabledFlags, fallback) => {
+  const routeConfig = sellerRoutes.find(route => route.path === path);
+  const view = mount({ path, routeConfig, enabledFlags, permissions: [grant] });
+  expect(screen.getByText('Authorized payroll')).toBeInTheDocument();
+  view.unmount();
+  mount({ path, routeConfig, enabledFlags, permissions: [] });
+  expect(screen.getByText(fallback)).toBeInTheDocument();
+});
+
+test.each([
+  ['/company/jobs/billing', ['620', '20'], false],
+  ['/company/jobs/billing', ['410'], true],
+  ['/company/sales/agreements', ['400'], false],
+  ['/company/sales/agreements', ['430'], true],
+  ['/company/sales/invoices/new', ['400'], false],
+  ['/company/sales/invoices/new', ['404'], true],
+])('%s follows its Finance grant (%j)', (path, permissions, allowed) => {
+  mount({
+    path,
+    permissions,
+    routeConfig: sellerRoutes.find(route => route.path === path),
+    enabledFlags: ['feature_flag_004', 'feature_flag_007'],
+  });
+  expect(screen.getByText(allowed ? 'Authorized payroll' : 'Dashboard')).toBeInTheDocument();
+});
 
 test('personal My Pay is separate from the payroll permission gate',()=>{mount({path:'/company/my-pay'});expect(screen.getByText('Authorized payroll')).toBeInTheDocument();});
 

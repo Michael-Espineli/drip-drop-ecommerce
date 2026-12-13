@@ -2,7 +2,7 @@ import { Link, Navigate, useLocation } from "react-router-dom";
 import React, { useContext } from "react";
 import { getAuth } from "firebase/auth";
 import { Context } from "../context/AuthContext";
-import { getCompanyPermissionForPath } from "../utils/companyPermissionAccess";
+import { getCompanyPermissionIds } from "../utils/companyPermissionAccess";
 import { CONFIRM_USER_EMAIL_ON_INVITE_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
 
 const emailVerificationAllowedCompanyPaths = [
@@ -82,15 +82,10 @@ export function Protected({ route, children }) {
                     return <Navigate to='/company/dashboard' replace />
                 }
                 if (routeRole === 'company') {
-                    const requiredPermissionIds = [
-                        ...(Array.isArray(route.permissionIds) ? route.permissionIds : []),
-                        ...(route.permissionId ? [route.permissionId] : []),
-                    ];
-                    if (requiredPermissionIds.length === 0) {
-                        const mappedPermissionId = getCompanyPermissionForPath(route.path);
-                        if (mappedPermissionId) requiredPermissionIds.push(mappedPermissionId);
-                    }
+                    const requiredPermissionIds = getCompanyPermissionIds(route);
+                    const isDashboard = route.path === "/company/dashboard";
 
+                    if (isDashboard && !recentlySelectedCompany) return children;
                     if (requiredPermissionIds.length > 0 && !recentlySelectedCompany) {
                         return <Navigate to='/company/selection' replace />
                     }
@@ -100,7 +95,7 @@ export function Protected({ route, children }) {
                     }
 
                     if (requiredPermissionIds.length > 0 && !requiredPermissionIds.some((permissionId) => hasCompanyPermission(permissionId))) {
-                        return <Navigate to='/company/dashboard' replace />
+                        return <Navigate to={isDashboard ? "/company/profile" : "/company/dashboard"} replace />
                     }
 
                     return children

@@ -1,15 +1,6 @@
 import React from "react";
 
-const testLabels = {
-    freeChlorine: "Free Chlorine (ppm)",
-    totalChlorine: "Total Chlorine (ppm)",
-    pH: "pH",
-    totalAlkalinity: "Total Alkalinity (ppm)",
-    calciumHardness: "Calcium Hardness (ppm)",
-    cyanuricAcid: "Cyanuric Acid (ppm)",
-    salt: "Salt (ppm)",
-    waterTemperature: "Water Temperature (°F)",
-};
+import { waterReadingRows } from "./waterSurveyReadings";
 
 const present = (value) => value !== undefined && value !== null && String(value).trim() !== "";
 const rowsWithValues = (rows) => rows.filter(([, value]) => present(value));
@@ -86,9 +77,12 @@ export function SurveyEquipmentAudit({ audit }) {
     ]} />;
 }
 
-export default function FieldSurveyDetails({ survey, location }) {
+export default function FieldSurveyDetails({ survey, location, stop = {} }) {
     if (!survey) return null;
     const followUp = survey.followUp || {};
+    const recommendation = stop.fieldEstimateWorkflow?.initialSurveyRecommendation ||
+        stop.fieldEstimateWorkflow?.serviceAgreementRecommendation || {};
+    const rate = recommendation.rateType || stop.recommendedServiceAgreementRateType;
     return (
         <div className="mt-5 space-y-5 border-t border-slate-200 pt-5">
             <SurveyFields rows={[
@@ -109,11 +103,8 @@ export default function FieldSurveyDetails({ survey, location }) {
                     <SurveyWaterFeatures profile={water.profile} />
                     <SurveyFields title="Water Testing and Condition" rows={[
                         ["Water Tested and Recorded", water.tested],
-                        ["Sample Date and Time", formatDate(water.sampleAt, true)],
-                        ...Object.entries(testLabels).map(([key, label]) => {
-                            const result = water.readings?.[key];
-                            return [label, result?.applicability === "N/A" ? "N/A" : result?.reading];
-                        }),
+                        ["Sample Date and Time", waterReadingRows(water).length ? formatDate(water.sampleAt, true) : ""],
+                        ...waterReadingRows(water),
                         ["Water Condition", water.condition],
                         ["Recommend Draining", water.recommendDraining],
                         ["Reason for Draining", water.drainReason],
@@ -159,6 +150,12 @@ export default function FieldSurveyDetails({ survey, location }) {
                 </section>
             )}
             <SurveyFields title="Estimate Follow-up" rows={[
+                ["Recommended Service Price", formatPrice(recommendation.recommendedPriceCents ??
+                    stop.recommendedServiceAgreementPriceCents ?? stop.fieldRecommendedServiceAgreementPriceCents)],
+                ["Rate", { perMonth: "Monthly", perVisit: "Per Visit", oneTime: "One Time" }[rate] || rate],
+                ["Field Notes", recommendation.notes || stop.recommendedServiceAgreementNotes],
+                ["Recommended By", recommendation.recommendedByUserName || stop.recommendedServiceAgreementByUserName],
+                ["Recommendation Date", formatDate(recommendation.recommendedAt || stop.recommendedServiceAgreementAt, true)],
                 ["Estimate Status", followUp.status],
                 ["Estimate Owner", followUp.owner],
                 ["Date Sent", formatDate(followUp.sentAt)],

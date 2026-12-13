@@ -40,19 +40,18 @@ service cloud.firestore {
       return /databases/$(database)/documents/companies/$(companyId)/settings/emailConfiguration;
     }
 
-    function validNewEmailSettings() {
-      return request.resource.data.get("emailIsOn", false) == false
-        && !request.resource.data.keys().hasAny(["verifiedReplyToEmail", "replyToVerifiedAt"]);
+    function hasVerifiedEmailSender(data) {
+      let sender = data.get("sendGridVerifiedEmail", "");
+      return sender is string && sender != "" && sender == data.get("verifiedReplyToEmail", "")
+        && sender == data.get("replyToEmail", "");
     }
 
     function validUpdatedEmailSettings() {
       let data = request.resource.data;
       let changed = data.diff(resource.data).affectedKeys();
-      let verified = resource.data.get("verifiedReplyToEmail", "");
-      return !changed.hasAny(["verifiedReplyToEmail", "replyToVerifiedAt"])
-        && (data.get("emailIsOn", false) == false
-          || (verified is string && verified != "" && data.get("replyToEmail", "") == verified)
-          || !changed.hasAny(["emailIsOn", "replyToEmail"]));
+      return !changed.hasAny(["fromEmail", "replyToEmail", "verifiedReplyToEmail", "sendGridVerifiedEmail", "replyToVerifiedAt"])
+        && (hasVerifiedEmailSender(resource.data)
+          || (data.get("emailIsOn", false) == false && changed.hasOnly(["emailIsOn", "updatedAt"])));
     }
 
     function isCompanyOwner(companyId) {
@@ -73,6 +72,24 @@ service cloud.firestore {
         && activeStatus(data.data.get("companyUserStatus", "")) && activeStatus(data.data.get("accessStatus", ""))
         && activeStatus(data.data.get("userAccessStatus", ""));
     }
+    function configuredRolePermissionIds(data) {
+      let grants = data.get("permissionIdList", []);
+      return data.get("workspacePermissionsConfigured", false) == true ? grants : grants
+        .concat(["2", "302", "312", "640"])
+        .concat(grants.hasAny(["400", "404"]) ? ["108"] : []);
+    }
+
+    function roleAllowsPermission(data, permissionId) {
+      let grants = data.permissionIdList;
+      return permissionId in grants
+        || (permissionId == "302" && "300" in grants)
+        || (permissionId == "312" && "310" in grants)
+        || (permissionId == "860" && grants.hasAny(["862", "864", "866"]))
+        || (data.get("workspacePermissionsConfigured", false) != true
+          && (permissionId in ["2", "302", "312", "640"]
+            || (permissionId == "108" && grants.hasAny(["400", "404"]))));
+    }
+
     function companyPermission(companyId, permissionId) {
       let access = get(userAccessPath(companyId));
       let roleId = access == null ? "" : access.data.get("roleId", "");
@@ -81,7 +98,7 @@ service cloud.firestore {
         || (access != null && role != null && role.data.get("permissionIdList", null) is list
           && role.data.get("name", "").lower() == access.data.get("roleName", "").lower()
           && role.data.get("name", "").lower() in ["owner", "admin", "manager"])
-        || (role != null && role.data.get("permissionIdList", null) is list && (permissionId in role.data.permissionIdList || (permissionId == "860" && role.data.permissionIdList.hasAny(["862", "864", "866"])) )));
+        || (role != null && role.data.get("permissionIdList", null) is list && roleAllowsPermission(role.data, permissionId)));
     }
     function hasCompanyAccess(companyId) {
       return signedIn()
@@ -174,13 +191,14 @@ service cloud.firestore {
       ]);
     }
 
+    function canReadOwnSalesRecord(data) {
+      return signedIn() && (data.get('customerUserId', '') == request.auth.uid
+        || (!hasLinkedSalesCustomerUser(data) && emailMatchesSignedInUser(data)));
+    }
+
     function canReadSalesRecord(data) {
-      return signedIn()
-        && (
-          (data.get('customerUserId', '') == request.auth.uid)
-          || (!hasLinkedSalesCustomerUser(data) && emailMatchesSignedInUser(data))
-          || (data.get('companyId', '') is string && canReadCompanyBilling(data.get('companyId', '')))
-        );
+      return canReadOwnSalesRecord(data)
+        || (signedIn() && data.get('companyId', '') is string && canReadCompanyBilling(data.get('companyId', '')));
     }
 
     function canCompanyWriteSalesRecord(data) {
@@ -278,12 +296,11 @@ service cloud.firestore {
           )
           || (
             data.get('companyId', '') is string
-            && hasCompanyAccess(data.get('companyId', ''))
-            && (
-              canUseCompanySalesAgreementPermission(data.companyId, "430")
-              || canUseCompanySalesAgreementPermission(data.companyId, "628")
-              || canReadCompanyBilling(data.companyId)
-            )
+            && (companyBillingPermission(data.companyId, ["430", "628", "400", "404"])
+              || ((data.get("sourceType", "") == "oneOffJob"
+                || data.get("rateType", "") == "oneTime"
+                || data.get("serviceCadence", "") == "oneTime")
+                && companyBillingPermission(data.companyId, ["620"])))
           )
         );
     }
@@ -296,6 +313,20 @@ service cloud.firestore {
           canUseCompanySalesAgreementPermission(data.companyId, "432")
           || canUseCompanySalesAgreementPermission(data.companyId, "628")
         );
+    }
+
+    function canReadAssignedSurveyAgreement(data) {
+      let companyId = data.get("companyId", "");
+      let stopId = data.get("serviceAgreementEstimateServiceStopId", data.get("inspectionServiceStopId", ""));
+      return signedIn() && companyId is string && stopId is string && stopId != ""
+        && companyBillingPermission(companyId, ["432", "438"])
+        && canAccessAgreementSurvey(companyId, stopId, data.get("customerId", ""));
+    }
+
+    function canAccessAgreementSurvey(companyId, stopId, customerId) {
+      let stop = get(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId));
+      return stop != null && stop.data.get("customerId", "") == customerId
+        && (stop.data.get("techId", "") == request.auth.uid || hasCompanyRolePermission(companyId, "244"));
     }
 
     function canUpdateSalesAgreementRecord(data) {
@@ -594,11 +625,11 @@ service cloud.firestore {
         && request.resource.data.get("stripeCustomerId", "") in ["", null]
         && request.resource.data.get("stripeId", "") in ["", null]
         && request.resource.data.get("stripeSubscriptionId", "") in ["", null]
-        && !request.resource.data.keys().hasAny(["checkoutAttemptId", "checkoutHold", "checkoutVersion", "checkoutCustomerData"]);
+        && !request.resource.data.keys().hasAny(["checkoutAttemptId", "checkoutHold", "checkoutVersion", "checkoutCustomerData", "customerLimitOverride"]);
       allow update: if (companyPermission(companyId, "814") || companyPermission(companyId, "900"))
         && preservesStripeBillingFields()
         && (isCompanyOwner(companyId) || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["ownerId", "stripeConnectedAccountId", "stripeConnectAccountId"]))
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["adminFlags", "verifiedByAdminId", "verified", "isVerified"]);
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["adminFlags", "verifiedByAdminId", "verified", "isVerified", "customerLimitOverride"]);
       allow delete: if false;
 
       match /alerts/{alertId} {
@@ -645,13 +676,39 @@ service cloud.firestore {
           "actualDuration", "completionDate", "completionSource", "completionRequestId", "timeLogIds"
         ]);
       }
+      function isFieldSurveyStop() {
+        return resource.data.get("serviceStopTypeUseCaseRawValue", "") in ["serviceAgreementEstimate", "serviceEstimate", "startup"]
+          || resource.data.get("category", "") == "Service Agreement Estimate"
+          || resource.data.get("typeId", "") == "system_service_agreement_estimate_service_stop"
+          || resource.data.get("type", "").lower().matches(".*(service agreement estimate|service estimate|startup|start up|survey).*");
+      }
       function fieldSurveyUpdate() {
-        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(["fieldSurvey"])
-          && request.resource.data.get("fieldSurvey", null) is map
-          && (resource.data.get("serviceStopTypeUseCaseRawValue", "") in ["serviceAgreementEstimate", "serviceEstimate", "startup"]
-            || resource.data.get("category", "") == "Service Agreement Estimate"
-            || resource.data.get("typeId", "") == "system_service_agreement_estimate_service_stop"
-            || resource.data.get("type", "").lower().matches(".*(service agreement estimate|service estimate|startup|start up|survey).*"));
+        let changed = request.resource.data.diff(resource.data).affectedKeys();
+        return isFieldSurveyStop()
+          && ((changed.hasOnly(["fieldSurvey"]) && request.resource.data.get("fieldSurvey", null) is map)
+            || (changed.hasOnly([
+              "fieldEstimateWorkflow", "recommendedServiceAgreementPriceCents", "recommendedServiceAgreementRateType",
+              "recommendedServiceAgreementNotes", "recommendedServiceAgreementByUserId",
+              "recommendedServiceAgreementByUserName", "recommendedServiceAgreementAt", "updatedAt"
+            ]) && validFieldAgreementRecommendation()));
+      }
+      function validFieldAgreementRecommendation() {
+        let data = request.resource.data;
+        let workflow = data.get("fieldEstimateWorkflow", {});
+        let recommendation = workflow.get("initialSurveyRecommendation", {});
+        return workflow.diff(resource.data.get("fieldEstimateWorkflow", {})).affectedKeys().hasOnly(["initialSurveyRecommendation"])
+          && recommendation.keys().hasOnly(["recommendedPriceCents", "rateType", "notes", "recommendedByUserId", "recommendedByUserName", "recommendedAt"])
+          && recommendation.recommendedPriceCents is int && recommendation.recommendedPriceCents >= 0
+          && recommendation.rateType in ["perMonth", "perVisit", "oneTime"]
+          && recommendation.notes is string && recommendation.recommendedByUserName is string
+          && recommendation.recommendedAt is timestamp && recommendation.recommendedByUserId == request.auth.uid
+          && data.recommendedServiceAgreementPriceCents == recommendation.recommendedPriceCents
+          && data.recommendedServiceAgreementRateType == recommendation.rateType
+          && data.recommendedServiceAgreementNotes == recommendation.notes
+          && data.recommendedServiceAgreementByUserId == recommendation.recommendedByUserId
+          && data.recommendedServiceAgreementByUserName == recommendation.recommendedByUserName
+          && data.recommendedServiceAgreementAt == recommendation.recommendedAt
+          && data.updatedAt == recommendation.recommendedAt;
       }
       function completionRequestFields() {
         return ["completionWorkStatus", "completionWorkRequestId", "completionWorkQueuedAt", "completionWorkQueuedByUserId", "completionWorkSendServiceReport"];
@@ -689,10 +746,11 @@ service cloud.firestore {
         ]);
       }
       function roleGrantAllowed(roleId, data) {
-        return data.get("permissionIdList", null) is list && (
+        return data.get("permissionIdList", null) is list
+          && data.get("workspacePermissionsConfigured", false) is bool && (
           isCompanyOwner(companyId) || (roleId != "1" && roleId != get(userAccessPath(companyId)).data.get("roleId", "")
             && !(data.get("name", "").lower() in ["owner", "admin", "manager"])
-            && data.permissionIdList.toSet().difference(get(companyRolePath(companyId)).data.get("permissionIdList", []).toSet()).size() == 0
+            && configuredRolePermissionIds(data).toSet().difference(configuredRolePermissionIds(get(companyRolePath(companyId)).data).toSet()).size() == 0
             && !data.permissionIdList.hasAny(["262", "264", "266", "274", "404", "408", "424", "862", "864", "866", "890"]))
         );
       }
@@ -710,19 +768,36 @@ service cloud.firestore {
         }.get(settingsId, ["900", "900", "900"]);
         return settingsId == "payStatements" ? canManagePay() : permitted(ids[action]);
       }
-      function ownTodo(data) {
+      function todoIdentityIds() {
         let access = get(userAccessPath(companyId));
-        let ids = [request.auth.uid, access == null ? request.auth.uid : access.data.get("companyUserId", request.auth.uid), access == null ? request.auth.uid : access.data.get("companyUserDocId", request.auth.uid)];
+        let companyUserId = access == null ? "" : access.data.get("companyUserId", "");
+        let companyUserDocId = access == null ? "" : access.data.get("companyUserDocId", "");
+        return [request.auth.uid, companyUserId is string && companyUserId != "" ? companyUserId : request.auth.uid,
+          companyUserDocId is string && companyUserDocId != "" ? companyUserDocId : request.auth.uid];
+      }
+      function assignedTodo(data, ids) {
         return data.get("assignedToUserId", "") in ids || data.get("assignedToCompanyUserDocId", "") in ids
           || data.get("assignedTechId", "") in ids || data.get("techId", "") in ids
-          || data.get("memberUserIds", []).hasAny(ids) || data.get("memberCompanyUserDocIds", []).hasAny(ids)
-          || data.get("boardMemberUserIds", []).hasAny(ids) || data.get("boardMemberCompanyUserDocIds", []).hasAny(ids)
-          || data.get("boardMemberCompanyUserIds", []).hasAny(ids)
           || (data.get("scope", "") == "me" && data.get("createdByUserId", "") == request.auth.uid);
       }
-      function todoAccess(data) {
-        return (hasCompanyAccess(companyId) && (ownTodo(data)
-          || (data.get("boardId", "") != "" && ownTodo(get(/databases/$(database)/documents/companies/$(companyId)/todoBoards/$(data.boardId)).data)))) || permitted("310");
+      function todoBoardMember(data, ids) {
+        return data.get("memberUserIds", []).hasAny(ids) || data.get("memberCompanyUserDocIds", []).hasAny(ids)
+          || data.get("boardMemberUserIds", []).hasAny(ids) || data.get("boardMemberCompanyUserDocIds", []).hasAny(ids)
+          || data.get("boardMemberCompanyUserIds", []).hasAny(ids);
+      }
+      function onAccessibleTodoBoard(boardId, ids) {
+        let board = get(/databases/$(database)/documents/companies/$(companyId)/todoBoards/$(boardId));
+        return board != null && todoBoardMember(board.data, ids);
+      }
+      function scopedTodoAccess(data, ids) {
+        return assignedTodo(data, ids) || (data.get("boardId", "") != "" && onAccessibleTodoBoard(data.boardId, ids));
+      }
+      function updatingAccessibleTodo() {
+        let ids = todoIdentityIds();
+        let accessFields = ["boardId", "scope", "createdByUserId", "assignedToUserId", "assignedToCompanyUserDocId", "assignedTechId", "techId"];
+        return scopedTodoAccess(resource.data, ids)
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(accessFields)
+            || scopedTodoAccess(request.resource.data, ids));
       }
       function collectionPermission(name, action) {
         return (name == "mergedCustomers" && permitted(["10", "12", "14", "16"][action]))
@@ -750,10 +825,10 @@ service cloud.firestore {
           || (name == "termsTemplates" && permitted(["880", "882", "884", "886"][action]))
           || (name == "leadPrivateNotes" && permitted(["610", "614", "614", "616"][action]))
           || (name == "customerPipeline" && permitted(["630", "632", "634", "634"][action]))
-          || (name == "companyPayTypes" && permitted(["420", "424", "424", "424"][action]))
-          || (name == "companyStopPayBuckets" && permitted(["420", "424", "424", "424"][action]))
+          || (name == "companyPayTypes" && (action == 0 ? canReadPay() : canManagePay()))
+          || (name == "companyStopPayBuckets" && (action == 0 ? canReadPay() : canManagePay()))
           || (name == "workOfferBoards" && permitted(["320", "324", "324", "324"][action]))
-          || (name == "accountingNotes" && permitted(["400", "404", "404", "404"][action]))
+          || (name == "accountingNotes" && (action == 0 ? canReadCompanyBilling(companyId) : canManageCompanyBilling(companyId)))
           || (name == "companyHistory" && permitted(["810", "900", "900", "900"][action]))
           || (name == "reviews" && permitted(["810", "814", "814", "814"][action]))
           || (name == "subscriptions" && action == 0 && permitted("890"))
@@ -781,11 +856,21 @@ service cloud.firestore {
       function recurringRouteScheduleFields() {
         return ["routeScheduleRevision", "routeScheduleEffectiveDateKey", "routeScheduleAnchorDateKey", "routeScheduleTimeZone"];
       }
+      function locationHasRoutingPaymentHold(locationId) {
+        let location = /databases/$(database)/documents/companies/$(companyId)/serviceLocations/$(locationId);
+        return exists(location) && get(location).data.get("onboardingRoutingPaymentHolds", []).size() > 0;
+      }
+      function recurringRoutingPaymentAllowed(data) {
+        let locationId = data.get("serviceLocationId", "");
+        return (data.get("techId", "") in ["", null] && data.get("tech", "") in ["", null])
+          || (data.get("day", "") in ["", null] && data.get("daysOfWeek", []) in [[], "", null])
+          || !(locationId is string) || locationId == "" || !locationHasRoutingPaymentHold(locationId);
+      }
       function routeOccurrenceFields() {
         return ["routeScheduleException", "recurringServiceStopDateKey", "recurringServiceStopDedupKey"];
       }
       function preservesOnboardingRecord(name) {
-        return !(name in ["customers", "serviceLocations"]) || (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["serviceOnboarding", "onboardingRequired", "firstServiceCompletedAt"])
+        return !(name in ["customers", "serviceLocations"]) || (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["serviceOnboarding", "onboardingRequired", "firstServiceCompletedAt", "onboardingRoutingPaymentHolds"])
           && (resource.data.get("onboardingRequired", false) != true || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["lifecycleStatus"])));
       }
       function canManagePay() { return permitted("424"); }
@@ -1039,19 +1124,22 @@ service cloud.firestore {
         }
         allow read: if hasCompanyAccess(companyId) && (settingsId != "payStatements" || canReadPay())
           && (settingsId != "emailConfiguration" || permitted("830"));
-        allow create: if settingsMutation(settingsId, 0) && (settingsId != "emailConfiguration" || validNewEmailSettings());
+        allow create: if settingsId != "emailConfiguration" && settingsMutation(settingsId, 0);
         allow update: if (settingsMutation(settingsId, 1) || counterWrite())
           && (settingsId != "emailConfiguration" || validUpdatedEmailSettings());
-        allow delete: if settingsMutation(settingsId, 2);
+        allow delete: if settingsId != "emailConfiguration" && settingsMutation(settingsId, 2);
         match /{subcollection}/{nested=**} {
           allow read: if hasCompanyAccess(companyId) && settingsId != "companyWide" && (settingsId != "payStatements" || canReadPay())
             && (settingsId != "emailConfiguration" || permitted("830"));
           allow create: if settingsId != "companyWide" && settingsMutation(settingsId, 0)
+            && (settingsId != "emailConfiguration" || hasVerifiedEmailSender(get(companyEmailSettingsPath(companyId)).data))
             && (!isCatalogSettings() || !request.resource.data.keys().hasAny(catalogMergeMetadata()));
           allow update: if settingsId != "companyWide" && settingsMutation(settingsId, 1)
+            && (settingsId != "emailConfiguration" || hasVerifiedEmailSender(get(companyEmailSettingsPath(companyId)).data))
             && (!isCatalogSettings() || (!isMergedCatalogSource()
               && !request.resource.data.diff(resource.data).affectedKeys().hasAny(catalogMergeMetadata())));
           allow delete: if settingsId != "companyWide" && settingsMutation(settingsId, 2)
+            && (settingsId != "emailConfiguration" || hasVerifiedEmailSender(get(companyEmailSettingsPath(companyId)).data))
             && (!isCatalogSettings() || (!isMergedCatalogSource() && resource.data.get("mergedSourceIds", []).size() == 0));
         }
         match /taskGroup/{groupId}/taskItems/{taskId} {
@@ -1191,15 +1279,15 @@ service cloud.firestore {
         allow update, delete: if permitted("244");
       }
       match /todoItems/{todoId} {
-        allow read: if todoAccess(resource.data);
-        allow create: if hasCompanyAccess(companyId) && todoAccess(request.resource.data);
-        allow update: if hasCompanyAccess(companyId) && todoAccess(resource.data) && todoAccess(request.resource.data);
-        allow delete: if hasCompanyAccess(companyId) && (permitted("310") || resource.data.get("createdByUserId", "") == request.auth.uid);
+        allow read: if (permitted("312") && scopedTodoAccess(resource.data, todoIdentityIds())) || permitted("310");
+        allow create: if (permitted("312") && scopedTodoAccess(request.resource.data, todoIdentityIds())) || permitted("310");
+        allow update: if (permitted("312") && updatingAccessibleTodo()) || permitted("310");
+        allow delete: if permitted("312") && (permitted("310") || resource.data.get("createdByUserId", "") == request.auth.uid);
       }
       match /todoBoards/{boardId} {
-        allow read: if todoAccess(resource.data);
-        allow create: if hasCompanyAccess(companyId) && (permitted("310") || request.auth.uid in request.resource.data.get("memberUserIds", []));
-        allow update, delete: if permitted("310") || (hasCompanyAccess(companyId) && resource.data.get("createdByUserId", "") == request.auth.uid);
+        allow read: if (permitted("312") && todoBoardMember(resource.data, todoIdentityIds())) || permitted("310");
+        allow create: if permitted("312") && (permitted("310") || request.auth.uid in request.resource.data.get("memberUserIds", []));
+        allow update, delete: if permitted("310") || (permitted("312") && resource.data.get("createdByUserId", "") == request.auth.uid);
       }
       match /workLogs/{logId} {
         allow read: if hasCompanyAccess(companyId) && (canReadPay() || resource.data.userId == request.auth.uid);
@@ -1247,7 +1335,9 @@ service cloud.firestore {
         allow delete: if false;
       }
       match /workOrders/{jobId} {
-        allow read: if permitted("20") || resource.data.get("createdByUserId", "") == request.auth.uid;
+        allow read: if permitted("20")
+          || (permitted("410") && resource.data.get("operationStatus", "") == "Finished")
+          || resource.data.get("createdByUserId", "") == request.auth.uid;
         allow create: if validJobCreate(jobId, request.resource.data);
         allow update: if ((hasCompanyAccess(companyId) && resource.data.get("createdByUserId", "") == request.auth.uid
           && executionUpdate() && request.resource.data.get("operationStatus", "") in ["Draft", "Scheduled", "In Progress"]) || canEditJob(resource.data)) && (preservesPayTerms() || canManagePay())
@@ -1340,12 +1430,14 @@ service cloud.firestore {
 
       match /{companyCollection}/{document=**} {
         allow read: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 0);
-        allow create: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 1) && (!(companyCollection in ["customers", "serviceLocations"]) || !request.resource.data.keys().hasAny(["serviceOnboarding", "firstServiceCompletedAt"]))
-          && (companyCollection != "recurringServiceStop" || !request.resource.data.keys().hasAny(recurringRouteScheduleFields()));
+        allow create: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 1) && (!(companyCollection in ["customers", "serviceLocations"]) || !request.resource.data.keys().hasAny(["serviceOnboarding", "firstServiceCompletedAt", "onboardingRoutingPaymentHolds"]))
+          && (companyCollection != "recurringServiceStop" || (!request.resource.data.keys().hasAny(recurringRouteScheduleFields()) && recurringRoutingPaymentAllowed(request.resource.data)));
         allow update: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 2) && preservesOnboardingRecord(companyCollection)
           && (companyCollection != "recurringServiceStop" || (
             !request.resource.data.diff(resource.data).affectedKeys().hasAny(recurringRouteScheduleFields())
             && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["day", "techId"])
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["customerId", "serviceLocationId", "tech", "daysOfWeek", "recurringRouteId", "recurringRouteDocId", "plannedRouteId"])
+              || recurringRoutingPaymentAllowed(request.resource.data))
           ));
         allow delete: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 3);
       }
@@ -1523,8 +1615,9 @@ service cloud.firestore {
           && subscription.agreementId == agreementId;
       }
       allow read: if canReadSalesAgreementRecord(resource.data);
-      allow create: if canCreateSalesAgreementRecord(request.resource.data) && !request.resource.data.keys().hasAny(["onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt"]);
-      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(["onboardingWorkflowVersion", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt"]) && canUpdateSalesAgreementRecord(resource.data)
+      allow get: if canReadAssignedSurveyAgreement(resource.data);
+      allow create: if canCreateSalesAgreementRecord(request.resource.data) && !request.resource.data.keys().hasAny(["onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]);
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(["onboardingWorkflowVersion", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]) && canUpdateSalesAgreementRecord(resource.data)
         && (preservesSalesIdentity() || attachesInitialBillingSubscription());
       allow delete: if canDeleteSalesAgreementRecord(resource.data);
     }
@@ -1545,7 +1638,7 @@ service cloud.firestore {
         && !request.resource.data.keys().hasAny(["checkoutAttemptId", "checkoutHold", "checkoutVersion", "checkoutSessionId", "checkoutCustomerData", "billingReviewRequired", "stripePricingSnapshotHash", "checkoutCancellationRequested", "checkoutCancellationId", "checkoutCancellationStatus", "billingEndAt", "stripeCancelAt"])
         && request.resource.data.get("autopayEnabled", false) != true;
       allow update: if canCompanyWriteSalesRecord(resource.data) && preservesSalesIdentity() && preservesStripeBillingFields()
-        && (resource.data.get("onboardingWorkflowVersion", 0) != 1 || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["onboardingWorkflowVersion", "onboardingAuthorizationHash", "onboardingBilling", "onboardingCollectionMethod", "onboardingPaymentProfileId", "onboardingPaymentMethodId", "onboardingPaymentAuthorizedAt", "onboardingProrationApplied", "onboardingInitialAmountCents", "onboardingInitialLineItems", "onboardingInitialTaxAmountCents", "onboardingInitialDiscountAmountCents", "status", "manualBillingEnabled", "manualBillingAutoSendEnabled", "billingAnchorDay", "billingSendAnchorDay", "billingTimeZone", "manualBillingNextPeriodStart", "manualBillingNextPeriodEnd", "manualBillingNextInvoiceAt", "amountCents", "lineItems", "taxAmountCents", "discountAmountCents"]))
+        && (resource.data.get("onboardingWorkflowVersion", 0) != 1 || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["onboardingWorkflowVersion", "onboardingAuthorizationHash", "onboardingBilling", "onboardingCollectionMethod", "onboardingPaymentProfileId", "onboardingPaymentMethodId", "onboardingPaymentAuthorizedAt", "onboardingProrationApplied", "onboardingInitialPeriodStart", "onboardingInitialPeriodEnd", "onboardingInitialAmountCents", "onboardingInitialLineItems", "onboardingInitialTaxAmountCents", "onboardingInitialDiscountAmountCents", "status", "manualBillingEnabled", "manualBillingAutoSendEnabled", "billingAnchorDay", "billingSendAnchorDay", "billingTimeZone", "manualBillingNextPeriodStart", "manualBillingNextPeriodEnd", "manualBillingNextInvoiceAt", "amountCents", "lineItems", "taxAmountCents", "discountAmountCents"]))
         && ((resource.data.get("stripeSubscriptionId", "") in ["", null] && resource.data.get("checkoutHold", false) != true)
           || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["status", "amountCents", "lineItems", "currency", "interval", "intervalCount", "currentPeriodStart", "currentPeriodEnd", "cancelAtPeriodEnd", "applicationFeePercent", "taxAmountCents", "discountAmountCents", "billingTimeZone", "billingAnchorDay", "billingSendAnchorDay", "manualBillingNextPeriodStart", "manualBillingNextPeriodEnd", "manualBillingNextInvoiceAt"]));
       allow delete: if canCompanyWriteSalesRecord(resource.data) && resource.data.get("stripeSubscriptionId", "") in ["", null]
@@ -1618,10 +1711,14 @@ service cloud.firestore {
     match /stripeSyncEvents/{eventId} { allow read, write: if false; }
 
     match /customerPartApprovals/{approvalId} {
-      allow read: if canReadSalesRecord(resource.data);
-      allow create: if canCompanyWriteSalesRecord(request.resource.data);
-      allow update: if canCompanyWriteSalesRecord(resource.data) && preservesSalesIdentity();
-      allow delete: if canCompanyWriteSalesRecord(resource.data);
+      function canWritePartApproval(data) {
+        return canCompanyWriteSalesRecord(data) && companyPermission(data.companyId, "108");
+      }
+      allow read: if canReadOwnSalesRecord(resource.data)
+        || (signedIn() && companyPermission(resource.data.get("companyId", ""), "108"));
+      allow create: if canWritePartApproval(request.resource.data);
+      allow update: if canWritePartApproval(resource.data) && preservesSalesIdentity();
+      allow delete: if canWritePartApproval(resource.data);
     }
 
     match /subscriptions/{subscriptionId} {

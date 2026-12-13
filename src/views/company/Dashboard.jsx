@@ -27,15 +27,19 @@ import { MdConstruction, MdOutlineLocalOffer } from 'react-icons/md';
 import Chart from 'react-apexcharts';
 import { db } from "../../utils/config";
 import { Context } from "../../context/AuthContext";
-import { TODO_ALL_BOARDS_PERMISSION_ID } from '../../utils/companyPermissions';
-import { roleHasCompanyPermission } from '../../utils/companyPermissionAccess';
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID } from '../../utils/models/FeatureFlag';
+import { MESSAGES_PERMISSION_ID, TODO_ALL_BOARDS_PERMISSION_ID, TODO_LIST_PERMISSION_ID } from '../../utils/companyPermissions';
+import { listenCompanyTodos } from '../../utils/companyTodoAccess';
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from '../../utils/models/FeatureFlag';
+import { getCurrentCompanyUserIds } from '../../utils/companyUsers';
+import { isOperationsListJob, JOB_OPERATIONS_STATUSES } from '../../utils/jobStatusFilters';
+import { getJobAdminId } from '../../utils/models/Job';
 import { SalesAgreementSourceType, SalesAgreementStatus, salesCollectionNames } from '../../utils/models/Sales';
 import { SERVICE_STOP_TYPE_USE_CASES, normalizeServiceStopTypeBucket } from '../../utils/serviceStopTypes/serviceStopTypeResolver';
 import { normalizeEquipmentStatus } from '../../utils/models/Equipment';
 import { compareRepairRequestsByDate, isOpenRepairRequestStatus, isRepairRequestSubmittedByUser } from '../../utils/models/RepairRequest';
 import {
     customerHasAnyTag,
+    filterRecordsByCustomerTags,
     getCustomerTagAccessList,
     getCustomerTagOptions,
     getEffectiveCustomerRegionAccess,
@@ -54,7 +58,6 @@ import {
     normalizeTodo,
     todoIsOpen,
     todoNeedsAttention,
-    todoVisibleToUser,
 } from '../../utils/models/TodoItem';
 import {
     ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID,
@@ -725,11 +728,6 @@ const buildTodayRouteRows = ({ activeRoutes = [], serviceStops = [] } = {}) => {
         .slice(0, 6);
 };
 
-const isUnfinishedJob = (job = {}) => {
-    const status = normalizeStatus(job.operationStatus || job.status || job.billingStatus);
-    return !['finished', 'complete', 'completed', 'done', 'cancelled', 'canceled', 'expired', 'rejected'].includes(status);
-};
-
 const equipmentDateIsDue = (value) => {
     const millis = toMillis(value);
     const dueThrough = endOfLocalDay(new Date());
@@ -1164,7 +1162,7 @@ const PersonalStatCard = ({ icon: Icon, title, value, helper, to, tone = 'blue' 
 };
 
 const PersonalPanel = ({ title, helper, count, to, actionLabel = 'View', className = '', children }) => (
-    <section className={`rounded-lg border border-slate-200 bg-white shadow-sm ${className}`}>
+    <section aria-label={title} className={`rounded-lg border border-slate-200 bg-white shadow-sm ${className}`}>
         <WorkspaceSectionHeader title={title} subtitle={helper} icon={dashboardSectionIcons[title] || FaClipboardCheck}
             actions={<>
                 {count !== undefined && <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700">{count}</span>}
@@ -1218,6 +1216,7 @@ const PersonalDashboardView = ({
     personalDashboard,
     openTodos,
     attentionTodos,
+    todoListEnabled,
     dashboardAlerts,
     unreadAlerts,
     alertHref,
@@ -1269,14 +1268,14 @@ const PersonalDashboardView = ({
                         to="/company/repair-requests?submittedBy=me"
                         tone={personalDashboard.submittedRepairRequests.length ? 'amber' : 'emerald'}
                     />
-                    <PersonalStatCard
+                    {todoListEnabled && <PersonalStatCard
                         icon={FaTasks}
                         title="Open Todos"
                         value={openTodos.length}
                         helper={`${attentionTodos.length} need attention`}
                         to="/company/todo-list"
                         tone={attentionTodos.length ? 'amber' : 'blue'}
-                    />
+                    />}
                 </div>
             </section>
 
@@ -1285,7 +1284,7 @@ const PersonalDashboardView = ({
                     title="Assigned Jobs"
                     helper="Unfinished jobs where I am the admin"
                     count={personalDashboard.assignedJobCount}
-                    to="/company/jobs"
+                    to="/company/jobs/operations?assignedTo=me"
                     className={messagesEnabled ? 'xl:col-span-4' : 'xl:col-span-6'}
                 >
                     <div className="divide-y divide-slate-100">
@@ -1407,10 +1406,11 @@ const Dashboard = () => {
         setSelectedCustomerRegionTag,
         featureFlagsLoaded,
         isFeatureEnabled,
+        hasCompanyPermission,
     } = useContext(Context);
     const [loading, setLoading] = useState(true);
     const [selectedDashboardView, setSelectedDashboardView] = useState('personal');
-    const [customers, setCustomers] = useState([]);
+    const [allCustomers, setAllCustomers] = useState([]);
     const [jobs, setJobs] = useState([]);
     const [leads, setLeads] = useState([]);
     const { requests: repairRequests } = useCompanyRepairRequests(recentlySelectedCompany);
@@ -1425,12 +1425,12 @@ const Dashboard = () => {
     const [routes, setRoutes] = useState([]);
     const [serviceStops, setServiceStops] = useState([]);
     const [equipmentList, setEquipmentList] = useState([]);
-    const [todoItems, setTodoItems] = useState([]);
+    const [visibleTodoItems, setTodoItems] = useState([]);
     const [alertNotifications, setAlertNotifications] = useState([]);
 
-    const todoListEnabled = featureFlagsLoaded && isFeatureEnabled(TODO_LIST_FEATURE_FLAG_ID);
+    const todoListEnabled = featureFlagsLoaded && isFeatureEnabled(TODO_LIST_FEATURE_FLAG_ID) && hasCompanyPermission?.(TODO_LIST_PERMISSION_ID);
     const alertsEnabled = featureFlagsLoaded && isFeatureEnabled(ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID);
-    const messagesEnabled = featureFlagsLoaded && isFeatureEnabled('feature_flag_001');
+    const messagesEnabled = featureFlagsLoaded && isFeatureEnabled('feature_flag_001') && hasCompanyPermission?.(MESSAGES_PERMISSION_ID);
     const dashboardScopeAccess = useMemo(
         () => getEffectiveDashboardScopeAccess({ userAccess: companyUserAccess, role: companyRole }),
         [companyRole, companyUserAccess]
@@ -1451,21 +1451,14 @@ const Dashboard = () => {
         companyUserAccess?.companyUserId,
         companyUserAccess?.companyUserDocId,
     ]), [companyUserAccess, dataBaseUser, user]);
-    const canViewAllTodoBoards = useMemo(() => (
-        roleHasCompanyPermission(companyRole, TODO_ALL_BOARDS_PERMISSION_ID)
-    ), [companyRole]);
-    const visibleTodoItems = useMemo(() => (
-        canViewAllTodoBoards
-            ? todoItems
-            : todoItems.filter((todo) => todoVisibleToUser(todo, currentUserIds))
-    ), [canViewAllTodoBoards, currentUserIds, todoItems]);
+    const canViewAllTodoBoards = hasCompanyPermission?.(TODO_ALL_BOARDS_PERMISSION_ID) ?? false;
     const currentUserTagAliases = useMemo(() => (
         buildCurrentUserTagAliases({ user, dataBaseUser, companyUserAccess })
     ), [companyUserAccess, dataBaseUser, user]);
 
     useEffect(() => {
         if (!recentlySelectedCompany || !user) {
-            setCustomers([]);
+            setAllCustomers([]);
             setJobs([]);
             setLeads([]);
             setShoppingItems([]);
@@ -1505,8 +1498,8 @@ const Dashboard = () => {
                     serviceStopsSnap,
                     equipmentSnap,
                 ] = await Promise.all([
-                    getDocs(query(collection(db, "companies", recentlySelectedCompany, "customers"), where("active", "==", true))),
-                    getDocs(query(collection(db, "companies", recentlySelectedCompany, "workOrders"), where("operationStatus", "in", Array.from(activeJobStatuses)))),
+                    getDocs(collection(db, "companies", recentlySelectedCompany, "customers")),
+                    getDocs(query(collection(db, "companies", recentlySelectedCompany, "workOrders"), where("operationStatus", "in", JOB_OPERATIONS_STATUSES))),
                     getDocs(query(collection(db, "homeownerServiceRequests"), where("companyId", "==", recentlySelectedCompany), where("status", "==", "Pending"))),
                     getDocs(query(collection(db, salesCollectionNames.invoices), where("companyId", "==", recentlySelectedCompany))),
                     getDocs(query(collection(db, salesCollectionNames.payments), where("companyId", "==", recentlySelectedCompany))),
@@ -1526,7 +1519,7 @@ const Dashboard = () => {
                     getDocs(query(collection(db, "companies", recentlySelectedCompany, "equipment"), where("isActive", "==", true))),
                 ]);
 
-                setCustomers(customersSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
+                setAllCustomers(customersSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
                 setJobs(jobsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
                 setLeads(leadsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
                 setInvoices(invoicesSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
@@ -1551,28 +1544,26 @@ const Dashboard = () => {
     }, [recentlySelectedCompany, user]);
 
     useEffect(() => {
+        setTodoItems([]);
+        if (!todoListEnabled || !recentlySelectedCompany || !user?.uid) return undefined;
+
+        return listenCompanyTodos({
+            db, companyId: recentlySelectedCompany, userId: user.uid,
+            companyUserId: companyUserAccess?.companyUserId,
+            companyUserDocId: companyUserAccess?.companyUserDocId,
+            includeAll: canViewAllTodoBoards,
+            onTodos: docs => setTodoItems(docs.map(normalizeTodo)),
+            onError: error => console.error("Error loading dashboard todo items:", error),
+        });
+    }, [canViewAllTodoBoards, companyUserAccess?.companyUserDocId, companyUserAccess?.companyUserId, recentlySelectedCompany, todoListEnabled, user?.uid]);
+
+    useEffect(() => {
         if (!recentlySelectedCompany || !featureFlagsLoaded) {
-            setTodoItems([]);
             setAlertNotifications([]);
             return undefined;
         }
 
         const unsubscribers = [];
-
-        if (todoListEnabled) {
-            unsubscribers.push(onSnapshot(
-                collection(db, "companies", recentlySelectedCompany, "todoItems"),
-                (snapshot) => {
-                    setTodoItems(snapshot.docs.map(normalizeTodo));
-                },
-                (error) => {
-                    console.error("Error loading dashboard todo items:", error);
-                    setTodoItems([]);
-                }
-            ));
-        } else {
-            setTodoItems([]);
-        }
 
         if (alertsEnabled) {
             unsubscribers.push(onSnapshot(
@@ -1592,9 +1583,22 @@ const Dashboard = () => {
         return () => {
             unsubscribers.forEach((unsubscribe) => unsubscribe());
         };
-    }, [alertsEnabled, featureFlagsLoaded, recentlySelectedCompany, todoListEnabled]);
+    }, [alertsEnabled, featureFlagsLoaded, recentlySelectedCompany]);
 
+    const customers = useMemo(() => allCustomers.filter((customer) => customer.active === true), [allCustomers]);
     const customersById = useMemo(() => new Map(customers.map((customer) => [customer.id, customer])), [customers]);
+    const jobAdminIds = useMemo(() => getCurrentCompanyUserIds({
+        user, dataBaseUser, companyUserAccess, companyId: recentlySelectedCompany,
+    }), [user, dataBaseUser, companyUserAccess, recentlySelectedCompany]);
+    const jobRegionFilteringEnabled = featureFlagsLoaded && isFeatureEnabled(CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID);
+    const personalJobs = useMemo(() => sortFresh(filterRecordsByCustomerTags({
+        records: jobs.filter((job) => isOperationsListJob(job) && jobAdminIds.has(getJobAdminId(job))),
+        customersById: new Map(allCustomers.map((customer) => [customer.id, customer])),
+        userAccess: companyUserAccess,
+        role: companyRole,
+        selectedRegionTag: selectedCustomerRegionTag,
+        regionalAccessEnabled: jobRegionFilteringEnabled,
+    })), [allCustomers, companyRole, companyUserAccess, jobAdminIds, jobRegionFilteringEnabled, jobs, selectedCustomerRegionTag]);
     const personalAssignedCustomers = useMemo(() => (
         customers.filter((customer) => (
             recordBelongsToUser(customer, currentUserIds) ||
@@ -1632,7 +1636,7 @@ const Dashboard = () => {
 
             return {
                 customers: filterByRegion(customers),
-                jobs: filterByRegion(jobs),
+                jobs: filterByRegion(jobs.filter((job) => activeJobStatuses.has(job.operationStatus))),
                 leads: filterByRegion(leads),
                 repairRequests: filterByRegion(repairRequests),
                 shoppingItems: filterByRegion(shoppingItems),
@@ -1661,7 +1665,7 @@ const Dashboard = () => {
 
         return {
             customers: personalAssignedCustomers,
-            jobs: personalRecordFilter(jobs),
+            jobs: personalJobs,
             leads: personalRecordFilter(leads),
             repairRequests: repairRequests.filter((request) => isRepairRequestSubmittedByUser(request, currentUserIds)),
             shoppingItems: personalRecordFilter(shoppingItems),
@@ -1686,6 +1690,7 @@ const Dashboard = () => {
         equipmentList,
         invoices,
         jobs,
+        personalJobs,
         leads,
         payments,
         personalAssignedCustomers,
@@ -1984,17 +1989,13 @@ const Dashboard = () => {
         const equipmentNeedingMaintenance = scopedData.equipment.filter(equipmentNeedsMaintenance);
         const equipmentNeedingRepair = scopedData.equipment.filter(equipmentNeedsRepair);
         const nonOperationalEquipment = scopedData.equipment.filter(equipmentIsNonOperational);
-        const unfinishedAssignedJobs = sortFresh(scopedData.jobs.filter((job) => (
-            isUnfinishedJob(job) && jobAdminAssignedToUser(job, currentUserIds, currentUserTagAliases)
-        )));
-
         return {
             todayStops,
             todayFinishedStops: todayStops.filter(isServiceStopFinished),
             weekTimeline,
             submittedRepairRequests,
-            assignedJobs: unfinishedAssignedJobs.slice(0, 4),
-            assignedJobCount: unfinishedAssignedJobs.length,
+            assignedJobs: personalJobs.slice(0, 4),
+            assignedJobCount: personalJobs.length,
             equipmentNeedingMaintenance,
             equipmentNeedingRepair,
             nonOperationalEquipment,
@@ -2003,11 +2004,10 @@ const Dashboard = () => {
         };
     }, [
         currentUserIds,
-        currentUserTagAliases,
         personalAssignedCustomers,
+        personalJobs,
         repairRequests,
         scopedData.equipment,
-        scopedData.jobs,
         scopedData.serviceStops,
     ]);
     const alertHref = (alert) => {
@@ -2108,6 +2108,7 @@ const Dashboard = () => {
                         personalDashboard={personalDashboard}
                         openTodos={openTodos}
                         attentionTodos={attentionTodos}
+                        todoListEnabled={todoListEnabled}
                         dashboardAlerts={dashboardAlerts}
                         unreadAlerts={unreadAlerts}
                         alertHref={alertHref}

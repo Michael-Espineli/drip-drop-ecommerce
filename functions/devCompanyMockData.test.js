@@ -39,6 +39,7 @@ test('only the development project and the company owner can add mock data', asy
 
 test('the requested history uses linked, non-deliverable records and is safe to repeat or extend', async () => {
   const db = fixture();
+  db.set(`companies/${companyId}/roles/tech-role`, { id: 'tech-role', name: 'Tech' });
   const running = generator(db)(request(2, owner, 'setup'));
   await assert.rejects(generator(db)(request(2)), { code: 'aborted' });
   const initial = await running;
@@ -61,6 +62,7 @@ test('the requested history uses linked, non-deliverable records and is safe to 
   const routes = mockRows(db, `companies/${companyId}/recurringRoutes/`);
   const technicians = mockRows(db, `companies/${companyId}/companyUsers/`);
   assert.equal(technicians.length, 3);
+  assert.ok(technicians.every(({ roleId, roleName }) => roleId === 'tech-role' && roleName === 'Tech'));
   assert.equal(routes.length, 15);
   assert.equal(new Set(routes.flatMap(route => route.rssIds)).size, 75);
   for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']) {
@@ -116,6 +118,44 @@ test('the requested history uses linked, non-deliverable records and is safe to 
   assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus === 'Finished').length, 60);
   assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus !== 'Finished').length, 75);
   assert.ok(mockRows(db, dosagePath).every(row => db.records.get(stopPath + row.serviceStopId).operationStatus === 'Finished'));
+});
+
+test('reseeding repairs demo technicians and chemistry templates while preserving custom fields', async () => {
+  const db = fixture();
+  const companyPath = `companies/${companyId}/`;
+  const roster = `${companyPath}companyUsers/`;
+  const readings = `${companyPath}settings/readings/readings/`;
+  const dosages = `${companyPath}settings/dosages/dosages/`;
+  const generate = generator(db);
+  await generate(request(2, owner, 'setup'));
+  const [unassigned, { roleId: omittedRoleId, ...legacy }, configured] = mockRows(db, roster);
+  const [{ linkedDosage, ...legacyReading }] = mockRows(db, readings);
+  const [{ strength, ...legacyDosage }] = mockRows(db, dosages);
+  assert.equal(unassigned.roleId, '');
+  assert.equal(omittedRoleId, '');
+  assert.equal(linkedDosage, '');
+  assert.equal(strength, 0);
+
+  db.set(roster + legacy.id, { ...legacy, userName: 'Edited demo name' });
+  db.set(roster + configured.id, { roleId: 'custom-role', roleName: 'Pool Lead' }, { merge: true });
+  db.set(`${companyPath}roles/technician-role`, { id: 'technician-role', name: 'Technician' });
+  db.set(readings + legacyReading.id, { ...legacyReading, lowWarning: 7 });
+  db.set(dosages + legacyDosage.id, { ...legacyDosage, priceCents: 725 });
+  db.set(readings + 'real-template', { name: 'Existing reading' });
+
+  const result = await generate(request(2, owner, 'setup'));
+  assert.equal(result.created, 0);
+  assert.equal(result.updated, 4);
+  assert.equal(db.records.get(roster + unassigned.id).roleId, 'technician-role');
+  assert.deepEqual(db.records.get(roster + legacy.id), {
+    ...legacy, userName: 'Edited demo name', roleId: 'technician-role', roleName: 'Technician',
+  });
+  assert.equal(db.records.get(roster + configured.id).roleId, 'custom-role');
+  assert.equal(db.records.get(roster + configured.id).roleName, 'Pool Lead');
+  assert.deepEqual(db.records.get(readings + legacyReading.id), { ...legacyReading, lowWarning: 7, linkedDosage: '' });
+  assert.deepEqual(db.records.get(dosages + legacyDosage.id), { ...legacyDosage, priceCents: 725, strength: 0 });
+  assert.deepEqual(db.records.get(readings + 'real-template'), { name: 'Existing reading' });
+  assert.equal((await generate(request(2, owner, 'setup'))).updated, 0);
 });
 
 test('ninety days of weekday history can span transactions and does not reuse another company’s IDs', async () => {

@@ -453,6 +453,7 @@ const RouteBuilder = () => {
       companyId: recentlySelectedCompany,
       recurringServiceStop,
       syncRoute: false,
+      assigningRoute: !keepSchedule,
       futureServiceStopsStartAt: localStartOfTodayMs(),
     });
 

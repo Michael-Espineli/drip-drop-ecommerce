@@ -1,3 +1,4 @@
+import { getCompanyPermissionIds } from '../../../utils/companyPermissionAccess';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceSectionHeader from '../../../components/workspace/WorkspaceSectionHeader';
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
@@ -14,6 +15,7 @@ import {
     CurrencyDollarIcon,
     ChatBubbleLeftRightIcon,
     ClipboardDocumentCheckIcon,
+    ClipboardDocumentListIcon,
     DocumentTextIcon,
     BuildingStorefrontIcon,
     TruckIcon,
@@ -34,12 +36,13 @@ import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import { DevMockDataSettings } from '../setup/DevMockDataOptions';
 import './CompanySettings.css';
 
-const SettingsLink = ({ to, icon, title, description, accent = "default" }) => {
+const SettingsLink = ({ to, state, icon, title, description, accent = "default" }) => {
     const isAccounting = accent === "accounting";
 
     return (
         <Link
             to={to}
+            state={state}
             className={`group flex items-center gap-4 px-4 py-3 transition-colors sm:px-5 ${isAccounting
                     ? "border-l-4 border-l-[#34d399] bg-emerald-800 text-white shadow-sm ring-1 ring-emerald-950/10 hover:bg-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#34d399] focus-visible:ring-offset-2"
                     : "bg-white hover:bg-slate-50"
@@ -82,10 +85,7 @@ const featureFlagsEnabledForItem = (item, featureFlagsLoaded, isFeatureEnabled) 
 };
 
 const permissionsEnabledForItem = (item, canPermission) => {
-    const permissionIds = [
-        item.permissionId,
-        ...(Array.isArray(item.permissionIds) ? item.permissionIds : []),
-    ].filter(Boolean);
+    const permissionIds = getCompanyPermissionIds({ ...item, path: item.to });
 
     return permissionIds.length === 0 || permissionIds.some((permissionId) => canPermission(permissionId));
 };
@@ -188,7 +188,7 @@ const CompanySettings = () => {
                 icon: <DocumentTextIcon className="w-6 h-6" />,
                 title: 'Job Templates',
                 description: 'Create and manage prebuilt jobs with tasks, planned stops, service lines, and products.',
-                permissionId: '820',
+                permissionId: '920',
             },
             {
                 to: '/Company/EmailConfiguration',
@@ -230,6 +230,14 @@ const CompanySettings = () => {
                 icon: <ClipboardDocumentCheckIcon className="w-6 h-6" />,
                 title: 'User Onboarding Checklist',
                 description: 'Manage the default setup list copied onto new company users.',
+                permissionId: '900',
+            },
+            {
+                to: '/company/leads/settings',
+                state: { fromCompanySettings: true },
+                icon: <ClipboardDocumentListIcon className="w-6 h-6" />,
+                title: 'Lead Settings',
+                description: 'Set up the intake questions shown in Company Private Notes.',
                 permissionId: '900',
             },
             {
@@ -278,6 +286,7 @@ const CompanySettings = () => {
                 title: 'Payroll Setup',
                 description: 'Configure stop pay, technician rates, and pay rules.',
                 permissionId: '420',
+                featureFlagId: 'feature_flag_006',
             },
             {
                 to: '/company/settings/product-catalog',
@@ -299,6 +308,7 @@ const CompanySettings = () => {
                 title: 'Service Catalog',
                 description: 'Manage billable services, recurring service charges, fees, discounts, and Stripe references.',
                 permissionId: '400',
+                featureFlagId: 'feature_flag_004',
             },
             {
                 to: '/company/settings/terms-templates',

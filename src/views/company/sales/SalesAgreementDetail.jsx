@@ -1374,7 +1374,7 @@ const linkedInspectionServiceStopIdForAgreement = (agreement = {}) => {
 const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
   const { agreementId } = useParams();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const shouldOpenSendDialogFromQuery = searchParams.get('send') === '1';
   const {
     customerBillingEnabled,
@@ -1386,26 +1386,29 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     user,
   } = useContext(Context);
   const { can, requirePermission, permissionsReady } = useCompanyPermissions();
-  const canViewServiceAgreements =
-    can(SERVICE_AGREEMENTS_PERMISSION_ID) ||
-    can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) ||
-    can('400');
+  const canViewServiceAgreements = detailMode === 'estimate'
+    ? can('620')
+    : can(SERVICE_AGREEMENTS_PERMISSION_ID) ||
+      can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) ||
+      can('404');
   const canSendServiceAgreements =
     can(SEND_SERVICE_AGREEMENTS_PERMISSION_ID) ||
     can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) ||
-    can('400');
+    can('404');
   const canEditServiceAgreements =
     can(UPDATE_SERVICE_AGREEMENTS_PERMISSION_ID) ||
-    can('400');
+    can('404');
   const canDeleteServiceAgreements =
     can(DELETE_SERVICE_AGREEMENTS_PERMISSION_ID) ||
-    can('400');
+    can('404');
   const [agreement, setAgreement] = useState(null);
   const [billingSubscription, setBillingSubscription] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const [showSendDialog, setShowSendDialog] = useState(false);
+  const [companyEmailCheck, setCompanyEmailCheck] = useState(null);
+  const [companyEmailCheckVersion, setCompanyEmailCheckVersion] = useState(0);
   const [includeInspectionReport, setIncludeInspectionReport] = useState(false);
   const [includeSignaturesInDownload, setIncludeSignaturesInDownload] = useState(true);
   const [selectedEstimatePlanId, setSelectedEstimatePlanId] = useState('');
@@ -1473,7 +1476,13 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
           return;
         }
 
-        setAgreement({ id: snapshot.id, ...snapshot.data() });
+        const record = { id: snapshot.id, ...snapshot.data() };
+        if (detailMode === 'estimate' && !isJobEstimateAgreement(record)) {
+          setAgreement(null);
+          setError('Job estimate not found.');
+        } else {
+          setAgreement(record);
+        }
         setLoading(false);
       },
       (snapshotError) => {
@@ -1678,6 +1687,39 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     [agreement]
   );
   const agreementIsJobEstimate = detailMode === 'estimate' || isJobEstimateAgreement(agreement || {});
+  const emailSettingsUserId = user?.uid;
+  const emailSettingsCompanyId = !agreementIsJobEstimate && emailSettingsUserId && canSendServiceAgreements && !companyMismatch
+    ? agreement?.companyId
+    : '';
+  const companyEmailStatus = companyEmailCheck?.companyId === emailSettingsCompanyId &&
+    companyEmailCheck?.userId === emailSettingsUserId && companyEmailCheck?.version === companyEmailCheckVersion
+    ? companyEmailCheck.status
+    : 'checking';
+  const canUseCompanyEmail = !emailSettingsCompanyId || companyEmailStatus === 'enabled';
+  const canEnableCompanyEmail = recentlySelectedCompany === emailSettingsCompanyId && can('830') && can('834');
+
+  useEffect(() => {
+    if (!emailSettingsCompanyId) return undefined;
+
+    let active = true;
+    const saveStatus = (status) => {
+      if (active) {
+        setCompanyEmailCheck({
+          companyId: emailSettingsCompanyId,
+          userId: emailSettingsUserId,
+          version: companyEmailCheckVersion,
+          status,
+        });
+      }
+    };
+    const getEmailStatus = httpsCallable(functions, 'getServiceAgreementEmailStatus');
+    getEmailStatus({ companyId: emailSettingsCompanyId }).then(
+      ({ data }) => saveStatus(data?.enabled === true ? 'enabled' : data?.senderVerified === false ? 'unverified' : 'off'),
+      () => saveStatus('unavailable'),
+    );
+    return () => { active = false; };
+  }, [companyEmailCheckVersion, emailSettingsCompanyId, emailSettingsUserId]);
+
   const documentLabel = agreementIsJobEstimate ? 'Estimate' : 'Service Agreement';
   const documentLabelLower = agreementIsJobEstimate ? 'estimate' : 'service agreement';
   const documentArticle = agreementIsJobEstimate ? 'an' : 'a';
@@ -1843,19 +1885,17 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     {
       ready: locations.length > 0,
       title: 'Service location snapshot',
-      helper: `${locations.length} location${locations.length === 1 ? '' : 's'} included.`,
+      helper: locations.length ? `${locations.length} location${locations.length === 1 ? '' : 's'} included.` : 'Add a service location.',
     },
     {
       ready: agreementIsJobEstimate ? estimateHasPricedOptions || displayLineItems.length > 0 : lineItems.length > 0,
       title: agreementIsJobEstimate ? 'Plan options' : 'Catalog line items',
-      helper: agreementIsJobEstimate
-        ? `${estimatePlanOptions.length || 1} option${estimatePlanOptions.length === 1 ? '' : 's'} included.`
-        : `${lineItems.length} line item${lineItems.length === 1 ? '' : 's'} included.`,
+      helper: agreementIsJobEstimate ? 'Add a plan option or a line item.' : 'Add a service or product.',
     },
     {
       ready: hasTerms,
       title: 'Terms snapshot',
-      helper: agreement?.termsTemplateName || 'Copied terms are required before send.',
+      helper: hasTerms ? agreement?.termsTemplateName || 'Agreement terms included.' : 'Add agreement terms.',
     },
   ];
   const canSend = Boolean(
@@ -1863,6 +1903,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     user &&
     canSendServiceAgreements &&
     !companyMismatch &&
+    canUseCompanyEmail &&
     !editing &&
     readinessItems
       .filter((item) => item.title !== 'Customer email')
@@ -1884,6 +1925,9 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
   }
   if (companyMismatch) {
     sendEmailDisabledReasons.push('Select the company that owns this agreement.');
+  }
+  if (emailSettingsCompanyId && companyEmailStatus === 'checking') {
+    sendEmailDisabledReasons.push('Checking company email settings.');
   }
   if (editing) {
     sendEmailDisabledReasons.push('Save or cancel edit mode before sending.');
@@ -1907,9 +1951,33 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     : `Send Email is disabled:\n${sendEmailDisabledReasons.join('\n') || 'No send reason is available.'}`;
 
   useEffect(() => {
-    if (!shouldOpenSendDialogFromQuery || !agreement?.id || showSendDialog || sending) return;
+    if (!shouldOpenSendDialogFromQuery) return;
+    const emailSettingsBlocked = emailSettingsCompanyId && ['off', 'unverified', 'unavailable'].includes(companyEmailStatus);
+    if (!canSend && !emailSettingsBlocked) return;
     if (canSend) setShowSendDialog(true);
-  }, [agreement?.id, canSend, sending, shouldOpenSendDialogFromQuery, showSendDialog]);
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params);
+      next.delete('send');
+      return next;
+    }, { replace: true, preventScrollReset: true });
+  }, [canSend, companyEmailStatus, emailSettingsCompanyId, setSearchParams, shouldOpenSendDialogFromQuery]);
+
+  const refreshCompanyEmailStatus = () => setCompanyEmailCheckVersion((version) => version + 1);
+
+  const openSendDialog = () => {
+    if (!canSend) return;
+    if (!emailSettingsCompanyId) {
+      setShowSendDialog(true);
+      return;
+    }
+
+    refreshCompanyEmailStatus();
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params);
+      next.set('send', '1');
+      return next;
+    }, { replace: true, preventScrollReset: true });
+  };
 
   useEffect(() => {
     if (!agreementIsJobEstimate || !agreement?.id) {
@@ -2696,8 +2764,8 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
       .map((term) => String(term.description || '').trim())
       .filter(Boolean);
 
-    if (!editDraft.title.trim() || nextLineItems.length === 0) {
-      toast.error('Add a title and at least one priced line item.');
+    if (!editDraft.title.trim() || (currentStatusKey !== SalesAgreementStatus.draft && nextLineItems.length === 0)) {
+      toast.error(currentStatusKey === SalesAgreementStatus.draft ? 'Enter an agreement title.' : 'Add a title and at least one priced line item.');
       return;
     }
 
@@ -3202,17 +3270,19 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                     {creatingRenewal ? 'Creating...' : 'Offer New Agreement'}
                   </button>
                 )}
-                <span className="inline-flex" title={sendEmailButtonTitle}>
-                  <button
-                    type="button"
-                    onClick={() => setShowSendDialog(true)}
-                    disabled={!canSend}
-                    className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <FaEnvelope className="text-xs" />
-                    {sending ? 'Sending...' : 'Send Email'}
-                  </button>
-                </span>
+                {(canUseCompanyEmail || companyEmailStatus === 'checking') && (
+                  <span className="inline-flex" title={sendEmailButtonTitle}>
+                    <button
+                      type="button"
+                      onClick={openSendDialog}
+                      disabled={!canSend}
+                      className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <FaEnvelope className="text-xs" />
+                      {emailSettingsCompanyId && companyEmailStatus === 'checking' ? 'Checking email settings...' : sending ? 'Sending...' : 'Send Email'}
+                    </button>
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={openAcceptanceModal}
@@ -3251,7 +3321,34 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                 </button>
               </div>
 
-              <div className="w-full max-w-md space-y-2">
+              {emailSettingsCompanyId && ['off', 'unverified'].includes(companyEmailStatus) && (
+                <div className="w-full max-w-md rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+                  <p role="status" className="font-semibold">{companyEmailStatus === 'unverified' ? 'Verify your company email with SendGrid before sending.' : 'Email settings turned off.'}</p>
+                  {canEnableCompanyEmail ? (
+                    <Link
+                      to="/Company/EmailConfiguration"
+                      className="mt-2 inline-flex items-center rounded-md border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-amber-900 transition hover:bg-amber-100"
+                    >
+                      {companyEmailStatus === 'unverified' ? 'Verify company sender' : 'Turn on company emails'}
+                    </Link>
+                  ) : (
+                    <p className="mt-1">{companyEmailStatus === 'unverified' ? 'Ask a company admin to verify the sender.' : 'Ask a company admin to turn on emails.'}</p>
+                  )}
+                </div>
+              )}
+              {emailSettingsCompanyId && companyEmailStatus === 'unavailable' && (
+                <div className="w-full max-w-md rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+                  <p role="status">Couldn’t check company email settings.</p>
+                  <button type="button" onClick={refreshCompanyEmailStatus} className="mt-1 font-semibold underline">
+                    Try again
+                  </button>
+                </div>
+              )}
+              <div hidden={!canUseCompanyEmail} className="w-full max-w-md space-y-2">
+                {currentStatusKey === SalesAgreementStatus.draft && canSendServiceAgreements &&
+                  readinessItems.filter(item => item.title !== 'Customer email' && !item.ready).map(item => (
+                    <p key={item.title} className="text-sm text-slate-600">{item.helper}</p>
+                  ))}
                 <label className="inline-flex w-full items-start gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">
                   <input
                     type="checkbox"
@@ -4054,6 +4151,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                 companyId={agreement.companyId || recentlySelectedCompany}
                 customerId={agreement.customerId}
                 customerName={agreement.customerName}
+                allowNoteTodo={detailMode !== 'estimate'}
               />
             </aside>
           </div>
@@ -4918,7 +5016,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
 
       <ServiceAgreementSendDialog
         agreement={agreement}
-        open={showSendDialog}
+        open={showSendDialog && canUseCompanyEmail}
         sending={sending}
         includeInspectionReport={includeInspectionReport}
         hasLinkedInspectionReport={hasLinkedInspectionReport}

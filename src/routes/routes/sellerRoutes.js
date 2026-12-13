@@ -4,7 +4,9 @@ import { Navigate, useLocation } from "react-router-dom";
 import useCompanyPermissions from "../../hooks/useCompanyPermissions";
 import {
     CREATE_SERVICE_AGREEMENTS_PERMISSION_ID,
+    ESTIMATES_PERMISSION_ID,
     FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
+    FINISHED_JOBS_PERMISSION_ID,
     SERVICE_AGREEMENTS_PERMISSION_ID,
 } from "../../utils/companyPermissions";
 import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
@@ -244,7 +246,7 @@ export const sellerRoutes = [
         element: <StripeBillingSnapshot />,
         ability: ['Admin', 'Seller'],
         role: 'Company',
-        permissionId: '800',
+        permissionId: '400',
     }, {
         path: '/company/settings/payroll-setup',
         element: <Payroll mode="setup" />,
@@ -471,6 +473,12 @@ export const sellerRoutes = [
         element: <JobDetailView />,
         ability: ['Admin', 'Seller'],
         role: 'Company'
+    }, {
+        path: '/company/jobs/billing',
+        element: <Jobs fixedView="billing" />,
+        role: 'Company',
+        permissionId: FINISHED_JOBS_PERMISSION_ID,
+        featureFlagId: 'feature_flag_007',
     }, {
         path: '/company/jobs/:view',
         element: <Jobs />,
@@ -1037,7 +1045,8 @@ export const sellerRoutes = [
         path: '/company/public-profile',
         element: <PublicPage />,
         ability: ['Admin', 'Seller'],
-        role: 'Company'
+        role: 'Company',
+        featureFlagId: 'feature_flag_007',
     }, {
         // List Pages
         path: '/company/stripe-subscriptions/products',
@@ -1482,6 +1491,7 @@ export const sellerRoutes = [
         path: '/company/leads',
         element: <Leads />,
         role: 'Company',
+        featureFlagId: 'feature_flag_007',
     }, {
         path: '/company/leads/settings',
         element: <LeadSettings />,
@@ -1507,24 +1517,28 @@ export const sellerRoutes = [
         path: '/company/initial-estimates',
         element: <InitialEstimates />,
         role: 'Company',
-        permissionId: '620',
+        permissionId: ESTIMATES_PERMISSION_ID,
         featureFlagId: 'feature_flag_007',
     }, {
         path: '/company/estimates',
         element: <Estimates />,
         role: 'Company',
+        featureFlagId: 'feature_flag_007',
     }, {
         path: '/company/estimates/create/:leadId',
         element: <CreateEstimate />,
         role: 'Company',
+        featureFlagId: 'feature_flag_007',
     }, {
         path: '/company/estimates/schedule/:leadId',
         element: <ScheduleEstimate />,
         role: 'Company',
+        featureFlagId: 'feature_flag_007',
     }, {
         path: '/company/estimates/:agreementId',
         element: <SalesAgreementDetail detailMode="estimate" />,
         role: 'Company',
+        featureFlagId: 'feature_flag_007',
     }, {
         path: '/company/sales',
         element: <Sales />,
@@ -1594,31 +1608,31 @@ export const sellerRoutes = [
         path: '/company/sales/agreements',
         element: <SalesAgreements />,
         role: 'Company',
-        permissionIds: ['400', SERVICE_AGREEMENTS_PERMISSION_ID],
+        permissionIds: ['404', SERVICE_AGREEMENTS_PERMISSION_ID],
         featureFlagId: 'feature_flag_004',
     }, {
         path: '/company/sales/agreements/needs-routing',
         element: <SalesAgreements routingQueueOnly />,
         role: 'Company',
-        permissionIds: ['400', SERVICE_AGREEMENTS_PERMISSION_ID],
+        permissionIds: ['404', SERVICE_AGREEMENTS_PERMISSION_ID],
         featureFlagId: 'feature_flag_004',
     }, {
         path: '/company/sales/agreements/active-customers-without-service-agreements',
         element: <ActiveCustomersWithoutCoverage mode="serviceAgreements" />,
         role: 'Company',
-        permissionIds: ['400', SERVICE_AGREEMENTS_PERMISSION_ID],
+        permissionIds: ['404', SERVICE_AGREEMENTS_PERMISSION_ID],
         featureFlagId: 'feature_flag_004',
     }, {
         path: '/company/sales/agreements/new',
         element: <CreateSalesAgreement />,
         role: 'Company',
-        permissionIds: ['400', CREATE_SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID],
+        permissionIds: ['404', CREATE_SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID],
         featureFlagId: 'feature_flag_004',
     }, {
         path: '/company/sales/agreements/:agreementId',
         element: <SalesAgreementDetail />,
         role: 'Company',
-        permissionIds: ['400', SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID],
+        permissionIds: ['404', SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID],
         featureFlagId: 'feature_flag_004',
     }, {
         path: '/company/reviews/:companyId',

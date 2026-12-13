@@ -35,7 +35,7 @@ import {
 } from '../../../utils/models/CompanyUser';
 import { sortCompanyUsersByName } from '../../../utils/companyUsers';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
-import { isRouteContractor, routeHasClosed, routeMileageMode, useRequireEmployeeRouteMileage, useRouteMileagePreference } from '../../../utils/routeMileage';
+import { endReading, isRouteContractor, routeHasClosed, routeMileageMode, routeVehicleSelection, startReading, updateRouteMileage, useRequireEmployeeRouteMileage, useRouteMileagePreference } from '../../../utils/routeMileage';
 import RouteMileageControls from './RouteMileageControls';
 import { moveRouteStops } from '../../../utils/routeMoves';
 import { mergeStopsIntoRouteOrder } from '../../../utils/routeOrdering';
@@ -570,12 +570,6 @@ const routeTechnician = (route, technicians) => (
     technicians.find(item => item.userId === route?.techId || item.id === route?.techId)
 );
 
-const routeVehicleSelectionValue = (route) => {
-    if (route?.vehicleSource === 'Personal') return `personal:${route.personalVehicleOwnerId || route.techId}`;
-    if (route?.vehicalId) return `fleet:${route.vehicalId}`;
-    return 'none';
-};
-
 const routeVehicleSummary = (route, fleetVehicles, technicians) => {
     if (!route) return 'No vehicle assigned';
 
@@ -623,10 +617,12 @@ const buildVehicleOptionsForRoute = (route, technicians, fleetVehicles) => {
         })),
     ];
 
-    if (canUsePersonalVehicle || route?.vehicleSource === 'Personal') {
-        const ownerId = route?.personalVehicleOwnerId || tech?.userId || route?.techId;
+    const personal = tech?.personalVehicle;
+    const hasPersonalVehicle = [personal?.nickName, personal?.make, personal?.model, personal?.plate]
+        .some(value => typeof value === "string" && value.trim());
+    if ((canUsePersonalVehicle && hasPersonalVehicle) || route?.vehicleSource === 'Personal') {
         options.push({
-            value: `personal:${ownerId}`,
+            value: 'personal',
             label: `${canUsePersonalVehicle ? 'Personal' : 'Personal (current)'}: ${route?.vehicleLabel || personalVehicleLabel(tech)}`,
         });
     }
@@ -2012,75 +2008,9 @@ const RouteDashboard = () => {
         setVehicleUpdatingRouteId(route.id);
 
         try {
-            let payload = {
-                vehicalId: "",
-                vehicleSource: "",
-                personalVehicleOwnerId: "",
-                vehicleLabel: "",
-                vehiclePlate: "",
-                vehicleKind: "",
-                vehicleMake: "",
-                vehicleModel: "",
-            };
-
-            if (selectedValue.startsWith('fleet:')) {
-                const tech = routeTechnician(route, technicians);
-                const vehicleId = selectedValue.replace('fleet:', '');
-                const vehicle = fleetVehicles.find(item => item.id === vehicleId);
-
-                if (!vehicle) {
-                    toast.error('Vehicle no longer exists.');
-                    return;
-                }
-
-                if (!canUseCompanyRouteVehicle(tech)) {
-                    toast.error('This technician is not allowed to use company vehicles.');
-                    return;
-                }
-
-                payload = {
-                    ...payload,
-                    vehicalId: vehicle.id,
-                    vehicleSource: 'Company Fleet',
-                    vehicleLabel: vehicleLabel(vehicle),
-                    vehiclePlate: vehicle.plate || "",
-                    vehicleKind: vehicle.vehicalType || "",
-                    vehicleMake: vehicle.make || "",
-                    vehicleModel: vehicle.model || "",
-                };
-            } else if (selectedValue.startsWith('personal:')) {
-                const ownerId = selectedValue.replace('personal:', '');
-                const tech = technicians.find(item => item.userId === ownerId || item.id === ownerId);
-                const personalVehicle = tech?.personalVehicle || {};
-
-                if (!canUsePersonalRouteVehicle(tech)) {
-                    toast.error('This technician is not allowed to use a personal vehicle.');
-                    return;
-                }
-
-                payload = {
-                    ...payload,
-                    vehicleSource: 'Personal',
-                    personalVehicleOwnerId: ownerId,
-                    vehicleLabel: personalVehicleLabel(tech),
-                    vehiclePlate: personalVehicle.plate || "",
-                    vehicleKind: personalVehicle.vehicalType || "",
-                    vehicleMake: personalVehicle.make || "",
-                    vehicleModel: personalVehicle.model || "",
-                    personalVehicle: {
-                        nickName: personalVehicle.nickName || "",
-                        vehicalType: personalVehicle.vehicalType || "",
-                        year: personalVehicle.year || "",
-                        make: personalVehicle.make || "",
-                        model: personalVehicle.model || "",
-                        color: personalVehicle.color || "",
-                        plate: personalVehicle.plate || "",
-                        miles: Number(personalVehicle.miles || 0),
-                    },
-                };
-            }
-
-            await updateDoc(doc(db, 'companies', recentlySelectedCompany, 'activeRoutes', route.id), payload);
+            const payload = await updateRouteMileage(recentlySelectedCompany, route.id, "mileage", {
+                vehicleSelection: selectedValue,
+            });
 
             setActiveRoutes(currentRoutes => (
                 currentRoutes.map(currentRoute => (
@@ -3173,8 +3103,9 @@ const RouteTechnicianSummary = ({
     if (!route) return null;
 
     const vehicleOptions = buildVehicleOptionsForRoute(route, technicians, fleetVehicles);
-    const selectedVehicleValue = routeVehicleSelectionValue(route);
+    const selectedVehicleValue = routeVehicleSelection(route) || 'none';
     const hasSelectedVehicle = selectedVehicleValue !== 'none';
+    const selectionLocked = hasSelectedVehicle && (startReading(route) !== "" || endReading(route) !== "");
 
     return (
         <label className="min-w-0">
@@ -3187,7 +3118,7 @@ const RouteTechnicianSummary = ({
             <select
                 value={selectedVehicleValue}
                 onChange={(event) => onVehicleChange(route, event.target.value)}
-                disabled={isVehicleUpdating}
+                disabled={isVehicleUpdating || selectionLocked}
                 className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-700 focus:border-blue-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             >
                 {vehicleOptions.map(option => (

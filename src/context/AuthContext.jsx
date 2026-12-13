@@ -8,7 +8,7 @@ import { isCompanyAccessInactive } from "../utils/invites";
 import { FIREBASE_NETWORK_FALLBACK_MS, isFirebaseNetworkError } from "../utils/firebaseNetwork";
 import { normalizeCustomerTag } from "../utils/customerTags";
 import { normalizeAccountType } from "../utils/accountTypes";
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, CHEMICAL_DISPENSERS_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
 import {
     isCustomerBillingEnabled,
     isSalesBillingAutomationEnabled,
@@ -108,6 +108,7 @@ export function AuthContext({ children }) {
 
     // Subscription Information
     const [companySubscription, setCompanySubscription] = useState(null);
+    const [companyCustomerLimitOverride, setCompanyCustomerLimitOverride] = useState(null);
 
     // Invite Information
     const [pendingInvite, setPendingInvite] = useState(null);
@@ -352,6 +353,7 @@ export function AuthContext({ children }) {
         setCompanyOwnerId(null);
         setCompanyUserAccess(null);
         setCompanyRole(null);
+        setCompanyCustomerLimitOverride(null);
         setCompanyRoleLoaded(false);
         setCompanyRoleLoading(Boolean(user && accountType === "Company" && recentlySelectedCompany));
         if (!user || accountType !== "Company" || !recentlySelectedCompany) {
@@ -407,8 +409,14 @@ export function AuthContext({ children }) {
             setSalesBillingAutomationEnabled(companyData ? isSalesBillingAutomationEnabled(companyData) : false);
             setShoppingItemInstallInvoiceAutomationEnabled(companyData ? isShoppingItemInstallInvoiceAutomationEnabled(companyData) : false);
             setPayrollEnabled(companyData ? isPayrollEnabled(companyData) : true);
+            setCompanyCustomerLimitOverride({ id: recentlySelectedCompany, override: companyData?.customerLimitOverride });
             reconcile();
-        }, () => { if (!cancelled) { companyData = null; reconcile(); } });
+        }, () => {
+            if (cancelled) return;
+            companyData = null;
+            setCompanyCustomerLimitOverride(null);
+            reconcile();
+        });
         const stopAccess = onSnapshot(doc(db, "users", user.uid, "userAccess", recentlySelectedCompany), snapshot => {
             if (cancelled) return;
             accessData = snapshot.exists() ? { id: snapshot.id, ...snapshot.data() } : null;
@@ -463,7 +471,7 @@ export function AuthContext({ children }) {
         if (featureFlagId === "feature_flag_001") {
             return Boolean(user?.uid && messagingFlagUserId === user.uid && featureFlags[featureFlagId]?.enabled === true);
         }
-        if ([TESTER_STRIPS_FEATURE_FLAG_ID, ACCOUNTING_MODE_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID].includes(featureFlagId)) {
+        if ([TESTER_STRIPS_FEATURE_FLAG_ID, ACCOUNTING_MODE_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, CHEMICAL_DISPENSERS_FEATURE_FLAG_ID].includes(featureFlagId)) {
             return featureFlags[featureFlagId]?.enabled === true;
         }
 
@@ -518,6 +526,8 @@ export function AuthContext({ children }) {
         isFeatureEnabled,
         companySubscription,
         setCompanySubscription,
+        customerLimitOverride: companyCustomerLimitOverride?.id === recentlySelectedCompany
+            ? companyCustomerLimitOverride?.override ?? null : null,
         pendingInvite, // Pass invite data down
         setPendingInvite, // Pass setter function down
     };

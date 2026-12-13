@@ -7,6 +7,7 @@ const company = 'companies/pool';
 const routePath = company + '/activeRoutes/route';
 const settingsPath = company + '/settings/companyWide';
 const vehiclePath = company + '/vehicals/truck';
+const memberPath = company + '/companyUsers/member-record';
 const serviceDate = new Date('2026-11-23T08:00:00Z');
 const startedAt = new Date('2026-11-23T16:00:00Z');
 const endedAt = new Date('2026-11-23T19:00:00Z');
@@ -97,4 +98,82 @@ test('a policy change during closeout is applied on the transaction retry', asyn
   f.db.beforeCommit = () => f.db.set(settingsPath, { requireEmployeeRouteMileage: true });
   await assert.rejects(f.call('finish'), /requires both/);
   assert.equal(f.read().endTime, undefined);
+});
+
+test('fleet selection carries the previous odometer and a vehicle can be saved without readings', async () => {
+  const f = fixture('Employee', false, { vehicalId: '', startTime: null, status: 'Did Not Start' });
+  f.db.set(vehiclePath, { nickName: 'Van 1', miles: 0 });
+  f.db.set(company + '/vehicals/retired', { nickName: 'Old Truck', miles: 900, status: 'Retired' });
+  const options = await f.call('vehicles');
+  assert.deepEqual(options.options, [{ selection: 'fleet:truck', label: 'Van 1', previousMileage: 0 }]);
+  await assert.rejects(f.call('start', { vehicleSelection: 'fleet:retired' }), /no longer available/);
+  const { route } = await f.call('start', { vehicleSelection: 'fleet:truck' });
+  assert.equal(route.vehicleLabel, 'Van 1');
+  assert.equal(f.read().startMileage, undefined);
+  const cleared = await f.call('mileage', { vehicleSelection: 'none' });
+  assert.equal(cleared.route.vehicalId, '');
+  await f.call('finish', { vehicleSelection: 'fleet:truck', startMileage: 0, endMileage: 18.5 });
+  assert.equal(f.read(vehiclePath).miles, 18.5);
+});
+
+test('self-service personal vehicle creation leaves access policy intact', async () => {
+  const f = fixture('Employee', false, { vehicalId: '' });
+  const vehicle = { nickName: 'My Truck', plate: ' abc123 ', miles: 125 };
+  assert.equal((await f.call('savePersonalVehicle', { personalVehicle: vehicle, routeVehicleAccess: 'both' })).personalVehicle.plate, 'ABC123');
+  assert.equal(f.read(memberPath).routeVehicleAccess, undefined);
+  assert.equal(f.read(memberPath).allowPersonalVehicle, undefined);
+  await assert.rejects(f.call('mileage', { vehicleSelection: 'personal' }), /Company settings/);
+  f.db.set(memberPath, { routeVehicleAccess: 'personal' }, { merge: true });
+  const choices = await f.call('vehicles');
+  assert.equal(choices.canEditPersonalVehicle, true);
+  assert.deepEqual(choices.options, [{ selection: 'personal', label: 'My Truck (ABC123)', previousMileage: 125 }]);
+  await assert.rejects(f.call('finish', { vehicleSelection: 'fleet:truck' }), /Company settings/);
+  await f.call('finish', { vehicleSelection: 'personal', startMileage: 125, endMileage: 150 });
+  assert.equal(f.read().personalVehicleOwnerId, 'tech');
+  assert.equal(f.read().vehicalId, '');
+  assert.equal(f.read().personalVehicle.miles, 150);
+  assert.equal(f.read(memberPath).personalVehicle.miles, 150);
+  assert.equal(f.read(memberPath).personalVehicle.lastRouteId, 'route');
+  assert.equal(f.read(vehiclePath).miles, 5000);
+});
+
+test('historical personal mileage preserves newer readings and cannot overwrite a replacement vehicle', async () => {
+  const f = fixture('Contractor', false, { vehicalId: '', endTime: endedAt, status: 'Finished' });
+  const personal = { nickName: 'Original', plate: 'A1', miles: 150 };
+  f.db.set(memberPath, { allowPersonalVehicle: true, personalVehicle: {
+    ...personal, lastRouteId: 'newer', lastRouteDate: new Date('2026-11-24T08:00:00Z'),
+  } }, { merge: true });
+  assert.equal((await f.call('vehicles')).options.find(o => o.selection === 'personal').previousMileage, null);
+  await f.call('mileage', { vehicleSelection: 'personal', startMileage: 140, endMileage: 175 });
+  assert.equal(f.read().personalVehicle.miles, 175);
+  assert.equal(f.read(memberPath).personalVehicle.miles, 150);
+  await f.call('savePersonalVehicle', { personalVehicle: { nickName: 'Replacement', plate: 'A2' } });
+  await f.call('mileage', { endMileage: 180 });
+  assert.equal(f.read(memberPath).personalVehicle.plate, 'A2');
+  assert.equal(f.read(memberPath).personalVehicle.miles, undefined);
+  await assert.rejects(f.call('mileage', { vehicleSelection: 'fleet:truck' }), /already has mileage/);
+});
+
+test('vehicle access is rechecked if settings change during a save', async () => {
+  const f = fixture('Employee', false, { vehicalId: '' });
+  f.db.set(memberPath, { routeVehicleAccess: 'both', personalVehicle: { nickName: 'My Car' } }, { merge: true });
+  assert.deepEqual((await f.call('vehicles')).options.map(o => o.selection), ['fleet:truck', 'personal']);
+  await assert.rejects(f.call('vehicles', {}, 'other'), (error) => error.code === 'permission-denied');
+  f.db.beforeCommit = () => f.db.set(memberPath, { routeVehicleAccess: 'company' }, { merge: true });
+  await assert.rejects(f.call('finish', { vehicleSelection: 'personal', endMileage: 10 }), /Company settings/);
+  assert.equal(f.read().endTime, undefined);
+});
+
+test('an earlier same-day closeout supplies the next starting reading without allowing older mileage to overwrite it', async () => {
+  const f = fixture('Employee', false);
+  const earlier = new Date('2026-11-23T15:30:00Z');
+  f.db.set(vehiclePath, { miles: 100, lastRouteId: 'earlier', lastRouteDate: serviceDate, lastRouteEndTime: earlier });
+  assert.equal((await f.call('vehicles')).options[0].previousMileage, 100);
+  await f.call('finish', { startMileage: 100, endMileage: 122 });
+  f.db.set(company + '/activeRoutes/earlier', {
+    techId: 'tech', vehicalId: 'truck', date: serviceDate, endTime: earlier, startMileage: 90,
+  });
+  await f.call('mileage', { routeId: 'earlier', endMileage: 135 });
+  assert.equal(f.read(vehiclePath).lastRouteId, 'route');
+  assert.equal(f.read(vehiclePath).miles, 122);
 });

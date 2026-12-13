@@ -65,6 +65,16 @@ test('actual exported recurring callables reject unsigned and cross-company requ
     assert.deepEqual([...memory.records], before, name);
   }
 });
+test('creating a routed recurring stop stops before writes when first payment is required', async () => {
+  fixture();
+  memory.set('salesAgreements/payment-hold', {companyId: 'company', customerId: 'customer', status: 'accepted',
+    onboardingWorkflowVersion: 1, onboardingRequirePaymentBeforeRouting: true, serviceLocationIds: ['site']});
+  const before = [...memory.records];
+  await assert.rejects(general.createFirstRecurringServiceStop2.run(request({
+    recurringServiceStop: {...rss, id: 'unpaid-rss'}, destinationRouteId: 'route',
+  }, 'owner')), /first service invoice must be paid/);
+  assert.deepEqual([...memory.records], before);
+});
 test('actual report callable denies unauthorized requests before any email work', async () => {
   fixture();
   await assert.rejects(mail.sendServiceReportOnFinish.run(request({ serviceStopId: 'stop' })), { code: 'unauthenticated' });

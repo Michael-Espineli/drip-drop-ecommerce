@@ -35,6 +35,8 @@ function TestApp({ user, accountType, recentlySelectedCompany = '', verifyEmail 
         user,
         accountType,
         recentlySelectedCompany,
+        companyRoleLoaded: true,
+        hasCompanyPermission: id => id === '2',
         featureFlagsLoaded: true,
         isFeatureEnabled: (id) => verifyEmail && id === 'feature_flag_013',
     };

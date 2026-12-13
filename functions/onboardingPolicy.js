@@ -51,7 +51,7 @@ function billingContactComplete(config = {}) {
     String(address.streetAddress || '').trim() && String(address.city || '').trim() && String(address.state || '').trim() && String(address.zip || address.zipCode || '').trim());
 }
 const routeAssigned = stop => Boolean(stop && (stop.techId || stop.tech) && (stop.day || stop.daysOfWeek?.length));
-function onboardingChecklist(agreement, subscription = {}, locations = [], recurringStops = [], surveyComplete = false) {
+function onboardingChecklist(agreement, subscription = {}, locations = [], recurringStops = [], surveyComplete = false, firstInvoicePaid = false) {
   const config = agreement.onboardingBilling || {}, accepted = key(agreement.status) === 'accepted';
   const invoiceApproved = config.collectionMethod === 'invoice' && config.approvedByUserId && billingContactComplete(config) &&
     subscription.onboardingCollectionMethod === 'invoice' && subscription.status === 'active';
@@ -63,11 +63,14 @@ function onboardingChecklist(agreement, subscription = {}, locations = [], recur
   const locationReady = ids.length > 0 && ids.every(id => locations.some(location => location.id === id &&
     String(location.address?.streetAddress || '').trim() && String(location.address?.city || '').trim()));
   const surveyReady = Boolean(surveyComplete || (config.surveyWaived === true && config.approvedByUserId && String(config.reason || '').trim()));
+  const paymentRequiredBeforeRouting = agreement.onboardingRequirePaymentBeforeRouting === true;
+  const routingPaymentBlocked = paymentRequiredBeforeRouting && !firstInvoicePaid;
   const checks = [{id: 'survey', label: 'Initial survey completed or office waiver recorded', complete: surveyReady},
     {id: 'agreement', label: 'Agreement accepted', complete: accepted},
     {id: 'billing', label: config.collectionMethod === 'invoice' ? 'Office-approved invoice billing' : 'Billing contact and authorized payment method', complete: billingReady},
+    ...(paymentRequiredBeforeRouting ? [{id: 'firstPayment', label: 'First service invoice paid', complete: firstInvoicePaid}] : []),
     {id: 'routing', label: 'Technician and service day assigned at every location', complete: routingReady},
     {id: 'location', label: 'Service location information saved', complete: locationReady}];
-  return {accepted, surveyReady, billingReady, routingReady, locationReady, ready: checks.every(check => check.complete), checks};
+  return {accepted, surveyReady, billingReady, routingReady, locationReady, paymentRequiredBeforeRouting, routingPaymentBlocked, ready: checks.every(check => check.complete), checks};
 }
 module.exports = {isNewOnboarding, isRecurringAgreement, calendarDays, occurrence, nextOccurrence, onboardingSchedule, billingContactComplete, routeAssigned, onboardingChecklist};

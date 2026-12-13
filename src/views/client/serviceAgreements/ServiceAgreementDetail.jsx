@@ -1,4 +1,4 @@
-import ServiceOnboardingPayment from '../../../components/sales/ServiceOnboardingPayment';
+import ServiceOnboardingPayment, { ServiceAgreementNextStep } from '../../../components/sales/ServiceOnboardingPayment';
 import { displayRecordReference } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { agreementServiceSetup } from '../../../utils/sales/agreementServiceSetup';
@@ -42,6 +42,8 @@ import {
 import {
   agreementChemicalBillingMode,
   chemicalBillingLabel,
+  customerChemicalSelection,
+  normalizeChemicalTermList,
 } from '../../../utils/sales/chemicalBilling';
 import { SalesPaymentMethodType } from '../../../utils/sales/paymentMethodFees';
 
@@ -158,14 +160,6 @@ const DocumentSection = ({ number, title, children }) => (
   </section>
 );
 
-const normalizeList = (value) => (
-  Array.from(new Set(
-    (Array.isArray(value) ? value : String(value || '').split(/[\n,]/))
-      .map((item) => String(item || '').trim())
-      .filter(Boolean)
-  ))
-);
-
 const renewalPreviousAgreementId = (agreement = {}) => (
   agreement.supersedesAgreementId ||
   agreement.previousAgreementId ||
@@ -208,17 +202,6 @@ const agreementServiceLocationDisplay = (agreement = {}) => {
     agreement.serviceLocationIds?.[0],
     ''
   );
-};
-
-const chemicalSelectionDisplay = (ids = [], keywords = []) => {
-  const keywordItems = normalizeList(keywords);
-  const idItems = normalizeList(ids);
-  const parts = [];
-
-  if (keywordItems.length > 0) parts.push(keywordItems.join(', '));
-  if (idItems.length > 0) parts.push(`Selected dosage templates: ${idItems.join(', ')}`);
-
-  return parts.join('; ');
 };
 
 const chemicalBillingExplanation = (agreement = {}, details = {}) => {
@@ -555,6 +538,7 @@ const ServiceAgreementDetail = () => {
   const { note: acceptanceNote, acceptedTerms, acceptedPricing, acceptedAutopayNotice, signatureName } = acceptance;
   const updateAcceptance = patch => setAcceptance(current => ({ ...current, ...patch }));
   const [billingSubscription, setBillingSubscription] = useState(null);
+  const [resolvedChemicalLabels, setResolvedChemicalLabels] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [accepting, setAccepting] = useState(false);
@@ -665,6 +649,23 @@ const ServiceAgreementDetail = () => {
       }
     );
   }, [accessTokenParam, agreementId, emailParam, isCustomerEmailReview, userEmail, userId]);
+
+  const chemicalTerms = agreement?.acceptedSnapshot?.chemicalTerms || agreement;
+  const dosageSelections = ['included', 'separatelyBilled', 'customerPurchased'].map(prefix => ({
+    ids: normalizeChemicalTermList(chemicalTerms?.[`${prefix}ChemicalIds`]),
+    keywords: normalizeChemicalTermList(chemicalTerms?.[`${prefix}ChemicalKeywords`]),
+  }));
+  const chemicalLabelsKey = agreement && userId && dosageSelections.some(selection => selection.ids.length)
+    ? JSON.stringify([agreement.id, userId, agreement.status, dosageSelections]) : '';
+  const chemicalLabelsPending = Boolean(chemicalLabelsKey && resolvedChemicalLabels?.key !== chemicalLabelsKey);
+  useEffect(() => {
+    if (!chemicalLabelsKey) return undefined;
+    let active = true;
+    httpsCallable(functions, 'getPublicServiceAgreement')({ agreementId, chemicalLabelsOnly: true })
+      .then(({ data }) => { if (active) setResolvedChemicalLabels({ key: chemicalLabelsKey, fields: data?.chemicalLabels }); })
+      .catch(() => { if (active) setResolvedChemicalLabels({ key: chemicalLabelsKey }); });
+    return () => { active = false; };
+  }, [agreementId, chemicalLabelsKey]);
 
   useEffect(() => {
     const subscriptionId = agreement?.billingSubscriptionId;
@@ -804,18 +805,12 @@ const ServiceAgreementDetail = () => {
   const serviceSectionNumber = '3';
   const chemicalSectionNumber = '4';
   const termsSectionNumber = '5';
-  const separatelyBilledChemicalDisplay = chemicalSelectionDisplay(
-    agreement?.separatelyBilledChemicalIds,
-    agreement?.separatelyBilledChemicalKeywords
-  );
-  const includedChemicalDisplay = chemicalSelectionDisplay(
-    agreement?.includedChemicalIds,
-    agreement?.includedChemicalKeywords
-  );
-  const customerPurchasedChemicalDisplay = chemicalSelectionDisplay(
-    agreement?.customerPurchasedChemicalIds,
-    agreement?.customerPurchasedChemicalKeywords
-  );
+  const chemicalDisplayAgreement = {...agreement, ...(resolvedChemicalLabels?.key === chemicalLabelsKey ? resolvedChemicalLabels.fields : null)};
+  const [includedChemicalDisplay, separatelyBilledChemicalDisplay, customerPurchasedChemicalDisplay] =
+    ['included', 'separatelyBilled', 'customerPurchased'].map((prefix, index) =>
+      chemicalLabelsPending && dosageSelections[index].ids.length
+        ? 'Loading chemical names…'
+        : customerChemicalSelection(chemicalDisplayAgreement, prefix));
   const chemicalBillingDescription = chemicalBillingExplanation(agreement || {}, {
     separatelyBilledChemicalDisplay,
     includedChemicalDisplay,
@@ -945,7 +940,7 @@ const ServiceAgreementDetail = () => {
   };
 
   const downloadAgreementPdf = () => {
-    if (!agreement) return;
+    if (!agreement || chemicalLabelsPending) return;
 
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
@@ -1092,6 +1087,17 @@ const ServiceAgreementDetail = () => {
         </div>
       </div>
 
+      {isAccepted && agreement.onboardingWorkflowVersion === 1 && (
+        <ServiceOnboardingPayment key={agreement.id} agreement={agreement} email={emailParam} accessToken={accessTokenParam} paymentSetup={queryParams.get('paymentSetup')} />
+      )}
+      {!isAccepted && !isClosed && (
+        <ServiceAgreementNextStep title={`Review and respond to this ${recordLabel.toLowerCase()}`} target="#client-agreement-response" action="Go to acceptance">
+          {agreement.onboardingRequirePaymentBeforeRouting
+            ? 'After you accept, your first payment is required before the company can assign your regular service route.'
+            : 'Review the price and terms, then accept or ask the company for changes.'}
+        </ServiceAgreementNextStep>
+      )}
+
       {isAccepted && (
         <div className="mb-5 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
           <div className="flex items-start gap-3">
@@ -1126,7 +1132,7 @@ const ServiceAgreementDetail = () => {
         <div className="mb-5 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
           <p className="font-bold">Reviewing as a guest</p>
           <p className="mt-1">
-            You can review and accept this {recordLabel.toLowerCase()} without an account. Sign in or create a homeowner account when you want portal access and billing setup.
+            You can review and accept this {recordLabel.toLowerCase()} without an account. Sign in or create a homeowner account for future portal access.
           </p>
         </div>
       )}
@@ -1323,6 +1329,7 @@ const ServiceAgreementDetail = () => {
             <button
               type="button"
               onClick={downloadAgreementPdf}
+              disabled={chemicalLabelsPending}
               className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
             >
               <ArrowDownTrayIcon className="h-5 w-5" />
@@ -1354,7 +1361,7 @@ const ServiceAgreementDetail = () => {
             </section>
           )}
 
-          {agreement.onboardingWorkflowVersion === 1 ? (isAccepted ? <ServiceOnboardingPayment agreement={agreement} email={emailParam} accessToken={accessTokenParam} /> : <p className="rounded-lg bg-blue-50 p-4 text-sm text-blue-900">After acceptance, complete payment setup or contact the office about invoice billing. Monthly billing follows your signup date with month-end fallback. Proration requires company approval.</p>) : (
+          {agreement.onboardingWorkflowVersion !== 1 && (
           <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="flex items-center gap-2 text-lg font-bold text-slate-950">
               <CreditCardIcon className="h-5 w-5 text-slate-400" />

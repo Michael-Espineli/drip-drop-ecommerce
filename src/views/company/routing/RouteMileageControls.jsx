@@ -1,10 +1,17 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { workspaceButtonClass } from "../../../components/workspace/workspaceStyles";
 import { userFacingErrorMessage } from "../../../utils/permissionErrors";
-import { endReading, routeHasClosed, startReading, updateRouteMileage } from "../../../utils/routeMileage";
+import { endReading, loadRouteVehicles, routeHasClosed, routeVehicleSelection, startReading, updateRouteMileage } from "../../../utils/routeMileage";
+import PersonalVehicleForm from "./PersonalVehicleForm";
 
 const actionLabels = { start: "Start Route", finish: "Finish Route", mileage: "Save Mileage" };
 const inputClass = "w-full rounded-md border border-theme bg-surface px-3 py-2 text-sm text-theme";
+
+const withVehicle = (draft, selection, options) => {
+    const suggested = options.find((option) => option.selection === selection)?.previousMileage ?? "";
+    const canPrefill = !draft.startEdited && draft.savedStart === "";
+    return { ...draft, vehicleSelection: selection, startMileage: canPrefill ? suggested : draft.startMileage };
+};
 
 export default function RouteMileageControls({
     companyId, route, mode, canStart = false, canFinish = false, allowNotes = false,
@@ -18,10 +25,32 @@ export default function RouteMileageControls({
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const [needsMileage, setNeedsMileage] = useState(false);
+    const [vehicles, setVehicles] = useState(null);
+    const [vehicleError, setVehicleError] = useState("");
+    const [editingPersonalVehicle, setEditingPersonalVehicle] = useState(false);
+    const [vehicleRevision, setVehicleRevision] = useState(0);
     const required = action === "finish" && (mode === "required" || needsMileage);
-    const showMileage = action === "mileage" || required || mileageVisible;
+    const showMileage = Boolean(action) && (action === "mileage" || required || mileageVisible);
     const showEnd = action === "finish" || closed;
     const hasCompleteMileage = startReading(route) !== "" && endReading(route) !== "";
+    const attachedVehicle = routeVehicleSelection(route);
+    const vehicleChange = typeof draft.vehicleSelection === "string" && draft.vehicleSelection !== attachedVehicle
+        ? { vehicleSelection: draft.vehicleSelection || "none" } : {};
+
+    useEffect(() => {
+        if (!showMileage) return undefined;
+        let current = true;
+        setVehicles(null);
+        setVehicleError("");
+        loadRouteVehicles(companyId, route.id).then((result) => {
+            if (!current) return;
+            setVehicles(result);
+            setDraft((previous) => withVehicle(previous, previous.vehicleSelection, result.options));
+        }).catch((problem) => {
+            if (current) setVehicleError(userFacingErrorMessage(problem, "Could not load route vehicles."));
+        });
+        return () => { current = false; };
+    }, [companyId, route.id, showMileage, vehicleRevision]);
 
     const submit = async (nextAction, fields) => {
         if (saving) return;
@@ -47,12 +76,15 @@ export default function RouteMileageControls({
         }
     };
 
-    const begin = (nextAction) => {
+    const begin = (nextAction, enterMileage = false) => {
         setError("");
         setNotice("");
-        setDraft({ startMileage: startReading(route), endMileage: endReading(route), completionNotes: route.completionNotes || "" });
-        setMileageVisible(mode === "prompt" || mode === "required");
-        if (nextAction === "mileage" || mode !== "optional" || (nextAction === "finish" && (allowNotes || needsMileage))) {
+        setDraft({
+            startMileage: startReading(route), savedStart: startReading(route), endMileage: endReading(route),
+            completionNotes: route.completionNotes || "", vehicleSelection: attachedVehicle, startEdited: false,
+        });
+        setMileageVisible(enterMileage || mode === "prompt" || mode === "required");
+        if (enterMileage || nextAction === "mileage" || mode !== "optional" || (nextAction === "finish" && (allowNotes || needsMileage))) {
             setAction(nextAction);
         } else {
             submit(nextAction, {});
@@ -74,7 +106,7 @@ export default function RouteMileageControls({
 
     const save = (event) => {
         event.preventDefault();
-        const fields = {};
+        const fields = { ...vehicleChange };
         if (showMileage) {
             for (const field of showEnd ? ["startMileage", "endMileage"] : ["startMileage"]) {
                 const value = draft[field];
@@ -90,28 +122,70 @@ export default function RouteMileageControls({
         <label className="space-y-1 text-sm font-semibold text-theme">
             <span>{label}</span>
             <input type="number" min="0" step="any" required={required} value={draft[field]}
-                onChange={(event) => setDraft({ ...draft, [field]: event.target.value })} className={inputClass} />
+                onChange={(event) => setDraft({
+                    ...draft, [field]: event.target.value, startEdited: draft.startEdited || field === "startMileage",
+                })} className={inputClass} />
         </label>
     );
 
     return (
         <div className="space-y-2">
+            {route.vehicleLabel && <p className="text-sm text-theme-muted">Vehicle · {route.vehicleLabel}</p>}
             {!action ? (
                 <div className="flex flex-wrap gap-2">
                     {canStart && !closed && <button type="button" disabled={saving} className={workspaceButtonClass()} onClick={() => begin("start")}>Start Route</button>}
                     {canFinish && !closed && <button type="button" disabled={saving} className={workspaceButtonClass({ tone: "emerald" })} onClick={() => begin("finish")}>Finish Route</button>}
+                    {canFinish && !closed && mode === "optional" && <button type="button" disabled={saving}
+                        className={workspaceButtonClass({ tone: "slate" })} onClick={() => begin("finish", true)}>Finish with Mileage</button>}
                     <button type="button" disabled={saving} className={workspaceButtonClass({ tone: "slate" })} onClick={() => begin("mileage")}>
-                        {hasCompleteMileage ? "Edit Mileage" : "Add Mileage"}
+                        {hasCompleteMileage ? "Edit Mileage" : "Vehicle & Mileage"}
                     </button>
                 </div>
+            ) : editingPersonalVehicle ? (
+                <PersonalVehicleForm companyId={companyId} initialVehicle={vehicles?.personalVehicle}
+                    onCancel={() => setEditingPersonalVehicle(false)}
+                    onSaved={() => {
+                        if (vehicles.personalAllowed && !vehicles.selectionLocked) {
+                            setDraft((previous) => withVehicle(previous, "personal", []));
+                        }
+                        setEditingPersonalVehicle(false);
+                        setVehicleRevision((revision) => revision + 1);
+                    }} />
             ) : (
                 <form onSubmit={save} className="space-y-3">
                     {required && <p className="text-sm text-theme-muted">Your company requires both odometer readings to finish this route.</p>}
                     {showMileage && (
-                        <div className="grid gap-3 sm:grid-cols-2">
-                            {mileageInput("startMileage", "Start Mileage")}
-                            {showEnd && mileageInput("endMileage", "End Mileage")}
-                        </div>
+                        <>
+                            {vehicles && (
+                                <div className="space-y-2">
+                                    <label className="block space-y-1 text-sm font-semibold text-theme">
+                                        <span>Route Vehicle</span>
+                                        <select className={inputClass} value={draft.vehicleSelection} disabled={vehicles.selectionLocked || saving}
+                                            onChange={(event) => setDraft(withVehicle(draft, event.target.value, vehicles.options))}>
+                                            {!vehicles.selectionLocked && <option value="">No vehicle</option>}
+                                            {vehicles.options.map((option) => (
+                                                <option key={option.selection} value={option.selection}>
+                                                    {option.selection === "personal" ? "Personal" : "Company"} · {option.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                    {vehicles.canEditPersonalVehicle && (
+                                        <button type="button" disabled={saving} className={workspaceButtonClass({ tone: "slate" })}
+                                            onClick={() => setEditingPersonalVehicle(true)}>
+                                            {vehicles.personalVehicle ? "Edit Personal Vehicle" : "Add Personal Vehicle"}
+                                        </button>
+                                    )}
+                                    {vehicles.canEditPersonalVehicle && !vehicles.personalAllowed &&
+                                        <p className="text-sm text-theme-muted">Company settings allow fleet vehicles for this route.</p>}
+                                </div>
+                            )}
+                            {vehicleError && <p role="status" className="text-sm text-rose-700">{vehicleError}</p>}
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                {mileageInput("startMileage", "Start Mileage")}
+                                {showEnd && mileageInput("endMileage", "End Mileage")}
+                            </div>
+                        </>
                     )}
                     {allowNotes && action !== "start" && (
                         <label className="block space-y-1 text-sm font-semibold text-theme">
@@ -125,7 +199,9 @@ export default function RouteMileageControls({
                         </button>
                         {showMileage && !required && action !== "mileage" && (
                             <button type="button" disabled={saving} className={workspaceButtonClass({ tone: "slate" })}
-                                onClick={() => submit(action, allowNotes && action === "finish" ? { completionNotes: draft.completionNotes } : {})}>
+                                onClick={() => submit(action, {
+                                    ...vehicleChange, ...(allowNotes && action === "finish" ? { completionNotes: draft.completionNotes } : {}),
+                                })}>
                                 Continue Without Mileage
                             </button>
                         )}

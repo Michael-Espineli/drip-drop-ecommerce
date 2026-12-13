@@ -26,6 +26,9 @@ const db = admin.firestore();
 const { weeklyServiceDates } = require("../recurringSchedule");
 const { writeNewCompanyOnboardingTemplate, copyOnboardingChecklistToCompanyUser } = require("../companyUserOnboarding");
 const { reviewCurrentWeekRouteMove } = require("../currentWeekRouteMove");
+const { assertRoutingPaymentReady } = require("../serviceOnboarding");
+const { addCalendarDays, calendarDate } = require("../routeState");
+const { companyTimeZone } = require("../companyBillingResetDate");
 const { DEFAULT_RECURRING_TASK_GROUP_ID, loadTaskGroupItems, seedDefaultRecurringTaskGroup } = require("../taskGroupStorage");
 const recurringAccess = require("../recurringAccess").createRecurringAccess(db, {
   verifyIdToken: (token) => admin.auth().verifyIdToken(token, true),
@@ -2396,6 +2399,7 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
           return { status: 200, rssId: rssData.id, lastCreated: saved.lastCreated, destinationRouteId };
         }
 
+        await assertRoutingPaymentReady(db, transaction, companyId, rssData);
         const nextRssId = Number(rssSettings.data()?.increment || 0) + 1;
         const stop = { ...rssData, internalId: `RSS${nextRssId}` };
         let seedWrites = 0;
@@ -2415,6 +2419,7 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
       return result;
     }
 
+    await assertRoutingPaymentReady(db, {get: ref => ref.get()}, companyId, rssData);
     const result = await seed((ref, fields) => ref.set(fields, { merge: true }), await settingsRef.get(), rssData);
     await updateRecurringRoute({ db, companyId, rss: rssData });
     return result;
@@ -2869,6 +2874,17 @@ async function writeCompanyStartupDefaults({ firestore, batch, companyRef, owner
 
   writeNewCompanyOnboardingTemplate(batch, firestore, companyId, now, included.userOnboarding);
   await ensureCompanyCustomerPipelineTemplates({ firestore, companyId, now, companyCreationBatch: batch });
+  batch.set(settings.doc("leadIntake"), {
+    questions: [
+      "Name:",
+      "Phone Number:",
+      "Email:",
+      "Address:",
+      "What kind of service do they want?",
+    ],
+    createdAt: now,
+    updatedAt: now,
+  });
 
   if (included.waterChemistry) {
     await copyUniversalReadingAndDosageTemplatesToCompany(companyId, batch);
@@ -2910,7 +2926,7 @@ async function writeCompanyStartupDefaults({ firestore, batch, companyRef, owner
   for (const [name, description] of roles) {
     const id = name === "Owner" ? "1" : "comp_role_" + uuidv4();
     batch.set(companyRef.collection("roles").doc(id), {
-      id, name, description, color: "red", listOfUserIdsToManage: [], permissionIdList: seedPermissions(name),
+      id, name, description, color: "red", listOfUserIdsToManage: [], permissionIdList: seedPermissions(name), workspacePermissionsConfigured: true,
     });
   }
 
@@ -3229,9 +3245,9 @@ exports.createCompanyAdminNotes = functions.https.onCall(async (data, context) =
   }
 });
 
-exports.updateCompanyAdminFlags = functions.https.onCall(async (data, context) => {
-  const payload = data?.data ?? data ?? {};
-  const verifiedAuth = await getVerifiedCallableAuth(payload, context);
+exports.updateCompanyAdminFlags = onCall(async (request) => {
+  const payload = request.data?.data ?? request.data ?? {};
+  const verifiedAuth = await getVerifiedCallableAuth(payload, getV2CallableContext(request));
   const authUserId = verifiedAuth?.uid;
   const companyId = String(payload.companyId || "").trim();
 
@@ -3239,20 +3255,21 @@ exports.updateCompanyAdminFlags = functions.https.onCall(async (data, context) =
     throw new HttpsError("unauthenticated", "You must be signed in.");
   }
 
-  if (!companyId) {
-    throw new HttpsError("invalid-argument", "companyId is required.");
+  if (!companyId || companyId.includes("/")) {
+    throw new HttpsError("invalid-argument", "A valid company ID is required.");
   }
-
-  const firestore = getFirestore();
-  const userSnap = await firestore.collection("users").doc(authUserId).get();
-  const userData = userSnap.exists ? userSnap.data() || {} : {};
 
   if (!(await companyAuthorization.hasPlatformAdminAccess(authUserId, verifiedAuth?.token))) {
     throw new HttpsError("permission-denied", "Only platform admins can update company admin flags.");
   }
 
+  const firestore = getFirestore();
   const companyRef = firestore.collection("companies").doc(companyId);
-  const companySnap = await companyRef.get();
+  const [companySnap, userSnap] = await Promise.all([
+    companyRef.get(),
+    firestore.collection("users").doc(authUserId).get(),
+  ]);
+  const userData = userSnap.data() || {};
 
   if (!companySnap.exists) {
     throw new HttpsError("not-found", "Company not found.");
@@ -3283,7 +3300,31 @@ exports.updateCompanyAdminFlags = functions.https.onCall(async (data, context) =
     responseCompany.needToVerify = false;
   }
 
-  if (!Object.prototype.hasOwnProperty.call(updates, "hideFromBrowse") && updates.verified !== true) {
+  if (Object.prototype.hasOwnProperty.call(payload, "customerLimitOverride")) {
+    const { mode, throughDate } = payload.customerLimitOverride || {};
+    if (!["off", "on", "until"].includes(mode)) {
+      throw new HttpsError("invalid-argument", "Choose Off, On, or Until Date for the customer limit override.");
+    }
+
+    const override = { mode };
+    if (mode === "until") {
+      if (typeof throughDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(throughDate)) {
+        throw new HttpsError("invalid-argument", "Choose a valid end date for the customer limit override.");
+      }
+      const timeZone = companyTimeZone(companySnap.data());
+      calendarDate(throughDate, timeZone, 0);
+      const expiresAtMillis = calendarDate(addCalendarDays(throughDate, 1), timeZone, 0).getTime();
+      if (expiresAtMillis <= Date.now()) {
+        throw new HttpsError("invalid-argument", "Choose today or a future date in the company time zone.");
+      }
+      Object.assign(override, { throughDate, expiresAtMillis, timeZone });
+    }
+
+    updates.customerLimitOverride = override;
+    responseCompany.customerLimitOverride = override;
+  }
+
+  if (Object.keys(responseCompany).length === 0) {
     throw new HttpsError("invalid-argument", "No supported company flag was provided.");
   }
 
@@ -5897,6 +5938,20 @@ exports.updateRecurringRouteOrderPermanently = recurringCallable("routeOrder", a
 
   reordered.push(...remaining);
 
+  const currentRouteIds = new Set(getRecurringRouteRssIds(routeData, getRecurringRouteOrder(routeData)));
+  const reader = {get: ref => ref.get()};
+  await Promise.all(reordered.filter(stop => !currentRouteIds.has(stop.recurringServiceStopId)).map(async stop => {
+    const saved = await db.collection("companies").doc(companyId)
+      .collection("recurringServiceStop").doc(stop.recurringServiceStopId).get();
+    await assertRoutingPaymentReady(db, reader, companyId, {
+      customerId: stop.customerId,
+      serviceLocationId: stop.locationId,
+      ...saved.data(),
+      day: routeData.day,
+      techId: routeData.techId,
+    });
+  }));
+
   // 5. Rewrite order indexes
   const finalRecurring = reordered.map((r, index) => ({
     ...r,
@@ -6157,6 +6212,7 @@ async function assignRecurringServiceStopsToPlannedRoute({
       },
     ])
   );
+  await Promise.all([...updatedRSSById.values()].map(stop => assertRoutingPaymentReady(db, transaction, companyId, stop)));
   const routeDocs = routesSnap.docs;
   const preferredDestinationRouteDoc = preferredDestinationRouteId
     ? routeDocs.find((routeDoc) => routeDoc.id === preferredDestinationRouteId) || null
@@ -6968,6 +7024,11 @@ exports.updateRecurringServiceStop = recurringCallable("update", async (data, co
     delete normalizedRecurringServiceStop.lastCreated;
 
     const syncRoute = receivedData.syncRoute !== false;
+    const updatedRSS = {...previousRSS, ...normalizedRecurringServiceStop};
+    if (syncRoute || receivedData.assigningRoute === true || previousRSS.customerId !== updatedRSS.customerId ||
+        previousRSS.serviceLocationId !== updatedRSS.serviceLocationId) {
+      await assertRoutingPaymentReady(db, {get: ref => ref.get()}, companyId, updatedRSS);
+    }
 
     const today = serviceStopUpdateStartDate(receivedData.futureServiceStopsStartAt);
     const todayTimestamp = admin.firestore.Timestamp.fromDate(today);

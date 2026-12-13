@@ -83,6 +83,7 @@ const renderStop = (enabledFlags = [], state) => {
       }}>
         <Routes>
           <Route path="/company/serviceStops/detail/:serviceStopId" element={<ServiceStopDetails />} />
+          <Route path="/company/sales/agreements/:agreementId" element={<h1>Agreement destination</h1>} />
           <Route path="/company/serviceStops" element={<h1>Service Stops</h1>} />
           <Route path="/company/jobs/detail/:jobId/:section" element={<Destination />} />
         </Routes>
@@ -230,7 +231,61 @@ test('shows the saved paper survey details by body of water on the service agree
   expect(within(screen.getByRole('heading', { name: 'Main Pool' }).closest('section')).getByText('0')).toBeInTheDocument();
   const spa = within(screen.getByRole('heading', { name: 'Hot Spa' }).closest('section'));
   expect(spa.getByText('Visible staining')).toBeInTheDocument();
-  expect(spa.getByText('N/A')).toBeInTheDocument();
+  expect(spa.queryByText('Salt (ppm)')).not.toBeInTheDocument();
+  expect(screen.getByText('N/A')).toBeInTheDocument();
   expect(screen.getByText('$125.00')).toBeInTheDocument();
   expect(screen.getByText('Call after the site manager returns.')).toBeInTheDocument();
+});
+
+test('opens the linked service agreement from the service stop header', async () => {
+  mockPermissions = ['430'];
+  getDoc.mockImplementation(async (path) => snapshot(path.split('/').pop(),
+    path.endsWith('/serviceStops/visit')
+      ? { ...stop, jobId: '', customerId: 'customer', type: 'Service Agreement Estimate', serviceAgreementId: 'agreement' }
+      : path === 'salesAgreements/agreement'
+        ? { companyId: 'company', customerId: 'customer', title: 'Weekly Pool Care', status: 'draft' }
+        : null
+  ));
+  renderStop(['feature_flag_004']);
+  const openAgreement = await screen.findByRole('link', { name: 'Open Service Agreement' });
+  expect(openAgreement).toHaveAttribute('href', '/company/sales/agreements/agreement');
+  expect(screen.getByRole('link', { name: 'Connected: Weekly Pool Care' })).toBeInTheDocument();
+  fireEvent.click(openAgreement);
+  expect(await screen.findByRole('heading', { name: 'Agreement destination' })).toBeInTheDocument();
+});
+
+test('finds older agreement-side survey links on load and skips unrelated agreements', async () => {
+  mockPermissions = ['430', '432'];
+  getDoc.mockImplementation(async (path) => snapshot(path.split('/').pop(),
+    path.endsWith('/serviceStops/visit')
+      ? { ...stop, jobId: '', customerId: 'customer', type: 'Service Agreement Estimate', salesAgreementId: 'deleted' }
+      : null
+  ));
+  const original = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async (reference) => {
+    if (reference.path !== 'salesAgreements') return original(reference);
+    expect(reference.constraints).toEqual([['companyId', '==', 'company'], ['customerId', '==', 'customer']]);
+    return { docs: [
+      snapshot('other', { companyId: 'company', customerId: 'customer', sourceType: 'lead', sourceId: 'visit' }),
+      snapshot('other-company', { companyId: 'other', customerId: 'customer', inspectionServiceStopId: 'visit' }),
+      snapshot('old', { companyId: 'company', customerId: 'customer', estimateServiceStopId: 'visit', status: 'superseded', updatedAt: new Date('2026-11-12') }),
+      snapshot('current', { companyId: 'company', customerId: 'customer', inspectionServiceStopId: 'visit', status: 'sent', updatedAt: new Date('2026-11-10') }),
+    ] };
+  });
+  renderStop(['feature_flag_004']);
+  expect(await screen.findByRole('link', { name: 'Open Service Agreement' })).toHaveAttribute('href', '/company/sales/agreements/current');
+  expect(screen.queryByRole('link', { name: 'Create Service Agreement' })).not.toBeInTheDocument();
+});
+
+test('only looks up an agreement when the user can open the agreement detail', async () => {
+  getDoc.mockImplementation(async (path) => snapshot(path.split('/').pop(),
+    path.endsWith('/serviceStops/visit')
+      ? { ...stop, jobId: '', customerId: 'customer', type: 'Service Agreement Estimate', agreementId: 'agreement' }
+      : null
+  ));
+  renderStop(['feature_flag_004']);
+  await screen.findByRole('heading', { name: 'Service Agreement Survey Report' });
+  expect(screen.queryByRole('link', { name: 'Open Service Agreement' })).not.toBeInTheDocument();
+  expect(getDoc).not.toHaveBeenCalledWith('salesAgreements/agreement');
+  expect(getDocs).not.toHaveBeenCalledWith(expect.objectContaining({ path: 'salesAgreements' }));
 });

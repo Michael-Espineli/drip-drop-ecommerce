@@ -1,4 +1,5 @@
 import { COMPANY_PINNED_CATEGORY, DEFAULT_COMPANY_CATEGORY_ORDER, getNav } from './index';
+import { getCompanyPermissionIds } from '../utils/companyPermissionAccess';
 
 const companyItems = Object.values(getNav('Company')).flat().filter((item) => item.path !== '/company/setup-guide');
 const companyPaths = new Set(companyItems.map((item) => item.path));
@@ -16,10 +17,10 @@ export const normalizeNavigationOrder = (savedOrder) => [...new Set([
 export const normalizeBookmarkPaths = (paths) => normalizePaths(paths, bookmarkPaths);
 export const normalizeAllTheRestPaths = (paths) => normalizePaths(paths, companyPaths);
 
-export const canShowCompanyNavigationItem = (item, { companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled }) => {
-    const permissions = [item.permissionId, ...(item.permissionIds || [])].filter(Boolean);
+export const canShowCompanyNavigationItem = (item, { companyRoleLoaded, companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled }) => {
+    const permissions = getCompanyPermissionIds(item);
     const featureFlags = [item.featureFlagId, ...(item.featureFlagIds || [])].filter(Boolean);
-    return (permissions.length === 0 || companyRoleLoading || permissions.some((id) => hasCompanyPermission(id))) &&
+    return (permissions.length === 0 || (!companyRoleLoading && companyRoleLoaded !== false && permissions.some((id) => hasCompanyPermission(id)))) &&
         (featureFlags.length === 0 || (featureFlagsLoaded && featureFlags.every((id) => isFeatureEnabled(id))));
 };
 

@@ -11,7 +11,8 @@ process.env.SEND_GRID_COMPANY_USER_INVITE_TEMPLATE_ID = "test-company-invite";
 const sgMail = require("@sendgrid/mail");
 const messages = [];
 sgMail.send = async message => { messages.push(message); return [{}]; };
-const { sendCompanyUserInviteEmailInternal, sendInvoiceEmail } = require("./sendGrid/general");
+const { getPublicServiceAgreement, getServiceAgreementEmailStatus, sendServiceAgreementEmail, sendCompanyUserInviteEmailInternal, sendInvoiceEmail } = require("./sendGrid/general");
+const { createCompanyEmailVerification } = require("./companyEmailVerification");
 
 test("only the company's verified mailbox can override the platform sender", (t) => {
   const senders = process.env.SEND_GRID_COMPANY_FROM_EMAILS;
@@ -68,6 +69,94 @@ test("customer delivery responds to flag changes without a cached live mode", as
   db.set("featureFlags/feature_flag_012", { enabled: false });
   assert.equal((await resolveEmailDeliveryRecipient("client@example.test")).actualTo, "mespineli@dripdrop-poolapp.com");
 });
+test("agreement senders can check company email availability without reading the settings", async () => {
+  const companyId = "agreement-company";
+  const settingsPath = `companies/${companyId}/settings/emailConfiguration`;
+  const data = { companyId };
+  const auth = { uid: "agreement-sender" };
+  db.set(`companies/${companyId}`, { ownerId: "agreement-owner" });
+  db.set(`companies/${companyId}/roles/sender`, { permissionIdList: ["438"] });
+  db.set(`users/${auth.uid}/userAccess/${companyId}`, { active: true, roleId: "sender" });
+
+  await assert.rejects(getServiceAgreementEmailStatus.run({ data }), { code: "unauthenticated" });
+  await assert.rejects(getServiceAgreementEmailStatus.run({ data, auth: { uid: "other-company-user" } }), { code: "permission-denied" });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), { enabled: false, senderVerified: false });
+
+  const replyToEmail = "office@example.test";
+  db.set(settingsPath, { emailIsOn: true, replyToEmail });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), { enabled: false, senderVerified: false });
+  db.set(settingsPath, { emailIsOn: true, replyToEmail, verifiedReplyToEmail: replyToEmail, sendGridVerifiedEmail: replyToEmail });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), { enabled: true, senderVerified: true });
+  db.set(settingsPath, { emailIsOn: false, replyToEmail, verifiedReplyToEmail: replyToEmail, sendGridVerifiedEmail: replyToEmail });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), { enabled: false, senderVerified: true });
+});
+
+test("agreement sends use the current verified From and Reply-To through a pending sender replacement", async () => {
+  const companyId = "test-agreement-delivery";
+  const agreementId = "test-agreement";
+  const settings = `companies/${companyId}/settings/emailConfiguration`;
+  const auth = { uid: "test-agreement-owner" };
+  const prior = "current@example.test";
+  const replacement = "replacement@example.test";
+  db.set(`companies/${companyId}`, { ownerId: auth.uid, name: "Test Pool Company" });
+  db.set(`companies/${companyId}/customers/guest`, { firstName: "Test", email: "customer@example.test" });
+  db.set(`salesAgreements/${agreementId}`, {
+    companyId, customerId: "guest", status: "draft", customerName: "Test Customer", email: "customer@example.test",
+    terms: "Test terms", lineItems: [{ name: "Test service", quantity: 1, totalAmountCents: 10000 }],
+  });
+  db.set("featureFlags/feature_flag_012", { enabled: false });
+  let code;
+  let now = Date.now();
+  const verify = createCompanyEmailVerification({
+    db, secret: "test-key", now: () => now, verifySender: async () => true,
+    send: async message => { code = message.text.match(/\b\d{6}\b/)[0]; },
+    resolveDelivery: email => ({ actualTo: email }),
+  });
+  const request = data => verify({ auth, data: { companyId, ...data } });
+  const sendAgreement = () => sendServiceAgreementEmail.run({ companyId, agreementId }, { auth });
+  const first = await request({ action: "request", email: prior });
+  await request({ action: "confirm", challengeId: first.challengeId, code });
+  db.set(settings, { emailIsOn: true }, { merge: true });
+  await sendAgreement();
+  assert.equal(messages.at(-1).to, "mespineli@dripdrop-poolapp.com");
+  assert.equal(messages.at(-1).from, prior);
+  assert.equal(messages.at(-1).replyTo, prior);
+
+  now += 60_000;
+  const pending = await request({ action: "request", email: replacement });
+  await sendAgreement();
+  assert.equal(messages.at(-1).from, prior);
+  assert.equal(messages.at(-1).replyTo, prior);
+  await request({ action: "confirm", challengeId: pending.challengeId, code });
+  await sendAgreement();
+  const message = messages.at(-1);
+  const headers = require("@sendgrid/helpers").classes.Mail.create(message).toJSON();
+  assert.equal(headers.from.email, replacement);
+  assert.equal(headers.reply_to.email, replacement);
+  assert.equal(headers.personalizations[0].to[0].email, "mespineli@dripdrop-poolapp.com");
+  assert.ok(message.dynamicTemplateData.claimAccountUrl);
+  assert.equal(message.dynamicTemplateData.primaryCustomerUrl, message.dynamicTemplateData.agreementUrl);
+  const review = new URL(message.dynamicTemplateData.primaryCustomerUrl);
+  assert.equal(review.pathname, `/customer/service-agreements/${agreementId}`);
+  const result = await getPublicServiceAgreement.run({ agreementId, ...Object.fromEntries(review.searchParams) });
+  assert.equal(result.agreement.customerName, "Test Customer");
+});
+test("chemical labels resolve for the linked homeowner and for valid guest links", async () => {
+  const agreementId = "chemical-terms-test";
+  db.set(`salesAgreements/${agreementId}`, { companyId: "chemical-company", customerUserId: "home", email: "home@example.test", status: "accepted",
+    separatelyBilledChemicalIds: ["draft-only"], acceptedSnapshot: { chemicalTerms: {
+      separatelyBilledChemicalIds: ["chlorine-alias"], customerPurchasedChemicalIds: ["universal-tablets", "missing-template"],
+    } }, emailDelivery: { reviewAccessToken: "review-token" } });
+  db.set("companies/chemical-company/settings/dosages/dosages/chlorine", { name: "Liquid chlorine", dosageTemplateId: "chlorine-alias" });
+  db.set("universal/settings/dosageTemplates/universal-tablets", { name: "Chlorine tablets" });
+  const { chemicalLabels } = await getPublicServiceAgreement.run({ agreementId, chemicalLabelsOnly: true }, { auth: { uid: "home" } });
+  assert.deepEqual(chemicalLabels.separatelyBilledChemicalNames, ["Liquid chlorine"]);
+  assert.deepEqual(chemicalLabels.customerPurchasedChemicalNames, ["Chlorine tablets"]);
+  const { agreement } = await getPublicServiceAgreement.run({ agreementId, accessToken: "review-token", email: "home@example.test" });
+  assert.deepEqual(agreement.customerPurchasedChemicalNames, ["Chlorine tablets"]);
+  assert.equal(agreement.customerPurchasedChemicalNamesUnavailable, true);
+  await assert.rejects(getPublicServiceAgreement.run({ agreementId, chemicalLabelsOnly: true }, { auth: { uid: "other", token: { email_verified: true, email: "home@example.test" } } }), { code: "permission-denied" });
+});
 test("the company invitation sender delivers live while customer messages remain redirected", async () => {
   db.set("featureFlags/feature_flag_012", { enabled: false });
   const result = await sendCompanyUserInviteEmailInternal({
@@ -82,7 +171,7 @@ test("the company invitation sender delivers live while customer messages remain
 
 test("legacy invoices keep the billed company's recipient and use the issuing company's reply inbox", async () => {
   db.set("companies/issuer", { ownerId: "issuer-owner", email: "office@issuer.test" });
-  db.set("companies/issuer/settings/emailConfiguration", { emailIsOn: true, replyToEmail: "billing@issuer.test", verifiedReplyToEmail: "billing@issuer.test" });
+  db.set("companies/issuer/settings/emailConfiguration", { emailIsOn: true, replyToEmail: "billing@issuer.test", verifiedReplyToEmail: "billing@issuer.test", sendGridVerifiedEmail: "billing@issuer.test" });
   db.set("companies/billed", { ownerId: "billed-owner", email: "office@billed.test" });
   db.set("invoices/legacy", { senderId: "issuer", receiverId: "billed" });
   await assert.rejects(sendInvoiceEmail.run({ invoiceId: "legacy" }, {}), { code: "unauthenticated" });

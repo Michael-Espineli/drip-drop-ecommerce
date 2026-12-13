@@ -51,3 +51,19 @@ test('release is disabled until server readiness passes and financial readers ca
   fireEvent.click(screen.getByRole('button', {name: 'Release First Service'}));
   await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({action: 'release', agreementId: 'agreement'})));
 });
+
+test('a billing manager can require the first payment before routing', async () => {
+  command.mockImplementation(async payload => {
+    if (payload.action === 'setRoutingPaymentRequirement') {
+      state = {...state, paymentRequiredBeforeRouting: payload.required, routingPaymentBlocked: payload.required};
+    }
+    return {data: state};
+  });
+  mount();
+  const required = screen.getByRole('checkbox', {name: 'Require first payment before routing'});
+  await waitFor(() => expect(required).toBeEnabled());
+  fireEvent.click(required);
+  expect(await screen.findByText('Routing is waiting for the first payment.')).toBeInTheDocument();
+  expect(required).toBeChecked();
+  expect(command).toHaveBeenCalledWith(expect.objectContaining({action: 'setRoutingPaymentRequirement', required: true}));
+});

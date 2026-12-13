@@ -6,8 +6,9 @@ import { httpsCallable } from "firebase/functions";
 import { Context } from "../../../../context/AuthContext";
 import EmailConfiguration from "./EmailConfiguration";
 
+let mockFirebaseEnvironment;
 jest.mock("../../../../context/AuthContext", () => ({ Context: require("react").createContext() }));
-jest.mock("../../../../utils/config", () => ({ db: {}, functions: {} }));
+jest.mock("../../../../utils/config", () => ({ db: {}, functions: {}, get firebaseEnvironment() { return mockFirebaseEnvironment; } }));
 jest.mock("firebase/functions", () => ({ httpsCallable: jest.fn() }));
 jest.mock("react-hot-toast", () => ({ __esModule: true, default: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("firebase/firestore", () => ({
@@ -21,8 +22,9 @@ const record = (id, data) => ({ id, data: () => data });
 let batch;
 beforeEach(() => {
   jest.clearAllMocks();
+  mockFirebaseEnvironment = "production";
   getDoc.mockResolvedValue({ exists: () => true, data: () => ({
-    emailIsOn: true, replyToEmail: "office@example.test", verifiedReplyToEmail: "office@example.test",
+    emailIsOn: true, replyToEmail: "office@example.test", verifiedReplyToEmail: "office@example.test", sendGridVerifiedEmail: "office@example.test",
   }) });
   getDocs.mockImplementation(ref => Promise.resolve(ref.endsWith("/customers")
     ? snapshot([record("new", { firstName: "New", lastName: "Customer", active: true }), record("off", { firstName: "Off", lastName: "Customer", active: true })])
@@ -31,9 +33,10 @@ beforeEach(() => {
   writeBatch.mockReturnValue(batch);
   setDoc.mockResolvedValue(undefined);
 });
-async function open() {
+async function open({ verified = true } = {}) {
   render(<MemoryRouter><Context.Provider value={{ recentlySelectedCompany: "company", recentlySelectedCompanyName: "Pool Company" }}><EmailConfiguration /></Context.Provider></MemoryRouter>);
-  await screen.findByRole("row", { name: /New Customer/ });
+  if (verified) await screen.findByRole("row", { name: /New Customer/ });
+  else await screen.findByRole("heading", { name: "Verify your company email with SendGrid" });
 }
 const customerToggle = name => within(screen.getByRole("row", { name: new RegExp(name) })).getByRole("button");
 
@@ -88,19 +91,49 @@ test("an old enabled setting stays off until the company verifies its inbox and 
     .mockResolvedValueOnce({ data: { challengeId: "challenge", email: "office@example.test" } })
     .mockResolvedValueOnce({ data: { verifiedReplyToEmail: "office@example.test", emailIsOn: false } });
   httpsCallable.mockReturnValue(verify);
-  await open();
-  const toggle = screen.getByRole("button", { name: "Toggle company email sending" });
-  expect(toggle).toBeDisabled();
-  expect(toggle).toHaveAttribute("aria-pressed", "false");
-  fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
-  expect(verify).toHaveBeenCalledWith({ action: "request", companyId: "company", email: "office@example.test" });
+  await open({ verified: false });
+  expect(screen.queryByRole("button", { name: "Toggle company email sending" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Start SendGrid verification" }));
+  expect(verify).toHaveBeenCalledWith({ action: "request", companyId: "company", email: "office@example.test", register: true });
   fireEvent.change(await screen.findByLabelText("Code sent to office@example.test"), { target: { value: "012345" } });
-  fireEvent.click(screen.getByRole("button", { name: "Verify inbox" }));
+  fireEvent.click(screen.getByRole("button", { name: "Verify inbox and unlock settings" }));
   expect(verify).toHaveBeenCalledWith({ action: "confirm", companyId: "company", challengeId: "challenge", code: "012345" });
-  await waitFor(() => expect(toggle).toBeEnabled());
+  const toggle = await screen.findByRole("button", { name: "Toggle company email sending" });
+  expect(toggle).toBeEnabled();
   expect(setDoc).not.toHaveBeenCalled();
   expect(toggle).toHaveAttribute("aria-pressed", "false");
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
   expect(setDoc).toHaveBeenCalledWith("companies/company/settings/emailConfiguration", { emailIsOn: true, updatedAt: "timestamp" }, { merge: true });
+});
+
+test("a verified company can cancel a pending replacement without pausing email", async () => {
+  const verify = jest.fn()
+    .mockResolvedValueOnce({ data: { challengeId: "replacement", email: "new@example.test" } })
+    .mockResolvedValueOnce({ data: { canceled: true } });
+  httpsCallable.mockReturnValue(verify);
+  await open();
+  expect(screen.queryByLabelText("New company email address")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Change company email" }));
+  fireEvent.change(screen.getByLabelText("New company email address"), { target: { value: "new@example.test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Start SendGrid verification" }));
+  await screen.findByLabelText("Code sent to new@example.test");
+  expect(screen.getByText("Verified sender and reply-to: office@example.test")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Toggle company email sending" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel address change" }));
+  expect(verify).toHaveBeenLastCalledWith({ action: "cancel", companyId: "company", challengeId: "replacement" });
+  await screen.findByRole("button", { name: "Change company email" });
+  expect(screen.getByText("Verified sender and reply-to: office@example.test")).toBeInTheDocument();
+  expect(setDoc).not.toHaveBeenCalled();
+});
+
+test("development prefills the exact test inbox from Firebase instead of the legacy reply address", async () => {
+  mockFirebaseEnvironment = "development";
+  getDoc.mockResolvedValue({ exists: () => true, data: () => ({ replyToEmail: "old@example.test" }) });
+  const verify = jest.fn().mockResolvedValue({ data: { testInbox: "test-inbox@example.test" } });
+  httpsCallable.mockReturnValue(verify);
+  await open({ verified: false });
+  expect(verify).toHaveBeenCalledWith({ companyId: "company", action: "setup" });
+  expect(screen.getByLabelText("Company email address")).toHaveValue("test-inbox@example.test");
+  expect(screen.getByLabelText("Company email address")).toHaveAttribute("readonly");
 });

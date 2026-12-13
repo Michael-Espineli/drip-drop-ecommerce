@@ -177,6 +177,26 @@ const listView = (view, value = context()) => (
   </MemoryRouter>
 );
 
+test("the Personal dashboard shortcut opens only the signed-in admin's operations jobs", async () => {
+  const records = [
+    { ...job, adminId: "user-1" },
+    { ...job, id: "parts", internalId: "JOB-1043", operationStatus: "Waiting for Parts", assignedAdminId: "member-1" },
+    { ...job, id: "others", internalId: "JOB-1044", adminId: "other-user", adminName: "Alex Rivera" },
+    { ...job, id: "finished", internalId: "JOB-1045", operationStatus: "Finished", adminId: "user-1" },
+  ];
+  getDocs.mockImplementation(async (ref) => ref.path.endsWith("/workOrders") ? snapshot(records) : snapshot());
+  render(listView("operations?assignedTo=me", { ...context(), companyUserAccess: { companyUserDocId: "member-1" } }));
+
+  expect(await screen.findByText("JOB-1042")).toBeInTheDocument();
+  expect(screen.getByText("JOB-1043")).toBeInTheDocument();
+  expect(screen.queryByText("JOB-1044")).not.toBeInTheDocument();
+  expect(screen.queryByText("JOB-1045")).not.toBeInTheDocument();
+  expect(screen.getByText("Showing 2 of 2 jobs")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Company Wide" }));
+  expect(await screen.findByText("JOB-1044")).toBeInTheDocument();
+});
+
 test.each(["operations", "billing"])("%s: the job number and badge open comments without navigating, then closing restores the list", async (view) => {
   const listJob = { ...job, operationStatus: view === "billing" ? "Finished" : "Scheduled" };
   getDocs.mockImplementation(async (ref) => ref.path.endsWith("/workOrders") ? snapshot([listJob]) : ref.path.endsWith("/comments") ? snapshot([comment("open")]) : snapshot());

@@ -2059,25 +2059,34 @@ const CompanyUserDetails = () => {
         setIsSavingVehicleAccess(true);
         try {
             const allowPersonalVehicle = canUsePersonalRouteVehicle(routeVehicleAccess);
-            const payload = {
-                allowPersonalVehicle,
-                routeVehicleAccess,
-                personalVehicle: {
-                    nickName: personalVehicle.nickName.trim(),
-                    vehicalType: personalVehicle.vehicalType || "Car",
-                    year: personalVehicle.year.trim(),
-                    make: personalVehicle.make.trim(),
-                    model: personalVehicle.model.trim(),
-                    color: personalVehicle.color.trim(),
-                    plate: personalVehicle.plate.trim().toUpperCase(),
-                    miles: Number(personalVehicle.miles || 0),
-                },
+            const savedVehicle = buildPersonalVehicleForm(user);
+            const proposedVehicle = {
+                nickName: personalVehicle.nickName.trim(),
+                vehicalType: personalVehicle.vehicalType || "Car",
+                year: personalVehicle.year.trim(),
+                make: personalVehicle.make.trim(),
+                model: personalVehicle.model.trim(),
+                color: personalVehicle.color.trim(),
+                plate: personalVehicle.plate.trim().toUpperCase(),
+                miles: personalVehicle.miles === "" ? null : Number(personalVehicle.miles),
             };
-
-            await updateDoc(doc(db, "companies", recentlySelectedCompany, "companyUsers", user.id), payload);
+            if (proposedVehicle.miles !== null && (!Number.isFinite(proposedVehicle.miles) || proposedVehicle.miles < 0)) {
+                toast.error("Enter a valid, non-negative odometer reading.");
+                return;
+            }
+            const changes = Object.entries(proposedVehicle).filter(([field, value]) =>
+                String(value ?? "") !== String(savedVehicle[field] ?? ""));
+            const payload = { allowPersonalVehicle, routeVehicleAccess };
+            // A policy-only change must preserve odometer updates recorded after this page loaded.
+            const vehicleUpdates = Object.fromEntries(changes.map(([field, value]) => [`personalVehicle.${field}`, value]));
+            if (changes.some(([field]) => ["plate", "year", "make", "model"].includes(field))) {
+                for (const field of ["lastRouteId", "lastRouteDate", "lastRouteEndTime"]) vehicleUpdates[`personalVehicle.${field}`] = null;
+            }
+            await updateDoc(doc(db, "companies", recentlySelectedCompany, "companyUsers", user.id), { ...payload, ...vehicleUpdates });
             setUser((current) => ({
                 ...current,
                 ...payload,
+                ...(changes.length ? { personalVehicle: { ...current.personalVehicle, ...Object.fromEntries(changes) } } : {}),
             }));
             toast.success("Vehicle access updated.");
         } catch (error) {

@@ -1,6 +1,7 @@
 import WorkspaceSectionHeader from '../../../components/workspace/WorkspaceSectionHeader';
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
 import useCompanyRepairRequests from '../../../hooks/useCompanyRepairRequests';
+import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { collection, getDocs, query, Timestamp, where } from 'firebase/firestore';
@@ -207,10 +208,20 @@ const StatusPill = ({ children, tone = 'slate' }) => {
 };
 
 const OperationsDashboard = () => {
-    const { recentlySelectedCompany, recentlySelectedCompanyName } = useContext(Context);
+    const { recentlySelectedCompany, recentlySelectedCompanyName, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
+    const { can } = useCompanyPermissions();
+    const canViewJobs = can('20');
+    const canViewRepairs = can('30');
+    const canViewEquipment = can('60');
+    const canViewCustomers = can('10');
+    const canViewStops = can('240');
+    const canViewDailyBoard = can('210');
+    const canViewAgreements = featureFlagsLoaded && isFeatureEnabled('feature_flag_004') && (can('430') || can('404'));
+    const canViewBilling = can('400');
+    const canViewContracts = can('600');
     const [loading, setLoading] = useState(true);
     const [jobs, setJobs] = useState([]);
-    const { requests: repairRequests } = useCompanyRepairRequests(recentlySelectedCompany);
+    const { requests: repairRequests } = useCompanyRepairRequests(canViewRepairs ? recentlySelectedCompany : null);
     const [equipmentDue, setEquipmentDue] = useState([]);
     const [serviceStopsWindow, setServiceStopsWindow] = useState([]);
     const [operationsServiceStops, setOperationsServiceStops] = useState([]);
@@ -225,6 +236,13 @@ const OperationsDashboard = () => {
             return;
         }
 
+        let cancelled = false;
+        const load = (allowed, read) => allowed
+            ? read().catch(error => {
+                console.warn("Unable to load one Operations Dashboard source:", error);
+                return { docs: [] };
+            })
+            : { docs: [] };
         const fetchData = async () => {
             setLoading(true);
             try {
@@ -240,22 +258,20 @@ const OperationsDashboard = () => {
                     billingSubscriptionsSnap,
                     contractsSnap,
                 ] = await Promise.all([
-                    getDocs(query(collection(db, 'companies', recentlySelectedCompany, 'workOrders'), where('operationStatus', 'in', activeJobStatuses))),
-                    getDocs(collection(db, 'companies', recentlySelectedCompany, 'equipment')),
-                    getDocs(collection(db, 'companies', recentlySelectedCompany, 'customers')).catch((customerError) => {
-                        console.warn("Unable to load customers for equipment maintenance dashboard count:", customerError);
-                        return { docs: [] };
-                    }),
-                    getDocs(query(
+                    load(canViewJobs, () => getDocs(query(collection(db, 'companies', recentlySelectedCompany, 'workOrders'), where('operationStatus', 'in', activeJobStatuses)))),
+                    load(canViewEquipment, () => getDocs(collection(db, 'companies', recentlySelectedCompany, 'equipment'))),
+                    load(canViewEquipment && canViewCustomers, () => getDocs(collection(db, 'companies', recentlySelectedCompany, 'customers'))),
+                    load(canViewStops, () => getDocs(query(
                         collection(db, 'companies', recentlySelectedCompany, 'serviceStops'),
                         where('serviceDate', '>=', todayStart),
                         where('serviceDate', '<', nextSevenDaysEnd)
-                    )),
-                    getDocs(collection(db, 'companies', recentlySelectedCompany, 'recurringServiceStop')),
-                    getDocs(query(collection(db, salesCollectionNames.agreements), where('companyId', '==', recentlySelectedCompany))),
-                    getDocs(query(collection(db, salesCollectionNames.billingSubscriptions), where('companyId', '==', recentlySelectedCompany))),
-                    getDocs(query(collection(db, 'contracts'), where('senderId', '==', recentlySelectedCompany))),
+                    ))),
+                    load(canViewStops && canViewAgreements, () => getDocs(collection(db, 'companies', recentlySelectedCompany, 'recurringServiceStop'))),
+                    load(canViewStops && canViewAgreements, () => getDocs(query(collection(db, salesCollectionNames.agreements), where('companyId', '==', recentlySelectedCompany)))),
+                    load(canViewStops && canViewAgreements && canViewBilling, () => getDocs(query(collection(db, salesCollectionNames.billingSubscriptions), where('companyId', '==', recentlySelectedCompany)))),
+                    load(canViewContracts, () => getDocs(query(collection(db, 'contracts'), where('senderId', '==', recentlySelectedCompany)))),
                 ]);
+                if (cancelled) return;
                 const customerActiveById = buildCustomerActiveById(
                     customersSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() }))
                 );
@@ -274,12 +290,13 @@ const OperationsDashboard = () => {
             } catch (error) {
                 console.error("Error fetching operations dashboard data:", error);
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
 
         fetchData();
-    }, [recentlySelectedCompany]);
+        return () => { cancelled = true; };
+    }, [recentlySelectedCompany, canViewJobs, canViewEquipment, canViewCustomers, canViewStops, canViewAgreements, canViewBilling, canViewContracts]);
 
     const openRepairs = useMemo(() => repairRequests.filter((request) => (
         isOpenRepairRequestStatus(request.status)
@@ -439,7 +456,7 @@ const OperationsDashboard = () => {
                     title="Operations Dashboard"
                     eyebrow={recentlySelectedCompanyName || 'Selected company'}
                     description="Workload, dispatch pressure, repair intake, equipment due, and scheduling handoffs."
-                    actions={<Link to="/company/recurring-service-stops/create" className="w-fit rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700">
+                    actions={can("242") && <Link to="/company/recurring-service-stops/create" className="w-fit rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700">
                         New Recurring Service Stop
                     </Link>}
                 />
@@ -456,17 +473,17 @@ const OperationsDashboard = () => {
                         <div className="mt-5 grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start">
                             <div className="space-y-5">
                                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                                    <PulseMetric to="/company/jobs" icon={BriefcaseIcon} label="Active Jobs" value={jobs.length} helper={`${jobBuckets["In Progress"] || 0} in progress`} tone="amber" />
-                                    <PulseMetric to="/company/repair-requests" icon={WrenchScrewdriverIcon} label="Open Repairs" value={openRepairs.length} helper="repair intake" tone={openRepairs.length ? 'rose' : 'emerald'} />
-                                    <PulseMetric to="/company/route-day-management" icon={CalendarDaysIcon} label="Stops Today" value={serviceStopsToday.length} helper={`${todayStopSummary.open} open`} tone="blue" />
-                                    <PulseMetric to="/company/route-day-management" icon={MapPinIcon} label="Non Route Stops" value={operationsServiceStops.length} helper="today + next 7 days" tone="blue" />
-                                    <PulseMetric to="/company/equipment/needs-maintenance" icon={FaSwimmingPool} label="Equipment Due" value={equipmentDue.length} helper="maintenance due now" tone={equipmentDue.length ? 'amber' : 'emerald'} />
+                                    {canViewJobs && <PulseMetric to="/company/jobs" icon={BriefcaseIcon} label="Active Jobs" value={jobs.length} helper={`${jobBuckets["In Progress"] || 0} in progress`} tone="amber" />}
+                                    {canViewRepairs && <PulseMetric to="/company/repair-requests" icon={WrenchScrewdriverIcon} label="Open Repairs" value={openRepairs.length} helper="repair intake" tone={openRepairs.length ? 'rose' : 'emerald'} />}
+                                    {canViewStops && <PulseMetric to={canViewDailyBoard ? "/company/route-day-management" : "/company/serviceStops"} icon={CalendarDaysIcon} label="Stops Today" value={serviceStopsToday.length} helper={`${todayStopSummary.open} open`} tone="blue" />}
+                                    {canViewStops && <PulseMetric to={canViewDailyBoard ? "/company/route-day-management" : "/company/serviceStops"} icon={MapPinIcon} label="Non Route Stops" value={operationsServiceStops.length} helper="today + next 7 days" tone="blue" />}
+                                    {canViewEquipment && <PulseMetric to="/company/equipment/needs-maintenance" icon={FaSwimmingPool} label="Equipment Due" value={equipmentDue.length} helper="maintenance due now" tone={equipmentDue.length ? 'amber' : 'emerald'} />}
                                 </div>
 
-                                <TodayStopBar summary={todayStopSummary} completionPercent={todayCompletionPercent} />
+                                {canViewStops && <TodayStopBar summary={todayStopSummary} completionPercent={todayCompletionPercent} />}
                             </div>
 
-                            <div className="w-full space-y-3 xl:self-start xl:justify-self-end">
+                            {canViewJobs && <div className="w-full space-y-3 xl:self-start xl:justify-self-end">
                                 <div className="flex items-center justify-between gap-3">
                                     <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Job Statuses</h3>
                                     <span className="text-xs font-semibold text-slate-400">{jobs.length} active</span>
@@ -480,7 +497,7 @@ const OperationsDashboard = () => {
                                         tone={status === 'In Progress' ? 'emerald' : status === 'Estimate Pending' ? 'blue' : 'amber'}
                                     />
                                 ))}
-                            </div>
+                            </div>}
                         </div>
                     </div>
                 </section>
@@ -488,7 +505,7 @@ const OperationsDashboard = () => {
                 <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_390px]">
                     <div className="space-y-5">
                         <div className="grid gap-5 lg:grid-cols-2">
-                            <ListCard title="Needs Routing" helper="Accepted service agreements without a recurring stop match" to="/company/recurringServiceStop">
+                            {canViewStops && canViewAgreements && <ListCard title="Needs Routing" helper="Accepted service agreements without a recurring stop match" to="/company/recurringServiceStop">
                                 {agreementsNeedRouting.length === 0 ? (
                                     <EmptyRow>No accepted service agreements waiting on recurring routing.</EmptyRow>
                                 ) : agreementsNeedRouting.map((agreement) => {
@@ -509,9 +526,9 @@ const OperationsDashboard = () => {
                                         </Link>
                                     );
                                 })}
-                            </ListCard>
+                            </ListCard>}
 
-                            <ListCard title="Accepted Estimates To Schedule" helper="Accepted work that still needs a date or route" to="/company/jobs">
+                            {(canViewJobs || canViewContracts) && <ListCard title="Accepted Estimates To Schedule" helper="Accepted work that still needs a date or route" to={canViewJobs ? "/company/jobs" : undefined}>
                                 {acceptedEstimatesNeedScheduling.length === 0 ? (
                                     <EmptyRow>No accepted estimates waiting to be scheduled.</EmptyRow>
                                 ) : acceptedEstimatesNeedScheduling.map((estimate) => (
@@ -526,11 +543,11 @@ const OperationsDashboard = () => {
                                         </div>
                                     </Link>
                                 ))}
-                            </ListCard>
+                            </ListCard>}
                         </div>
 
                         <div className="grid gap-4 lg:grid-cols-2">
-                            <ListCard title="Upcoming Non Route Service Stops" helper={`${operationsStopsToday.length} today - ${operationsStopsNextSevenDays.length} in the next 7 days`} to="/company/serviceStops">
+                            {canViewStops && <ListCard title="Upcoming Non Route Service Stops" helper={`${operationsStopsToday.length} today - ${operationsStopsNextSevenDays.length} in the next 7 days`} to="/company/serviceStops">
                                 {previewOperationsStops.length === 0 ? (
                                     <EmptyRow>No non-recurring service stops scheduled today or in the next 7 days.</EmptyRow>
                                 ) : previewOperationsStops.map((stop) => {
@@ -548,9 +565,9 @@ const OperationsDashboard = () => {
                                     </Link>
                                     );
                                 })}
-                            </ListCard>
+                            </ListCard>}
 
-                            <ListCard title="Repair Requests" helper="Open repair pressure" to="/company/repair-requests">
+                            {canViewRepairs && <ListCard title="Repair Requests" helper="Open repair pressure" to="/company/repair-requests">
                                 {recentRepairs.length === 0 ? (
                                     <EmptyRow>No open repair requests.</EmptyRow>
                                 ) : recentRepairs.map((request) => (
@@ -564,12 +581,12 @@ const OperationsDashboard = () => {
                                         </div>
                                     </Link>
                                 ))}
-                            </ListCard>
+                            </ListCard>}
                         </div>
                     </div>
 
                     <aside className="space-y-4">
-                        <ListCard title="Equipment Due" helper="Maintenance and service attention" to="/company/equipment/needs-maintenance">
+                        {canViewEquipment && <ListCard title="Equipment Due" helper="Maintenance and service attention" to="/company/equipment/needs-maintenance">
                             {dueEquipment.length === 0 ? (
                                 <EmptyRow>No equipment due right now.</EmptyRow>
                             ) : dueEquipment.map((equipment) => (
@@ -583,9 +600,9 @@ const OperationsDashboard = () => {
                                     </div>
                                 </Link>
                             ))}
-                        </ListCard>
+                        </ListCard>}
 
-                        <ListCard title="Today" helper="Non-recurring service stop workload" to="/company/serviceStops">
+                        {canViewStops && <ListCard title="Today" helper="Non-recurring service stop workload" to="/company/serviceStops">
                             {operationsStopsToday.length === 0 ? (
                                 <EmptyRow>No non-recurring service stops scheduled today.</EmptyRow>
                             ) : operationsStopsToday.slice(0, 8).map((stop) => (
@@ -599,7 +616,7 @@ const OperationsDashboard = () => {
                                     </div>
                                 </Link>
                             ))}
-                        </ListCard>
+                        </ListCard>}
                     </aside>
                 </section>
             </div>

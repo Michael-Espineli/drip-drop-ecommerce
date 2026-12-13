@@ -9,6 +9,7 @@ export const TESTER_STRIPS_FEATURE_FLAG_ID = 'feature_flag_018';
 export const ACCOUNTING_MODE_FEATURE_FLAG_ID = 'feature_flag_019';
 export const QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID = 'feature_flag_020';
 export const PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID = 'feature_flag_021';
+export const CHEMICAL_DISPENSERS_FEATURE_FLAG_ID = 'feature_flag_022';
 export const MAX_FEATURE_FLAG_INDEX = 100;
 
 export class FeatureFlag {
@@ -63,6 +64,7 @@ export class FeatureFlag {
         19: 'Accounting Mode',
         20: 'QuickBooks Sandbox Preview',
         21: 'Performance History Upload',
+        22: 'Chemical Dispensers and Deliveries',
       }[index] || ''
     );
   }
@@ -92,6 +94,7 @@ export class FeatureFlag {
         19: 'Enables the company Accounting workspace when Sales is enabled.',
         20: 'Enables read-only QuickBooks Online sandbox previews and invoice backfill review in development.',
         21: 'Enables the Murdock Pool Service technician performance history importer.',
+        22: 'Enables chemical dispenser tracking, site drum stock, and delivery requests.',
       }[index] || ''
     );
   }
@@ -104,7 +107,7 @@ export class FeatureFlag {
       key: id,
       name: FeatureFlag.defaultName(index),
       description: FeatureFlag.defaultDescription(index),
-      enabled,
+      enabled: index === 22 ? false : enabled,
       releaseDate: null,
       index,
       createdAt: timestamp,

@@ -112,6 +112,32 @@ test('keeps rows visible while the subscription plan document loads', async () =
     expect(screen.getByRole('row', { name: /Ben Brown/ })).toBeInTheDocument();
 });
 
+test('waives the customer limit on request and restores the upgrade notice when the waiver expires', async () => {
+    jest.useFakeTimers();
+    try {
+        getDocs.mockImplementation(async (ref) => {
+            if (ref.endsWith('/subscriptions')) return snapshot([{ id: 'sub', dripDropSubscriptionId: 'plan' }]);
+            return snapshot(ref.endsWith('/customers') ? customers : []);
+        });
+        getDoc.mockResolvedValue({ exists: () => true, data: () => ({ features: [{ name: 'customerCount', limit: 1 }] }) });
+        const view = render(page({ customerLimitOverride: { mode: 'on' } }));
+        await screen.findByRole('row', { name: /Amy Adams/ });
+        await waitFor(() => expect(screen.queryByText('Loading customer details...')).not.toBeInTheDocument());
+        expect(screen.queryByText('Upgrade Required')).not.toBeInTheDocument();
+
+        view.rerender(page({ customerLimitOverride: { mode: 'off' } }));
+        expect(screen.getByText('Upgrade Required')).toBeInTheDocument();
+
+        view.rerender(page({ customerLimitOverride: { mode: 'until', expiresAtMillis: Date.now() + 5000 } }));
+        expect(screen.queryByText('Upgrade Required')).not.toBeInTheDocument();
+        act(() => jest.advanceTimersByTime(5000));
+        expect(screen.getByText('Upgrade Required')).toBeInTheDocument();
+        expect(screen.getByRole('row', { name: /Ben Brown/ })).toBeInTheDocument();
+    } finally {
+        jest.useRealTimers();
+    }
+});
+
 test('search, status, and regional filters keep working without reloading customers or subscriptions', async () => {
     const view = render(page());
     await screen.findByRole('row', { name: /Amy Adams/ });

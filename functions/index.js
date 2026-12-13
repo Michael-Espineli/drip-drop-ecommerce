@@ -32,6 +32,7 @@ exports.deliverScheduledIosAlerts = onSchedule('every 1 minutes', iosAlertPush.p
 const poolHistory = require('./publicPoolHistory').createPublicPoolHistory(db);
 exports.managePoolHistoryShare = onCall(poolHistory.manage);
 exports.getPublicPoolHistory = onCall(poolHistory.read);
+exports.manageFieldServiceAgreement = onCall(require('./fieldServiceAgreement').createFieldServiceAgreement(db));
 
 const firebaseProject = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
 if (firebaseProject === 'the-pool-app-dev') {
@@ -199,6 +200,7 @@ const createCompanyRepairRequestCreatedAlert = async ({ companyId, repairRequest
 //---------------- General Functions --------------------
 //send Grid
 const sendGridGeneral = require('./sendGrid/general');
+exports.getServiceAgreementEmailStatus = sendGridGeneral.getServiceAgreementEmailStatus;
 exports.sendServiceAgreementEmail = sendGridGeneral.sendServiceAgreementEmail;
 exports.getPublicServiceAgreement = sendGridGeneral.getPublicServiceAgreement;
 exports.getPublicServiceAgreementInspectionReport = sendGridGeneral.getPublicServiceAgreementInspectionReport;
@@ -571,6 +573,7 @@ exports.createJobSalesInvoice = require('./jobBilling').createJobSalesInvoice;
 
 exports.ensureOwnTechnicianRoute = require("./technicianWork").ensureOwnTechnicianRoute;
 exports.updateRouteMileage = onCall(require("./routeMileage").createRouteMileage(db));
+exports.manageChemicalDispensers = onCall(require("./chemicalDispensers").createChemicalDispensers(db));
 
 // Personal, read-only paysheet; identity comes from Firebase Auth.
 exports.getTechnicianPaysheet = onCall({ timeoutSeconds: 120 }, require("./technicianPaysheet").createTechnicianPaysheet(admin.firestore()));
@@ -600,6 +603,7 @@ const serviceOnboarding = require('./serviceOnboarding');
 exports.manageServiceOnboarding = serviceOnboarding.manageServiceOnboarding;
 exports.onServiceOnboardingAgreementWritten = serviceOnboarding.onServiceOnboardingAgreementWritten;
 exports.onServiceOnboardingSubscriptionWritten = serviceOnboarding.onServiceOnboardingSubscriptionWritten;
+exports.onServiceOnboardingInvoiceWritten = serviceOnboarding.onServiceOnboardingInvoiceWritten;
 exports.onServiceOnboardingRouteWritten = serviceOnboarding.onServiceOnboardingRouteWritten;
 exports.onServiceOnboardingStopWritten = serviceOnboarding.onServiceOnboardingStopWritten;
 exports.createServiceOnboardingCheckout = require('./savedCustomerPayments').createServiceOnboardingCheckout;

@@ -11,16 +11,16 @@ import {
   orderBy,
   query,
   serverTimestamp,
-  setDoc,
   startAfter,
   updateDoc,
   where,
 } from 'firebase/firestore';
 import toast from 'react-hot-toast';
 import { FaChevronLeft, FaChevronRight, FaExpandAlt, FaSave, FaTimes } from 'react-icons/fa';
-import { v4 as uuidv4 } from 'uuid';
 import { Context } from '../../../../context/AuthContext';
 import { db } from '../../../../utils/config';
+import { createCustomerNote } from '../../../../utils/customerNotes';
+import CustomerNoteTodoButton from '../../customers/CustomerNoteTodoButton';
 
 const RECENT_NOTE_LIMIT = 3;
 const NOTE_PAGE_SIZE = 10;
@@ -129,6 +129,7 @@ const CustomerBillingNotesPanel = ({
   companyId,
   customerId,
   customerName = '',
+  allowNoteTodo = false,
   className = '',
 }) => {
   const { dataBaseUser, recentlySelectedCompany, user } = useContext(Context);
@@ -166,6 +167,18 @@ const CustomerBillingNotesPanel = ({
   ), [customerId, resolvedCompanyId]);
 
   const displayCustomerName = getCustomerName(customer || {}, customerName);
+  const selectedBody = bodyOfWaterOptions.find((body) => body.id === selectedBodyOfWaterId);
+  const noteDraft = {
+    companyId: resolvedCompanyId,
+    customerId,
+    customerName: displayCustomerName,
+    bodyOfWaterId: selectedBody?.id || '',
+    bodyOfWaterName: selectedBody ? getBodyOfWaterLabel(selectedBody) : '',
+    serviceLocationId: selectedBody?.serviceLocationId || '',
+    userId: user?.uid || dataBaseUser?.id || '',
+    authorName: getAuthorNameFromContext({ dataBaseUser, user }),
+    text: newNote.trim(),
+  };
   const selectedAudienceLabel = customerNoteAudienceOptions.find((option) => option.value === selectedAudience)?.label || 'Customer';
   const pageCount = Math.max(1, Math.ceil(noteCount / NOTE_PAGE_SIZE));
   const hasPreviousPage = pageIndex > 0;
@@ -326,9 +339,18 @@ const CustomerBillingNotesPanel = ({
     }
   };
 
+  const finishAddingNote = async () => {
+    setNewNote('');
+    setSelectedAudience('office');
+    await refreshNoteCount();
+    if (modalOpen) {
+      setPageCursors([null]);
+      await loadNotesPage(0, null);
+    }
+  };
+
   const addCustomerNote = async () => {
-    const trimmedNote = newNote.trim();
-    if (!trimmedNote) {
+    if (!noteDraft.text) {
       toast.error('Write a note first.');
       return;
     }
@@ -338,51 +360,15 @@ const CustomerBillingNotesPanel = ({
       return;
     }
 
-    const userId = user?.uid || dataBaseUser?.id || '';
-    if (!userId) {
+    if (!noteDraft.userId) {
       toast.error('Missing signed-in user.');
       return;
     }
 
-    const selectedBody = bodyOfWaterOptions.find((body) => body.id === selectedBodyOfWaterId) || null;
-    const nowMillis = Date.now();
-    const noteId = `comp_cus_note_${uuidv4()}`;
-    const authorName = getAuthorNameFromContext({ dataBaseUser, user });
-
     try {
       setAddingNote(true);
-      await setDoc(doc(notesRef, noteId), {
-        id: noteId,
-        companyId: resolvedCompanyId,
-        customerId,
-        customerName: displayCustomerName,
-        bodyOfWaterId: selectedBody?.id || '',
-        bodyOfWaterName: selectedBody ? getBodyOfWaterLabel(selectedBody) : '',
-        serviceLocationId: selectedBody?.serviceLocationId || '',
-        userId,
-        userName: authorName,
-        authorId: userId,
-        authorName,
-        note: trimmedNote,
-        comment: trimmedNote,
-        audience: selectedAudience,
-        visibility: selectedAudience,
-        resolved: false,
-        date: serverTimestamp(),
-        dateMillis: nowMillis,
-        createdAt: serverTimestamp(),
-        createdAtMillis: nowMillis,
-        updatedAt: serverTimestamp(),
-        updatedAtMillis: nowMillis,
-      });
-
-      setNewNote('');
-      setSelectedAudience('office');
-      await refreshNoteCount();
-      if (modalOpen) {
-        setPageCursors([null]);
-        await loadNotesPage(0, null);
-      }
+      await createCustomerNote({ db, ...noteDraft, audience: selectedAudience });
+      await finishAddingNote();
       toast.success('Customer note added.');
     } catch (error) {
       console.error('Failed to add customer note:', error);
@@ -473,6 +459,7 @@ const CustomerBillingNotesPanel = ({
               />
               <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
                 <select
+                  aria-label="Pool"
                   value={selectedBodyOfWaterId}
                   onChange={(event) => setSelectedBodyOfWaterId(event.target.value)}
                   className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
@@ -485,6 +472,7 @@ const CustomerBillingNotesPanel = ({
                   ))}
                 </select>
                 <select
+                  aria-label="Note audience"
                   value={selectedAudience}
                   onChange={(event) => setSelectedAudience(event.target.value)}
                   className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
@@ -504,6 +492,15 @@ const CustomerBillingNotesPanel = ({
               >
                 {addingNote ? 'Adding...' : `Add ${selectedAudienceLabel} Note`}
               </button>
+              {allowNoteTodo && (
+                <CustomerNoteTodoButton
+                  key={`${resolvedCompanyId}/${customerId}/${noteDraft.userId}`}
+                  db={db}
+                  draft={noteDraft}
+                  disabled={addingNote}
+                  onSaved={finishAddingNote}
+                />
+              )}
             </div>
 
             <div className="mt-5 flex flex-1 flex-col overflow-hidden border-t border-slate-200 pt-5">

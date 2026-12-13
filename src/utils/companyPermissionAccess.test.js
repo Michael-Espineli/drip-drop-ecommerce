@@ -38,3 +38,15 @@ test('My Pay uses own-record access while company Payroll still requires permiss
   expect(getCompanyPermissionForPath('/company/payroll')).toBe('420');
   expect(getCompanyPermissionForPath('/company/payroll/setup')).toBe('420');
 });
+
+test('existing roles keep the prior workspace access until it is configured', () => {
+  const legacyRole = { permissionIdList: ['400'] };
+  const configuredRole = { ...legacyRole, workspacePermissionsConfigured: true };
+  for (const id of ['2', '108', '302', '312', '640']) {
+    expect(roleHasCompanyPermission(legacyRole, id)).toBe(true);
+    expect(roleHasCompanyPermission(configuredRole, id)).toBe(false);
+  }
+  expect(roleHasCompanyPermission({ permissionIdList: [] }, '108')).toBe(false);
+  expect(roleHasCompanyPermission({ permissionIdList: ['300'], workspacePermissionsConfigured: true }, '302')).toBe(true);
+  expect(roleHasCompanyPermission({ permissionIdList: ['310'], workspacePermissionsConfigured: true }, '312')).toBe(true);
+});

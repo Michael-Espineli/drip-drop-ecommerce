@@ -1,4 +1,5 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
+import { CHEMICAL_DISPENSERS_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
 import { workspaceSelectStyles } from '../../../components/workspace/workspaceStyles';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
 
@@ -64,13 +65,15 @@ const computeNextServiceDate = (lastServiceDate, serviceFrequency, serviceFreque
 };
 
 const CUSTOM_CATEGORY_OPTION = { value: 'Other', label: 'Custom Category' };
+const CHEMICAL_DISPENSER_OPTION = { value: 'Chemical Dispenser', label: 'Chemical Dispenser' };
 const CUSTOM_MAKE_OPTION = { value: 'Other', label: 'Custom Make' };
 const CUSTOM_MODEL_OPTION = { value: 'Other', label: 'Custom Equipment' };
 
 const CreateNewEquipment = () => {
     const navigate = useNavigate();
     const location = useLocation();
-    const { recentlySelectedCompany, recentlySelectedCompanyName, user } = useContext(Context);
+    const { recentlySelectedCompany, recentlySelectedCompanyName, user, isFeatureEnabled } = useContext(Context);
+    const chemicalDispensersEnabled = isFeatureEnabled?.(CHEMICAL_DISPENSERS_FEATURE_FLAG_ID);
     const { requirePermission } = useCompanyPermissions();
     const { customerId: customerIdParam, locationId: locationIdParam, bodyOfWaterId: bodyOfWaterIdParam } = useParams();
     const replacementContext = location.state?.replacementContext || null;
@@ -198,14 +201,14 @@ const CreateNewEquipment = () => {
     }, [selectedLocation, recentlySelectedCompany, bodyOfWaterIdToLoad]);
 
     useEffect(() => {
-        if (category && category.value !== 'Other') {
+        if (category?.id && category.value !== 'Other') {
             const fetchMakes = async () => {
                 const q = query(collection(db, 'universal', 'equipment', 'equipmentMakes'), where('types', 'array-contains', category.id));
                 const snapshot = await getDocs(q);
                 setEquipmentMakes(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data(), value: doc.data().name, label: doc.data().name })));
             };
             fetchMakes();
-        } else if (category?.value === 'Other') {
+        } else if (category?.value === 'Other' || category?.value === CHEMICAL_DISPENSER_OPTION.value) {
             setEquipmentMakes([]);
             setMake((current) => current?.value === 'Other' ? current : CUSTOM_MAKE_OPTION);
             setModel((current) => current?.value === 'Other' ? current : CUSTOM_MODEL_OPTION);
@@ -217,7 +220,7 @@ const CreateNewEquipment = () => {
     }, [category]);
 
     useEffect(() => {
-        if (category && make && category.value !== 'Other' && make.value !== 'Other') {
+        if (category?.id && make && category.value !== 'Other' && make.value !== 'Other') {
             const fetchModels = async () => {
                 const q = query(collection(db, 'universal', 'equipment', 'equipment'), where('typeId', '==', category.id), where('makeId', '==', make.id));
                 const snapshot = await getDocs(q);
@@ -241,7 +244,7 @@ const CreateNewEquipment = () => {
     }, [category, make]);
 
     const handleCategoryChange = (selected) => {
-        const isCustomCategory = selected?.value === 'Other';
+        const isCustomCategory = selected?.value === 'Other' || selected?.value === CHEMICAL_DISPENSER_OPTION.value;
         setCategory(selected);
         setMake(isCustomCategory ? CUSTOM_MAKE_OPTION : null);
         setModel(isCustomCategory ? CUSTOM_MODEL_OPTION : null);
@@ -547,7 +550,7 @@ const CreateNewEquipment = () => {
                         <h3 className="text-lg font-semibold text-gray-700 md:col-span-3">Equipment Specifications</h3>
                         <div>
                             <label className="block text-sm font-medium text-gray-700 mb-1">Category</label>
-                            <Select options={[CUSTOM_CATEGORY_OPTION, ...equipmentTypes]} value={category} onChange={handleCategoryChange} styles={selectStyles} placeholder="Select Category..." />
+                            <Select options={[CUSTOM_CATEGORY_OPTION, ...equipmentTypes, ...(chemicalDispensersEnabled && !equipmentTypes.some(type => type.value === CHEMICAL_DISPENSER_OPTION.value) ? [CHEMICAL_DISPENSER_OPTION] : [])]} value={category} onChange={handleCategoryChange} styles={selectStyles} placeholder="Select Category..." />
 	                            {category?.value === 'Other' && <input type="text" value={customCategory} onChange={e => handleCustomCategoryChange(e.target.value)} className="mt-2 w-full p-2 border border-gray-300 rounded-lg" placeholder="Custom Category Name" />}
                         </div>
                         <div>

@@ -26,8 +26,10 @@ import {
     FiUser,
 } from "react-icons/fi";
 import { Context } from "../context/AuthContext";
+import { getCompanyPermissionIds } from "../utils/companyPermissionAccess";
 import { db } from "../utils/config";
 import { allNav } from "../navigation/allNav";
+import { canShowCompanyNavigationItem } from "../navigation/companyNavigationPreferences";
 import { salesCollectionNames } from "../utils/models/Sales";
 
 const RESULT_LIMIT = 9;
@@ -189,6 +191,7 @@ const rootCollection = (collectionName, companyField = "companyId") => ({
 const searchSources = [
     {
         key: "customers",
+        navigationPath: "/company/customers",
         label: "Customer",
         icon: FiUser,
         ...companyCollection("customers"),
@@ -201,6 +204,7 @@ const searchSources = [
     },
     {
         key: "serviceLocations",
+        navigationPath: "/company/serviceLocations",
         label: "Service Location",
         icon: FiMapPin,
         ...companyCollection("serviceLocations"),
@@ -213,6 +217,7 @@ const searchSources = [
     },
     {
         key: "bodiesOfWater",
+        navigationPath: "/company/bodiesOfWater",
         label: "Pool",
         icon: FiPackage,
         ...companyCollection("bodiesOfWater"),
@@ -225,6 +230,7 @@ const searchSources = [
     },
     {
         key: "workOrders",
+        navigationPath: "/company/jobs/operations",
         label: "Job",
         icon: FiBriefcase,
         ...companyCollection("workOrders"),
@@ -237,6 +243,7 @@ const searchSources = [
     },
     {
         key: "equipment",
+        navigationPath: "/company/equipment/needs-maintenance",
         label: "Equipment",
         icon: FiTool,
         ...companyCollection("equipment"),
@@ -249,6 +256,7 @@ const searchSources = [
     },
     {
         key: "repairRequests",
+        navigationPath: "/company/repair-requests",
         label: "Repair Request",
         icon: FiTool,
         ...companyCollection("repairRequests"),
@@ -261,6 +269,7 @@ const searchSources = [
     },
     {
         key: "suggestedWork",
+        navigationPath: "/company/suggested-work",
         label: "Suggested Work",
         icon: FiFileText,
         ...companyCollection("suggestedWork"),
@@ -273,6 +282,7 @@ const searchSources = [
     },
     {
         key: "workOffers",
+        navigationPath: "/company/offered-work",
         label: "Offered Work",
         icon: FiBriefcase,
         ...companyCollection("workOffers"),
@@ -285,6 +295,7 @@ const searchSources = [
     },
     {
         key: "shoppingList",
+        navigationPath: "/company/shopping-list",
         label: "Shopping Item",
         icon: FiShoppingCart,
         ...companyCollection("shoppingList"),
@@ -297,6 +308,7 @@ const searchSources = [
     },
     {
         key: "legacyShoppingList",
+        navigationPath: "/company/shopping-list",
         label: "Shopping Item",
         icon: FiShoppingCart,
         ...companyCollection("shoppingListItems"),
@@ -309,6 +321,7 @@ const searchSources = [
     },
     {
         key: "purchasedItems",
+        navigationPath: "/company/purchased-items",
         label: "Purchased Item",
         icon: FiDollarSign,
         ...companyCollection("purchasedItems"),
@@ -321,6 +334,7 @@ const searchSources = [
     },
     {
         key: "leads",
+        navigationPath: "/company/leads",
         label: "Lead",
         icon: FiUser,
         ...rootCollection("homeownerServiceRequests"),
@@ -333,6 +347,7 @@ const searchSources = [
     },
     {
         key: "salesInvoices",
+        navigationPath: "/company/sales/invoices",
         label: "Invoice",
         icon: FiFileText,
         ...rootCollection(salesCollectionNames.invoices),
@@ -345,6 +360,7 @@ const searchSources = [
     },
     {
         key: "salesAgreements",
+        navigationPath: "/company/sales/agreements",
         label: "Agreement",
         icon: FiFileText,
         ...rootCollection(salesCollectionNames.agreements),
@@ -357,6 +373,7 @@ const searchSources = [
     },
     {
         key: "salesSubscriptions",
+        navigationPath: "/company/sales/subscriptions",
         label: "Billing Subscription",
         icon: FiCreditCard,
         ...rootCollection(salesCollectionNames.billingSubscriptions),
@@ -450,12 +467,12 @@ const fetchSourceResults = async ({ source, companyId, terms, maxDocs }) => {
         .filter((result) => recordMatchesTerms(source, result, terms));
 };
 
-const fetchExactIdResults = async ({ companyId, rawTerm }) => {
+const fetchExactIdResults = async ({ companyId, rawTerm, sources }) => {
     const recordId = rawTerm.trim();
     if (recordId.length < EXACT_ID_MIN_LENGTH) return [];
 
     const exactMatches = await Promise.all(
-        searchSources.map(async (source) => {
+        sources.map(async (source) => {
             try {
                 const snapshot = await getDoc(docReferenceFor(source, companyId, recordId));
                 if (!snapshot.exists()) return null;
@@ -475,23 +492,6 @@ const fetchExactIdResults = async ({ companyId, rawTerm }) => {
     return exactMatches.filter(Boolean);
 };
 
-const canShowNavItem = ({ item, companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled }) => {
-    const permissionIds = [
-        item.permissionId,
-        ...(Array.isArray(item.permissionIds) ? item.permissionIds : []),
-    ].filter(Boolean);
-    const permissionAllowed = permissionIds.length === 0 ||
-        companyRoleLoading ||
-        permissionIds.some((permissionId) => hasCompanyPermission(permissionId));
-    const featureFlagIds = [
-        item.featureFlagId,
-        ...(Array.isArray(item.featureFlagIds) ? item.featureFlagIds : []),
-    ].filter(Boolean);
-    const flagsAllowed = featureFlagIds.length === 0 || (featureFlagsLoaded && featureFlagIds.every((id) => isFeatureEnabled(id)));
-
-    return permissionAllowed && flagsAllowed;
-};
-
 const navResultForItem = (item) => ({
     key: `nav-${item.path}`,
     id: item.path,
@@ -506,6 +506,7 @@ const navResultForItem = (item) => ({
 export default function CompanyCommandSearch() {
     const {
         recentlySelectedCompany,
+        companyRoleLoaded,
         companyRoleLoading,
         hasCompanyPermission,
         featureFlagsLoaded,
@@ -525,14 +526,24 @@ export default function CompanyCommandSearch() {
     const companyNavItems = useMemo(() => (
         allNav
             .filter((item) => item.role === "Company")
-            .filter((item) => canShowNavItem({
-                item,
+            .filter((item) => canShowCompanyNavigationItem(item, {
+                companyRoleLoaded,
                 companyRoleLoading,
                 hasCompanyPermission,
                 featureFlagsLoaded,
                 isFeatureEnabled,
             }))
-    ), [companyRoleLoading, featureFlagsLoaded, hasCompanyPermission, isFeatureEnabled]);
+    ), [companyRoleLoaded, companyRoleLoading, featureFlagsLoaded, hasCompanyPermission, isFeatureEnabled]);
+
+    const visibleSearchSources = useMemo(() => {
+        const allowedPaths = new Set(companyNavItems.map(item => item.path));
+        return searchSources.filter(source => {
+            if (allowedPaths.has(source.navigationPath)) return true;
+            if (allNav.some(item => item.role === "Company" && item.path === source.navigationPath)) return false;
+            return companyRoleLoaded && !companyRoleLoading &&
+                getCompanyPermissionIds({ path: source.navigationPath }).some(hasCompanyPermission);
+        });
+    }, [companyNavItems, companyRoleLoaded, companyRoleLoading, hasCompanyPermission]);
 
     const workTreeSections = useMemo(() => {
         const usedPaths = new Set();
@@ -592,14 +603,14 @@ export default function CompanyCommandSearch() {
                 const maxDocs = terms.length ? SEARCH_DOC_LIMIT : RECENT_DOC_LIMIT;
                 const [sourceResults, exactMatches] = await Promise.all([
                     Promise.all(
-                        searchSources.map((source) => fetchSourceResults({
+                        visibleSearchSources.map((source) => fetchSourceResults({
                             source,
                             companyId: recentlySelectedCompany,
                             terms,
                             maxDocs,
                         }))
                     ),
-                    fetchExactIdResults({ companyId: recentlySelectedCompany, rawTerm: searchTerm }),
+                    fetchExactIdResults({ companyId: recentlySelectedCompany, rawTerm: searchTerm, sources: visibleSearchSources }),
                 ]);
 
                 if (!isCurrent) return;
@@ -625,11 +636,11 @@ export default function CompanyCommandSearch() {
             isCurrent = false;
             clearTimeout(timeout);
         };
-    }, [isOpen, recentlySelectedCompany, searchTerm, terms]);
+    }, [isOpen, recentlySelectedCompany, searchTerm, terms, visibleSearchSources]);
 
     const results = useMemo(() => (
-        [...navResults, ...recordResults].slice(0, RESULT_LIMIT)
-    ), [navResults, recordResults]);
+        [...navResults, ...recordResults.filter(result => visibleSearchSources.includes(result.source))].slice(0, RESULT_LIMIT)
+    ), [navResults, recordResults, visibleSearchSources]);
 
     useEffect(() => {
         setActiveIndex(0);

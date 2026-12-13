@@ -23,10 +23,12 @@ test('splits only existing visible links, preserves configured order, and never 
 });
 
 test('does not recreate a saved link when permissions or feature flags remove it', () => {
-    const candidates = getCompanyNavigationCandidates({ companyRoleLoading: false, hasCompanyPermission: () => false, featureFlagsLoaded: true, isFeatureEnabled: () => false });
+    const access = { companyRoleLoading: false, hasCompanyPermission: (id) => id === '2', featureFlagsLoaded: true, isFeatureEnabled: () => false };
+    const candidates = getCompanyNavigationCandidates(access);
     const permitted = { NA: candidates.filter((item) => item.category === 'NA') };
     const { allTheRest } = splitSidebarNavigation(permitted, ['/company/customers', '/company/messages', '/company/dashboard']);
     expect(allTheRest.map((item) => item.path)).toEqual(['/company/dashboard']);
+    expect(getCompanyNavigationCandidates({ ...access, companyRoleLoading: true })).toEqual([]);
 });
 
 test('removes an empty category and restores the original grouping when preferences are cleared', () => {

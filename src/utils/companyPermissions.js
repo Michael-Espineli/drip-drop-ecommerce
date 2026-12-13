@@ -1,5 +1,12 @@
+export const DASHBOARD_PERMISSION_ID = "2";
+export const PART_APPROVALS_PERMISSION_ID = "108";
+export const MESSAGES_PERMISSION_ID = "302";
+export const TODO_LIST_PERMISSION_ID = "312";
+export const PUBLIC_PAGE_PERMISSION_ID = "640";
 export const COMPANY_WIDE_MESSAGES_PERMISSION_ID = "300";
 export const TODO_ALL_BOARDS_PERMISSION_ID = "310";
+export const FINISHED_JOBS_PERMISSION_ID = "410";
+export const ESTIMATES_PERMISSION_ID = "620";
 export const MANAGE_CUSTOMER_BILLING_PERMISSION_ID = "404";
 export const OFFERED_WORK_PERMISSION_ID = "320";
 export const CREATE_OFFERED_WORK_PERMISSION_ID = "322";
@@ -27,6 +34,7 @@ export const DELETE_SERVICE_AGREEMENTS_PERMISSION_ID = "436";
 export const SEND_SERVICE_AGREEMENTS_PERMISSION_ID = "438";
 export const FIELD_INITIAL_SURVEY_PRICE_PERMISSION_ID = "627";
 export const FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID = "628";
+export const LEGACY_WORKSPACE_PERMISSION_IDS = [DASHBOARD_PERMISSION_ID, MESSAGES_PERMISSION_ID, TODO_LIST_PERMISSION_ID, PUBLIC_PAGE_PERMISSION_ID];
 export const BASIC_WORK_ORDER_PERMISSION_IDS = [
   SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID,
   CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID,
@@ -35,11 +43,12 @@ export const BASIC_WORK_ORDER_PERMISSION_IDS = [
 ];
 
 const webImplementedPermissionIds = new Set([
+  ...LEGACY_WORKSPACE_PERMISSION_IDS, PART_APPROVALS_PERMISSION_ID,
   "100", "102", "104", "106", "268", "274", "408", MANAGE_JOB_TEMPLATES_PERMISSION_ID,
   MANAGE_CUSTOMER_BILLING_PERMISSION_ID,
   "0", "10", "12", "14", "16", JOBS_PERMISSION_ID, CREATE_JOBS_PERMISSION_ID, SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID, UPDATE_JOBS_PERMISSION_ID, "26", CREATE_CUSTOM_WORK_ORDERS_FOR_SELF_PERMISSION_ID, EDIT_TEMPLATE_WORK_ORDERS_PERMISSION_ID, CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID, "30", CREATE_CUSTOM_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID, "32", "34", "36",
   "40", "42", "44", "50", "52", "54", "60", "62", "64", "66", FIELD_JOB_ESTIMATE_PLAN_PERMISSION_ID, FIELD_JOB_ESTIMATE_SEND_PERMISSION_ID,
-  "210", "230", "232", "234", "236", "240", "242", "244", "246", "260", "262", "264", "280", "290", "292", "294", "296", COMPANY_WIDE_MESSAGES_PERMISSION_ID, TODO_ALL_BOARDS_PERMISSION_ID, OFFERED_WORK_PERMISSION_ID, CREATE_OFFERED_WORK_PERMISSION_ID, UPDATE_OFFERED_WORK_PERMISSION_ID, SPLIT_OFFERED_WORK_PERMISSION_ID, INCENTIVIZE_OFFERED_WORK_PERMISSION_ID, APPROVE_OFFERED_WORK_PERMISSION_ID, VIEW_ALL_OFFERED_WORK_PERMISSION_ID, ACCEPT_OFFERED_WORK_PERMISSION_ID, "400", "420", "424",
+  "210", "230", "232", "234", "236", "240", "242", "244", "246", "260", "262", "264", "280", "290", "292", "294", "296", COMPANY_WIDE_MESSAGES_PERMISSION_ID, TODO_ALL_BOARDS_PERMISSION_ID, OFFERED_WORK_PERMISSION_ID, CREATE_OFFERED_WORK_PERMISSION_ID, UPDATE_OFFERED_WORK_PERMISSION_ID, SPLIT_OFFERED_WORK_PERMISSION_ID, INCENTIVIZE_OFFERED_WORK_PERMISSION_ID, APPROVE_OFFERED_WORK_PERMISSION_ID, VIEW_ALL_OFFERED_WORK_PERMISSION_ID, ACCEPT_OFFERED_WORK_PERMISSION_ID, "400", FINISHED_JOBS_PERMISSION_ID, "420", "424",
   SERVICE_AGREEMENTS_PERMISSION_ID, CREATE_SERVICE_AGREEMENTS_PERMISSION_ID, UPDATE_SERVICE_AGREEMENTS_PERMISSION_ID, DELETE_SERVICE_AGREEMENTS_PERMISSION_ID, SEND_SERVICE_AGREEMENTS_PERMISSION_ID,
   "600", "610", "612", "614", "620", "622", FIELD_INITIAL_SURVEY_PRICE_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID, "630", "632", "634", "800", "810", "820", "822", "824", "826", "830",
   "840", "850", "852", "854", "856", "860", "864", "870", "880", "882", "884", "886", "890", "900", "910"
@@ -54,7 +63,9 @@ const permissionCatalog = [
   {"id": "274", "name": "Manage Performance Reviews", "description": "Create and update performance reviews and personnel attachments.", "category": "Management", "ios": true, "web": true},
   {"id": "408", "name": "Manage Connected Account", "description": "Manage company Stripe connection and payout configuration.", "category": "Finance", "ios": true, "web": true},
   {"id": MANAGE_JOB_TEMPLATES_PERMISSION_ID, "name": "Manage Job Templates", "description": "Manage job templates, availability, and template pay setup.", "category": "Settings", "ios": true, "web": true},
-  { id: "0", name: "Operations", description: "Can See the Operations Tabs", category: "Operations", ios: true, web: false },
+  { id: "0", name: "Operations Dashboard", description: "Open the Operations Dashboard.", category: "Operations", ios: true, web: false },
+  { id: DASHBOARD_PERMISSION_ID, name: "View Dashboard", description: "Open the company Dashboard. Dashboard Views controls the available scopes.", category: "Operations", ios: true, web: true },
+  { id: PART_APPROVALS_PERMISSION_ID, name: "View Part Approvals", description: "Open Part Approvals and its history.", category: "Operations", ios: false, web: true },
   { id: "10", name: "Customer", description: "", category: "Operations", ios: true, web: false },
   { id: "12", name: "Create Customer", description: "", category: "Operations", ios: false, web: false },
   { id: "14", name: "Update Customer", description: "", category: "Operations", ios: false, web: false },
@@ -113,6 +124,8 @@ const permissionCatalog = [
   { id: "292", name: "Create Fleet", description: "", category: "Management", ios: false, web: false },
   { id: "294", name: "Update Fleet", description: "", category: "Management", ios: false, web: false },
   { id: "296", name: "Delete Fleet", description: "", category: "Management", ios: false, web: false },
+  { id: MESSAGES_PERMISSION_ID, name: "View Messages", description: "Open company conversations you participate in.", category: "Management", ios: true, web: true },
+  { id: TODO_LIST_PERMISSION_ID, name: "View Todo List", description: "Open your assigned tasks and shared todo boards.", category: "Management", ios: true, web: true },
   { id: COMPANY_WIDE_MESSAGES_PERMISSION_ID, name: "View Other Messages", description: "Can view company and customer conversations they are not directly included in.", category: "Management", ios: true, web: false },
   { id: TODO_ALL_BOARDS_PERMISSION_ID, name: "View All Todo Boards", description: "Can view every todo board and todo task, even when not assigned or listed as a board member.", category: "Management", ios: false, web: false },
   { id: OFFERED_WORK_PERMISSION_ID, name: "Offered Work", description: "Can open the offered work board.", category: "Management", ios: false, web: false },
@@ -123,30 +136,31 @@ const permissionCatalog = [
   { id: APPROVE_OFFERED_WORK_PERMISSION_ID, name: "Approve Offered Work", description: "Can approve work offers or accepted coverage when company settings require approval.", category: "Management", ios: false, web: false },
   { id: VIEW_ALL_OFFERED_WORK_PERMISSION_ID, name: "View All Offered Work", description: "Can view every direct offer, board post, route coverage offer, and incentive.", category: "Management", ios: false, web: false },
   { id: ACCEPT_OFFERED_WORK_PERMISSION_ID, name: "Accept Offered Work", description: "Can claim eligible board posts and direct work offers.", category: "Management", ios: false, web: false },
-  { id: "400", name: "Finance", description: "", category: "Finance", ios: true, web: false },
-  { id: MANAGE_CUSTOMER_BILLING_PERMISSION_ID, name: "Manage Customer Billing", description: "Can create and change customer invoices, record external payments, send invoices, and manage customer billing subscriptions. Does not grant payroll management.", category: "Finance", ios: true, web: true },
-  { id: "410", name: "Finished Jobs", description: "", category: "Finance", ios: true, web: false },
+  { id: "400", name: "View Sales and Billing", description: "View the Sales Dashboard, invoices, payment history, billing subscriptions, service catalog, and accounting.", category: "Finance", ios: true, web: false },
+  { id: MANAGE_CUSTOMER_BILLING_PERMISSION_ID, name: "Manage Customer Billing", description: "Includes Sales and Billing visibility. Create, send, and change invoices, record payments, and manage subscriptions, service agreements, and the service catalog.", category: "Finance", ios: true, web: true },
+  { id: FINISHED_JOBS_PERMISSION_ID, name: "Finished Jobs", description: "View the finished jobs billing queue. Jobs access opens full job details.", category: "Finance", ios: true, web: false },
   { id: "412", name: "Create Finished Jobs", description: "", category: "Finance", ios: false, web: false },
   { id: "414", name: "Update Finished Jobs", description: "", category: "Finance", ios: false, web: false },
   { id: "416", name: "Delete Finished Jobs", description: "", category: "Finance", ios: false, web: false },
-  { id: "420", name: "Payroll Information", description: "Can view payroll setup, pay statements, and technician pay line items.", category: "Finance", ios: true, web: false },
-  { id: "424", name: "Manage Payroll", description: "Can approve payroll, manage rates, and decide technician pay requests.", category: "Finance", ios: true, web: true },
+  { id: "420", name: "Payroll Information", description: "View Payroll, Payroll Setup, pay statements, technician pay line items, and PNL Viewer.", category: "Finance", ios: true, web: false },
+  { id: "424", name: "Manage Payroll", description: "Includes Payroll and PNL Viewer access. Approve payroll, manage rates, and decide technician pay requests.", category: "Finance", ios: true, web: true },
   { id: SERVICE_AGREEMENTS_PERMISSION_ID, name: "Service Agreements", description: "Can view service agreements.", category: "Finance", ios: true, web: false },
   { id: CREATE_SERVICE_AGREEMENTS_PERMISSION_ID, name: "Create Service Agreements", description: "Can create service agreements.", category: "Finance", ios: false, web: false },
   { id: UPDATE_SERVICE_AGREEMENTS_PERMISSION_ID, name: "Update Service Agreements", description: "Can edit service agreements.", category: "Finance", ios: false, web: false },
   { id: DELETE_SERVICE_AGREEMENTS_PERMISSION_ID, name: "Delete Service Agreements", description: "Can delete service agreements.", category: "Finance", ios: false, web: false },
   { id: SEND_SERVICE_AGREEMENTS_PERMISSION_ID, name: "Send Service Agreements", description: "Can send service agreements to customers.", category: "Finance", ios: false, web: false },
-  { id: "600", name: "Marketing", description: "", category: "Marketing", ios: false, web: false },
+  { id: "600", name: "View Vendors and Contracts", description: "Open vendor and legacy contract pages.", category: "Finance", ios: false, web: false },
   { id: "610", name: "Leads", description: "", category: "Marketing", ios: false, web: false },
   { id: "612", name: "Respond Leads", description: "", category: "Marketing", ios: false, web: false },
   { id: "614", name: "Update Leads", description: "", category: "Marketing", ios: false, web: false },
   { id: "616", name: "Delete Leads", description: "", category: "Marketing", ios: false, web: false },
-  { id: "620", name: "Estimates", description: "", category: "Marketing", ios: false, web: false },
-  { id: "622", name: "Respond Estimates", description: "", category: "Marketing", ios: false, web: false },
-  { id: "624", name: "Update Estimates", description: "", category: "Marketing", ios: false, web: false },
-  { id: "626", name: "Delete Estimates", description: "", category: "Marketing", ios: false, web: false },
+  { id: ESTIMATES_PERMISSION_ID, name: "Estimates", description: "Open Estimates and Initial Estimates.", category: "Finance", ios: false, web: false },
+  { id: "622", name: "Respond Estimates", description: "", category: "Finance", ios: false, web: false },
+  { id: "624", name: "Update Estimates", description: "", category: "Finance", ios: false, web: false },
+  { id: "626", name: "Delete Estimates", description: "", category: "Finance", ios: false, web: false },
   { id: FIELD_INITIAL_SURVEY_PRICE_PERMISSION_ID, name: "Recommend Initial Survey Price", description: "Can save a technician's recommended service agreement price from an initial survey service stop.", category: "Marketing", ios: false, web: false },
   { id: FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID, name: "Send Service Agreements From Field", description: "Can create and send a service agreement from an initial survey in the field.", category: "Finance", ios: true, web: false },
+  { id: PUBLIC_PAGE_PERMISSION_ID, name: "View Public Page Settings", description: "Open the company public-page editor. Updating company information still requires an existing write grant.", category: "Marketing", ios: true, web: true },
   { id: "630", name: "Pipeline", description: "Can view the customer onboarding pipeline.", category: "Marketing", ios: false, web: false },
   { id: "632", name: "Create Pipeline", description: "Can sync leads and customers into the pipeline and add manual pipeline rows.", category: "Marketing", ios: false, web: false },
   { id: "634", name: "Update Pipeline", description: "Can update pipeline notes, manual signoffs, statuses, lead sources, and pipeline settings.", category: "Marketing", ios: false, web: false },
@@ -167,18 +181,18 @@ const permissionCatalog = [
   { id: "842", name: "Create Readings and Dosages", description: "", category: "Settings", ios: false, web: false },
   { id: "844", name: "Update Readings and Dosages", description: "", category: "Settings", ios: false, web: false },
   { id: "846", name: "Delete Readings and Dosages", description: "", category: "Settings", ios: false, web: false },
-  { id: "850", name: "Product Catalog and Vendor Items", description: "", category: "Settings", ios: true, web: false },
-  { id: "852", name: "Create Vendor Items", description: "", category: "Settings", ios: false, web: false },
-  { id: "854", name: "Update Vendor Items", description: "", category: "Settings", ios: false, web: false },
-  { id: "856", name: "Delete Vendor Items", description: "", category: "Settings", ios: false, web: false },
+  { id: "850", name: "Product Catalog and Vendor Items", description: "Open the Product Catalog and Vendor Items.", category: "Finance", ios: true, web: false },
+  { id: "852", name: "Create Vendor Items", description: "", category: "Finance", ios: false, web: false },
+  { id: "854", name: "Update Vendor Items", description: "", category: "Finance", ios: false, web: false },
+  { id: "856", name: "Delete Vendor Items", description: "", category: "Finance", ios: false, web: false },
   { id: "860", name: "User Roles", description: "", category: "Settings", ios: true, web: false },
   { id: "862", name: "Create User Roles", description: "", category: "Settings", ios: false, web: false },
   { id: "864", name: "Update User Roles", description: "", category: "Settings", ios: false, web: false },
   { id: "866", name: "Delete User Roles", description: "", category: "Settings", ios: false, web: false },
-  { id: "870", name: "Reports", description: "", category: "Settings", ios: true, web: false },
-  { id: "872", name: "Create Reports", description: "", category: "Settings", ios: false, web: false },
-  { id: "874", name: "Update Reports", description: "", category: "Settings", ios: false, web: false },
-  { id: "876", name: "Delete Reports", description: "", category: "Settings", ios: false, web: false },
+  { id: "870", name: "Reports", description: "", category: "Management", ios: true, web: false },
+  { id: "872", name: "Create Reports", description: "", category: "Management", ios: false, web: false },
+  { id: "874", name: "Update Reports", description: "", category: "Management", ios: false, web: false },
+  { id: "876", name: "Delete Reports", description: "", category: "Management", ios: false, web: false },
   { id: "880", name: "Terms Templates", description: "", category: "Settings", ios: true, web: false },
   { id: "882", name: "Create Terms Templates", description: "", category: "Settings", ios: false, web: false },
   { id: "884", name: "Update Terms Templates", description: "", category: "Settings", ios: false, web: false },
@@ -224,6 +238,9 @@ const permissionById = companyPermissions.reduce((acc, permission) => {
 
 const explicitPermissionParentIds = {
   [FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID]: SERVICE_AGREEMENTS_PERMISSION_ID,
+  "852": "850",
+  "854": "850",
+  "856": "850",
 };
 
 const permissionByNormalizedName = companyPermissions.reduce((acc, permission) => {
@@ -273,9 +290,8 @@ const orderPermissionIds = (ids) => {
   return [...orderedIds, ...unknownIds];
 };
 
-export const normalizePermissionSelection = (ids = []) => {
-  return orderPermissionIds(new Set(ids));
-};
+export const normalizePermissionSelection = (ids = []) =>
+  orderPermissionIds(Array.isArray(ids) ? ids.map(String) : []);
 
 export const getPermissionSelectionState = (permission, selectedIds = []) => {
   const selected = new Set(selectedIds);
@@ -302,13 +318,18 @@ export const togglePermissionSelection = (permissionId, selectedIds = []) => {
   return orderPermissionIds(selected);
 };
 
+const sharedOperationsPermissionIds = ["100", "102", "104", "106", "240", "242", "244", "246"];
+
 export const companyPermissionCategoryGroups = Object.keys(companyPermissionsByCategory).map((category) => {
-  const categoryPermissions = companyPermissionsByCategory[category];
+  const categoryPermissions = category === "Operations"
+    ? [...companyPermissionsByCategory[category], ...sharedOperationsPermissionIds.map(id => permissionById[id])]
+    : companyPermissionsByCategory[category];
+  const categoryIds = new Set(categoryPermissions.map(permission => permission.id));
   const childIds = new Set();
 
   categoryPermissions.forEach((permission) => {
     const parent = getPermissionParent(permission);
-    if (parent && parent.category === category) {
+    if (parent && categoryIds.has(parent.id)) {
       childIds.add(permission.id);
     }
   });
@@ -317,7 +338,7 @@ export const companyPermissionCategoryGroups = Object.keys(companyPermissionsByC
     .filter((permission) => !childIds.has(permission.id))
     .map((permission) => ({
       parent: permission,
-      children: getPermissionChildren(permission).filter((child) => child.category === category),
+      children: getPermissionChildren(permission).filter((child) => categoryIds.has(child.id)),
     }));
 
   return {
@@ -337,17 +358,16 @@ export const getCategorySelectionState = (categoryGroup, selectedIds = []) => {
   return "partial";
 };
 
-export const togglePermissionCategorySelection = (category, selectedIds = []) => {
+export const setPermissionCategorySelection = (category, enabled, selectedIds = []) => {
   const categoryGroup = companyPermissionCategoryGroups.find((group) => group.category === category);
   if (!categoryGroup) return selectedIds;
 
   const selected = new Set(selectedIds);
-  const shouldSelectCategory = getCategorySelectionState(categoryGroup, selectedIds) !== "selected";
 
   categoryGroup.permissions.forEach((permission) => {
-    if (shouldSelectCategory) selected.add(permission.id);
+    if (enabled) selected.add(permission.id);
     else selected.delete(permission.id);
   });
 
-  return normalizePermissionSelection(orderPermissionIds(selected));
+  return orderPermissionIds(selected);
 };

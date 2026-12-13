@@ -2,7 +2,7 @@ const {test,after}=require('node:test');
 const assert=require('node:assert/strict');
 const admin=require('firebase-admin');
 const {initializeApp,deleteApp}=require('firebase/app');
-const {getFirestore,connectFirestoreEmulator,doc,getDoc,getDocs,setDoc,updateDoc,collection,query,where,terminate}=require('firebase/firestore');
+const {getFirestore,connectFirestoreEmulator,doc,getDoc,getDocs,setDoc,updateDoc,deleteField,collection,query,where,terminate}=require('firebase/firestore');
 if(!process.env.FIRESTORE_EMULATOR_HOST) throw Error('This test requires the local Firestore emulator.');
 const projectId='demo-dripdrop-workflow';
 admin.initializeApp({projectId});const db=admin.firestore(),clients=[];
@@ -22,6 +22,20 @@ const seeded=(async()=>{const docs={
  [p+'settings/payStatements/history/previous']:{totalAmountCents:10000}
  };const batch=db.batch();Object.entries(docs).forEach(([path,value])=>batch.set(db.doc(path),value));await batch.commit();})();
 const denied=fn=>assert.rejects(fn,error=>error.code==='permission-denied');
+test('company owners cannot create, change, or remove the platform customer limit override', async () => {
+ await seeded;
+ const owner = client('owner');
+ const existing = doc(owner, 'companies/override-test');
+ const newCompany = doc(owner, 'companies/override-new');
+ await db.doc('featureFlags/feature_flag_000').set({ enabled: true });
+ await db.doc(existing.path).set({ ownerId: 'owner', customerLimitOverride: { mode: 'on' } });
+ await denied(() => setDoc(newCompany, { ownerId: 'owner', customerLimitOverride: { mode: 'on' } }));
+ await setDoc(newCompany, { ownerId: 'owner' });
+ await denied(() => updateDoc(existing, { 'customerLimitOverride.mode': 'off' }));
+ await denied(() => updateDoc(existing, { customerLimitOverride: deleteField() }));
+ await updateDoc(existing, { name: 'Pool Company' });
+ assert.deepEqual((await getDoc(existing)).data().customerLimitOverride, { mode: 'on' });
+});
 test('technicians read their own pay and cannot list or read another technician pay',async()=>{await seeded;await getDoc(doc(tech,p+'technicianPayLineItems/own'));await getDocs(query(collection(tech,p+'technicianPayLineItems'),where('technicianId','==','tech')));await denied(()=>getDocs(collection(tech,p+'technicianPayLineItems')));await denied(()=>getDoc(doc(tech,p+'technicianPayLineItems/other')));await denied(()=>getDoc(doc(tech,p+'technicianRates/other')));});
 test('clients cannot forge pay, rates, decisions, work claims, clock records, or company approval policy',async()=>{await seeded;for(const [path,value] of [['technicianPayLineItems/own',{totalAmountCents:999999}],['technicianRates/own',{amountCents:999999}],['payChangeRequests/own',{status:'Approved'}],['workOffers/offer',{acceptedByUserId:'tech',status:'Accepted'}],['workLogs/own',{current:false}],['shifts/own',{isCurrent:false}],['settings/companyWide',{routeCoverageMode:'automatic'}],['paySettings/main',{payrollEnabled:false}],['roles/tech',{permissionIdList:['424']}]] ) await denied(()=>updateDoc(doc(tech,p+path),value));});
 test('clock and request history is private and offered-work snapshots use the server list',async()=>{await seeded;await getDoc(doc(tech,p+'workLogs/own'));await getDoc(doc(tech,p+'payChangeRequests/own'));await denied(()=>getDoc(doc(tech,p+'workLogs/other')));await denied(()=>getDoc(doc(tech,p+'payChangeRequests/other')));await denied(()=>getDoc(doc(tech,p+'workOffers/offer')));await denied(()=>getDoc(doc(outsider,p+'paySettings/main')));});
@@ -108,4 +122,111 @@ test('an assigned technician can save a service agreement survey without broader
   await denied(() => updateDoc(doc(tech, otherPath), { fieldSurvey }));
   await denied(() => updateDoc(doc(tech, p + 'serviceStops/stop'), { fieldSurvey }));
   await denied(() => updateDoc(doc(tech, surveyPath), { fieldSurvey, techId: 'other' }));
+});
+
+test('a field technician can save a recommendation, create one linked draft and send it after the survey', async t => {
+  await seeded;
+  const field = client('field-agreement-tech');
+  const sendOnly = client('agreement-sender');
+  const surveyPath = p + 'serviceStops/field-agreement-survey';
+  const stopId = 'field-agreement-survey';
+  const { createFieldServiceAgreement } = require('./fieldServiceAgreement');
+  const manage = createFieldServiceAgreement(db);
+  const fixture = {
+    'users/field-agreement-tech/userAccess/company': { roleId: 'field-agreement' },
+    'users/agreement-sender/userAccess/company': { roleId: 'agreement-send-only' },
+    [p + 'roles/field-agreement']: { permissionIdList: ['628'] },
+    [p + 'roles/agreement-send-only']: { permissionIdList: ['438'] },
+    [surveyPath]: {
+      techId: 'field-agreement-tech', type: 'Service Agreement Estimate', operationStatus: 'Finished',
+      customerId: 'field-customer', serviceLocationId: 'field-property',
+      fieldEstimateWorkflow: { existingData: true },
+      fieldSurvey: { waters: { pool: { readings: { pH: { reading: '7.4' } } } } },
+    },
+    [p + 'settings/emailConfiguration']: { emailIsOn: true, replyToEmail: 'service@example.invalid', verifiedReplyToEmail: 'service@example.invalid', sendGridVerifiedEmail: 'service@example.invalid' },
+    [p + 'customers/field-customer']: { firstName: 'Test', lastName: 'Customer', email: 'survey@example.invalid', customerUserId: 'test-customer-user' },
+    [p + 'serviceLocations/field-property']: { customerId: 'field-customer', nickName: 'Main Pool' },
+    [p + 'termsTemplates/field-template']: { name: 'Pool Service Terms', useCase: 'recurringService' },
+    [p + 'termsTemplates/field-template/terms/weekly']: { description: 'Weekly pool service' },
+    [p + 'termsTemplates/field-parts']: { name: 'Part Terms', useCase: 'parts' },
+  };
+  const batch = db.batch();
+  Object.entries(fixture).forEach(([path, value]) => batch.set(db.doc(path), value));
+  await batch.commit();
+
+  const recommendedAt = new Date();
+  const recommendation = {
+    recommendedPriceCents: 12500, rateType: 'perMonth', notes: 'Weekly cleaning',
+    recommendedByUserId: 'field-agreement-tech', recommendedByUserName: 'Test Technician', recommendedAt,
+  };
+  const update = {
+    'fieldEstimateWorkflow.initialSurveyRecommendation': recommendation,
+    recommendedServiceAgreementPriceCents: 12500, recommendedServiceAgreementRateType: 'perMonth',
+    recommendedServiceAgreementNotes: recommendation.notes, recommendedServiceAgreementByUserId: recommendation.recommendedByUserId,
+    recommendedServiceAgreementByUserName: recommendation.recommendedByUserName,
+    recommendedServiceAgreementAt: recommendedAt, updatedAt: recommendedAt,
+  };
+  await denied(() => updateDoc(doc(field, surveyPath), { ...update, serviceAgreementId: 'forged' }));
+  await denied(() => updateDoc(doc(tech, surveyPath), update));
+  await updateDoc(doc(field, surveyPath), update);
+
+  const request = (uid, action, extra = {}) => manage({
+    auth: { uid }, data: { action, companyId: 'company', serviceStopId: stopId, ...extra },
+  });
+  const ready = await request('field-agreement-tech', 'load');
+  assert.equal(ready.hasPrice, true);
+  assert.equal(ready.canSend, true);
+  assert.deepEqual(ready.templates.map(({ id }) => id), ['field-template']);
+  await denied(() => request('tech', 'load'));
+  const options = { templateId: 'field-template', serviceCadence: 'weekly' };
+  await denied(() => request('agreement-sender', 'create', options));
+  const [first, second] = await Promise.all([
+    request('field-agreement-tech', 'create', options), request('field-agreement-tech', 'create', options),
+  ]);
+  assert.ok(first.agreementId);
+  assert.equal(second.agreementId, first.agreementId);
+  const draftPath = 'salesAgreements/' + first.agreementId;
+  const draft = (await getDoc(doc(field, draftPath))).data();
+  assert.equal(draft.status, 'draft');
+  assert.equal(draft.inspectionServiceStopId, stopId);
+  assert.equal(draft.onboardingWorkflowVersion, 1);
+  assert.equal(draft.rateAmountCents, 12500);
+  assert.deepEqual(draft.termsList, ['Weekly pool service']);
+  const stopAfter = (await db.doc(surveyPath).get()).data();
+  assert.equal(stopAfter.serviceAgreementId, first.agreementId);
+  assert.equal(stopAfter.fieldEstimateWorkflow.existingData, true);
+  assert.equal((await request('field-agreement-tech', 'load')).agreementId, first.agreementId);
+
+  const sgMail = require('@sendgrid/mail');
+  const sent = [];
+  t.mock.method(sgMail, 'send', async message => { sent.push(message); return [{ headers: {} }]; });
+  const originalApiKey = process.env.SEND_GRID_API_KEY;
+  t.after(() => {
+    if (originalApiKey === undefined) delete process.env.SEND_GRID_API_KEY;
+    else process.env.SEND_GRID_API_KEY = originalApiKey;
+  });
+  process.env.SEND_GRID_API_KEY = 'SG.local-test.local-test';
+  const mail = require('./sendGrid/general');
+  const input = {
+    companyId: 'company', agreementId: first.agreementId, includeInspectionReport: true,
+    agreementBaseUrl: 'https://example.invalid',
+  };
+  await denied(() => mail.sendServiceAgreementEmail.run(input, { auth: { uid: 'tech' } }));
+  const delivery = await mail.sendServiceAgreementEmail.run(input, { auth: { uid: 'field-agreement-tech' } });
+  assert.equal(sent.length, 1);
+  assert.equal(delivery.intendedTo, 'survey@example.invalid');
+  assert.equal((await getDoc(doc(field, draftPath))).data().status, 'sent');
+  const link = new URL(delivery.inspectionReportUrl);
+  const { report } = await mail.getPublicServiceAgreementInspectionReport.run({
+    agreementId: first.agreementId, accessToken: link.searchParams.get('accessToken'), email: delivery.intendedTo,
+  }, {});
+  assert.equal(report.serviceStop.fieldSurvey.waters.pool.readings.pH.reading, '7.4');
+
+  await denied(() => getDoc(doc(sendOnly, draftPath)));
+  await db.doc(surveyPath).update({ techId: 'agreement-sender' });
+  const senderView = await request('agreement-sender', 'load');
+  assert.equal(senderView.agreementId, first.agreementId);
+  assert.equal(senderView.canSend, true);
+  assert.equal(senderView.canCreate, false);
+  assert.equal((await getDoc(doc(sendOnly, draftPath))).id, first.agreementId);
 });

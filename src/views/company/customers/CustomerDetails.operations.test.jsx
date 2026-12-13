@@ -1,14 +1,15 @@
-import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import React, { act } from 'react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { onSnapshot } from 'firebase/firestore';
+import { onSnapshot, writeBatch } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
 import RecurringServiceStopList from '../recurringServiceStops/RecurringServiceStopList';
 import CustomerDetails from './CustomerDetails';
 
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../../../utils/config', () => ({ db: {}, functions: {}, storage: {} }));
-jest.mock('../../../hooks/useCompanyPermissions', () => () => ({ can: () => false }));
+let mockPermissions;
+jest.mock('../../../hooks/useCompanyPermissions', () => () => ({ can: (id) => mockPermissions.includes(id) }));
 jest.mock('../jobs/CreateJobFlowLauncher', () => () => null);
 jest.mock('../partApprovals/PartApprovalCreateModal', () => () => null);
 jest.mock('./CustomerTimelineGraph', () => () => null);
@@ -20,17 +21,23 @@ jest.mock('firebase/firestore', () => {
         getFirestore: () => db,
         doc: path,
         collection: path,
-        query: (reference) => reference,
-        where: jest.fn(),
+        query: (reference, ...filters) => {
+            const location = filters.find(filter => filter?.field === 'serviceLocationId')?.value;
+            return location ? `${reference}?location=${location}` : reference;
+        },
+        where: (field, operator, value) => ({ field, operator, value }),
         orderBy: jest.fn(),
         getDocs: async () => ({ docs: [] }),
         onSnapshot: jest.fn(),
+        serverTimestamp: () => 'server timestamp',
+        writeBatch: jest.fn(),
     };
 });
 
 const record = (id, data) => ({ id, exists: () => true, data: () => data });
 
 beforeEach(() => {
+    mockPermissions = [];
     onSnapshot.mockImplementation((reference, listener) => {
         if (reference === 'companies/company/customers/customer') {
             listener(record('customer', { firstName: 'Taylor', lastName: 'Customer' }));
@@ -47,6 +54,126 @@ beforeEach(() => {
         }
         return () => {};
     });
+});
+
+test('the customer detail note composer creates an Office note and linked to-do after confirmation', async () => {
+    const batch = { set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) };
+    writeBatch.mockReturnValue(batch);
+    render(
+        <MemoryRouter initialEntries={['/company/customers/details/customer/operations']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <Context.Provider value={{
+                recentlySelectedCompany: 'company',
+                user: { uid: 'creator', displayName: 'Office User' },
+                featureFlagsLoaded: true,
+                isFeatureEnabled: (id) => id === 'feature_flag_010',
+                hasCompanyPermission: (id) => ['12', '310'].includes(id),
+            }}>
+                <Routes>
+                    <Route path="/company/customers/details/:customerId/:tab" element={<CustomerDetails />} />
+                </Routes>
+            </Context.Provider>
+        </MemoryRouter>
+    );
+
+    const noteField = await screen.findByPlaceholderText('Write a customer or pool note...');
+    const addNoteAndTodo = screen.getByRole('button', { name: 'Add Office note and To do item' });
+    fireEvent.change(noteField, { target: { value: 'Ask when the gate repair will be finished.' } });
+    fireEvent.click(addNoteAndTodo);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add Office Note and To-Do Item' }));
+    await waitFor(() => expect(dialog.queryByRole('status')).not.toBeInTheDocument());
+    expect(dialog.getByLabelText('Title')).toHaveValue('Follow up with Taylor Customer');
+    expect(batch.commit).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Save Office Note and To-Do' }));
+    await waitFor(() => expect(noteField).toHaveValue(''));
+
+    expect(batch.commit).toHaveBeenCalledTimes(1);
+    const [[notePath, note], [todoPath, todo]] = batch.set.mock.calls;
+    expect(notePath).toBe(`companies/company/customers/customer/notes/${note.id}`);
+    expect(note).toMatchObject({ audience: 'office', note: 'Ask when the gate repair will be finished.' });
+    expect(todoPath).toBe(`companies/company/todoItems/${todo.id}`);
+    expect(todo).toMatchObject({ description: note.note, relatedEntity: { type: 'customer', id: 'customer', label: 'Taylor Customer' } });
+});
+
+test('the customer locations show saved surveys, live property changes, and readings scoped to the selected property', async () => {
+    mockPermissions = ['240'];
+    const locationRecords = [
+        record('home', { nickName: 'Main Residence', customerId: 'customer', mainContact: { name: 'Site Contact' } }),
+        record('guest', { nickName: 'Guest House', customerId: 'customer' }),
+    ];
+    const january = new Date('2025-01-05T12:00:00Z');
+    const february = new Date('2025-02-05T12:00:00Z');
+    const snapshot = (docs) => ({ docs });
+    const recent = record('survey-new', {
+        customerId: 'customer', internalId: 'SUR-2', type: 'Service Agreement Estimate', serviceDate: february,
+        recommendedServiceAgreementPriceCents: 15000, recommendedServiceAgreementRateType: 'perMonth',
+        photoUrls: [{ imageURL: 'https://example.invalid/visit.jpg', description: 'Visit overview' }],
+        fieldSurvey: {
+            routeStop: 'Route 12', photoChecklist: { 'Equipment Pad': 'Taken' }, photoNotes: 'Pad photographed',
+            waters: { pool: { name: 'Survey Pool', sampleAt: february, readings: { freeChlorine: { reading: '0' }, pH: { reading: '7.5' } }, condition: '4 – Good' } },
+            equipment: { pump: { name: 'Survey Pump', make: 'Pentair', audit: { condition: '3 – Fair' } } },
+            findings: [{ id: 'repair', title: 'Check pool light', priority: 'Recommended', details: 'Inspect the light seal' }],
+            followUp: { owner: 'Office Team', customerConversation: 'Follow up next week' },
+        },
+    });
+    const older = record('survey-old', {
+        customerId: 'customer', internalId: 'SUR-1', type: 'Startup', serviceDate: january,
+        fieldSurvey: { routeStop: 'First Route' },
+    });
+    const records = {
+        'serviceLocations': locationRecords,
+        'serviceStops?location=home': [older, recent, record('regular', { customerId: 'customer', type: 'Route', serviceDate: february })],
+        'serviceStops?location=guest': [record('wrong', { customerId: 'another-customer', fieldSurvey: { routeStop: 'Wrong customer' } })],
+        'bodiesOfWater?location=home': [record('pool', { name: 'Main Pool', serviceLocationId: 'home', gallons: '12000', length: '34', fieldSurveyProfile: { kind: 'Pool' } })],
+    };
+    const listeners = new Map();
+    const original = onSnapshot.getMockImplementation();
+    onSnapshot.mockImplementation((reference, listener) => {
+        const key = reference.split('/').at(-1);
+        if (reference.includes('/customers/') || !reference.startsWith('companies/company/')) return original(reference, listener);
+        listeners.set(key, listener);
+        listener(snapshot(records[key] || []));
+        return () => listeners.delete(key);
+    });
+    render(
+        <MemoryRouter initialEntries={['/company/customers/details/customer/locations']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <Context.Provider value={{ recentlySelectedCompany: 'company' }}>
+                <Routes>
+                    <Route path="/company/customers/details/:customerId/:tab" element={<CustomerDetails />} />
+                </Routes>
+            </Context.Provider>
+        </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('link', { name: 'Open Survey Stop' })).toHaveAttribute('href', '/company/serviceStops/detail/survey-new');
+    fireEvent.click(screen.getByText('Survey Details'));
+    expect(screen.getByText('Route 12')).toBeInTheDocument();
+    expect(screen.getByText('Free Chlorine (ppm)')).toBeInTheDocument();
+    expect(screen.getByText('7.5')).toBeInTheDocument();
+    expect(screen.getByText('Sample Date and Time')).toBeInTheDocument();
+    expect(screen.getByText('Check pool light')).toBeInTheDocument();
+    expect(screen.getByText('Survey Pump')).toBeInTheDocument();
+    expect(screen.getByText('Follow up next week')).toBeInTheDocument();
+    expect(screen.getByText('$150.00')).toBeInTheDocument();
+    expect(screen.getByAltText('Visit overview')).toBeInTheDocument();
+    expect(screen.getByText('34 ft')).toBeInTheDocument();
+    expect(screen.getByText('Site Contact')).toBeInTheDocument();
+
+    await act(async () => listeners.get('bodiesOfWater?location=home')(snapshot([
+        record('pool', { name: 'Main Pool', serviceLocationId: 'home', length: '36' }),
+    ])));
+    expect(screen.getByText('36 ft')).toBeInTheDocument();
+    await act(async () => listeners.get('serviceStops?location=home')(snapshot([
+        older, record('survey-new', { ...recent.data(), fieldSurvey: { ...recent.data().fieldSurvey, photoNotes: 'Added another photo' } }),
+    ])));
+    expect(screen.getByText('Added another photo')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Survey Visit'), { target: { value: 'survey-old' } });
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open Survey Stop' })).toHaveAttribute('href', '/company/serviceStops/detail/survey-old'));
+    expect(screen.getByText('First Route')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Guest House/ }));
+    expect(await screen.findByText('No initial survey for this location yet.')).toBeInTheDocument();
+    expect(screen.queryByText('First Route')).not.toBeInTheDocument();
+    expect(screen.queryByText('Wrong customer')).not.toBeInTheDocument();
 });
 
 test('Operations shows recurring stops with structured, text, and missing frequencies', async () => {

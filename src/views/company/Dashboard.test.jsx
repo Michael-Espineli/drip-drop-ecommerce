@@ -27,7 +27,7 @@ const fixtures = {
         { id: 'south', firstName: 'Sam', tags: ['South'], active: true },
     ],
     workOrders: [
-        { id: 'north-job', internalId: 'North pump', customerId: 'north', tags: ['South'], adminId: 'me', operationStatus: 'Unscheduled' },
+        { id: 'north-job', internalId: 'North pump', customerId: 'north', tags: ['South'], adminId: 'me', operationStatus: 'Unscheduled', billingStatus: 'Accepted' },
         { id: 'south-job', internalId: 'South filter', customerId: 'south', operationStatus: 'Scheduled' },
         { id: 'unlinked-job', internalId: 'Unlinked work', operationStatus: 'In Progress' },
     ],
@@ -51,7 +51,7 @@ beforeEach(() => {
     });
 });
 
-function Harness({ role = {}, userAccess = {}, initialTag = '', featureFlagsLoaded = true, enabledFlags = [], canAccessAccounting = false }) {
+function Harness({ role = {}, userAccess = {}, initialTag = '', featureFlagsLoaded = true, enabledFlags = [], canAccessAccounting = false, canViewMessages = true }) {
     const [selectedTag, setSelectedTag] = useState(initialTag);
     return (
         <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
@@ -65,7 +65,7 @@ function Harness({ role = {}, userAccess = {}, initialTag = '', featureFlagsLoad
                 setSelectedCustomerRegionTag: setSelectedTag,
                 featureFlagsLoaded,
                 isFeatureEnabled: (flagId) => enabledFlags.includes(flagId),
-                hasCompanyPermission: (permissionId) => permissionId === '400' && canAccessAccounting,
+                hasCompanyPermission: (permissionId) => ({ '400': canAccessAccounting, '302': canViewMessages }[permissionId] ?? false),
             }}>
                 <Dashboard />
             </Context.Provider>
@@ -76,6 +76,29 @@ function Harness({ role = {}, userAccess = {}, initialTag = '', featureFlagsLoad
 const openJobsTile = () => screen.getByRole('link', { name: /Open Jobs/ });
 const moneyMetric = () => screen.getByRole('group', { name: 'Business Done' });
 const selectArea = (tag) => fireEvent.change(screen.getByRole('combobox', { name: 'Customer area' }), { target: { value: tag } });
+
+test('Personal counts assigned operations jobs and opens Jobs scoped to me', async () => {
+    const assigned = { operationStatus: 'Scheduled', billingStatus: 'Accepted', adminId: 'me' };
+    const jobs = [
+        { ...assigned, id: 'my-job', internalId: 'My pump repair' },
+        { ...assigned, id: 'parts', internalId: 'My parts order', operationStatus: 'Waiting for Parts', adminId: 'company-member' },
+        { ...assigned, id: 'other', internalId: 'Another admin job', adminId: 'other-user' },
+        { ...assigned, id: 'unassigned', internalId: 'Unassigned job', adminId: '' },
+        { ...assigned, id: 'closed', internalId: 'My closed job', operationStatus: 'Finished' },
+        { ...assigned, id: 'rejected', internalId: 'My rejected job', billingStatus: 'Rejected' },
+    ];
+    getDocs.mockImplementation(async (path) => ({
+        docs: (path.endsWith('/workOrders') ? jobs : []).map((data) => ({ id: data.id, data: () => data })),
+    }));
+
+    render(<Harness userAccess={{ companyUserDocId: 'company-member' }} />);
+    const panel = await screen.findByRole('region', { name: 'Assigned Jobs' });
+    expect(within(panel).getByText('2')).toBeInTheDocument();
+    expect(within(panel).getByText('My pump repair')).toBeInTheDocument();
+    expect(within(panel).getByText('My parts order')).toBeInTheDocument();
+    expect(within(panel).queryByText('Another admin job')).not.toBeInTheDocument();
+    expect(within(panel).getByRole('link', { name: 'View', exact: true })).toHaveAttribute('href', '/company/jobs/operations?assignedTo=me');
+});
 
 test('the Manager Dashboard only links to Accounting when it is available', async () => {
     const enabledFlags = ['feature_flag_004', 'feature_flag_019'];
@@ -150,6 +173,9 @@ test('Recent Messages follows messaging flag changes and waits for loaded flags'
     rerender(<Harness enabledFlags={['feature_flag_001']} />);
     expect(screen.getByText('Recent Messages')).toBeInTheDocument();
     expect(screen.getByText('Personal conversations')).toBeInTheDocument();
+
+    rerender(<Harness enabledFlags={['feature_flag_001']} canViewMessages={false} />);
+    expect(screen.queryByText('Recent Messages')).not.toBeInTheDocument();
 });
 
 test('Manager retains its chosen tag when switching to Personal and back', async () => {

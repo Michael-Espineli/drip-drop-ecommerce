@@ -1,4 +1,5 @@
 import {
+  and,
   arrayRemove,
   arrayUnion,
   collection,
@@ -7,7 +8,10 @@ import {
   getDocFromCache,
   getDocs,
   getDocsFromCache,
+  limit,
   onSnapshot,
+  or,
+  orderBy,
   query,
   serverTimestamp,
   updateDoc,
@@ -15,7 +19,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { v4 as uuidv4 } from 'uuid';
-import { salesCollectionNames } from './models/Sales';
+import { SalesAgreementSourceType, salesCollectionNames } from './models/Sales';
 import { isFirebaseNetworkError } from './firebaseNetwork';
 import { sortCompanyUsersByName } from './companyUsers';
 import { getCustomerSalesInvoices } from './sales/customerInvoices';
@@ -486,14 +490,44 @@ const dedupeRecords = (records = []) => {
   return Array.from(map.values());
 };
 
-const sortFreshestRecords = (records = []) => (
-  [...records].sort((left, right) => {
-    const rightSource = right.raw || right;
-    const leftSource = left.raw || left;
-    const rightMillis = getTimestampMillis(rightSource.updatedAt || rightSource.createdAt || rightSource.date || rightSource.serviceDate || rightSource.sentAt || rightSource.dueDate);
-    const leftMillis = getTimestampMillis(leftSource.updatedAt || leftSource.createdAt || leftSource.date || leftSource.serviceDate || leftSource.sentAt || leftSource.dueDate);
-    return rightMillis - leftMillis;
-  })
+export const RECENT_CONVERSATION_LINK_LIMIT = 10;
+
+const companyLinkDateFields = {
+  bodiesOfWater: 'lastFilled',
+  companyUsers: 'dateCreated',
+  customerPartApprovals: 'updatedAt',
+  customers: 'hireDate',
+  dataBase: 'dateUpdated',
+  equipment: 'createdAt',
+  homeownerRepairRequests: 'date',
+  homeownerServiceRequests: 'createdAt',
+  purchasedItems: 'date',
+  receipts: 'date',
+  recurringServiceStop: 'dateCreated',
+  repairRequests: 'date',
+  salesAgreements: 'updatedAt',
+  salesInvoices: 'updatedAt',
+  serviceStops: 'serviceDate',
+  shoppingList: 'createdAt',
+  shoppingListItems: 'createdAt',
+  todoItems: 'createdAt',
+  vendor: 'updatedAt',
+  vender: 'dateCreated',
+  workOrders: 'dateCreated',
+};
+
+const pickerRecordDate = (item, useCollectionDate) => {
+  const record = item.raw || item;
+  const fallback = record.updatedAt || record.createdAt || record.date || record.serviceDate || record.sentAt || record.dueDate;
+  if (!useCollectionDate) return getTimestampMillis(fallback);
+
+  const dateField = companyLinkDateFields[item.collectionPath?.split('/').pop()];
+  const date = record[dateField] ?? (fallback || record.dateCreated || record.dateInstalled);
+  return typeof date === 'string' ? Date.parse(date) || 0 : getTimestampMillis(date);
+};
+
+const sortFreshestRecords = (records, useCollectionDate) => (
+  [...records].sort((left, right) => pickerRecordDate(right, useCollectionDate) - pickerRecordDate(left, useCollectionDate))
 );
 
 const buildAddressLine = (address = {}) => (
@@ -911,25 +945,84 @@ const loadClientConversationLinkRecords = async ({ db, type, user, chat = {} }) 
   return [];
 };
 
-const loadCompanySubcollectionRecords = async ({ db, companyId, collectionName, context }) => {
-  if (!db || !companyId) return [];
+const matchAny = (filters) => filters.length === 1 ? filters : [or(...filters)];
+const matchAll = (filters) => filters.length > 1 ? [and(...filters)] : filters;
 
-  if (context.customerId) {
-    return safeGetDocs(query(
-      collection(db, 'companies', companyId, collectionName),
-      where('customerId', '==', context.customerId)
-    ));
+const customerContextFilters = ({ customerId, customerUserId, customerEmail }) => [
+  ...['customerId', 'relationshipCustomerId', 'customerCompanyRelationshipId']
+    .filter(() => customerId).map((field) => where(field, '==', String(customerId))),
+  ...['customerUserId', 'homeownerId', 'userId', 'clientId']
+    .filter(() => customerUserId).map((field) => where(field, '==', String(customerUserId))),
+  ...['email', 'customerEmail', 'billingEmail'].filter(() => customerEmail).map((field) => (
+    where(field, 'in', uniqueStrings([customerEmail, customerEmail.toLowerCase()]))
+  )),
+];
+
+const loadCompanyPickerRecords = async ({
+  ref, collectionName, maxResults, filters = [], legacyFilters = filters,
+  accepts = () => true, orderByDate = true,
+}) => {
+  if (maxResults === null) {
+    const records = await safeGetDocs(query(ref, ...filters));
+    return records.filter(accepts);
   }
 
-  const records = await safeGetDocs(collection(db, 'companies', companyId, collectionName));
-  return records.filter((record) => recordMatchesCustomerContext(record, context));
+  const dateField = orderByDate && companyLinkDateFields[collectionName];
+  const ordering = dateField ? [orderBy(dateField, 'desc')] : [];
+  const recent = (await safeGetDocs(query(ref, ...matchAll(filters), ...ordering, limit(maxResults)))).filter(accepts);
+  if ((!dateField && legacyFilters === filters) || recent.length >= maxResults) return recent;
+
+  // An orderBy omits documents missing that field. Keep a bounded lookup for
+  // older records and customer identifiers that predate the current schema.
+  const legacy = (await safeGetDocs(query(ref, ...matchAll(legacyFilters), limit(maxResults)))).filter(accepts);
+  return dedupeRecords([...recent, ...legacy]);
 };
 
-const loadCompanyRootRecords = async ({ db, collectionName, companyId, context }) => {
-  if (!db || !companyId) return [];
+const loadCompanySubcollectionRecords = ({ db, companyId, collectionName, context, maxResults }) => {
+  const ref = collection(db, 'companies', companyId, collectionName);
+  if (context.customerId) {
+    const filters = [where('customerId', '==', context.customerId)];
+    return loadCompanyPickerRecords({ ref, collectionName, maxResults, filters });
+  }
 
-  const records = await safeGetDocs(query(collection(db, collectionName), where('companyId', '==', companyId)));
-  return records.filter((record) => recordMatchesCustomerContext(record, context));
+  const filters = customerContextFilters(context);
+  if (!filters.length) return loadCompanyPickerRecords({ ref, collectionName, maxResults });
+
+  return loadCompanyPickerRecords({
+    ref, collectionName, maxResults,
+    filters: maxResults === null ? [] : matchAny(filters),
+    accepts: (record) => recordMatchesCustomerContext(record, context),
+    orderByDate: false,
+  });
+};
+
+const loadCompanyRootRecords = ({ db, collectionName, companyId, context, maxResults, estimate = false }) => {
+  const ref = collection(db, collectionName);
+  const companyFilter = where('companyId', '==', companyId);
+  const accepts = (record) => recordMatchesCustomerContext(record, context) && (!estimate || (
+    /job/i.test(record.sourceType || '') || /estimate/i.test(record.title || '') || record.jobId || record.leadId
+  ));
+  if (maxResults === null) {
+    return loadCompanyPickerRecords({ ref, collectionName, maxResults, filters: [companyFilter], accepts });
+  }
+
+  const customerFilters = customerContextFilters(context);
+  const legacyFilters = customerFilters.length ? [companyFilter, ...matchAny(customerFilters)] : [companyFilter];
+  const userField = collectionName === 'homeownerServiceRequests' ? 'homeownerId'
+    : collectionName === 'homeownerRepairRequests' ? 'userId' : 'customerUserId';
+  const primaryFilters = [];
+  if (context.customerId) primaryFilters.push(where('customerId', '==', String(context.customerId)));
+  if (context.customerUserId) primaryFilters.push(where(userField, '==', String(context.customerUserId)));
+  const filters = primaryFilters.length ? [companyFilter, ...matchAny(primaryFilters)] : legacyFilters;
+  const orderByDate = !customerFilters.length || primaryFilters.length > 0;
+  const estimateFilters = estimate && orderByDate
+    ? [...filters, where('sourceType', 'in', [SalesAgreementSourceType.oneOffJob, SalesAgreementSourceType.lead])]
+    : filters;
+
+  return loadCompanyPickerRecords({
+    ref, collectionName, maxResults, filters: estimateFilters, legacyFilters, accepts,
+    orderByDate,
+  });
 };
 
 const loadCompanyCustomerRecord = async ({ db, companyId, context }) => {
@@ -939,7 +1032,7 @@ const loadCompanyCustomerRecord = async ({ db, companyId, context }) => {
   return record ? [record] : [];
 };
 
-const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId }) => {
+const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId, maxResults }) => {
   if (!db || !companyId) return [];
 
   const normalizedType = normalizeLinkType(type);
@@ -949,7 +1042,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   if (normalizedType === CONVERSATION_LINK_TYPES.customer) {
     const records = hasCustomerContext
       ? await loadCompanyCustomerRecord({ db, companyId, context })
-      : await safeGetDocs(collection(db, 'companies', companyId, 'customers'));
+      : await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'customers', context, maxResults });
 
     return records.map((record) => buildPickerItem({
       type: normalizedType,
@@ -962,7 +1055,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.equipment) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'equipment', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'equipment', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -974,7 +1067,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.serviceLocation) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'serviceLocations', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'serviceLocations', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -986,7 +1079,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.bodyOfWater) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'bodiesOfWater', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'bodiesOfWater', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -998,7 +1091,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.serviceStop) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'serviceStops', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'serviceStops', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1010,7 +1103,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.recurringServiceStop) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'recurringServiceStop', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'recurringServiceStop', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1022,7 +1115,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.job) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'workOrders', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'workOrders', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1035,8 +1128,8 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
 
   if (normalizedType === CONVERSATION_LINK_TYPES.repairRequest) {
     const [internal, external] = await Promise.all([
-      loadCompanySubcollectionRecords({ db, companyId, collectionName: 'repairRequests', context }),
-      loadCompanyRootRecords({ db, collectionName: 'homeownerRepairRequests', companyId, context }),
+      loadCompanySubcollectionRecords({ db, companyId, collectionName: 'repairRequests', context, maxResults }),
+      loadCompanyRootRecords({ db, collectionName: 'homeownerRepairRequests', companyId, context, maxResults }),
     ]);
 
     return [
@@ -1053,7 +1146,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.serviceRequest) {
-    const records = await loadCompanyRootRecords({ db, collectionName: 'homeownerServiceRequests', companyId, context });
+    const records = await loadCompanyRootRecords({ db, collectionName: 'homeownerServiceRequests', companyId, context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1065,7 +1158,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.partApproval) {
-    const records = await loadCompanyRootRecords({ db, collectionName: 'customerPartApprovals', companyId, context });
+    const records = await loadCompanyRootRecords({ db, collectionName: 'customerPartApprovals', companyId, context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1077,16 +1170,11 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.serviceAgreement || normalizedType === CONVERSATION_LINK_TYPES.estimate) {
-    const records = await loadCompanyRootRecords({ db, collectionName: salesCollectionNames.agreements, companyId, context });
-    const filteredRecords = normalizedType === CONVERSATION_LINK_TYPES.estimate
-      ? records.filter((record) => {
-        const sourceType = String(record.sourceType || '').toLowerCase();
-        const title = String(record.title || '').toLowerCase();
-        return sourceType.includes('job') || title.includes('estimate') || record.jobId || record.leadId;
-      })
-      : records;
-
-    return filteredRecords.map((record) => buildPickerItem({
+    const records = await loadCompanyRootRecords({
+      db, collectionName: salesCollectionNames.agreements, companyId, context, maxResults,
+      estimate: normalizedType === CONVERSATION_LINK_TYPES.estimate,
+    });
+    return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
       audience: 'company',
@@ -1097,7 +1185,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.invoice) {
-    const records = await loadCompanyRootRecords({ db, collectionName: salesCollectionNames.invoices, companyId, context });
+    const records = await loadCompanyRootRecords({ db, collectionName: salesCollectionNames.invoices, companyId, context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1109,7 +1197,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.purchase) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'purchasedItems', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'purchasedItems', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1121,7 +1209,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.receipt) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'receipts', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'receipts', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1134,8 +1222,8 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
 
   if (normalizedType === CONVERSATION_LINK_TYPES.shoppingListItem) {
     const [current, legacy] = await Promise.all([
-      loadCompanySubcollectionRecords({ db, companyId, collectionName: 'shoppingList', context }),
-      loadCompanySubcollectionRecords({ db, companyId, collectionName: 'shoppingListItems', context }),
+      loadCompanySubcollectionRecords({ db, companyId, collectionName: 'shoppingList', context, maxResults }),
+      loadCompanySubcollectionRecords({ db, companyId, collectionName: 'shoppingListItems', context, maxResults }),
     ]);
 
     return [
@@ -1152,7 +1240,10 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.databaseItem) {
-    const records = await safeGetDocs(collection(db, 'companies', companyId, 'settings', 'dataBase', 'dataBase'));
+    const records = await loadCompanyPickerRecords({
+      ref: collection(db, 'companies', companyId, 'settings', 'dataBase', 'dataBase'),
+      collectionName: 'dataBase', maxResults,
+    });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1165,8 +1256,14 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
 
   if (normalizedType === CONVERSATION_LINK_TYPES.vendor) {
     const [vendors, legacyVendors] = await Promise.all([
-      safeGetDocs(collection(db, 'companies', companyId, 'settings', 'vendors', 'vendor')),
-      safeGetDocs(collection(db, 'companies', companyId, 'settings', 'venders', 'vender')),
+      loadCompanyPickerRecords({
+        ref: collection(db, 'companies', companyId, 'settings', 'vendors', 'vendor'),
+        collectionName: 'vendor', maxResults,
+      }),
+      loadCompanyPickerRecords({
+        ref: collection(db, 'companies', companyId, 'settings', 'venders', 'vender'),
+        collectionName: 'vender', maxResults,
+      }),
     ]);
 
     return [
@@ -1183,7 +1280,9 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.companyUser) {
-    const records = await safeGetDocs(collection(db, 'companies', companyId, 'companyUsers'));
+    const records = await loadCompanySubcollectionRecords({
+      db, companyId, collectionName: 'companyUsers', context: {}, maxResults,
+    });
     return sortCompanyUsersByName(records).map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1195,7 +1294,7 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId })
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.todo) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'todoItems', context });
+    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'todoItems', context, maxResults });
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1216,13 +1315,15 @@ export const fetchConversationLinkPickerItems = async ({
   chat = {},
   user = null,
   companyId = '',
-  maxResults = 100,
+  maxResults = audience === 'company' ? RECENT_CONVERSATION_LINK_LIMIT : 100,
 }) => {
+  if (maxResults === 0) return [];
+
   const records = audience === 'client'
     ? await loadClientConversationLinkRecords({ db, type, user, chat })
-    : await loadCompanyConversationLinkRecords({ db, type, chat, companyId });
+    : await loadCompanyConversationLinkRecords({ db, type, chat, companyId, maxResults });
 
-  const sorted = sortFreshestRecords(dedupeRecords(records));
+  const sorted = sortFreshestRecords(dedupeRecords(records), audience === 'company' && maxResults !== null);
   return maxResults === null ? sorted : sorted.slice(0, maxResults);
 };
 

@@ -11,7 +11,7 @@ require("@sendgrid/mail").send = async message => { messages.push(message); retu
 const { sendServiceReportOnFinishCore, sendJobEstimateEmail } = require("./sendGrid/general");
 const company = "companies/company", settings = `${company}/settings/emailConfiguration`;
 const preferences = `${settings}/customerConfiguration`;
-const verifiedInbox = { replyToEmail: "office@example.test", verifiedReplyToEmail: "office@example.test" };
+const verifiedInbox = { replyToEmail: "office@example.test", verifiedReplyToEmail: "office@example.test", sendGridVerifiedEmail: "office@example.test" };
 function fixture(extra = {}) {
   db.records.clear(); messages.length = 0;
   for (const [path, data] of Object.entries({
@@ -44,9 +44,9 @@ test("service reports use the verified company sender and configured reply inbox
   });
   process.env.SEND_GRID_COMPANY_FROM_EMAILS = JSON.stringify({ company: "service@example.test" });
   fixture();
-  db.set(settings, { fromEmail: "service@example.test", replyToEmail: "dispatch@example.test", verifiedReplyToEmail: "dispatch@example.test" }, { merge: true });
+  db.set(settings, { fromEmail: "service@example.test", replyToEmail: "dispatch@example.test", verifiedReplyToEmail: "dispatch@example.test", sendGridVerifiedEmail: "dispatch@example.test" }, { merge: true });
   assert.equal((await send()).status, 200);
-  assert.equal(messages[0].from, "service@example.test");
+  assert.equal(messages[0].from, "dispatch@example.test");
   assert.equal(messages[0].replyTo, "dispatch@example.test");
   assert.equal(messages[0].to, "mespineli@dripdrop-poolapp.com");
 });
@@ -55,7 +55,7 @@ test("an old enabled flag or a mismatched reply address never allows a report to
     fixture({ [settings]: { ...verifiedInbox, emailIsOn: true, verifiedReplyToEmail } });
     const result = await send();
     assert.equal(result.status, 412);
-    assert.match(result.error, /Verify the company reply-to inbox/);
+    assert.match(result.error, /Verify your sender with SendGrid/);
     assert.equal(messages.length, 0);
   }
 });

@@ -213,9 +213,8 @@ export const todoBoardVisibleToUser = (board = {}, userIds = new Set()) => {
   return todoBoardMemberIds(board).some((memberId) => normalizedUserIds.has(memberId));
 };
 
-export const todoVisibleToUser = (todo = {}, userIds = new Set()) => (
+export const todoIsMine = (todo = {}, userIds = new Set()) => (
   todoAssignedToUser(todo, userIds) ||
-  todoBoardVisibleToUser(todo, userIds) ||
   (
     todo.scope === TODO_SCOPE.me &&
     todoAssigneeIds(todo).length === 0 &&

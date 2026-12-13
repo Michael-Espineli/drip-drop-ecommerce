@@ -75,6 +75,35 @@ const generate = async () => {
   return screen.findByRole("button", { name: "Inspect" });
 };
 
+test("Needs Approval scopes the line items and count to pending and calculated statuses", async () => {
+  const items = [
+    line("Pending visit", { calculationStatus: "pending" }),
+    line("Calculated visit", { calculationStatus: "calculated" }),
+    line("Missing rate", { calculationStatus: "needsReview" }),
+    line("Approved visit"),
+    line("Paid visit", { calculationStatus: "paid" }),
+    line("Voided visit", { calculationStatus: "voided" }),
+  ];
+  const matchingItems = () => {
+    const [, ...constraints] = query.mock.calls.filter(([ref]) => ref.endsWith("technicianPayLineItems")).at(-1);
+    const [, operator, status] = constraints.find(constraint => constraint?.[0] === "calculationStatus");
+    return items.filter(item => operator === "in" ? status.includes(item.calculationStatus) : status === item.calculationStatus);
+  };
+  const initial = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async ref => ref.endsWith("technicianPayLineItems") ? docs(matchingItems()) : initial(ref));
+  getCountFromServer.mockImplementation(async () => ({ data: () => ({ count: matchingItems().length }) }));
+  renderPayroll("/company/payroll?tab=lineItems");
+  expect(await screen.findByText("Missing rate")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Status"), { target: { value: "needsApproval" } });
+  expect(await screen.findByText("Pending visit")).toBeInTheDocument();
+  expect(screen.getByText("Calculated visit")).toBeInTheDocument();
+  for (const label of ["Missing rate", "Approved visit", "Paid visit", "Voided visit"]) {
+    expect(screen.queryByText(label)).not.toBeInTheDocument();
+  }
+  expect(where).toHaveBeenCalledWith("calculationStatus", "in", ["pending", "calculated"]);
+  expect(screen.getByText("Page 1 of 1")).toBeInTheDocument();
+});
+
 test("entry and date/filter changes fetch no pay-item candidates or payroll catalogs until confirmation", async () => {
   await openStatements();
   expect(technicianWorkflow).not.toHaveBeenCalled();
@@ -194,6 +223,36 @@ test("saved statements load their complete linked items on inspection and preser
   expect(technicianWorkflow).not.toHaveBeenCalled();
 });
 
+test("statement detail totals pay types across rates, hours, and adjustments", async () => {
+  const visit = { payTypeName: "Pool service", rateType: "flatPerStop", rateAmountCents: 2500, quantity: 1 };
+  const items = [
+    line("first visit", { ...visit, totalAmountCents: 2500 }),
+    line("second visit", { ...visit, payTypeName: null, workTypeName: "Pool service", totalAmountCents: 2500 }),
+    line("third visit", { ...visit, rateAmountCents: 3000, totalAmountCents: 3000 }),
+    line("hourly work", { payTypeName: "Training", rateType: "hourly", rateAmountCents: 2000, quantity: 90, quantityUnit: "minutes", totalAmountCents: 3000 }),
+    line("two bodies", { payTypeName: "Water tests", rateType: "perBodyOfWater", rateAmountCents: 1000, quantity: 2, quantityUnit: "bodyOfWater", totalAmountCents: 2000 }),
+  ];
+  const date = new Date(2026, 9, 27);
+  mockStatements = [savedStatement("PS-BREAKDOWN", "draft", date, date, {
+    lineItemIds: items.map(item => item.id), subtotalCents: 13000, adjustmentCents: -500, totalCents: 12500,
+  })];
+  const initial = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async ref => ref.endsWith("technicianPayLineItems") ? docs(items) : initial(ref));
+  await openStatements();
+  fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "PS-BREAKDOWN" }));
+  const breakdown = within(await dialog.findByRole("table", { name: "Pay breakdown" }));
+  const service = within(breakdown.getByRole("row", { name: /Pool service/ }));
+  expect(service.getByText("3 items")).toBeInTheDocument();
+  expect(service.getByText("2 × $25.00/stop")).toBeInTheDocument();
+  expect(service.getByText("1 × $30.00/stop")).toBeInTheDocument();
+  expect(service.getByText("$80.00")).toBeInTheDocument();
+  expect(breakdown.getByRole("row", { name: /Training/ })).toHaveTextContent("1 hr 30 min × $20.00/hr");
+  expect(breakdown.getByRole("row", { name: /Water tests/ })).toHaveTextContent("2 × $10.00/body");
+  expect(breakdown.getByRole("row", { name: /Statement adjustments/ })).toHaveTextContent("-$5.00");
+  expect(breakdown.getAllByRole("row").at(-1)).toHaveTextContent("Grand total$125.00");
+});
+
 test("bulk creation preserves completed statements and retries only the remaining previews after failure", async () => {
   const error = jest.spyOn(console, "error").mockImplementation(() => {});
   technicianWorkflow.mockResolvedValueOnce(page([line("alex-pay", { serviceStopId: "shared-stop" }), line("blair-pay", { technicianId: "other", technicianName: "Blair", serviceStopId: "shared-stop" })]));
@@ -244,8 +303,12 @@ test("outstanding statements cover every date and preview dates do not reload th
     savedStatement("PS-VOIDED", "voided", oldDate),
   ];
   await openStatements();
-  expect(screen.getByRole("heading", { name: "Outstanding Statements" })).toBeInTheDocument();
-  expect(screen.getByText("Showing 4 of 4 statements.")).toBeInTheDocument();
+  const outstanding = within(screen.getByRole("region", { name: "Outstanding Statements" }));
+  expect(outstanding.getByText("Showing 4 of 4 statements.")).toBeInTheDocument();
+  expect(outstanding.getByRole("link", { name: "See Statement History" })).toHaveAttribute("href", "/company/payroll?tab=statementHistory");
+  fireEvent.change(screen.getByLabelText("Status"), { target: { value: "draft" } });
+  expect(outstanding.getByText("Showing 1 of 4 statements.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Clear Filters" }));
   for (const reference of ["PS-OLD-DRAFT", "PS-OLD-APPROVED", "PS-OLD-EXPORTED", "PS-READY"]) {
     expect(screen.getByText(reference)).toBeInTheDocument();
   }
@@ -266,7 +329,9 @@ test("statement history opens directly and filters paid statements by the overla
   const septemberEnd = new Date(2025, 8, 30);
   mockStatements = [
     savedStatement("PS-SPANS-BOUNDARY", "paid", septemberEnd, october),
-    savedStatement("PS-LEGACY-PAID", "approved", octoberEnd, octoberEnd, { paidAt: november }),
+    savedStatement("PS-LEGACY-PAID", "approved", octoberEnd, octoberEnd, {
+      paidAt: november, notes: "Reviewed with Alex", paidNotes: "Check collected",
+    }),
     savedStatement("PS-NOVEMBER", "paid", november),
     savedStatement("PS-SEPTEMBER", "paid", septemberEnd),
     savedStatement("PS-OPEN", "approved", october),
@@ -287,6 +352,51 @@ test("statement history opens directly and filters paid statements by the overla
   const detail = await screen.findByRole("dialog", { name: "PS-LEGACY-PAID" });
   expect(within(detail).getByText("Paid")).toBeInTheDocument();
   expect(within(detail).queryByRole("button", { name: /Approve|Mark Paid/ })).not.toBeInTheDocument();
+  const notes = within(await within(detail).findByRole("region", { name: "Statement Notes" }));
+  expect(notes.getByText("Reviewed with Alex")).toBeInTheDocument();
+  expect(notes.queryByRole("textbox")).not.toBeInTheDocument();
+  expect(within(detail).getByText(/Check collected/)).toBeInTheDocument();
+});
+
+test("payroll managers can save and reopen notes on paid statements", async () => {
+  const now = new Date();
+  mockStatements = [savedStatement("PS-PAID-NOTES", "paid", now, now, { notes: "Original note", paidNotes: "Paid by check" })];
+  const update = jest.fn((_ref, fields) => { mockStatements = [{ ...mockStatements[0], ...fields }]; });
+  runTransaction.mockImplementationOnce(async (_db, callback) => callback({
+    get: async () => ({ data: () => mockStatements[0] }), update,
+  }));
+  renderPayroll("/company/payroll?tab=statementHistory");
+  fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
+  const detail = within(await screen.findByRole("dialog", { name: "PS-PAID-NOTES" }));
+  const field = await detail.findByRole("textbox", { name: "Statement Notes" });
+  expect(field).toHaveValue("Original note");
+  fireEvent.change(field, { target: { value: "Added filter cleaning.\nConfirmed with Alex." } });
+  fireEvent.click(detail.getByRole("button", { name: "Save Notes" }));
+  await screen.findByText("Statement notes saved.");
+  expect(update).toHaveBeenCalledWith("companies/company/technicianPayStatements/PS-PAID-NOTES", { notes: "Added filter cleaning.\nConfirmed with Alex." });
+  expect(detail.getByText(/Paid by check/)).toBeInTheDocument();
+  fireEvent.click(detail.getByRole("button", { name: "Close" }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "Confirmed with Alex" } });
+  fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+  expect(await screen.findByRole("textbox", { name: "Statement Notes" })).toHaveValue("Added filter cleaning.\nConfirmed with Alex.");
+});
+
+test("a concurrent statement note edit is preserved and the local draft stays in the editor", async () => {
+  const now = new Date();
+  mockStatements = [savedStatement("PS-NOTES", "approved", now, now, { notes: "Original note" })];
+  const update = jest.fn();
+  runTransaction.mockImplementationOnce(async (_db, callback) => callback({
+    get: async () => ({ data: () => ({ ...mockStatements[0], notes: "Newer note" }) }), update,
+  }));
+  await openStatements();
+  fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+  const detail = within(await screen.findByRole("dialog", { name: "PS-NOTES" }));
+  const field = await detail.findByRole("textbox", { name: "Statement Notes" });
+  fireEvent.change(field, { target: { value: "My draft" } });
+  fireEvent.click(detail.getByRole("button", { name: "Save Notes" }));
+  expect(await detail.findByRole("alert")).toHaveTextContent("These notes changed while you were editing.");
+  expect(field).toHaveValue("My draft");
+  expect(update).not.toHaveBeenCalled();
 });
 
 test("recording payment removes a statement from outstanding and makes it available in history", async () => {
@@ -302,7 +412,7 @@ test("recording payment removes a statement from outstanding and makes it availa
   expect(await screen.findByText("No outstanding statements.")).toBeInTheDocument();
   expect(technicianWorkflow).toHaveBeenCalledWith("managePayrollStatement",
     expect.objectContaining({ statementId: "PS-TO-PAY", action: "markPaid", expectedRevision: 0 }));
-  fireEvent.click(screen.getByRole("button", { name: "Statement History" }));
+  fireEvent.click(screen.getByRole("link", { name: "See Statement History" }));
   expect(await screen.findByText("PS-TO-PAY")).toBeInTheDocument();
 });
 
@@ -329,6 +439,7 @@ test("statement detail edits a line, adds a custom deduction, and removes work w
   fireEvent.change(form.getByLabelText("Amount (USD)"), { target: { value: "62.50" } });
   fireEvent.click(form.getByRole("button", { name: "Save Item" }));
   expect(await detail.findByRole("button", { name: "Edit Corrected visit" })).toBeEnabled();
+  expect(within(detail.getByRole("table", { name: "Pay breakdown" })).getByText("1 × $62.50/item")).toBeInTheDocument();
   expect(detail.getByRole("button", { name: "Approve Statement" })).toBeEnabled();
   expect(technicianWorkflow).toHaveBeenLastCalledWith("managePayrollStatement", expect.objectContaining({
     statementId: "PS-EDIT", action: "editLineItem", lineItemId: "Visit pay", description: "Corrected visit", amountCents: 6250, expectedRevision: 0,
@@ -343,7 +454,7 @@ test("statement detail edits a line, adds a custom deduction, and removes work w
   fireEvent.change(form.getByLabelText("Amount (USD)"), { target: { value: "-2.55" } });
   fireEvent.click(form.getByRole("button", { name: "Add Item" }));
   expect(await detail.findByRole("button", { name: "Edit Equipment deduction" })).toBeEnabled();
-  expect(detail.getAllByText("$59.95").length).toBeGreaterThan(0);
+  expect(within(detail.getByRole("table", { name: "Pay breakdown" })).getByRole("row", { name: /Grand total/ })).toHaveTextContent("$59.95");
   expect(technicianWorkflow).toHaveBeenLastCalledWith("managePayrollStatement", expect.objectContaining({
     action: "addLineItem", description: "Equipment deduction", amountCents: -255, expectedRevision: 1,
   }));

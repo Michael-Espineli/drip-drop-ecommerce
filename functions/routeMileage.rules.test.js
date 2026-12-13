@@ -1,6 +1,7 @@
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
+const { createRouteMileage } = require('./routeMileage');
 const { initializeApp, deleteApp } = require('firebase/app');
 const { connectFirestoreEmulator, deleteField, doc, getFirestore, terminate, updateDoc } = require('firebase/firestore');
 
@@ -53,6 +54,39 @@ test('required employee mileage is enforced for direct native and manager closeo
   });
   await updateDoc(doc(owner, settings), { requireEmployeeRouteMileage: false });
   await updateDoc(doc(employee, route('mileage-employee')), close);
+});
+
+test('a route closeout saves the personal odometer in the member record and prefills the next route', async () => {
+  const uid = 'local-personal-driver';
+  const auth = { uid };
+  const companyId = 'local-personal-mileage';
+  const companyRef = db.collection('companies').doc(companyId);
+  const memberRef = companyRef.collection('companyUsers').doc('membership');
+  const routeRef = companyRef.collection('activeRoutes').doc('today');
+  const nextRef = companyRef.collection('activeRoutes').doc('tomorrow');
+  const serviceDate = new Date('2026-11-23T08:00:00Z');
+  const nextDate = new Date('2026-11-24T08:00:00Z');
+  const now = new Date('2026-11-23T19:00:00Z');
+  const batch = db.batch();
+  batch.set(companyRef, { ownerId: 'manager', timeZone: 'America/Los_Angeles' });
+  batch.set(db.doc(`users/${uid}/userAccess/${companyId}`), { roleId: 'tech' });
+  batch.set(memberRef, { userId: uid, status: 'Active', workerType: 'Employee', routeVehicleAccess: 'personal' });
+  batch.set(routeRef, { techId: uid, date: serviceDate, status: 'Did Not Start' });
+  batch.set(nextRef, { techId: uid, date: nextDate, status: 'Did Not Start' });
+  await batch.commit();
+
+  const command = createRouteMileage(db, () => now);
+  const call = (action, values = {}, routeId = routeRef.id) => command({ auth, data: { action, companyId, routeId, ...values } });
+  await call('savePersonalVehicle', { personalVehicle: { nickName: 'My Van', plate: 'ABC 123', miles: 45 } });
+  await call('start', { vehicleSelection: 'personal', startMileage: 45 });
+  await call('finish', { endMileage: 62 });
+  const [member, savedRoute] = await Promise.all([memberRef.get(), routeRef.get()]);
+  assert.equal(member.get('routeVehicleAccess'), 'personal');
+  assert.equal(member.get('personalVehicle.miles'), 62);
+  assert.equal(savedRoute.get('distanceMiles'), 17);
+  assert.equal(savedRoute.get('personalVehicleOwnerId'), uid);
+  const choices = await call('vehicles', {}, nextRef.id);
+  assert.deepEqual(choices.options, [{ selection: 'personal', label: 'My Van (ABC 123)', previousMileage: 62 }]);
 });
 
 after(async () => {

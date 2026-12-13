@@ -30,6 +30,35 @@ beforeEach(() => {
   });
 });
 
+test("the technician form banner hides the URL and supports opening and copying the form", async () => {
+  getDocs.mockResolvedValue({ docs: [] });
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = jest.fn().mockRejectedValueOnce(new Error("Clipboard unavailable")).mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+  try {
+    render(<MemoryRouter><Context.Provider value={{ recentlySelectedCompany: "test-company" }}><RepairRequests /></Context.Provider></MemoryRouter>);
+    const formPath = "/request-repair/test-company";
+    const formUrl = `${window.location.origin}${formPath}`;
+    expect(screen.getByRole("heading", { name: "External technician repair form" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Public repair request link" })).not.toBeInTheDocument();
+    expect(screen.queryByText(formUrl)).not.toBeInTheDocument();
+    const openForm = screen.getByRole("link", { name: "Open form" });
+    expect(openForm).toHaveAttribute("href", formPath);
+    expect(openForm).toHaveAttribute("target", "_blank");
+
+    const copyLink = screen.getByRole("button", { name: "Copy link" });
+    fireEvent.click(copyLink);
+    expect(await screen.findByText(/Open the form and copy the address/)).toBeInTheDocument();
+    fireEvent.click(copyLink);
+    expect(await screen.findByText("Link copied.")).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith(formUrl);
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
 test("external technician requests open company records while homeowner requests keep their own source", async () => {
   const snapshot = (id, description, extra = {}) => ({ id, data: () => ({
     id, description, date: { toDate: () => new Date() }, status: "Unresolved",

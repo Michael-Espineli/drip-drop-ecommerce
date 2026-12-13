@@ -47,7 +47,7 @@ test("shows the shared profile sections, own payout, and dedicated personal pay 
   expect(within(payout).queryByRole("link", { name: "Pay Requests" })).not.toBeInTheDocument();
   expect(within(payout).queryByText("Verify your work")).not.toBeInTheDocument();
   expect(payout).toHaveTextContent("Last 30 days");
-  expect(screen.getAllByRole("region").map(node => node.getAttribute("aria-label"))).toEqual(["Payout Snapshot", "Account Info", "My Work History", "Selected Company", "Connected Accounts", "Settings"]);
+  expect(screen.getAllByRole("region").map(node => node.getAttribute("aria-label"))).toEqual(["Payout Snapshot", "Account Info", "My Work History", "Personal Vehicle", "Selected Company", "Connected Accounts", "Settings"]);
   expect(technicianWorkflow).toHaveBeenCalledWith("getTechnicianPaysheet", expect.objectContaining({ companyId: "north", mode: "summary" }));
   expect(getDocs.mock.calls.some(([ref]) => ref.path.includes("technicianPay"))).toBe(false);
 });

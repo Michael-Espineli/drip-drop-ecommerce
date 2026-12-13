@@ -1,4 +1,4 @@
-import ServiceOnboardingPayment from '../../components/sales/ServiceOnboardingPayment';
+import ServiceOnboardingPayment, { ServiceAgreementNextStep } from '../../components/sales/ServiceOnboardingPayment';
 import { userFacingErrorMessage } from '../../utils/permissionErrors';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
@@ -17,7 +17,7 @@ import {
   formatBillingFrequency,
   formatServiceFrequency,
 } from '../../utils/sales/agreementCadence';
-import { chemicalBillingLabel } from '../../utils/sales/chemicalBilling';
+import { chemicalBillingLabel, customerChemicalSelection } from '../../utils/sales/chemicalBilling';
 import { Context } from '../../context/AuthContext';
 import { clientServiceAgreementPath } from '../../utils/clientNavigation';
 import { isCustomerVisibleAgreement } from '../../utils/sales/customerAgreementVisibility';
@@ -65,10 +65,6 @@ const formatDate = (value) => {
 
 const formatCurrency = (amountCents = 0) => currencyFormatter.format((Number(amountCents) || 0) / 100);
 
-const listDisplay = (value) => (
-  Array.isArray(value) && value.length > 0 ? value.join(', ') : ''
-);
-
 const statusTone = {
   accepted: 'border-emerald-200 bg-emerald-50 text-emerald-700',
   sent: 'border-sky-200 bg-sky-50 text-sky-700',
@@ -106,6 +102,7 @@ const PublicServiceAgreementLanding = () => {
   const queryParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const emailParam = queryParams.get('email') || '';
   const accessToken = queryParams.get('accessToken') || queryParams.get('reviewToken') || '';
+  const paymentSetup = queryParams.get('paymentSetup') === 'returned' ? 'returned' : '';
   const [agreement, setAgreement] = useState(null);
   const [acceptance, setAcceptance] = useState(emptyAgreementAcceptance);
   const { note: acceptanceNote, acceptedTerms, acceptedPricing, acceptedAutopayNotice, signatureName } = acceptance;
@@ -311,7 +308,7 @@ const PublicServiceAgreementLanding = () => {
     }
   };
 
-  if (openInProfile) return <Navigate to={profileAgreementPath} replace />;
+  if (openInProfile) return <Navigate to={`${profileAgreementPath}${paymentSetup ? '?paymentSetup=returned' : ''}`} replace />;
 
   if (loading) {
     return (
@@ -351,6 +348,10 @@ const PublicServiceAgreementLanding = () => {
     );
   }
 
+  const billedSeparately = customerChemicalSelection(agreement, 'separatelyBilled');
+  const includedChemicals = customerChemicalSelection(agreement, 'included');
+  const customerSupplied = customerChemicalSelection(agreement, 'customerPurchased');
+
   return (
     <div className="min-h-screen bg-slate-50 p-4 sm:p-6 lg:p-8">
       <div className="mx-auto max-w-6xl">
@@ -367,6 +368,17 @@ const PublicServiceAgreementLanding = () => {
             <StatusBadge status={agreement.status || SalesAgreementStatus.sent} />
           </div>
         </section>
+
+        {isAccepted && agreement.onboardingWorkflowVersion === 1 && (
+          <ServiceOnboardingPayment key={agreement.id} agreement={agreement} email={emailParam} accessToken={accessToken} paymentSetup={paymentSetup} />
+        )}
+        {!isAccepted && !isClosed && (
+          <ServiceAgreementNextStep title={`Review and respond to this ${documentLabelLower}`} target="#agreement-response" action="Go to acceptance">
+            {agreement.onboardingRequirePaymentBeforeRouting
+              ? 'After you accept, your first payment is required before the company can assign your regular service route.'
+              : 'Review and accept the terms directly from this email link, or ask the company for changes.'}
+          </ServiceAgreementNextStep>
+        )}
 
         {isAccepted && (
           <div className="mb-5 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
@@ -496,14 +508,14 @@ const PublicServiceAgreementLanding = () => {
                   {agreement.chemicalBillingMode === 'mixed' && agreement.chemicalBillingMixedSelectionMode === 'included' && (
                     <Field label="Other Dosages" value="Billed separately when used" />
                   )}
-                  {listDisplay(agreement.separatelyBilledChemicalNames || agreement.separatelyBilledChemicalKeywords) && (
-                    <Field label="Billed Separately" value={listDisplay(agreement.separatelyBilledChemicalNames || agreement.separatelyBilledChemicalKeywords)} />
+                  {billedSeparately && (
+                    <Field label="Billed Separately" value={billedSeparately} />
                   )}
-                  {listDisplay(agreement.includedChemicalNames || agreement.includedChemicalKeywords) && (
-                    <Field label="Included Chemicals" value={listDisplay(agreement.includedChemicalNames || agreement.includedChemicalKeywords)} />
+                  {includedChemicals && (
+                    <Field label="Included Chemicals" value={includedChemicals} />
                   )}
-                  {listDisplay(agreement.customerPurchasedChemicalNames || agreement.customerPurchasedChemicalKeywords) && (
-                    <Field label="Customer-Supplied Chemicals" value={listDisplay(agreement.customerPurchasedChemicalNames || agreement.customerPurchasedChemicalKeywords)} />
+                  {customerSupplied && (
+                    <Field label="Customer-Supplied Chemicals" value={customerSupplied} />
                   )}
                   {agreement.chemicalBillingNotes && (
                     <div className="sm:col-span-2">
@@ -579,8 +591,6 @@ const PublicServiceAgreementLanding = () => {
               onRespond={respondToAgreement}
               responding={responding}
             />
-
-            {isAccepted && agreement.onboardingWorkflowVersion === 1 && <ServiceOnboardingPayment agreement={agreement} email={emailParam} accessToken={accessToken} />}
 
             <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="flex items-center gap-2 text-lg font-bold text-slate-950">

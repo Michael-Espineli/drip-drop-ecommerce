@@ -1,4 +1,5 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
+import { getEffectiveCompanyRolePermissionIds } from "../../../utils/companyPermissionAccess";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
 import React, { useState, useEffect, useContext } from "react";
 import { query, collection, getDocs, doc, setDoc } from "firebase/firestore";
@@ -48,7 +49,7 @@ const Roles = () => {
               description: roleData.description,
               listOfUserIdsToManage: roleData.listOfUserIdsToManage || [],
               name: roleData.name,
-              permissionIdList: roleData.permissionIdList || [],
+              permissionIdList: getEffectiveCompanyRolePermissionIds(roleData),
             };
           })
           .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
@@ -71,7 +72,7 @@ const Roles = () => {
     setCreating(true); setError("");
     try {
       const reference = doc(collection(db, "companies", recentlySelectedCompany, "roles"));
-      await setDoc(reference, { id: reference.id, name: newName.trim(), description: newDescription.trim(), color: "#0ea5e9", permissionIdList: [], listOfUserIdsToManage: [] });
+      await setDoc(reference, { id: reference.id, name: newName.trim(), description: newDescription.trim(), color: "#0ea5e9", permissionIdList: [], workspacePermissionsConfigured: true, listOfUserIdsToManage: [] });
       navigate(`/company/roles/${reference.id}`);
     } catch (failure) { setError(userFacingErrorMessage(failure, failure.code === "permission-denied" ? "This role cannot be created with your current access." : "Could not create the role. Your details are still here.")); }
     finally { setCreating(false); }

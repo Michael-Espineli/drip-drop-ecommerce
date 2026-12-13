@@ -59,6 +59,16 @@ export default function ServiceOnboardingPanel({agreement, canManage}) {
     try { await call('release'); setMessage('First service released.'); await refresh(); }
     catch (e) { setError(e.message || 'Could not release the first service.'); setBusy(false); }
   }
+  async function saveRoutingPaymentRequirement(required) {
+    setBusy(true); setError(''); setMessage('');
+    try {
+      await call('setRoutingPaymentRequirement', {required});
+      setMessage(required ? 'First payment is required before routing.' : 'First payment is optional before routing.');
+      await refresh();
+    } catch (e) { setError(e.message || 'Could not update the routing payment requirement.'); setBusy(false); }
+  }
+  const requirePayment = status?.paymentRequiredBeforeRouting ?? agreement.onboardingRequirePaymentBeforeRouting === true;
+  const waitingForPayment = requirePayment && status?.routingPaymentBlocked !== false && !status?.released;
   return <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm" aria-label="New customer onboarding">
     <h2 className="text-lg font-bold text-slate-950">New Customer Onboarding</h2>
     <p className="mt-2 text-sm text-slate-600">Agreement acceptance, billing readiness, and service setup are checked separately.</p>
@@ -66,6 +76,15 @@ export default function ServiceOnboardingPanel({agreement, canManage}) {
     {status?.prorationReviewRequired && <p className="mt-3 text-sm text-amber-800">Review and save today's prorated amount and dates before billing can start.</p>}
     {message && <p role="status" className="mt-3 text-sm text-emerald-700">{message}</p>}
     <ul className="mt-4 space-y-2 text-sm">{status?.checks?.map(check => <li key={check.id}><span className={check.complete ? 'font-semibold text-emerald-700' : 'text-amber-800'}>{check.complete ? 'Complete' : 'Needed'}</span> · {check.label}</li>)}</ul>
+    <div className="mt-4 rounded-md border border-slate-200 p-3">
+      <label className="flex items-start gap-2 text-sm font-semibold">
+        <input type="checkbox" className="mt-1" checked={requirePayment} disabled={!canManage || busy || !status || status.released}
+          onChange={event => saveRoutingPaymentRequirement(event.target.checked)} />
+        Require first payment before routing
+      </label>
+      <p className="mt-1 text-sm text-slate-600">When enabled, the first service invoice must be paid before a recurring route can be assigned.</p>
+      {waitingForPayment && <p className="mt-1 text-sm font-semibold text-amber-800">Routing is waiting for the first payment.</p>}
+    </div>
     <div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={refresh} disabled={busy} className="min-h-[44px] rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold">Refresh readiness</button>
       {canManage && <button type="button" onClick={release} disabled={busy || !status?.ready || status?.released} className="min-h-[44px] rounded-md bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{status?.released ? 'First Service Released' : 'Release First Service'}</button>}
       <Link to="/company/sales/agreements/needs-routing" className="min-h-[44px] rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold">Review Routing</Link></div>

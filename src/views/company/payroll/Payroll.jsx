@@ -6,7 +6,9 @@ import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import { buildCompanyPayType, defaultStopPayCategories, emptyWorkTypeForm, rateTypeOptions, resolveStopPayCategories, stackBehaviorOptions, supportedRateType, workCategoryOptions } from "../../../utils/payroll/payTypeSetup";
 import PayRequestsPanel from './PayRequestsPanel';
 import PayStatementDailySummary from "./PayStatementDailySummary";
+import PayStatementPayTypeSummary from "./PayStatementPayTypeSummary";
 import StatementLineItemForm from "./StatementLineItemForm";
+import StatementNotes from "./StatementNotes";
 import PayrollStopCompletion from "./PayrollStopCompletion";
 import CompanyPayrollRuns from "./CompanyPayrollRuns";
 import { EMPLOYEE_PAYROLL_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
@@ -90,11 +92,14 @@ const BASE_TECHNICIAN_RATE_PLAN_ID = "base_technician_rate_template";
 const LINE_ITEMS_PAGE_SIZE = 100;
 const PAYROLL_TABS = ["statements", "statementHistory", "lineItems", "requests", "periods"];
 const OUTSTANDING_STATEMENT_STATUSES = ["draft", "readyForReview", "approved", "exported"];
+const APPROVAL_PENDING_LINE_STATUSES = ["pending", "calculated"];
 const lineItemScopeConstraints = (start, end, technicianId, status) => {
   const constraints = [where("completedDate", ">=", start), where("completedDate", "<", end)];
   if (technicianId) constraints.push(where("technicianId", "==", technicianId));
   if (status === "active") {
     constraints.push(where("calculationStatus", "in", ["pending", "calculated", "needsReview", "approved", "paid", "adjusted"]));
+  } else if (status === "needsApproval") {
+    constraints.push(where("calculationStatus", "in", APPROVAL_PENDING_LINE_STATUSES));
   } else if (status && status !== "all") {
     constraints.push(where("calculationStatus", "==", status));
   }
@@ -373,6 +378,7 @@ const stackBehaviorInfoItems = [
 const lineItemStatusFilterOptions = [
   { value: "active", label: "Active" },
   { value: "all", label: "All Statuses" },
+  { value: "needsApproval", label: "Needs Approval" },
   { value: "needsReview", label: "Needs Review" },
   { value: "approved", label: "Approved" },
   { value: "paid", label: "Paid" },
@@ -1092,6 +1098,7 @@ const Payroll = ({ mode = "payroll" }) => {
   const appliedCatalogKey = useRef(null);
   const [statementFilters, setStatementFilters] = useState(defaultStatementFilters);
   const [statementSort, setStatementSort] = useState(defaultStatementSort);
+  const statementListHeadingId = useId();
   const [settingsForm, setSettingsForm] = useState(() => defaultPaySettings(""));
   const [companyStopPayBuckets, setCompanyStopPayBuckets] = useState([]);
   const [companyServiceStopTypes, setCompanyServiceStopTypes] = useState([]);
@@ -1250,7 +1257,7 @@ const Payroll = ({ mode = "payroll" }) => {
     });
   }, [isSetupMode, location.search]);
 
-  const handleTabChange = (nextTab) => {
+  const tabLocation = (nextTab) => {
     const defaultTab = isSetupMode ? "overview" : "statements";
     const nextSearchParams = new URLSearchParams(location.search);
 
@@ -1261,8 +1268,12 @@ const Payroll = ({ mode = "payroll" }) => {
     }
 
     const nextSearch = nextSearchParams.toString();
+    return `${location.pathname}${nextSearch ? `?${nextSearch}` : ""}`;
+  };
+
+  const handleTabChange = (nextTab) => {
     setActiveTab(nextTab);
-    navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ""}`);
+    navigate(tabLocation(nextTab));
   };
 
   useEffect(() => {
@@ -1493,6 +1504,10 @@ const Payroll = ({ mode = "payroll" }) => {
     const statusScopedItems = lineItems.filter((item) => {
       if (lineItemFilters.status === "all") return true;
       if (lineItemFilters.status === "voided") return isLineItemVoided(item);
+      if (lineItemFilters.status === "needsApproval") {
+        return APPROVAL_PENDING_LINE_STATUSES.includes(item.calculationStatus) &&
+          !isLineItemVoided(item) && !isLineItemApproved(item) && !item.payStatementId && !item.exportBatchId;
+      }
       return !isLineItemVoided(item);
     });
 
@@ -1526,7 +1541,7 @@ const Payroll = ({ mode = "payroll" }) => {
     setLineItems(current => current.map(patch));
     setDetailLineItem(current => current ? patch(current) : current);
     setStatementPreview(null);
-    setLineItemCountVersion(version => version + 1);
+    refreshLineItemResults();
     return clearedIds.size;
   };
 
@@ -1677,9 +1692,14 @@ const Payroll = ({ mode = "payroll" }) => {
     notifyPayroll("error", message);
   };
 
+  const refreshLineItemResults = () => {
+    if (lineItemQueryStatus === "needsApproval") reloadProcessedPayroll();
+    else setLineItemCountVersion(version => version + 1);
+  };
+
   const updateLocalLineItem = (id, payload) => {
     setStatementPreview(null);
-    setLineItemCountVersion(version => version + 1);
+    refreshLineItemResults();
     setLineItems((items) => items.map((item) => (item.id === id ? { ...item, ...payload } : item)));
     setDetailLineItem(current => current?.id === id ? { ...current, ...payload } : current);
   };
@@ -2845,6 +2865,35 @@ const Payroll = ({ mode = "payroll" }) => {
     }
   };
 
+  const saveStatementNotes = async (statement, notes, previousNotes) => {
+    if (!recentlySelectedCompany || !statement?.id || !canManagePayroll || savingAction || statementActionRef.current) {
+      throw new Error("Wait for the current payroll action to finish and check your payroll access.");
+    }
+    statementActionRef.current = true;
+    const scope = previewScopeKey;
+    setSavingAction("save-statement-notes");
+    try {
+      const statementRef = doc(db, "companies", recentlySelectedCompany, "technicianPayStatements", statement.id);
+      await runTransaction(db, async transaction => {
+        const current = (await transaction.get(statementRef)).data();
+        if (!current || isStatementVoided(current)) throw new Error("This pay statement is no longer available.");
+        const currentNotes = current.notes ?? "";
+        if (currentNotes === (notes ?? "")) return;
+        if (currentNotes !== previousNotes) throw new Error("These notes changed while you were editing. Reopen the statement to see the latest notes.");
+        transaction.update(statementRef, { notes });
+      });
+      if (previewScopeRef.current !== scope) return;
+      const updateNotes = item => item.id === statement.id ? { ...item, notes } : item;
+      setStatements(items => items.map(updateNotes));
+      setDetailStatement(current => current?.type === "statement"
+        ? { ...current, statement: updateNotes(current.statement) } : current);
+      setActionNotice("Statement notes saved.");
+    } finally {
+      statementActionRef.current = false;
+      setSavingAction("");
+    }
+  };
+
   const approveStatement = async (statement) => {
     setActionNotice();
     try {
@@ -3420,23 +3469,18 @@ const Payroll = ({ mode = "payroll" }) => {
   };
 
   const renderStatementList = () => (
-    <section>
-      <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900">{isStatementHistory ? "Paid Statements" : "Outstanding Statements"}</h2>
-          <p className="mt-1 text-sm text-slate-500">
+    <section aria-labelledby={statementListHeadingId}>
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <h2 id={statementListHeadingId} className="text-lg font-bold text-slate-900">{isStatementHistory ? "Paid Statements" : "Outstanding Statements"}</h2>
+          <p className="text-sm text-slate-500">
             Showing {visibleStatements.length} of {statementsForTab.length} statement{statementsForTab.length === 1 ? "" : "s"}.
           </p>
         </div>
-        {activeStatementFilterCount > 0 || statementSortOptionValue(statementSort) !== statementSortOptionValue(defaultStatementSort()) ? (
-          <button
-            type="button"
-            onClick={clearStatementFilters}
-            className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
-          >
-            Clear Filters
-          </button>
-        ) : null}
+        {!isStatementHistory && <Link to={tabLocation("statementHistory")}
+          className="shrink-0 pt-1 text-sm font-semibold text-blue-700 underline underline-offset-2 hover:text-blue-900">
+          See Statement History
+        </Link>}
       </div>
 
       <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
@@ -3495,6 +3539,14 @@ const Payroll = ({ mode = "payroll" }) => {
             </select>
           </label>
         </div>
+        {activeStatementFilterCount > 0 || statementSortOptionValue(statementSort) !== statementSortOptionValue(defaultStatementSort()) ? (
+          <div className="mt-3 flex justify-end">
+            <button type="button" onClick={clearStatementFilters}
+              className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100">
+              Clear Filters
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {statementsForTab.length === 0 ? (
@@ -3664,6 +3716,15 @@ const Payroll = ({ mode = "payroll" }) => {
               <DetailField label="Line Items" value={lineItemCountLabel} />
             </div>
 
+            {!isCandidate && !detail.loadingLineItems && <StatementNotes
+              key={statement.id}
+              notes={statement.notes ?? ""}
+              canEdit={canManagePayroll && !isStatementVoided(statement)}
+              disabled={Boolean(savingAction)}
+              saving={savingAction === "save-statement-notes"}
+              onSave={(notes, previousNotes) => saveStatementNotes(statement, notes, previousNotes)}
+            />}
+
             <div className="mt-5 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
               <PayStatementDailySummary
                 lines={summary.lines}
@@ -3674,6 +3735,11 @@ const Payroll = ({ mode = "payroll" }) => {
                 expectedLineCount={statement.lineItemIds?.length || 0}
               />
               <div className="min-w-0">
+                {!detail.loadingLineItems && !detail.lineLoadFailed && <PayStatementPayTypeSummary
+                  lines={summary.lines.filter(item => !isLineItemVoided(item))}
+                  adjustmentCents={summary.adjustmentCents}
+                  totalCents={summary.totalCents}
+                />}
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-base font-bold text-slate-900">Line Items</h3>
@@ -3727,7 +3793,7 @@ const Payroll = ({ mode = "payroll" }) => {
                   <h3 className="text-sm font-bold uppercase tracking-wide text-slate-600">Payment</h3>
                   <div className="mt-3 space-y-2 text-sm text-slate-700">
                     <p><span className="font-semibold">Reference:</span> {displayReferenceValue(statement.paymentReference || statement.externalReferenceId || "-", "Payment recorded")}</p>
-                    <p><span className="font-semibold">Notes:</span> {statement.paidNotes || statement.notes || "-"}</p>
+                    <p className="whitespace-pre-wrap break-words"><span className="font-semibold">Payment notes:</span> {statement.paidNotes || "-"}</p>
                   </div>
                 </div>
               </div>
@@ -4757,7 +4823,6 @@ const Payroll = ({ mode = "payroll" }) => {
     ]
     : [
       ["statements", "Statements", "Outstanding pay statements"],
-      ["statementHistory", "Statement History", "Paid statements by pay period"],
       ...(showEmployeePayroll ? [["periods", "Payroll Periods", "Payroll preparation, exports, and external payment"]] : []),
       ["lineItems", "Line Items", "Payroll line review"],
       ["requests", "Pay Requests", "Rate changes, counteroffers, and pay questions"],

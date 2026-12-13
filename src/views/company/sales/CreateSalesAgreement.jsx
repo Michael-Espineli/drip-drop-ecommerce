@@ -24,7 +24,6 @@ import {
 import { buildTermsContent, getTermDescription } from '../../../utils/models/TermsTemplate';
 import { salesCatalogCollection, saveSalesModel } from '../../../utils/sales/salesFirestore';
 import { getTerms, listenTermsTemplates } from '../../../utils/terms/termsTemplateFirestore';
-import FeatureInfoButton from '../../../components/FeatureInfoButton';
 import {
   billingFrequencyOptions,
   formatBillingFrequency,
@@ -39,6 +38,11 @@ import ChemicalDosagePicker from './ChemicalDosagePicker';
 import SalesCatalogItems from './SalesCatalogItems';
 import TermsTemplateEditorDialog from '../settings/TermsTemplateEditorDialog';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import {
+  FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
+  SEND_SERVICE_AGREEMENTS_PERMISSION_ID,
+  SERVICE_AGREEMENTS_PERMISSION_ID,
+} from '../../../utils/companyPermissions';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -160,11 +164,6 @@ const lineItemUnitAmountCents = (item = {}) => (
   item.unitAmount === undefined ? Number(item.unitAmountCents || 0) : moneyInputToCents(item.unitAmount)
 );
 
-const lineItemTotalCents = (item = {}) => {
-  const quantity = Math.max(Number(item.quantity) || 0, 0);
-  return Math.round(lineItemUnitAmountCents(item) * quantity);
-};
-
 const lineItemDraftForSave = (item = {}) => {
   const quantity = Math.max(Number(item.quantity) || 0, 0);
   const unitAmountCents = lineItemUnitAmountCents(item);
@@ -189,6 +188,7 @@ const lineItemDraftForSave = (item = {}) => {
 
 const normalizeLineItemsForSave = (items = []) => (
   (Array.isArray(items) ? items : [])
+    .filter((item) => item.catalogItemId || item.name?.trim() || item.description?.trim() || lineItemUnitAmountCents(item))
     .map(lineItemDraftForSave)
     .filter((item) => item.name && item.quantity > 0)
 );
@@ -408,25 +408,52 @@ const selectStyles = {
 };
 
 
+const readDraft = (key) => {
+  if (!key) return null;
+  try {
+    const draft = JSON.parse(window.localStorage.getItem(key));
+    return draft?.form && Array.isArray(draft.lineItems) ? draft : null;
+  } catch {
+    return null;
+  }
+};
+
 const CreateSalesAgreement = () => {
+  const { recentlySelectedCompany, currentUser, user, currentuser, dataBaseUser } = useContext(Context);
+  const activeUser = currentUser || user || currentuser;
+  const activeUserId = activeUser?.uid || activeUser?.id || dataBaseUser?.id || '';
+  const [params] = useSearchParams();
+  const sourceLeadId = params.get('leadId') || '';
+  const sourceServiceStopId = params.get('serviceStopId') || params.get('inspectionServiceStopId') || '';
+  const queryCustomerId = params.get('customerId') || '';
+  const queryServiceLocationId = params.get('serviceLocationId') || '';
+  const scope = JSON.stringify([activeUserId, recentlySelectedCompany, sourceLeadId, sourceServiceStopId, queryCustomerId, queryServiceLocationId]);
+  return (
+    <AgreementDraftForm
+      key={scope}
+      draftKey={activeUserId && recentlySelectedCompany ? `dripdrop:agreement-draft:v1:${scope}` : ''}
+      activeUserId={activeUserId}
+      sourceLeadId={sourceLeadId}
+      sourceServiceStopId={sourceServiceStopId}
+      queryCustomerId={queryCustomerId}
+      queryServiceLocationId={queryServiceLocationId}
+    />
+  );
+};
+
+const AgreementDraftForm = ({
+  draftKey, activeUserId, sourceLeadId, sourceServiceStopId, queryCustomerId, queryServiceLocationId,
+}) => {
   const navigate = useNavigate();
   const { can } = useCompanyPermissions();
-  const [searchParams] = useSearchParams();
-  const {
-    recentlySelectedCompany,
-    recentlySelectedCompanyName,
-    currentUser,
-    user,
-    currentuser,
-    dataBaseUser,
-  } = useContext(Context);
-
-  const activeUser = currentUser || user || currentuser || {};
-  const activeUserId = activeUser?.uid || activeUser?.id || '';
-  const sourceLeadId = searchParams.get('leadId') || '';
-  const sourceServiceStopId = searchParams.get('serviceStopId') || searchParams.get('inspectionServiceStopId') || '';
-  const queryCustomerId = searchParams.get('customerId') || '';
-  const queryServiceLocationId = searchParams.get('serviceLocationId') || '';
+  const { recentlySelectedCompany, recentlySelectedCompanyName } = useContext(Context);
+  const [recoveredDraft] = useState(() => readDraft(draftKey));
+  const [hasLocalEdits, setHasLocalEdits] = useState(Boolean(recoveredDraft));
+  const [localSaveStatus, setLocalSaveStatus] = useState(recoveredDraft ? 'Draft recovered on this device.' : '');
+  const draftId = useRef('');
+  const saveInProgress = useRef(false);
+  const savedToCompany = useRef(false);
+  const [companyDraftSaved, setCompanyDraftSaved] = useState(false);
 
   const [customers, setCustomers] = useState([]);
   const [serviceLocations, setServiceLocations] = useState([]);
@@ -442,14 +469,15 @@ const CreateSalesAgreement = () => {
   const [selectedCatalogItemId, setSelectedCatalogItemId] = useState('');
   const [selectedCatalogQuantity, setSelectedCatalogQuantity] = useState('1');
   const [showCatalogItemSelector, setShowCatalogItemSelector] = useState(false);
-  const [lineItems, setLineItems] = useState([]);
+  const [lineItems, setLineItems] = useState(recoveredDraft?.lineItems || []);
   const [sourceLead, setSourceLead] = useState(null);
   const [sourceServiceStop, setSourceServiceStop] = useState(null);
   const [sourceContextLoaded, setSourceContextLoaded] = useState(false);
-  const [sourcePrefillApplied, setSourcePrefillApplied] = useState(false);
+  const [sourcePrefillApplied, setSourcePrefillApplied] = useState(Boolean(recoveredDraft));
   const [templateEditor, setTemplateEditor] = useState(null);
   const templateEditorOpen = useRef(false);
-  const appliedTemplateTerms = useRef('');
+  const appliedTemplateTerms = useRef(recoveredDraft?.form.termsTemplateId
+    ? `${recentlySelectedCompany}/${recoveredDraft.form.termsTemplateId}` : '');
   const [catalogEditor, setCatalogEditor] = useState(null);
   const canCreateCatalogItem = ['24', '28', '72', '404', '920'].some((permission) => can(permission));
   const canEditCatalogItem = can('404');
@@ -460,7 +488,7 @@ const CreateSalesAgreement = () => {
     setCatalogEditor(null);
   }, [recentlySelectedCompany]);
 
-  const [form, setForm] = useState({
+  const [form, setForm] = useState(() => ({
     title: '',
     description: '',
     customerId: '',
@@ -489,7 +517,27 @@ const CreateSalesAgreement = () => {
     startDate: toInputDate(new Date()),
     expiresAt: '',
     atWill: true,
-  });
+    ...recoveredDraft?.form,
+  }));
+
+  useEffect(() => {
+    if (!draftKey || !hasLocalEdits || savedToCompany.current) return;
+    try {
+      window.localStorage.setItem(draftKey, JSON.stringify({ form, lineItems }));
+      setLocalSaveStatus('Changes saved on this device.');
+    } catch {
+      setLocalSaveStatus('This browser could not save a recovery copy.');
+    }
+  }, [draftKey, form, hasLocalEdits, lineItems]);
+
+  const editForm = (update) => {
+    setHasLocalEdits(true);
+    setForm(update);
+  };
+  const editLineItems = (update) => {
+    setHasLocalEdits(true);
+    setLineItems(update);
+  };
 
   const usesServiceOnboarding = form.rateType === 'perMonth' && form.billingFrequency === 'monthly' && Number(form.billingFrequencyCount || 1) === 1;
 
@@ -592,7 +640,6 @@ const CreateSalesAgreement = () => {
   }, [recentlySelectedCompany]);
 
   useEffect(() => {
-    setSourcePrefillApplied(false);
     setSourceLead(null);
     setSourceServiceStop(null);
     setSourceContextLoaded(false);
@@ -704,7 +751,7 @@ const CreateSalesAgreement = () => {
         setLoadingTermsTemplates(false);
         setForm((current) => {
           // Opening an editor must not change the agreement, even if a local save snapshot arrives.
-          if (templateEditorOpen.current || current.terms.trim() || current.termsList.length) return current;
+          if (recoveredDraft || templateEditorOpen.current || current.terms.trim() || current.termsList.length) return current;
           const nextTemplateId = current.termsTemplateId || templates[0]?.id || '';
           const nextTemplate = templates.find((template) => template.id === nextTemplateId) || null;
           const shouldApplyTemplate = !current.termsTemplateId && nextTemplate;
@@ -731,15 +778,11 @@ const CreateSalesAgreement = () => {
         setLoadingTermsTemplates(false);
       }
     );
-  }, [recentlySelectedCompany]);
+  }, [recentlySelectedCompany, recoveredDraft]);
 
   useEffect(() => {
     if (!recentlySelectedCompany || !form.termsTemplateId) {
       appliedTemplateTerms.current = '';
-      setForm((current) => ({
-        ...current,
-        termsList: [],
-      }));
       setTermsLoading(false);
       return undefined;
     }
@@ -810,8 +853,8 @@ const CreateSalesAgreement = () => {
     return serviceLocations.filter((location) => location.customerId === form.customerId);
   }, [form.customerId, serviceLocations]);
   const selectedLocations = useMemo(
-    () => serviceLocations.filter((location) => form.serviceLocationIds.includes(location.id)),
-    [form.serviceLocationIds, serviceLocations]
+    () => customerLocations.filter((location) => form.serviceLocationIds.includes(location.id)),
+    [customerLocations, form.serviceLocationIds]
   );
   const selectedCatalogItem = useMemo(
     () => catalogItems.find((item) => item.id === selectedCatalogItemId) || null,
@@ -826,14 +869,14 @@ const CreateSalesAgreement = () => {
     [lineItems]
   );
   const subtotalAmountCents = useMemo(
-    () => lineItems.reduce((total, item) => total + lineItemTotalCents(item), 0),
-    [lineItems]
+    () => saveReadyLineItems.reduce((total, item) => total + item.totalAmountCents, 0),
+    [saveReadyLineItems]
   );
   const taxAmountCents = 0;
   const totalAmountCents = subtotalAmountCents + taxAmountCents;
 
   const handleFieldChange = (field, value) => {
-    setForm((current) => ({
+    editForm((current) => ({
       ...current,
       [field]: value,
     }));
@@ -854,7 +897,7 @@ const CreateSalesAgreement = () => {
     appliedTemplateTerms.current = `${recentlySelectedCompany}/${template.id}`;
     setTermsTemplates((current) => [...current.filter((item) => item.id !== template.id), template]
       .sort((left, right) => left.name.localeCompare(right.name)));
-    setForm((current) => applyTermsTemplateAgreementDefaults({
+    editForm((current) => applyTermsTemplateAgreementDefaults({
       ...current,
       termsTemplateId: template.id,
       termsTemplateName: template.name,
@@ -879,7 +922,7 @@ const CreateSalesAgreement = () => {
     const template = termsTemplates.find((item) => item.id === templateId) || null;
 
     if (!templateId) {
-      setForm((current) => ({
+      editForm((current) => ({
         ...current,
         termsTemplateId: '',
         termsTemplateName: '',
@@ -900,7 +943,7 @@ const CreateSalesAgreement = () => {
     try {
       const templateTerms = recentlySelectedCompany ? await getTerms(recentlySelectedCompany, template.id) : [];
       appliedTemplateTerms.current = `${recentlySelectedCompany}/${template.id}`;
-      setForm((current) => (
+      editForm((current) => (
         applyTermsTemplateAgreementDefaults(
           {
             ...current,
@@ -922,7 +965,7 @@ const CreateSalesAgreement = () => {
   };
 
   const updateChemicalBillingMode = (value) => {
-    setForm((current) => {
+    editForm((current) => {
       const mixedSelectionMode = current.chemicalBillingMixedSelectionMode
         || ChemicalBillingMixedSelectionMode.separatelyBilled;
       const isMixed = value === SalesAgreementChemicalBillingMode.mixed;
@@ -941,7 +984,7 @@ const CreateSalesAgreement = () => {
   };
 
   const updateChemicalBillingMixedSelectionMode = (value) => {
-    setForm((current) => ({
+    editForm((current) => ({
       ...current,
       chemicalBillingMixedSelectionMode: value,
       includedChemicalIds: value === ChemicalBillingMixedSelectionMode.included
@@ -956,7 +999,7 @@ const CreateSalesAgreement = () => {
   const handleCustomerChange = (customerId) => {
     const customer = customers.find((item) => item.id === customerId);
 
-    setForm((current) => ({
+    editForm((current) => ({
       ...current,
       customerId,
       email: customer?.email || customer?.billingEmail || '',
@@ -981,7 +1024,7 @@ const CreateSalesAgreement = () => {
   };
 
   const toggleServiceLocation = (locationId) => {
-    setForm((current) => {
+    editForm((current) => {
       const selected = new Set(current.serviceLocationIds);
       if (selected.has(locationId)) {
         selected.delete(locationId);
@@ -997,13 +1040,13 @@ const CreateSalesAgreement = () => {
   };
 
   const updateLineItem = (lineItemId, field, value) => {
-    setLineItems((current) => current.map((item) => (
+    editLineItems((current) => current.map((item) => (
       item.id === lineItemId ? { ...item, [field]: value } : item
     )));
   };
 
   const addManualLineItem = () => {
-    setLineItems((current) => [...current, blankLineItem()]);
+    editLineItems((current) => [...current, blankLineItem()]);
     setShowCatalogItemSelector(false);
   };
 
@@ -1020,16 +1063,16 @@ const CreateSalesAgreement = () => {
       return;
     }
 
-    setLineItems((current) => [...current, catalogLineItemDraft(catalogItem, quantity)]);
+    editLineItems((current) => [...current, catalogLineItemDraft(catalogItem, quantity)]);
     setSelectedCatalogQuantity(String(catalogItem.defaultQuantity || 1));
   };
 
   const removeLineItem = (lineItemId) => {
-    setLineItems((current) => current.filter((item) => item.id !== lineItemId));
+    editLineItems((current) => current.filter((item) => item.id !== lineItemId));
   };
 
   const updateTermLine = (termId, value) => {
-    setForm((current) => ({
+    editForm((current) => ({
       ...current,
       termsList: (current.termsList || []).map((term) => (
         term.id === termId ? { ...term, description: value } : term
@@ -1038,7 +1081,7 @@ const CreateSalesAgreement = () => {
   };
 
   const addTermLine = () => {
-    setForm((current) => ({
+    editForm((current) => ({
       ...current,
       termsList: [
         ...(current.termsList || []),
@@ -1048,7 +1091,7 @@ const CreateSalesAgreement = () => {
   };
 
   const removeTermLine = (termId) => {
-    setForm((current) => ({
+    editForm((current) => ({
       ...current,
       termsList: (current.termsList || []).filter((term) => term.id !== termId),
     }));
@@ -1067,22 +1110,30 @@ const CreateSalesAgreement = () => {
     };
   };
 
-  const canSave = Boolean(
-    recentlySelectedCompany &&
-    form.customerId &&
-    form.serviceLocationIds.length > 0 &&
-    form.title.trim() &&
-    saveReadyLineItems.length > 0
-  );
+  const missingDraftFields = [
+    !selectedCustomer && 'customer',
+    !selectedLocations.length && 'service location',
+    !form.title.trim() && 'title',
+  ].filter(Boolean);
+  const missingEmailFields = [
+    !saveReadyLineItems.length && 'a service or product',
+    !termsContent.trim() && 'agreement terms',
+  ].filter(Boolean);
+  const canViewSavedDraft = [SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID, '404'].some(id => can(id));
+  const canReviewEmail = canViewSavedDraft &&
+    [SEND_SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID, '404'].some(id => can(id));
+  const canSave = recentlySelectedCompany && !loading && sourceContextLoaded && !missingDraftFields.length;
+  const saveBusy = saving || applyingTermsTemplate || termsLoading || companyDraftSaved;
 
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-
+  const saveDraft = async ({ reviewEmail = false } = {}) => {
+    if (saveInProgress.current || savedToCompany.current || saveBusy) return;
     if (!canSave) {
-      toast.error('Add a customer, service location, title, and at least one line item.');
+      toast.error('Choose a customer and service location and enter an agreement title.');
       return;
     }
 
+    if (reviewEmail && (!canReviewEmail || missingEmailFields.length)) return;
+    saveInProgress.current = true;
     setSaving(true);
 
     try {
@@ -1098,6 +1149,7 @@ const CreateSalesAgreement = () => {
         .map((term) => String(term.description || '').trim())
         .filter(Boolean);
       const agreement = new SalesAgreement({
+        id: draftId.current || undefined,
         onboardingWorkflowVersion: usesServiceOnboarding ? 1 : 0,
         companyId: recentlySelectedCompany,
         companyName: selectedCompanyName,
@@ -1107,7 +1159,7 @@ const CreateSalesAgreement = () => {
         customerCompanyRelationshipId: customerRelationshipId(selectedCustomer),
         customerName: selectedCustomer ? customerDisplayName(selectedCustomer) : '',
         email: form.email.trim(),
-        serviceLocationIds: form.serviceLocationIds,
+        serviceLocationIds: selectedLocations.map((location) => location.id),
         serviceLocationSnapshots: selectedLocations.map(serviceLocationSnapshot),
         sourceType: agreementSourceType,
         sourceId: agreementSourceId,
@@ -1144,11 +1196,21 @@ const CreateSalesAgreement = () => {
         startDate: dateFromInput(form.startDate),
         expiresAt: dateFromInput(form.expiresAt),
         atWill: Boolean(form.atWill),
-        createdByUserId: activeUserId || dataBaseUser?.id || '',
+        createdByUserId: activeUserId,
         emailDelivery: {},
       });
 
+      draftId.current = agreement.id;
       await saveSalesModel(db, 'agreements', agreement);
+      savedToCompany.current = true;
+      setCompanyDraftSaved(true);
+      if (draftKey) {
+        try {
+          window.localStorage.removeItem(draftKey);
+        } catch {
+          // The company draft is already saved.
+        }
+      }
 
       const linkUpdates = [];
       if (sourceLeadId) {
@@ -1187,11 +1249,14 @@ const CreateSalesAgreement = () => {
       }
 
       toast.success('Service agreement draft created.');
-      navigate(`/company/sales/agreements/${agreement.id}`);
+      if (canViewSavedDraft) {
+        navigate(`/company/sales/agreements/${agreement.id}${reviewEmail ? '?send=1' : ''}`, { replace: true });
+      }
     } catch (error) {
       console.error('Unable to save service agreement draft', error);
       toast.error(userFacingErrorMessage(error, 'Failed to save service agreement draft.'));
     } finally {
+      saveInProgress.current = false;
       setSaving(false);
     }
   };
@@ -1213,27 +1278,53 @@ const CreateSalesAgreement = () => {
                   {selectedCompanyName}
                 </span>
               </div>
-              <div className="mt-3 flex items-center gap-2">
-                <h1 className="text-3xl font-bold text-slate-950">New Service Agreement</h1>
-                <FeatureInfoButton title="How Agreement Drafts Work" align="left">
-                  <p>
-                    A draft agreement stores the customer, service location, catalog line items, pricing, and copied
-                    terms as a stable snapshot before anything is emailed.
-                  </p>
-                  <p>
-                    The next send-email step can use this snapshot with the SendGrid service agreement template.
-                    Stripe billing should start after customer acceptance.
-                  </p>
-                </FeatureInfoButton>
+              <h1 className="mt-3 text-3xl font-bold text-slate-950">New Service Agreement</h1>
+              <p className="mt-2 max-w-xl text-sm text-slate-600">
+                Save a draft to keep it in Service Agreements. Sending is a separate step.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="submit"
+                  form="new-service-agreement"
+                  disabled={!canSave || saveBusy}
+                  className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <FaSave aria-hidden="true" className="text-xs" />
+                  {companyDraftSaved ? 'Draft Saved' : saving ? 'Saving Draft…' : 'Save Agreement Draft'}
+                </button>
+                {canReviewEmail && (
+                  <button
+                    type="button"
+                    onClick={() => saveDraft({ reviewEmail: true })}
+                    disabled={!canSave || saveBusy || missingEmailFields.length > 0}
+                    className="rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Save &amp; Review Email
+                  </button>
+                )}
               </div>
-              <p className="mt-2 max-w-3xl text-sm text-slate-600">
-                Build the customer-facing agreement snapshot before sending or starting billing.
+              {!companyDraftSaved && (
+                <p className="max-w-sm text-sm text-slate-600">
+                  {loading || !sourceContextLoaded ? 'Loading agreement details…' :
+                    missingDraftFields.length > 0 ? `Required to save: ${missingDraftFields.join(', ')}.` :
+                    canReviewEmail && missingEmailFields.length > 0 ? `Before sending, add ${missingEmailFields.join(' and ')}.` :
+                    canReviewEmail ? 'Review Email opens the recipient confirmation.' : ''}
+                </p>
+              )}
+              <p aria-live="polite" className="text-sm text-slate-600">
+                {companyDraftSaved ? 'Saved in Service Agreements.' : localSaveStatus}
               </p>
             </div>
           </div>
         </section>
 
-        <form onSubmit={handleSubmit} className="grid gap-6 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)]">
+        <form id="new-service-agreement" noValidate onSubmit={(event) => {
+          event.preventDefault();
+          saveDraft();
+        }}>
+          <fieldset disabled={saving || companyDraftSaved} className="grid min-w-0 gap-6 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)]">
           <main className="space-y-6 lg:order-2">
             <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="text-lg font-bold text-slate-950">Customer</h2>
@@ -1948,20 +2039,9 @@ const CreateSalesAgreement = () => {
                 </div>
               </dl>
 
-              <div className="mt-5 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                This saves a draft only. Add or verify a recipient email when you are ready to send.
-              </div>
-
-              <button
-                type="submit"
-                disabled={!canSave || saving || applyingTermsTemplate}
-                className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-md bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <FaSave className="text-xs" />
-                {saving ? 'Saving Draft...' : applyingTermsTemplate ? 'Applying...' : 'Save Agreement Draft'}
-              </button>
             </section>
           </aside>
+          </fieldset>
         </form>
         {templateEditor && <TermsTemplateEditorDialog
           key={`${recentlySelectedCompany}-${templateEditor.template?.id || 'new'}`}

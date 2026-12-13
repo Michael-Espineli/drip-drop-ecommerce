@@ -21,6 +21,7 @@ function zonedDate(p,timeZone='UTC') {
 }
 const dayStart=(value,tz)=>zonedDate({...parts(value,tz),hour:0,minute:0,second:0},tz);
 const dateKey=(value,tz)=>{const p=parts(value,tz);return `${p.year}${String(p.month).padStart(2,'0')}${String(p.day).padStart(2,'0')}`;};
+const recurringInvoiceId=(subscriptionId,start,timeZone)=>`si_${subscriptionId}_${dateKey(start,timeZone)}`;
 function addInterval(value,interval='month',count=1,timeZone='UTC',anchorDay) {
   const p=parts(value,timeZone),unit=key(interval);count=Math.max(1,Number(count)||1);
   if(!Number.isInteger(count))throw new Error('Billing interval count must be an integer.');
@@ -50,6 +51,6 @@ function billingPeriod(subscription={},company={},now=new Date()) {
     ? end : add(invoiceSendAt,sendAnchorDay);
   return {timeZone,anchorDay,sendAnchorDay,invoiceSendAt,periodStart:start,periodEnd:end,nextPeriodStart:end,nextPeriodEnd:add(end),nextInvoiceAt,dueDate,
     nextDueDate:dueDays?addInterval(dayStart(nextInvoiceAt,timeZone),'day',dueDays,timeZone):dayStart(nextInvoiceAt,timeZone),
-    invoiceId:`si_${subscription.id}_${dateKey(start,timeZone)}`,invoiceNumber:`REC-${dateKey(start,timeZone)}-${String(subscription.id||'').slice(-6).toUpperCase()}`};
+    invoiceId:recurringInvoiceId(subscription.id,start,timeZone),invoiceNumber:`REC-${dateKey(start,timeZone)}-${String(subscription.id||'').slice(-6).toUpperCase()}`};
 }
-module.exports={parts,zonedDate,dayStart,dateKey,addInterval,billingPeriod};
+module.exports={parts,zonedDate,dayStart,dateKey,recurringInvoiceId,addInterval,billingPeriod};

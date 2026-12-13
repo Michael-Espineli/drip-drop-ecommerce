@@ -16,7 +16,7 @@ function fixture(extra={}){
  const records={
   'companies/company':{customerBillingEnabled: true, ownerId:'owner',name:'Pool company'},
   'companies/company/settings/companyWide':{partApprovalAutoSendInvoices:true},
-  'companies/company/settings/emailConfiguration':{emailIsOn:true,replyToEmail:'office@example.test',verifiedReplyToEmail:'office@example.test'},
+  'companies/company/settings/emailConfiguration':{emailIsOn:true,replyToEmail:'office@example.test',verifiedReplyToEmail:'office@example.test', sendGridVerifiedEmail: 'office@example.test'},
   'companies/company/customers/customer':{email:'customer@example.test',customerUserId:'homeowner'},
   'customerPartApprovals/approval':{companyId:'company',customerId:'customer',customerUserId:'homeowner',approvalStatus:'approved',status:'approved',shoppingListItemId:'shopping',itemName:'Seal kit',quantity:'2',plannedUnitPriceCents:2000,plannedTotalPriceCents:4000,paymentPreference:'payNow'},
   'companies/company/shoppingList/shopping':{customerId:'customer',partApprovalRequestId:'approval',status:'Need to Purchase'},

@@ -1,6 +1,8 @@
 import { displayReferenceValue } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
+import ChemicalDispenserPanel from '../../../components/ChemicalDispenserPanel';
+import { CHEMICAL_DISPENSERS_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
 import React, { useState, useEffect, useContext, useRef, useMemo, useCallback } from "react";
 import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
 import {
@@ -352,7 +354,7 @@ const applyEquipmentDefaults = (current = {}, next = {}) => {
 const EquipmentDetail = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { recentlySelectedCompany, recentlySelectedCompanyName, user } = useContext(Context);
+  const { recentlySelectedCompany, recentlySelectedCompanyName, user, isFeatureEnabled } = useContext(Context);
   const { can, requirePermission } = useCompanyPermissions();
   const { equipmentId } = useParams();
   const canScheduleTemplateWorkOrders =
@@ -1862,6 +1864,10 @@ const EquipmentDetail = () => {
           </div>
         </div>
         </WorkspaceRecordHeader>
+
+        {isFeatureEnabled?.(CHEMICAL_DISPENSERS_FEATURE_FLAG_ID) && equipment?.bodyOfWaterId && equipment?.serviceLocationId && (
+          <ChemicalDispenserPanel key={`${recentlySelectedCompany}:${equipmentId}`} companyId={recentlySelectedCompany} equipmentId={equipmentId} canEdit={can("64")} />
+        )}
 
         {readyCatalogSuggestion && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-purple-200 bg-purple-50 p-5 shadow-sm">

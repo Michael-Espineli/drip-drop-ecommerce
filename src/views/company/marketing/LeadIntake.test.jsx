@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { getDoc, getDocs, setDoc, writeBatch } from 'firebase/firestore';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import toast from 'react-hot-toast';
@@ -28,6 +28,7 @@ jest.mock('firebase/firestore', () => {
         writeBatch: jest.fn(),
         setDoc: jest.fn(),
         serverTimestamp: () => 'server-time',
+        deleteField: () => 'delete-field',
     };
 });
 jest.mock('react-hot-toast', () => ({ error: jest.fn(), loading: jest.fn(), success: jest.fn() }));
@@ -70,6 +71,7 @@ beforeEach(() => {
 test('saves an ordered company template and allows clearing it', async () => {
     open('/company/leads/settings');
     const field = await screen.findByLabelText('Questions');
+    expect(screen.getByRole('link', { name: /Back to Leads/ })).toHaveAttribute('href', '/company/leads');
     const save = screen.getByRole('button', { name: 'Save Lead Settings' });
     expect(field).toHaveValue(`${question}\n${secondQuestion}`);
 
@@ -85,29 +87,39 @@ test('saves an ordered company template and allows clearing it', async () => {
     expect(setDoc).toHaveBeenLastCalledWith(settingsPath, { questions: [], updatedAt: 'server-time' }, { merge: true });
 });
 
-test('a new lead can be saved with a partial questionnaire and keeps answers private', async () => {
+test('links back to company settings when opened from Configuration', async () => {
+    open({ pathname: '/company/leads/settings', state: { fromCompanySettings: true } });
+    await screen.findByLabelText('Questions');
+    expect(screen.getByRole('link', { name: /Back to Settings/ })).toHaveAttribute('href', '/company/settings');
+});
+
+test('a new lead starts with all prompts in one editable private notes field', async () => {
+    const prompts = ['Name:', 'Phone Number:', 'Email:', 'Address:', 'What kind of service do they want?'];
+    documents[settingsPath] = { questions: prompts };
     open('/company/leads/new');
-    const firstAnswer = await screen.findByLabelText(question);
+    const notes = screen.getByRole('textbox', { name: 'Company Private Notes' });
+    await waitFor(() => expect(notes).toHaveValue(prompts.join('\n')));
+    expect(within(screen.getByRole('region', { name: 'Company Private Notes' })).getAllByRole('textbox')).toHaveLength(1);
     change(screen.getByLabelText('Name'), 'Riley');
     change(screen.getByLabelText('Service Name'), 'Pool service');
     change(screen.getByLabelText('Shared Description'), 'Shared summary');
     fireEvent.click(screen.getByRole('button', { name: 'Add Lead' }));
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Answer an intake question'));
+    expect(toast.error).toHaveBeenCalledWith('Add company private notes before creating the lead.');
     expect(batch.commit).not.toHaveBeenCalled();
 
-    change(firstAnswer, 'Next week');
+    const answeredNotes = `Name: Riley\n${prompts.slice(1).join('\n')} Weekly maintenance\n\nCall after 3.`;
+    change(notes, answeredNotes);
     fireEvent.click(screen.getByRole('button', { name: 'Add Lead' }));
     await screen.findByRole('heading', { name: 'Leads' });
 
     const [request, privateNotes] = batch.set.mock.calls;
     expect(request[0]).toMatch(/^homeownerServiceRequests\/hosr_/);
     expect(request[1]).toHaveProperty('serviceDescription', 'Shared summary');
+    expect(request[1]).not.toHaveProperty('notes');
     expect(request[1]).not.toHaveProperty('intakeAnswers');
     expect(privateNotes[0]).toBe(`companies/company/leadPrivateNotes/${request[1].id}`);
-    expect(privateNotes[1]).toMatchObject({ notes: '', visibility: 'companyOnly', intakeAnswers: [
-        { question, answer: 'Next week' },
-        { question: secondQuestion, answer: '' },
-    ] });
+    expect(privateNotes[1]).toMatchObject({ notes: answeredNotes, visibility: 'companyOnly' });
+    expect(privateNotes[1]).not.toHaveProperty('intakeAnswers');
     expect(batch.commit).toHaveBeenCalledTimes(1);
 });
 
@@ -116,10 +128,11 @@ test('a company without a template can still create a lead with free-form notes'
     open('/company/leads/new');
     const add = screen.getByRole('button', { name: 'Add Lead' });
     await waitFor(() => expect(add).toBeEnabled());
-    expect(screen.queryByRole('group', { name: 'Intake Questions' })).not.toBeInTheDocument();
+    const notes = screen.getByRole('textbox', { name: 'Company Private Notes' });
+    expect(notes).toHaveValue('');
     change(screen.getByLabelText('Name'), 'Riley');
     change(screen.getByLabelText('Service Name'), 'Pool service');
-    change(screen.getByLabelText('Company Private Notes'), 'Prefers afternoons');
+    change(notes, 'Prefers afternoons');
     fireEvent.click(add);
     await screen.findByRole('heading', { name: 'Leads' });
     expect(batch.set.mock.calls[1][1]).toHaveProperty('notes', 'Prefers afternoons');
@@ -130,36 +143,51 @@ test('adds the template to an existing lead without replacing legacy notes or sa
     documents[privatePath] = { notes: 'Original notes', salesFollowUp: { nextAction: 'Call' } };
     open('/company/leads/existing');
     const add = await screen.findByRole('button', { name: 'Add Intake Questions' });
-    expect(screen.getByLabelText('Company Private Notes')).toHaveValue('Original notes');
+    const notes = screen.getByRole('textbox', { name: 'Company Private Notes' });
+    expect(notes).toHaveValue('Original notes');
     fireEvent.click(add);
-    expect(screen.getByLabelText(question)).toHaveFocus();
-    expect(screen.getByLabelText('Additional Notes')).toHaveValue('Original notes');
-    change(screen.getByLabelText(secondQuestion), 'Saltwater');
+    expect(notes).toHaveFocus();
+    expect(notes).toHaveValue(`${question}\n${secondQuestion}\n\nOriginal notes`);
+    expect(screen.queryByRole('button', { name: 'Add Intake Questions' })).not.toBeInTheDocument();
+    const answeredNotes = `${question}\n${secondQuestion} Saltwater\n\nOriginal notes`;
+    change(notes, answeredNotes);
     fireEvent.click(screen.getByRole('button', { name: 'Save Notes' }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Private notes saved.'));
 
     const [path, payload, options] = setDoc.mock.calls[0];
     expect(path).toBe(privatePath);
     expect(options).toEqual({ merge: true });
-    expect(payload).toHaveProperty('intakeAnswers', [{ question, answer: '' }, { question: secondQuestion, answer: 'Saltwater' }]);
-    expect(payload).not.toHaveProperty('notes');
+    expect(payload).toHaveProperty('notes', answeredNotes);
+    expect(payload).not.toHaveProperty('intakeAnswers');
     expect(payload).not.toHaveProperty('salesFollowUp');
 });
 
-test('saved questions survive template changes and are visible to read-only staff', async () => {
+test('legacy answers and notes appear in the same box for read-only staff', async () => {
     documents[privatePath] = { notes: 'Original notes', intakeAnswers: [{ question: 'Previous wording?', answer: 'Already answered' }] };
     open('/company/leads/existing', ['610']);
-    const answer = await screen.findByLabelText('Previous wording?');
-    expect(answer).toHaveValue('Already answered');
-    expect(answer).toHaveAttribute('readonly');
-    expect(screen.queryByLabelText(question)).not.toBeInTheDocument();
+    const notes = await screen.findByRole('textbox', { name: 'Company Private Notes' });
+    expect(notes).toHaveValue('Previous wording? Already answered\n\nOriginal notes');
+    expect(notes).toHaveAttribute('readonly');
+    expect(within(screen.getByRole('region', { name: 'Company Private Notes' })).getAllByRole('textbox')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Save Notes' })).not.toBeInTheDocument();
+});
+
+test('saving changes to legacy notes stores one text value and removes the old answer array', async () => {
+    documents[privatePath] = { notes: 'Original notes', intakeAnswers: [{ question: 'Previous wording?', answer: 'Already answered' }] };
+    open('/company/leads/existing');
+    const notes = await screen.findByRole('textbox', { name: 'Company Private Notes' });
+    const editedNotes = `${notes.value}\nCall Friday`;
+    change(notes, editedNotes);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Notes' }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Private notes saved.'));
+    expect(setDoc).toHaveBeenCalledWith(privatePath, expect.objectContaining({ notes: editedNotes, intakeAnswers: 'delete-field' }), { merge: true });
+    expect(notes).toHaveValue('Previous wording? Already answered\n\nOriginal notes\nCall Friday');
 });
 
 test('editing shared details leaves saved questions and notes untouched', async () => {
     documents[privatePath] = { notes: 'Original notes', intakeAnswers: [{ question: 'Previous wording?', answer: 'Already answered' }] };
     open('/company/leads/existing/edit');
-    expect(await screen.findByLabelText('Previous wording?')).toHaveValue('Already answered');
+    expect(await screen.findByRole('textbox', { name: 'Company Private Notes' })).toHaveValue('Previous wording? Already answered\n\nOriginal notes');
     change(screen.getByLabelText('Shared Description'), 'New shared summary');
     fireEvent.click(screen.getByRole('button', { name: 'Save Lead' }));
     await waitFor(() => expect(batch.commit).toHaveBeenCalled());

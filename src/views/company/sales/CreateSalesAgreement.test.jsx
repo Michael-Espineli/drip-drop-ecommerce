@@ -41,7 +41,10 @@ const snapshot = (records = []) => ({
   docs: records.map(({ id, ...data }) => ({ id, data: () => data })),
 });
 const record = (data) => ({ exists: () => true, data: () => data });
-const CurrentPath = () => <output data-testid="current-path">{useLocation().pathname}</output>;
+const CurrentPath = () => {
+  const { pathname, search } = useLocation();
+  return <output data-testid="current-path">{pathname}{search}</output>;
+};
 const openPage = (search = '') => render(
   <MemoryRouter initialEntries={[`/company/sales/agreements/new${search}`]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
     <Context.Provider value={{ recentlySelectedCompany: 'company', currentUser: { uid: 'user' } }}>
@@ -57,6 +60,7 @@ afterAll(() => { global.ResizeObserver = originalResizeObserver; });
 
 beforeEach(() => {
   jest.clearAllMocks();
+  window.localStorage.clear();
   mockCanEdit = true;
   mockCatalogItems = [];
   getDocs.mockResolvedValue(snapshot());
@@ -89,6 +93,59 @@ test('opens from the customer detail plus button without a lead and can save a d
     serviceLocationIds: ['location'],
     sourceType: 'manual',
   }));
+});
+
+test('saves an incomplete lead draft from the header without emailing the contact', async () => {
+  getDoc.mockResolvedValue(record({ companyId: 'company', homeownerEmail: 'lead@example.com' }));
+  openPage('?leadId=lead&customerId=customer&serviceLocationId=location');
+  await screen.findByDisplayValue('lead@example.com');
+  expect(screen.getByRole('button', { name: 'Save Agreement Draft' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Save & Review Email' })).toBeDisabled();
+  expect(screen.getByText('Before sending, add a service or product and agreement terms.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Save Agreement Draft' }));
+  await waitFor(() => expect(saveSalesModel).toHaveBeenCalledTimes(1));
+  expect(saveSalesModel.mock.calls[0][2]).toMatchObject({
+    status: 'draft', leadId: 'lead', email: 'lead@example.com', lineItems: [], terms: '',
+    serviceLocationIds: ['location'],
+  });
+  await waitFor(() => expect(screen.getByTestId('current-path')).not.toHaveTextContent('/new'));
+  expect(screen.getByTestId('current-path')).not.toHaveTextContent('send=1');
+});
+
+test('recovers unsaved edits from this device and clears the recovery copy after saving to the company', async () => {
+  const search = '?leadId=lead&customerId=customer&serviceLocationId=location';
+  const { unmount } = openPage(search);
+  await screen.findByDisplayValue('Amy Adams Service Agreement');
+  fireEvent.change(screen.getByRole('textbox', { name: /^Customer Email/ }), { target: { value: '' } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), { target: { value: 'Pool Care Draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add Line', exact: true }));
+  fireEvent.change(screen.getByLabelText('Agreement term 1'), { target: { value: 'My terms' } });
+  expect(screen.getByText('Changes saved on this device.')).toBeInTheDocument();
+  expect(saveSalesModel).not.toHaveBeenCalled();
+  unmount();
+
+  openPage(search);
+  expect(await screen.findByDisplayValue('Pool Care Draft')).toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: /^Customer Email/ })).toHaveValue('');
+  expect(screen.getByLabelText('Agreement term 1')).toHaveValue('My terms');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save Agreement Draft' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Save Agreement Draft' }));
+  await waitFor(() => expect(window.localStorage.length).toBe(0));
+  expect(saveSalesModel.mock.calls[0][2]).toMatchObject({ email: '', termsList: ['My terms'] });
+});
+
+test('saves the draft and opens recipient review when a service and terms are ready', async () => {
+  openPage('?customerId=customer&serviceLocationId=location');
+  await screen.findByDisplayValue('Amy Adams Service Agreement');
+  fireEvent.click(screen.getByRole('button', { name: 'Add Manual Item' }));
+  fireEvent.change(screen.getByPlaceholderText('Item name'), { target: { value: 'Weekly pool service' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add Line', exact: true }));
+  fireEvent.change(screen.getByLabelText('Agreement term 1'), { target: { value: 'Weekly maintenance' } });
+  const review = screen.getByRole('button', { name: 'Save & Review Email' });
+  expect(review).toBeEnabled();
+  fireEvent.click(review);
+  await waitFor(() => expect(screen.getByTestId('current-path')).toHaveTextContent('?send=1'));
+  expect(saveSalesModel.mock.calls[0][2]).toMatchObject({ status: 'draft', email: 'amy@example.com' });
 });
 
 test('waits for the customer snapshot before applying customer details', async () => {

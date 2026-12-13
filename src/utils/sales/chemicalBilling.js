@@ -23,6 +23,15 @@ export const normalizeChemicalTermList = (value) => {
   ));
 };
 
+export const customerChemicalSelection = (agreement = {}, prefix) => {
+  const field = `${prefix}Chemical`;
+  const terms = agreement.acceptedSnapshot?.chemicalTerms || agreement;
+  const names = normalizeChemicalTermList(agreement[`${field}Names`] ?? terms[`${field}Keywords`]);
+  const unavailable = agreement[`${field}NamesUnavailable`] ??
+    (!agreement[`${field}Names`] && normalizeChemicalTermList(terms[`${field}Ids`]).length > 0);
+  return [...names, ...(unavailable ? ['Ask your service company for any unlisted chemical names'] : [])].join(', ');
+};
+
 const recordIdCandidates = (...records) => (
   Array.from(new Set(
     records

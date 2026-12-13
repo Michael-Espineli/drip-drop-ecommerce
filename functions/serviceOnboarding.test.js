@@ -5,7 +5,7 @@ const {MemoryFirestore} = require('./testSupport/memoryFirestore');
 const {hash} = require('./billingMath');
 const {parts, addInterval} = require('./billingCalendar');
 const {onboardingSchedule, onboardingChecklist} = require('./onboardingPolicy');
-const {createServiceOnboarding, authorizationHash, linkExistingLeadCustomer} = require('./serviceOnboarding');
+const {createServiceOnboarding, authorizationHash, linkExistingLeadCustomer, assertRoutingPaymentReady} = require('./serviceOnboarding');
 const {createManualRecurringBilling} = require('./manualRecurringBilling');
 const {createSavedCustomerPayments} = require('./savedCustomerPayments');
 const {assertServiceOnboardingReady} = require('./serviceOnboardingGate');
@@ -98,6 +98,37 @@ test('first-service release needs acceptance, survey/waiver, billing contact/app
   assert.equal(db.records.get('companies/company/serviceLocations/site').serviceOnboarding.status, 'ready');
   db.set('salesAgreements/agreement', {serviceLocationIds: ['site', 'missing']}, {merge: true});
   await assert.rejects(workflow.release(request('release')), /Service location|Technician/);
+});
+test('the optional routing hold requires payment of the initial invoice and protects direct location writes', async () => {
+  const {db, workflow} = fixture();
+  const guest = request('status', {email: contact.email, accessToken: 'private-token'}, null);
+  const change = (required, uid) => workflow.setRoutingPaymentRequirement(request('setRoutingPaymentRequirement', {required}, uid));
+  const route = site => db.runTransaction(tx => assertRoutingPaymentReady(db, tx, 'company', {customerId: 'customer', serviceLocationId: site, techId: 'tech', day: 'Monday'}));
+  await assert.rejects(change(true, 'home'), {code: 'permission-denied'});
+  await route('site');
+  await change(true);
+  assert.deepEqual(db.records.get('companies/company/serviceLocations/site').onboardingRoutingPaymentHolds, ['agreement']);
+  await assert.rejects(route('site'), /first service invoice must be paid/);
+  await route('unrelated-site');
+  await workflow.configure(request('configure', {config: config({collectionMethod: 'invoice', invoiceSendDay: 31})}));
+  assert.equal((await workflow.status(guest)).billingReady, true);
+  assert.equal((await workflow.status(guest)).routingPaymentBlocked, true);
+  await assert.rejects(workflow.release(request('release')), /First service invoice paid/);
+
+  const worker = createManualRecurringBilling(db, () => at);
+  const {invoiceId} = await worker.generate({subscriptionId: 'sbs_agreement', scheduled: true});
+  const path = `salesInvoices/${invoiceId}`;
+  db.set(path, {emailDelivery: {reviewAccessToken: 'invoice-token'}, amountPaidCents: 5000, amountDueCents: 5000, status: 'partiallyPaid'}, {merge: true});
+  assert.match((await workflow.status(guest)).firstInvoicePath, /accessToken=invoice-token/);
+  await assert.rejects(route('site'), /first service invoice must be paid/);
+  db.set(path, {amountDueCents: 0, status: 'paid', writeOffAmountCents: 5000}, {merge: true});
+  await assert.rejects(route('site'), /first service invoice must be paid/);
+  db.set(path, {amountPaidCents: 10000, writeOffAmountCents: 0}, {merge: true});
+  await workflow.sync('agreement');
+  await route('site');
+  assert.deepEqual(db.records.get('companies/company/serviceLocations/site').onboardingRoutingPaymentHolds, []);
+  await workflow.release(request('release'));
+  await assert.rejects(change(false), /already been released/);
 });
 test('signed-link status is recipient-scoped and unlinked/unverified accounts cannot borrow it', async () => {
   const {workflow} = fixture();

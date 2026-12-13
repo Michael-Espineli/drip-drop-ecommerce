@@ -18,6 +18,7 @@ import toast from "react-hot-toast";
 import { getCallableAuthPayload } from "../../../utils/callableAuth";
 import { getCompanyServiceLabels } from "../../../utils/companyServices";
 import CompanyBillingReset from "./CompanyBillingReset";
+import CustomerLimitOverride from "./CustomerLimitOverride";
 
 const CompanyDetailView = () => {
   const ADMIN_YELLOW = "#efb12f";
@@ -45,10 +46,12 @@ const CompanyDetailView = () => {
   const [isSavingCompanyFlags, setIsSavingCompanyFlags] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchCompany = async () => {
       try {
         const docRef = doc(db, "companies", companyId);
         const docSnap = await getDoc(docRef);
+        if (cancelled) return;
 
         if (!docSnap.exists()) {
           console.log("No such document!");
@@ -56,11 +59,12 @@ const CompanyDetailView = () => {
         }
 
         const itemData = Company.fromFirestore(docSnap);
-        setCompany(itemData);
+        setCompany({ ...itemData, customerLimitOverride: docSnap.data().customerLimitOverride });
 
         // Admin Notes
         const adminNotesQuery = query(collection(db, "companies", companyId, "adminNotes"));
         const notesQuerySnapshot = await getDocs(adminNotesQuery);
+        if (cancelled) return;
 
         const nextNotes = [];
         notesQuerySnapshot.forEach((d) => {
@@ -95,6 +99,7 @@ const CompanyDetailView = () => {
         // Company History
         const companyHistoryQuery = query(collection(db, "companies", companyId, "companyHistory"));
         const historyQuerySnapshot = await getDocs(companyHistoryQuery);
+        if (cancelled) return;
 
         const nextHistory = [];
         historyQuerySnapshot.forEach((d) => {
@@ -120,6 +125,7 @@ const CompanyDetailView = () => {
     };
 
     fetchCompany();
+    return () => { cancelled = true; };
   }, [companyId]);
 
   async function updateNotes(e) {
@@ -221,7 +227,7 @@ const CompanyDetailView = () => {
       });
 
       const updatedFields = result.data?.company || fields;
-      setCompany((current) => ({
+      setCompany((current) => current.id !== companyId ? current : ({
         ...current,
         ...updatedFields,
         lastVerified: updatedFields.lastVerified?.toDate?.()
@@ -329,6 +335,17 @@ const CompanyDetailView = () => {
                   style={{ accentColor: ADMIN_YELLOW }}
                 />
               </label>
+
+              {company.id === companyId && (
+                <CustomerLimitOverride
+                  key={companyId}
+                  override={company.customerLimitOverride}
+                  saving={isSavingCompanyFlags}
+                  onSave={(customerLimitOverride) => updateCompanyAdminFlags(
+                    { customerLimitOverride }, "Customer limit override saved."
+                  )}
+                />
+              )}
 
               <div className="flex items-center gap-2">
                 <span className={label}>Rating:</span>

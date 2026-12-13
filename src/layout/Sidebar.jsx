@@ -1,15 +1,16 @@
 import { listenCompanyTodos } from "../utils/companyTodoAccess";
 import React, { useEffect, useState, useContext } from 'react';
+import { getCompanyPermissionIds } from "../utils/companyPermissionAccess";
 import { Link, useLocation } from 'react-router-dom';
 import { Context } from '../context/AuthContext';
 import { COMPANY_PINNED_CATEGORY, getNav } from '../navigation/index';
-import { splitSidebarNavigation } from '../navigation/companyNavigationPreferences';
+import { canShowCompanyNavigationItem, splitSidebarNavigation } from '../navigation/companyNavigationPreferences';
 import NavigationOrderDialog from '../components/navigation/NavigationOrderDialog';
 import { ArrowLeftOnRectangleIcon, ChevronDownIcon, ChevronDoubleLeftIcon, ChevronDoubleRightIcon, Cog6ToothIcon, EllipsisHorizontalIcon, PencilSquareIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { getAuth, signOut } from "firebase/auth";
 import { collection, getDocs, onSnapshot, query, where } from "firebase/firestore";
 import { db } from '../utils/config';
-import { COMPANY_WIDE_MESSAGES_PERMISSION_ID, TODO_ALL_BOARDS_PERMISSION_ID } from '../utils/companyPermissions';
+import { COMPANY_WIDE_MESSAGES_PERMISSION_ID, DASHBOARD_PERMISSION_ID, MESSAGES_PERMISSION_ID, PART_APPROVALS_PERMISSION_ID, TODO_ALL_BOARDS_PERMISSION_ID, TODO_LIST_PERMISSION_ID } from '../utils/companyPermissions';
 import { isOpenRepairRequestStatus } from '../utils/models/RepairRequest';
 import { isChatUnreadFor, listenVisibleChats } from '../utils/chatMessaging';
 import { getFilteredDocsCount, getServerCount, listenForForegroundRefresh } from '../utils/firestoreCounts';
@@ -26,8 +27,6 @@ import {
     TODO_LIST_FEATURE_FLAG_ID,
     normalizeTodo,
     todoIsOpen,
-    todoVisibleToUser,
-    todoUserIdSet,
 } from '../utils/models/TodoItem';
 import {
     JOB_BILLING_STATUS,
@@ -147,39 +146,16 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
 
     useEffect(() => {
         if (role) {
-            const featureFlagsEnabledForItem = (item) => {
-                const featureFlagIds = [
-                    item.featureFlagId,
-                    ...(Array.isArray(item.featureFlagIds) ? item.featureFlagIds : []),
-                ].filter(Boolean);
-
-                return featureFlagIds.length === 0 || (featureFlagsLoaded && featureFlagIds.every((featureFlagId) => isFeatureEnabled(featureFlagId)));
-            };
-
-            const permissionsEnabledForItem = (item) => {
-                const permissionIds = [
-                    item.permissionId,
-                    ...(Array.isArray(item.permissionIds) ? item.permissionIds : []),
-                ].filter(Boolean);
-
-                return permissionIds.length === 0 ||
-                    companyRoleLoading ||
-                    permissionIds.some((permissionId) => hasCompanyPermission(permissionId));
-            };
-
+            const access = { companyRoleLoaded, companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled };
             const savedCategoryOrder = dataBaseUser?.settings?.companyNavigationCategoryOrder;
             const navs = getNav(role, savedCategoryOrder);
             const filteredNavs = Object.entries(navs).reduce((acc, [category, items]) => {
                 const visibleItems = items.filter((item) => {
                     if (item.path === "/company/setup-guide") return false;
 
-                    return (
-                        item.role !== "Company" ||
-                        (
-                            permissionsEnabledForItem(item) &&
-                            featureFlagsEnabledForItem(item)
-                        )
-                    );
+                    return item.role !== "Company" ||
+                        (item.permissionId === DASHBOARD_PERMISSION_ID && !recentlySelectedCompany) ||
+                        canShowCompanyNavigationItem(item, access);
                 });
 
                 if (visibleItems.length > 0) {
@@ -191,7 +167,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
 
             setNavItemsByCategory(filteredNavs);
         }
-    }, [role, dataBaseUser, companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled]);
+    }, [role, dataBaseUser, recentlySelectedCompany, companyRoleLoaded, companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled]);
 
     useEffect(() => {
         if (!recentlySelectedCompany || !user || !companyRoleLoaded || companyRoleLoading) {
@@ -206,7 +182,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
 
         setCounts({ leads: 0, messages: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, repairRequestSources: {}, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
 
-        const unsubscribePartApprovals = hasCompanyPermission("400") ? onSnapshot(
+        const unsubscribePartApprovals = hasCompanyPermission(PART_APPROVALS_PERMISSION_ID) ? onSnapshot(
             query(
                 collection(db, "customerPartApprovals"),
                 where("companyId", "==", recentlySelectedCompany)
@@ -409,7 +385,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
         const messagesEnabled = featureFlagsLoaded && isFeatureEnabled("feature_flag_001");
         let unsubscribeMessages = () => {};
 
-        if (messagesEnabled && companyRoleLoaded && companyUserAccess) {
+        if (messagesEnabled && hasCompanyPermission(MESSAGES_PERMISSION_ID) && companyUserAccess) {
             const includeCompanyWide = hasCompanyPermission(COMPANY_WIDE_MESSAGES_PERMISSION_ID);
 
             unsubscribeMessages = listenVisibleChats({
@@ -439,24 +415,14 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
             hasCompanyPermission(TODO_ALL_BOARDS_PERMISSION_ID);
         let unsubscribeTodos = () => {};
 
-        if (todoListEnabled) {
-            const todoUserIds = todoUserIdSet([
-                user.uid,
-                dataBaseUser?.id,
-                dataBaseUser?.uid,
-                dataBaseUser?.userId,
-                companyUserAccess?.uid,
-                companyUserAccess?.userId,
-                companyUserAccess?.companyUserId,
-                companyUserAccess?.companyUserDocId,
-            ]);
-
+        if (todoListEnabled && hasCompanyPermission(TODO_LIST_PERMISSION_ID)) {
             unsubscribeTodos = listenCompanyTodos({
                 db, companyId: recentlySelectedCompany, userId: user.uid,
-                companyUserId: companyUserAccess?.companyUserId || companyUserAccess?.companyUserDocId,
+                companyUserId: companyUserAccess?.companyUserId,
+                companyUserDocId: companyUserAccess?.companyUserDocId,
                 includeAll: canViewAllTodoItems,
                 onTodos: docs => setCounts(prev => ({ ...prev, todoItems: docs.map(normalizeTodo).filter(todoIsOpen).length })),
-                onError: error => { console.error("Error loading todo count", error); setCounts(prev => ({ ...prev, todoItems: 0 })); },
+                onError: error => console.error("Error loading todo count", error),
             });
         } else {
             setCounts(prev => ({ ...prev, todoItems: 0 }));
@@ -499,7 +465,8 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
         normalizedPathname.startsWith(settingsFooterPath) ||
         settingsFooterUploadPaths.has(normalizedPathname)
     );
-    const showSettingsFooterLink = role === 'Company' && (companyRoleLoading || hasCompanyPermission('800'));
+    const showSettingsFooterLink = role === 'Company' && companyRoleLoaded && !companyRoleLoading &&
+        getCompanyPermissionIds({ path: settingsFooterPath }).some(hasCompanyPermission);
 
     const renderNavigationItem = (item, sectionKey) => {
         const isActive = pathname.toLowerCase() === item.path.toLowerCase();

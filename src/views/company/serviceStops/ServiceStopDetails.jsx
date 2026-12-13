@@ -1,3 +1,5 @@
+import { printSurveyReport } from "../../../components/fieldSurvey/SurveyReport";
+import { surveyReportData } from "../../../components/fieldSurvey/surveyReportData";
 import FieldSurveyDetails from "../../../components/fieldSurvey/FieldSurveyDetails";
 import { displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
@@ -24,7 +26,8 @@ import { v4 as uuidv4 } from "uuid";
 import { httpsCallable } from "firebase/functions";
 import { db, functions } from "../../../utils/config";
 import { Context } from "../../../context/AuthContext";
-import { TESTER_STRIPS_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
+import { CHEMICAL_DISPENSERS_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
+import ChemicalDispenserPanel from "../../../components/ChemicalDispenserPanel";
 import { ServiceStop } from "../../../utils/models/ServiceStop";
 import { format } from "date-fns";
 import toast from "react-hot-toast";
@@ -46,6 +49,7 @@ import {
     FIELD_JOB_ESTIMATE_SEND_PERMISSION_ID,
     FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
     SEND_SERVICE_AGREEMENTS_PERMISSION_ID,
+    SERVICE_AGREEMENTS_PERMISSION_ID,
 } from "../../../utils/companyPermissions";
 import {
     SERVICE_STOP_TYPE_USE_CASES,
@@ -63,8 +67,9 @@ import {
 import { salesCollectionNames } from "../../../utils/models/Sales";
 import {
     agreementDisplayTitle,
-    agreementLinksInitialEstimate,
     connectServiceAgreementToInitialEstimate,
+    findAgreementForInitialEstimate,
+    linkedAgreementIdForInitialEstimate,
 } from "../../../utils/sales/initialEstimateAgreementLinks";
 import { getCompanyUserDisplayName, sortCompanyUsersByName } from "../../../utils/companyUsers";
 import PartApprovalCreateModal from "../partApprovals/PartApprovalCreateModal";
@@ -1064,6 +1069,7 @@ const ServiceStopDetails = () => {
     const [serviceAgreements, setServiceAgreements] = useState([]);
     const [loadingServiceAgreements, setLoadingServiceAgreements] = useState(false);
     const [showConnectAgreementModal, setShowConnectAgreementModal] = useState(false);
+    const [agreementLookup, setAgreementLookup] = useState(null);
     const [connectingAgreementId, setConnectingAgreementId] = useState("");
     const [serviceAgreementRecommendationForm, setServiceAgreementRecommendationForm] = useState({
         price: "",
@@ -1152,6 +1158,17 @@ const ServiceStopDetails = () => {
                             ? rawStopData.defaultWorkTypeIds
                             : [],
                         fieldSurvey: rawStopData.fieldSurvey || null,
+                        serviceAgreementId: rawStopData.serviceAgreementId,
+                        salesAgreementId: rawStopData.salesAgreementId,
+                        agreementId: rawStopData.agreementId,
+                        leadId: rawStopData.leadId,
+                        fieldEstimateWorkflow: rawStopData.fieldEstimateWorkflow || null,
+                        recommendedServiceAgreementPriceCents: rawStopData.recommendedServiceAgreementPriceCents,
+                        fieldRecommendedServiceAgreementPriceCents: rawStopData.fieldRecommendedServiceAgreementPriceCents,
+                        recommendedServiceAgreementRateType: rawStopData.recommendedServiceAgreementRateType,
+                        recommendedServiceAgreementNotes: rawStopData.recommendedServiceAgreementNotes,
+                        serviceAgreementTitle: rawStopData.serviceAgreementTitle,
+                        serviceNotes: rawStopData.serviceNotes,
                         photoUrls: Array.isArray(rawStopData.photoUrls)
                             ? rawStopData.photoUrls
                             : mappedStopData.photoUrls,
@@ -1614,21 +1631,6 @@ const ServiceStopDetails = () => {
             ? `https://www.google.com/maps/place/${encodeURIComponent(serviceStopAddressText)}`
             : ""
     ), [serviceStopAddressText]);
-    const serviceAgreementsById = useMemo(() => (
-        new Map(serviceAgreements.map((agreement) => [agreement.id, agreement]))
-    ), [serviceAgreements]);
-    const connectedServiceAgreement = useMemo(() => {
-        const linkedAgreementId = serviceStop?.serviceAgreementId || serviceStop?.salesAgreementId || serviceStop?.agreementId || "";
-        if (linkedAgreementId) {
-            return serviceAgreementsById.get(linkedAgreementId) || {
-                id: linkedAgreementId,
-                title: serviceStop?.serviceAgreementTitle || "Service Agreement",
-                status: serviceStop?.serviceAgreementStatus || "",
-            };
-        }
-
-        return serviceAgreements.find((agreement) => agreementLinksInitialEstimate(agreement, serviceStopId)) || null;
-    }, [serviceAgreements, serviceAgreementsById, serviceStop, serviceStopId]);
     const partApprovalCustomer = useMemo(() => {
         if (customerRecord) return customerRecord;
         if (!serviceStop?.customerId) return null;
@@ -1660,6 +1662,32 @@ const ServiceStopDetails = () => {
     const serviceStopDeleteLocked = isServiceStopFinished(serviceStop);
     const isServiceAgreementEstimate = serviceStopBucket.id === SERVICE_STOP_TYPE_USE_CASES.serviceAgreementEstimate;
     const fieldSurvey = serviceStop?.fieldSurvey || null;
+    const canViewServiceAgreement = featureFlagsLoaded && isFeatureEnabled("feature_flag_004") && (
+        can(SERVICE_AGREEMENTS_PERMISSION_ID) || can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) || can("400")
+    );
+    const linkedAgreementId = linkedAgreementIdForInitialEstimate(serviceStop || {});
+    const stopCustomerId = serviceStop?.customerId || "";
+    const agreementLookupKey = canViewServiceAgreement && serviceStop?.id === serviceStopId &&
+        (isServiceAgreementEstimate || fieldSurvey || linkedAgreementId)
+        ? JSON.stringify([recentlySelectedCompany, serviceStopId, stopCustomerId, linkedAgreementId])
+        : "";
+    const currentAgreementLookup = agreementLookupKey && agreementLookup?.key === agreementLookupKey ? agreementLookup : null;
+    const connectedServiceAgreement = currentAgreementLookup?.agreement || null;
+    const agreementDetailsPath = connectedServiceAgreement ? `/company/sales/agreements/${connectedServiceAgreement.id}` : "";
+
+    useEffect(() => {
+        if (!agreementLookupKey) return undefined;
+        let active = true;
+        findAgreementForInitialEstimate({
+            db, companyId: recentlySelectedCompany, customerId: stopCustomerId, serviceStopId, agreementId: linkedAgreementId,
+        }).then(agreement => {
+            if (active) setAgreementLookup({ key: agreementLookupKey, agreement });
+        }, error => {
+            if (active) setAgreementLookup({ key: agreementLookupKey, error: userFacingErrorMessage(error, "Could not check for a linked agreement.") });
+        });
+        return () => { active = false; };
+    }, [agreementLookupKey, linkedAgreementId, recentlySelectedCompany, serviceStopId, stopCustomerId]);
+
     const isJobEstimateStop = serviceStopBucket.id === SERVICE_STOP_TYPE_USE_CASES.jobEstimate;
     const initialSurveyRecommendation = serviceStop?.fieldEstimateWorkflow?.initialSurveyRecommendation || {};
     const savedServiceAgreementPriceCents = Number(
@@ -1684,8 +1712,8 @@ const ServiceStopDetails = () => {
 
         return `/company/sales/agreements/new${params.toString() ? `?${params.toString()}` : ""}`;
     }, [serviceStop, serviceStopId]);
-    const connectedServiceAgreementSendPath = connectedServiceAgreement?.id
-        ? `/company/sales/agreements/${connectedServiceAgreement.id}?send=1&fromServiceStopId=${encodeURIComponent(serviceStopId)}`
+    const connectedServiceAgreementSendPath = agreementDetailsPath
+        ? `${agreementDetailsPath}?send=1&fromServiceStopId=${encodeURIComponent(serviceStopId)}`
         : "";
     const jobEstimatePlannedPath = serviceStop?.jobId
         ? `/company/jobs/detail/${serviceStop.jobId}/Planned`
@@ -1760,6 +1788,21 @@ const ServiceStopDetails = () => {
             return;
         }
 
+        if (isServiceAgreementEstimate) {
+            const report = surveyReportData({
+                serviceStop,
+                serviceLocation,
+                bodiesOfWater,
+                equipment: equipmentList,
+                stopDataRecords,
+                tasks: taskList,
+                agreementTitle: serviceStop.serviceAgreementTitle,
+                internal: true,
+            });
+            if (!printSurveyReport(report)) toast.error("Allow popups to print the survey report.");
+            return;
+        }
+
         const printWindow = window.open("", "_blank");
         if (!printWindow) {
             toast.error("Allow popups to print the service report.");
@@ -1792,6 +1835,7 @@ const ServiceStopDetails = () => {
         customerRecord,
         equipmentList,
         equipmentSurveyFindings,
+        isServiceAgreementEstimate,
         partApprovals,
         serviceLocation,
         serviceStop,
@@ -2092,6 +2136,8 @@ const ServiceStopDetails = () => {
         can(CREATE_SERVICE_AGREEMENTS_PERMISSION_ID) ||
         can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) ||
         can("400");
+    const showCreateServiceAgreement = canCreateFieldServiceAgreement && !connectedServiceAgreement &&
+        (!agreementLookupKey || Boolean(currentAgreementLookup));
     const canSendFieldServiceAgreement =
         can(SEND_SERVICE_AGREEMENTS_PERMISSION_ID) ||
         can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) ||
@@ -3831,7 +3877,7 @@ const ServiceStopDetails = () => {
                                 </div>
                                 {connectedServiceAgreement?.id && (
                                     <Link
-                                        to={`/company/sales/agreements/${connectedServiceAgreement.id}`}
+                                        to={agreementDetailsPath}
                                         className="rounded-md border border-emerald-200 bg-white px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
                                     >
                                         Agreement
@@ -3894,7 +3940,7 @@ const ServiceStopDetails = () => {
                                 >
                                     {savingServiceAgreementRecommendation ? "Saving..." : "Save Recommendation"}
                                 </button>
-                                {canCreateFieldServiceAgreement && (
+                                {showCreateServiceAgreement && (
                                     <Link
                                         to={serviceAgreementSurveyDraftPath}
                                         className="inline-flex items-center justify-center rounded-md border border-blue-200 bg-white px-4 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-50"
@@ -4072,6 +4118,17 @@ const ServiceStopDetails = () => {
                             <p className="text-sm text-slate-500">#{displayReferenceValue(serviceStop.internalId || "—", "Service visit")}</p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                            {agreementDetailsPath && (
+                                <Link
+                                    to={agreementDetailsPath}
+                                    className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                    Open Service Agreement
+                                </Link>
+                            )}
+                            {currentAgreementLookup?.error && (
+                                <p role="status" className="text-sm text-slate-600">{currentAgreementLookup.error}</p>
+                            )}
                             {(can("244") || can("246")) && (
                                 <button
                                     type="button"
@@ -4431,7 +4488,7 @@ const ServiceStopDetails = () => {
                                     <div className="flex flex-wrap items-center gap-2">
                                         {connectedServiceAgreement?.id && (
                                             <Link
-                                                to={`/company/sales/agreements/${connectedServiceAgreement.id}`}
+                                                to={agreementDetailsPath}
                                                 className="inline-flex items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100"
                                             >
                                                 Connected: {agreementDisplayTitle(connectedServiceAgreement)}
@@ -4444,7 +4501,7 @@ const ServiceStopDetails = () => {
                                         >
                                             {connectedServiceAgreement?.id ? "Change Agreement" : "Connect Agreement"}
                                         </button>
-                                        {canCreateFieldServiceAgreement && (
+                                        {showCreateServiceAgreement && (
                                             <Link
                                                 to={serviceAgreementSurveyDraftPath}
                                                 className="inline-flex items-center justify-center rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100"
@@ -4899,6 +4956,12 @@ const ServiceStopDetails = () => {
                                                 placeholder="One observation per line"
                                             />
                                         </label>
+
+                                        {isFeatureEnabled?.(CHEMICAL_DISPENSERS_FEATURE_FLAG_ID) && canManagePartWorkflow &&
+                                            !serviceStop.otherCompany && serviceStop.serviceLocationId && selectedBodyOfWaterId && (
+                                                <ChemicalDispenserPanel key={`${recentlySelectedCompany}:${serviceStopId}:${selectedBodyOfWaterId}`}
+                                                    companyId={recentlySelectedCompany} stopId={serviceStopId} bodyOfWaterId={selectedBodyOfWaterId} />
+                                        )}
 
                                         <div>
                                             <div className="mb-3 flex items-center justify-between gap-3">

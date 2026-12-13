@@ -17,6 +17,7 @@ jest.mock("firebase/functions", () => ({ httpsCallable: jest.fn() }));
 
 const snapshot = (id, fields) => ({ id, data: () => fields });
 const call = jest.fn();
+let routeVehicles;
 const mount = (settings = {}) => {
     function Profile() {
         const [dataBaseUser, setDataBaseUser] = useState({ id: "tech", settings });
@@ -35,10 +36,19 @@ beforeEach(() => {
     });
     updateDoc.mockResolvedValue(undefined);
     httpsCallable.mockReturnValue(call);
-    call.mockImplementation(async ({ action, startMileage, endMileage }) => ({
-        data: { route: action === "finish" ? { endTime: Date.now(), status: "Finished" }
-            : action === "start" ? { startTime: Date.now(), status: "In Progress" } : { startMileage, endMileage } },
-    }));
+    routeVehicles = { options: [], canEditPersonalVehicle: true, personalAllowed: true };
+    call.mockImplementation(async ({ action, startMileage, endMileage, personalVehicle }) => {
+        if (action === "vehicles") return { data: routeVehicles };
+        if (action === "savePersonalVehicle") {
+            routeVehicles = {
+                ...routeVehicles, personalVehicle,
+                options: [...routeVehicles.options, { selection: "personal", label: personalVehicle.nickName, previousMileage: personalVehicle.miles }],
+            };
+            return { data: { personalVehicle } };
+        }
+        return { data: { route: action === "finish" ? { endTime: Date.now(), status: "Finished" }
+            : action === "start" ? { startTime: Date.now(), status: "In Progress" } : { startMileage, endMileage } } };
+    });
 });
 
 function routesFor(workerType, route = {}) {
@@ -62,7 +72,8 @@ test("a contractor can dismiss prompts and add both readings after the route is 
     await screen.findByText(/Finished ·/);
     expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ companyId: "pool", routeId: "route", action: "finish" }));
     expect(call.mock.calls.at(-1)[0]).not.toHaveProperty("endMileage");
-    fireEvent.click(screen.getByRole("button", { name: "Add Mileage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Vehicle & Mileage" }));
+    await screen.findByLabelText("Route Vehicle");
     fireEvent.change(screen.getByLabelText("Start Mileage"), { target: { value: "250" } });
     fireEvent.change(screen.getByLabelText("End Mileage"), { target: { value: "270" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Mileage" }));
@@ -73,7 +84,15 @@ test("a contractor can dismiss prompts and add both readings after the route is 
 
 test("the employee requirement takes precedence over a saved opt-out", async () => {
     routesFor("Employee", { startTime: Date.now(), status: "In Progress", startMilage: 130 });
-    call.mockRejectedValueOnce({ code: "functions/failed-precondition", message: "Your company requires both starting and ending mileage for employee routes." });
+    const originalCall = call.getMockImplementation();
+    let rejectFinish = true;
+    call.mockImplementation((payload) => {
+        if (payload.action === "finish" && rejectFinish) {
+            rejectFinish = false;
+            return Promise.reject({ code: "functions/failed-precondition", message: "Your company requires both starting and ending mileage for employee routes." });
+        }
+        return originalCall(payload);
+    });
     mount({ promptForRouteMileage: false });
     fireEvent.click(await screen.findByRole("button", { name: "Finish Route" }));
     expect(screen.getByLabelText("Start Mileage")).toHaveValue(130);
@@ -85,4 +104,47 @@ test("the employee requirement takes precedence over a saved opt-out", async () 
     expect(await screen.findByRole("alert")).toHaveTextContent("Your company requires both starting and ending mileage");
     fireEvent.click(screen.getByRole("button", { name: "Finish Route" }));
     await screen.findByText(/Finished ·/);
+});
+
+test("a driver can select a fleet vehicle and attach it while skipping the suggested mileage", async () => {
+    routesFor("Independent Contractor");
+    routeVehicles.options = [{ selection: "fleet:truck", label: "Truck 1", previousMileage: 157.5 }];
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Start Route" }));
+    fireEvent.change(await screen.findByLabelText("Route Vehicle"), { target: { value: "fleet:truck" } });
+    expect(screen.getByLabelText("Start Mileage")).toHaveValue(157.5);
+    fireEvent.click(screen.getByRole("button", { name: "Continue Without Mileage" }));
+    await screen.findByText("Route started.");
+    expect(call.mock.calls.at(-1)[0]).toEqual(expect.objectContaining({ action: "start", vehicleSelection: "fleet:truck" }));
+    expect(call.mock.calls.at(-1)[0]).not.toHaveProperty("startMileage");
+});
+
+test("adding a personal vehicle makes it selectable and prefills an optional route", async () => {
+    routesFor("Employee");
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Vehicle & Mileage" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add Personal Vehicle" }));
+    fireEvent.change(screen.getByLabelText("Nickname"), { target: { value: "My Car" } });
+    fireEvent.change(screen.getByLabelText("Current Mileage"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Personal Vehicle" }));
+    await waitFor(() => expect(screen.getByLabelText("Route Vehicle")).toHaveValue("personal"));
+    expect(screen.getByLabelText("Start Mileage")).toHaveValue(0);
+    fireEvent.click(screen.getByRole("button", { name: "Save Mileage" }));
+    await screen.findByText("Mileage saved.");
+    expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ action: "mileage", vehicleSelection: "personal", startMileage: 0 }));
+});
+
+test("an optional closeout can attach a vehicle and record readings in one save", async () => {
+    routesFor("Independent Contractor", { status: "In Progress", startTime: Date.now() });
+    routeVehicles.options = [{ selection: "fleet:truck", label: "Truck 1", previousMileage: 180 }];
+    mount({ promptForRouteMileage: false });
+    fireEvent.click(await screen.findByRole("button", { name: "Finish with Mileage" }));
+    fireEvent.change(await screen.findByLabelText("Route Vehicle"), { target: { value: "fleet:truck" } });
+    expect(screen.getByLabelText("Start Mileage")).toHaveValue(180);
+    fireEvent.change(screen.getByLabelText("End Mileage"), { target: { value: "205" } });
+    fireEvent.click(screen.getByRole("button", { name: "Finish Route" }));
+    await screen.findByText(/Finished ·/);
+    expect(call).toHaveBeenLastCalledWith(expect.objectContaining({
+        action: "finish", vehicleSelection: "fleet:truck", startMileage: 180, endMileage: 205,
+    }));
 });

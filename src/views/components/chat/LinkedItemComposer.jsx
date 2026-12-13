@@ -11,6 +11,7 @@ import { db } from '../../../utils/config';
 import {
   CLIENT_CONVERSATION_LINK_OPTIONS,
   COMPANY_CONVERSATION_LINK_OPTIONS,
+  RECENT_CONVERSATION_LINK_LIMIT,
   fetchConversationLinkPickerItems,
   getConversationLinkLabel,
 } from '../../../utils/chatMessaging';
@@ -36,6 +37,7 @@ const LinkedItemComposer = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const [refreshCount, setRefreshCount] = useState(0);
 
   const selectedItem = useMemo(() => (
     items.find((item) => getItemKey(item) === selectedItemKey) || null
@@ -48,38 +50,37 @@ const LinkedItemComposer = ({
     return items.filter((item) => item.searchText?.includes(search));
   }, [items, searchTerm]);
 
-  const loadItems = async () => {
-    if (!isOpen || !type || disabled) return;
+  useEffect(() => {
+    if (!isOpen || !type || disabled) return undefined;
 
+    let active = true;
     setLoading(true);
     setError('');
+    setItems([]);
     setSelectedItemKey('');
 
-    try {
-      const nextItems = await fetchConversationLinkPickerItems({
-        db,
-        type,
-        audience,
-        chat,
-        user: currentUser,
-        companyId,
-      });
-
+    fetchConversationLinkPickerItems({
+      db,
+      type,
+      audience,
+      chat,
+      user: currentUser,
+      companyId,
+    }).then((nextItems) => {
+      if (!active) return;
       setItems(nextItems);
       setSelectedItemKey(nextItems[0] ? getItemKey(nextItems[0]) : '');
-    } catch (loadError) {
+    }).catch((loadError) => {
+      if (!active) return;
       console.error('Unable to load linked item picker:', loadError);
       setError(userFacingErrorMessage(loadError, 'Unable to load records.'));
-      setItems([]);
-    } finally {
-      setLoading(false);
-    }
-  };
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
 
-  useEffect(() => {
-    loadItems();
+    return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, type, audience, companyId, disabled, chat?.id, currentUser?.uid]);
+  }, [isOpen, type, audience, companyId, disabled, chat?.id, currentUser?.uid, refreshCount]);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -119,7 +120,10 @@ const LinkedItemComposer = ({
             </span>
             <div>
               <p className="font-semibold text-slate-900">Link item</p>
-              <p className="text-sm text-slate-500">{getConversationLinkLabel(type)}</p>
+              <p className="text-sm text-slate-500">
+                {getConversationLinkLabel(type)}
+                {audience === 'company' && ` · Up to ${RECENT_CONVERSATION_LINK_LIMIT} recent records`}
+              </p>
             </div>
           </div>
           <button
@@ -151,7 +155,7 @@ const LinkedItemComposer = ({
             <input
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder="Search records"
+              placeholder={audience === 'company' ? 'Search recent records' : 'Search records'}
               className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-10 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               type="search"
             />
@@ -159,7 +163,7 @@ const LinkedItemComposer = ({
 
           <button
             type="button"
-            onClick={loadItems}
+            onClick={() => setRefreshCount((count) => count + 1)}
             disabled={loading}
             className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >

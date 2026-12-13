@@ -19,7 +19,7 @@ const seeded = (async () => {
   const rows = {'companies/company': {ownerId: 'owner'}, 'users/tech/userAccess/company': {roleId: 'tech', status: 'Active'},
     [prefix + 'roles/tech']: {name: 'Technician', permissionIdList: []},
     [prefix + 'customers/new']: {onboardingRequired: true}, [prefix + 'customers/existing']: {},
-    [prefix + 'serviceLocations/pending']: {customerId: 'new', serviceOnboarding: {required: true, status: 'pending', agreementId: 'agreement'}},
+    [prefix + 'serviceLocations/pending']: {customerId: 'new', onboardingRoutingPaymentHolds: ['agreement'], serviceOnboarding: {required: true, status: 'pending', agreementId: 'agreement'}},
     [prefix + 'serviceLocations/ready']: {customerId: 'new', serviceOnboarding: {required: true, status: 'ready', agreementId: 'agreement'}},
     'salesAgreements/agreement': {companyId: 'company', customerId: 'new', onboardingWorkflowVersion: 1, status: 'accepted'},
     'salesBillingSubscriptions/sub': {companyId: 'company', customerId: 'new', onboardingWorkflowVersion: 1, agreementId: 'agreement'}};
@@ -55,6 +55,16 @@ test('sales follow-up remains private to the company', async () => {
   await seeded;
   await setDoc(doc(owner, prefix + 'leadPrivateNotes/lead'), {companyId: 'company', salesFollowUp: {ownerName: 'Office', nextAction: 'Prepare proposal'}});
   await denied(getDoc(doc(home, prefix + 'leadPrivateNotes/lead')));
+});
+test('company clients cannot set or bypass a first-payment routing hold directly', async () => {
+  await seeded;
+  const assigned = {customerId: 'new', serviceLocationId: 'pending', techId: 'tech', day: 'Monday'};
+  await denied(updateDoc(doc(owner, prefix + 'serviceLocations/pending'), {onboardingRoutingPaymentHolds: []}));
+  await denied(updateDoc(doc(owner, 'salesAgreements/agreement'), {onboardingRequirePaymentBeforeRouting: true}));
+  await denied(setDoc(doc(owner, prefix + 'recurringServiceStop/blocked'), assigned));
+  await setDoc(doc(owner, prefix + 'recurringServiceStop/routable'), {...assigned, serviceLocationId: 'ready'});
+  await denied(updateDoc(doc(owner, prefix + 'recurringServiceStop/routable'), {serviceLocationId: 'pending'}));
+  await setDoc(doc(owner, prefix + 'recurringServiceStop/unassigned'), {customerId: 'new', serviceLocationId: 'pending'});
 });
 after(async () => {
   for (const {app, store} of clients) {await terminate(store); await deleteApp(app);}

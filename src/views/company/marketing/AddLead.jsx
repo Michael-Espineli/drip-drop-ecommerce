@@ -8,8 +8,8 @@ import { v4 as uuidv4 } from 'uuid';
 import AddressAutocomplete from '../../components/AddressAutocomplete';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import useLeadIntakeQuestions from '../../../hooks/useLeadIntakeQuestions';
-import { blankIntakeAnswers, emptyPrivateNotes, privateNotesChanges, readPrivateNotes } from '../../../utils/leads/leadIntake';
-import LeadPrivateNotesFields from './LeadPrivateNotesFields';
+import { privateNotesWriteFields, readPrivateNotes } from '../../../utils/leads/leadIntake';
+import LeadPrivateNotesField from './LeadPrivateNotesField';
 import {
     DEFAULT_LEAD_SOURCES,
     leadSourceId,
@@ -22,7 +22,7 @@ const initialFormData = {
     homeownerEmail: '',
     homeownerPhone: '',
     serviceName: '',
-    privateNotes: '',
+    privateNotes: null,
     serviceDescription: '',
     leadSource: 'Manual',
     streetAddress: '',
@@ -46,12 +46,12 @@ const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }
     const [leadSources, setLeadSources] = useState(DEFAULT_LEAD_SOURCES.map(normalizeLeadSourceItem));
     const [newLeadSource, setNewLeadSource] = useState("");
     const [privateNotesDocExists, setPrivateNotesDocExists] = useState(false);
-    const [savedPrivateNotes, setSavedPrivateNotes] = useState(emptyPrivateNotes);
-    const [intakeDraft, setIntakeDraft] = useState(null);
+    const [savedPrivateNotes, setSavedPrivateNotes] = useState(null);
     const { questions, loading: loadingQuestions, error: questionsError } = useLeadIntakeQuestions(db, recentlySelectedCompany);
-    const intakeAnswers = intakeDraft ?? (!isEditing && questions.length ? blankIntakeAnswers(questions) : null);
-
     const [formData, setFormData] = useState(initialFormData);
+    const newLeadTemplate = isEditing ? '' : questions.join('\n');
+    const privateNotes = formData.privateNotes ?? newLeadTemplate;
+    const waitingForTemplate = !isEditing && Boolean(recentlySelectedCompany) && loadingQuestions;
 
     useEffect(() => {
         if (!recentlySelectedCompany) return;
@@ -115,7 +115,6 @@ const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }
                 setPrivateNotesDocExists(privateNotesSnap.exists());
                 const privateNotes = readPrivateNotes(privateNotesSnap.data());
                 setSavedPrivateNotes(privateNotes);
-                setIntakeDraft(privateNotes.intakeAnswers);
 
                 setFormData({
                     homeownerName: lead.homeownerName || lead.customerName || '',
@@ -208,9 +207,9 @@ const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }
             toast.error('Add a homeowner name and service name before saving the lead.');
             return;
         }
-        if (loadError || (!isEditing && loadingQuestions)) return;
-        if (!isEditing && !formData.privateNotes.trim() && !intakeAnswers?.some(({ answer }) => answer.trim())) {
-            toast.error(intakeAnswers ? 'Answer an intake question or add company private notes before creating the lead.' : 'Add company private notes before creating the lead.');
+        if (loadError || waitingForTemplate) return;
+        if (!isEditing && (!privateNotes.trim() || privateNotes.trim() === newLeadTemplate)) {
+            toast.error('Add company private notes before creating the lead.');
             return;
         }
 
@@ -223,13 +222,12 @@ const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }
             user?.displayName ||
             user?.email ||
             "";
-        const notesChanges = privateNotesChanges(savedPrivateNotes, { notes: formData.privateNotes, intakeAnswers });
-        const privateNotesPayload = (leadId, fields, includeCreatedAt = false) => {
+        const privateNotesPayload = (leadId, includeCreatedAt = false) => {
             const payload = {
                 id: leadId,
                 leadId,
                 companyId: recentlySelectedCompany,
-                ...fields,
+                ...privateNotesWriteFields(privateNotes, savedPrivateNotes),
                 visibility: 'companyOnly',
                 updatedAt: serverTimestamp(),
             };
@@ -267,10 +265,10 @@ const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }
                     updatedAt: serverTimestamp(),
                 });
 
-                if (Object.keys(notesChanges).length) {
+                if (privateNotes !== savedPrivateNotes?.notes) {
                     batch.set(
                         doc(db, 'companies', recentlySelectedCompany, 'leadPrivateNotes', routeLeadId),
-                        privateNotesPayload(routeLeadId, notesChanges, !privateNotesDocExists),
+                        privateNotesPayload(routeLeadId, !privateNotesDocExists),
                         { merge: true }
                     );
                 }
@@ -308,7 +306,7 @@ const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }
             });
             batch.set(
                 doc(db, 'companies', recentlySelectedCompany, 'leadPrivateNotes', newLeadId),
-                privateNotesPayload(newLeadId, { notes: formData.privateNotes, ...notesChanges }, true),
+                privateNotesPayload(newLeadId, true),
                 { merge: true }
             );
             await batch.commit();
@@ -379,27 +377,24 @@ const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }
                     </div>
                 </section>
                 <form onSubmit={handleSubmit} className="grid min-h-[calc(100vh-13rem)] gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.65fr)]">
-                    <section className="flex min-h-[32rem] min-w-0 flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm xl:min-h-[calc(100vh-13rem)]">
+                    <section aria-labelledby="privateNotesLabel" className="flex min-h-[32rem] min-w-0 flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm xl:min-h-[calc(100vh-13rem)]">
                         <div className="mb-3 flex flex-wrap items-center gap-2">
-                            {intakeAnswers
-                                ? <h2 className="text-lg font-bold text-slate-950">Company Private Notes</h2>
-                                : <label htmlFor="privateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>}
+                            <label id="privateNotesLabel" htmlFor="privateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>
                             <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-xs font-semibold text-amber-700">
                                 Company only
                             </span>
                         </div>
-                        {!isEditing && recentlySelectedCompany && loadingQuestions && <p role="status" className="mb-3 text-sm text-slate-600">Loading intake questions…</p>}
-                        {questionsError && !intakeAnswers && <p role="status" className="mb-3 text-sm text-amber-800">Could not load intake questions. You can still add private notes.</p>}
-                        <LeadPrivateNotesFields
+                        {waitingForTemplate && <p role="status" className="mb-3 text-sm text-slate-600">Loading intake questions…</p>}
+                        {questionsError && !savedPrivateNotes?.hasLegacyIntakeAnswers && <p role="status" className="mb-3 text-sm text-amber-800">Could not load intake questions. You can still add private notes.</p>}
+                        <LeadPrivateNotesField
                             id="privateNotes"
-                            notes={formData.privateNotes}
-                            onNotesChange={(notes) => setFormData((previous) => ({ ...previous, privateNotes: notes }))}
-                            intakeAnswers={intakeAnswers}
-                            onIntakeAnswersChange={setIntakeDraft}
-                            onAddQuestions={isEditing && !intakeAnswers && questions.length ? () => setIntakeDraft(blankIntakeAnswers(questions)) : undefined}
+                            value={privateNotes}
+                            onChange={(notes) => setFormData((previous) => ({ ...previous, privateNotes: notes }))}
+                            templateQuestions={isEditing && !savedPrivateNotes?.hasLegacyIntakeAnswers ? questions : undefined}
+                            readOnly={waitingForTemplate}
                             disabled={isSubmitting}
                             autoFocus={!isEditing}
-                            required={!isEditing && !intakeAnswers}
+                            required={!isEditing}
                         />
                     </section>
 
@@ -497,7 +492,7 @@ const LeadEditor = ({ routeLeadId, recentlySelectedCompany, user, dataBaseUser }
                             ) : <span />}
                             <div className="flex justify-end gap-3">
                                 <button type="button" onClick={() => navigate(returnPath)} className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50">Cancel</button>
-                                <button type="submit" disabled={isSubmitting || deletingLead || (!isEditing && recentlySelectedCompany && loadingQuestions)} className="inline-flex justify-center rounded-md border border-transparent bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:opacity-50">
+                                <button type="submit" disabled={isSubmitting || deletingLead || waitingForTemplate} className="inline-flex justify-center rounded-md border border-transparent bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:opacity-50">
                                     {isSubmitting ? (isEditing ? 'Saving Lead...' : 'Adding Lead...') : (isEditing ? 'Save Lead' : 'Add Lead')}
                                 </button>
                             </div>

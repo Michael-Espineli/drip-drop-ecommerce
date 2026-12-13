@@ -197,6 +197,21 @@ test('waits for company permissions before starting badge requests', async () =>
   expect(getDocs).toHaveBeenCalled();
 });
 
+test('live role updates hide bookmarked Part Approvals and the Settings footer', async () => {
+  const value = {
+    ...context,
+    dataBaseUser: { settings: { companyNavigationBookmarks: ['/company/part-approvals'] } },
+    hasCompanyPermission: id => ['108', '800'].includes(id),
+  };
+  const view = await renderSidebar(value);
+  expect(screen.getAllByRole('link', { name: 'Part Approvals' }).length).toBeGreaterThan(0);
+  expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
+  view.rerender(sidebar({ ...value, hasCompanyPermission: id => id === '400' }));
+  await waitFor(() => expect(screen.queryAllByRole('link', { name: 'Part Approvals' })).toHaveLength(0));
+  expect(screen.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
+  expect(subscriptions[0].unsubscribe).toHaveBeenCalled();
+});
+
 test('does not query shopping, jobs, equipment, or company-wide offers without their read permissions', async () => {
   await renderSidebar({ ...context, hasCompanyPermission: (id) => id === '320' });
   expect(getDocs).not.toHaveBeenCalled();

@@ -4,7 +4,7 @@ import {
   todoAssigneeIds,
   todoBoardVisibleToUser,
   todoCreatedByUser,
-  todoVisibleToUser,
+  todoIsMine,
   todoUserIdSet,
 } from "./TodoItem";
 
@@ -52,22 +52,18 @@ describe("TodoItem assignment helpers", () => {
     }, todoUserIdSet(["company-user-123"]))).toBe(true);
   });
 
-  it("shows todos assigned to me or on my board", () => {
+  it("keeps My Todos focused on direct assignments and legacy personal tasks", () => {
     const userIds = todoUserIdSet(["auth-123", "company-user-123"]);
 
-    expect(todoVisibleToUser({
+    expect(todoIsMine({
       assignedToUserId: "auth-123",
     }, userIds)).toBe(true);
 
-    expect(todoVisibleToUser({
+    expect(todoIsMine({
       boardMemberCompanyUserDocIds: ["company-user-123"],
-    }, userIds)).toBe(true);
-  });
+    }, userIds)).toBe(false);
 
-  it("hides todos that are not assigned to me and not on my board", () => {
-    expect(todoVisibleToUser({
-      assignedToUserId: "other-user",
-      boardMemberUserIds: ["another-user"],
-    }, todoUserIdSet(["auth-123"]))).toBe(false);
+    expect(todoIsMine({ scope: TODO_SCOPE.me, createdByUserId: "auth-123" }, userIds)).toBe(true);
+    expect(todoIsMine({ scope: TODO_SCOPE.me, createdByUserId: "auth-123", techId: "other-user" }, userIds)).toBe(false);
   });
 });

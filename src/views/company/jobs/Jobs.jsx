@@ -16,16 +16,18 @@ import {
 import { db } from "../../../utils/config";
 import { Context } from "../../../context/AuthContext";
 import CompanyUserSelect from "../../../components/CompanyUserSelect";
-import { Job } from "../../../utils/models/Job";
+import { getJobAdminId, Job } from "../../../utils/models/Job";
 import { format } from "date-fns";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { FaRegCommentDots, FaSort, FaSortAmountDown, FaSortAmountUp } from "react-icons/fa";
 import toast from "react-hot-toast";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
-import { UPDATE_JOBS_PERMISSION_ID } from "../../../utils/companyPermissions";
+import { FINISHED_JOBS_PERMISSION_ID, UPDATE_JOBS_PERMISSION_ID } from "../../../utils/companyPermissions";
 import {
     JOB_BILLING_STATUS,
     JOB_OPERATION_STATUS,
+    JOB_OPERATIONS_BILLING_STATUSES,
+    JOB_OPERATIONS_STATUSES,
     isAcceptedNotScheduledJob,
     isDraftOperationJob,
     isFinishedOutstandingJob,
@@ -39,24 +41,12 @@ import {
 import { appConfirm } from "../../../utils/appDialog";
 import { filterRecordsByCustomerTags } from "../../../utils/customerTags";
 import { CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
-import { getCompanyUserDisplayName, sortCompanyUsersByName } from "../../../utils/companyUsers";
+import { getCompanyUserDisplayName, getCurrentCompanyUserIds, sortCompanyUsersByName } from "../../../utils/companyUsers";
 import CreateJobFlowLauncher from "./CreateJobFlowLauncher";
 import JobCommentsDialog from "./JobCommentsDialog";
 
-const OPERATIONS_QUICK_OPERATION_STATUSES = [
-    "Estimate Pending",
-    "Unscheduled",
-    "Scheduled",
-    "Waiting for Parts",
-    "In Progress"
-];
-
-const OPERATIONS_QUICK_BILLING_STATUSES = [
-    JOB_BILLING_STATUS.draft,
-    JOB_BILLING_STATUS.estimate,
-    JOB_BILLING_STATUS.accepted,
-    JOB_BILLING_STATUS.inProgress
-];
+const OPERATIONS_QUICK_OPERATION_STATUSES = JOB_OPERATIONS_STATUSES;
+const OPERATIONS_QUICK_BILLING_STATUSES = JOB_OPERATIONS_BILLING_STATUSES;
 
 const BILLING_QUICK_OPERATION_STATUSES = [JOB_OPERATION_STATUS.finished];
 
@@ -430,14 +420,13 @@ const SortHeaderButton = ({ children, sortKey, activeSortKey, sortDirection, onS
 
 const getOutlinedButtonClass = workspaceButtonClass;
 
-const Jobs = () => {
-    const { view } = useParams();
+const Jobs = ({ fixedView } = {}) => {
+    const { view: routeView } = useParams();
+    const view = fixedView || routeView;
+    const [searchParams, setSearchParams] = useSearchParams();
+    const personalOnly = searchParams.get("assignedTo") === "me";
     const [jobs, setJobs] = useState([]);
-    const [jobQueueCounts, setJobQueueCounts] = useState({
-        draftOperations: 0,
-        acceptedNotScheduled: 0,
-        finishedOutstanding: 0,
-    });
+    const [queueJobs, setQueueJobs] = useState([]);
     const [commentCounts, setCommentCounts] = useState({});
     const [commentJob, setCommentJob] = useState(null);
     const liveCommentCounts = useRef({});
@@ -454,6 +443,11 @@ const Jobs = () => {
         isFeatureEnabled,
     } = useContext(Context);
     const { can, requirePermission } = useCompanyPermissions();
+    const canViewJobs = can("20");
+    const canViewCustomers = can("10");
+    const canViewFinishedJobs = can(FINISHED_JOBS_PERMISSION_ID) &&
+        featureFlagsLoaded && isFeatureEnabled("feature_flag_007");
+    const canViewCompanyUsers = can("260");
     const navigate = useNavigate();
 
     const [searchTerm, setSearchTerm] = useState("");
@@ -483,6 +477,14 @@ const Jobs = () => {
     const [adminFilterActive, setAdminFilterActive] = useState(false);
     const [adminIdFilter, setAdminIdFilter] = useState([]);
     const [sortBy, setSortBy] = useState("dateCreated-desc");
+
+    const personalAdminIds = useMemo(() => getCurrentCompanyUserIds({
+        user, dataBaseUser, companyUserAccess, companyId: recentlySelectedCompany,
+    }), [user, dataBaseUser, companyUserAccess, recentlySelectedCompany]);
+    const matchesPersonalScope = useCallback(
+        (job) => !personalOnly || personalAdminIds.has(getJobAdminId(job)),
+        [personalAdminIds, personalOnly]
+    );
 
     const allAdminFilterValues = useMemo(
         () => Array.from(adminFilterIdSet(companyUserOptions.map((option) => option.value))),
@@ -596,15 +598,15 @@ const Jobs = () => {
 
     useEffect(() => {
         if (!view || !JOB_LIST_VIEWS.includes(view)) {
-            navigate(`/company/jobs/${DEFAULT_JOB_LIST_VIEW}`, { replace: true });
+            navigate({ pathname: `/company/jobs/${DEFAULT_JOB_LIST_VIEW}`, search: searchParams.toString() }, { replace: true });
         }
-    }, [view, navigate]);
+    }, [view, navigate, searchParams]);
 
     useEffect(() => {
         let cancelled = false;
 
         const fetchCompanyUsers = async () => {
-            if (!recentlySelectedCompany) {
+            if (!recentlySelectedCompany || !canViewCompanyUsers) {
                 setCompanyUserOptions([]);
                 return;
             }
@@ -625,7 +627,7 @@ const Jobs = () => {
         return () => {
             cancelled = true;
         };
-    }, [recentlySelectedCompany]);
+    }, [recentlySelectedCompany, canViewCompanyUsers]);
 
     const fetchJobs = useCallback(async () => {
         if (!recentlySelectedCompany) {
@@ -635,8 +637,10 @@ const Jobs = () => {
 
         try {
             const workOrdersRef = collection(db, "companies", recentlySelectedCompany, "workOrders");
-            const customerSnapshot = await getDocs(collection(db, "companies", recentlySelectedCompany, "customers"));
-            const customersById = new Map(customerSnapshot.docs.map((customerDoc) => [
+            const customerDocs = canViewCustomers
+                ? (await getDocs(collection(db, "companies", recentlySelectedCompany, "customers"))).docs
+                : [];
+            const customersById = new Map(customerDocs.map((customerDoc) => [
                 customerDoc.id,
                 { id: customerDoc.id, ...customerDoc.data() },
             ]));
@@ -662,10 +666,12 @@ const Jobs = () => {
                 return;
             }
 
-            const serverConstraint = chooseServerStatusConstraint(
-                operationStatusFilter,
-                billingStatusFilter
-            );
+            let serverConstraint = chooseServerStatusConstraint(operationStatusFilter, billingStatusFilter);
+            if (!canViewJobs && currentJobListView === "billing") {
+                serverConstraint = where("operationStatus", "==", JOB_OPERATION_STATUS.finished);
+            } else if (personalOnly && !customFiltersActive && currentJobListView === "operations") {
+                serverConstraint = statusConstraint("operationStatus", OPERATIONS_QUICK_OPERATION_STATUSES);
+            }
             const jobsQuery = serverConstraint ? query(workOrdersRef, serverConstraint) : workOrdersRef;
 
             const querySnapshot = await getDocs(jobsQuery);
@@ -684,7 +690,10 @@ const Jobs = () => {
         operationStatusFilter,
         billingStatusFilter,
         currentJobListView,
+        canViewJobs,
+        canViewCustomers,
         customFiltersActive,
+        personalOnly,
         companyRole,
         companyUserAccess,
         selectedCustomerRegionTag,
@@ -695,10 +704,11 @@ const Jobs = () => {
         fetchJobs();
     }, [fetchJobs]);
 
+    const scopedJobs = useMemo(() => jobs.filter(matchesPersonalScope), [jobs, matchesPersonalScope]);
     const visibleJobs = useMemo(() => {
         const normalizedSearchTerm = searchTerm.trim().toLowerCase();
 
-        const priorityFilteredJobs = jobs.filter((job) => priorityInFilter(job, priorityFilter));
+        const priorityFilteredJobs = scopedJobs.filter((job) => priorityInFilter(job, priorityFilter));
 
         const filteredJobs = normalizedSearchTerm
             ? priorityFilteredJobs.filter(job =>
@@ -716,27 +726,27 @@ const Jobs = () => {
             : priorityFilteredJobs;
 
         return sortJobs(
-            filteredJobs.filter((job) => jobMatchesAdminFilters(job, adminFilterActive, adminFilterLookupIds)),
+            filteredJobs.filter((job) => personalOnly || jobMatchesAdminFilters(job, adminFilterActive, adminFilterLookupIds)),
             sortBy
         );
-    }, [adminFilterActive, adminFilterLookupIds, jobs, priorityFilter, searchTerm, sortBy]);
+    }, [adminFilterActive, adminFilterLookupIds, personalOnly, priorityFilter, scopedJobs, searchTerm, sortBy]);
 
     useEffect(() => {
         setSelectedJobIds((previousIds) => {
             if (previousIds.size === 0) return previousIds;
 
-            const availableJobIds = new Set(jobs.map((job) => job.id));
+            const availableJobIds = new Set(scopedJobs.map((job) => job.id));
             const nextIds = new Set(
                 [...previousIds].filter((jobId) => availableJobIds.has(jobId))
             );
 
             return nextIds.size === previousIds.size ? previousIds : nextIds;
         });
-    }, [jobs]);
+    }, [scopedJobs]);
 
     const selectedJobs = useMemo(
-        () => jobs.filter((job) => selectedJobIds.has(job.id)),
-        [jobs, selectedJobIds]
+        () => scopedJobs.filter((job) => selectedJobIds.has(job.id)),
+        [scopedJobs, selectedJobIds]
     );
 
     const selectedVisibleCount = useMemo(
@@ -798,19 +808,17 @@ const Jobs = () => {
     }, []);
 
     const fetchAllJobs = useCallback(async () => {
-        if (!recentlySelectedCompany) {
-            setJobQueueCounts({
-                draftOperations: 0,
-                acceptedNotScheduled: 0,
-                finishedOutstanding: 0,
-            });
+        if (!recentlySelectedCompany || !canViewJobs) {
+            setQueueJobs([]);
             return;
         }
 
         try {
             const [querySnapshot, customerSnapshot] = await Promise.all([
                 getDocs(collection(db, "companies", recentlySelectedCompany, "workOrders")),
-                getDocs(collection(db, "companies", recentlySelectedCompany, "customers")),
+                canViewCustomers
+                    ? getDocs(collection(db, "companies", recentlySelectedCompany, "customers"))
+                    : { docs: [] },
             ]);
             const rawJobs = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
             const customersById = new Map(customerSnapshot.docs.map((customerDoc) => [
@@ -825,20 +833,16 @@ const Jobs = () => {
                 selectedRegionTag: selectedCustomerRegionTag,
                 regionalAccessEnabled: customerAreaFilteringEnabled,
             });
-            setJobQueueCounts({
-                draftOperations: visibleJobsForCounts.filter(isDraftOperationJob).length,
-                acceptedNotScheduled: visibleJobsForCounts.filter(isAcceptedNotScheduledJob).length,
-                finishedOutstanding: visibleJobsForCounts.filter(isFinishedOutstandingJob).length,
-            });
+            setQueueJobs(visibleJobsForCounts.map((job) => ({
+                adminId: getJobAdminId(job),
+                operationStatus: job.operationStatus ?? job.status,
+                billingStatus: job.billingStatus,
+            })));
         } catch (error) {
             console.error("Error fetching job summary data: ", error);
-            setJobQueueCounts({
-                draftOperations: 0,
-                acceptedNotScheduled: 0,
-                finishedOutstanding: 0,
-            });
+            setQueueJobs([]);
         }
-    }, [recentlySelectedCompany, companyRole, companyUserAccess, selectedCustomerRegionTag, customerAreaFilteringEnabled]);
+    }, [recentlySelectedCompany, canViewJobs, canViewCustomers, companyRole, companyUserAccess, selectedCustomerRegionTag, customerAreaFilteringEnabled]);
 
     useEffect(() => {
         fetchAllJobs();
@@ -848,7 +852,7 @@ const Jobs = () => {
         let cancelled = false;
         liveCommentCounts.current = {};
         const fetchCommentCounts = async () => {
-            if (!recentlySelectedCompany || visibleJobs.length === 0) {
+            if (!recentlySelectedCompany || !canViewJobs || visibleJobs.length === 0) {
                 setCommentCounts({});
                 return;
             }
@@ -892,7 +896,14 @@ const Jobs = () => {
 
         fetchCommentCounts();
         return () => { cancelled = true; };
-    }, [visibleJobs, recentlySelectedCompany]);
+    }, [visibleJobs, recentlySelectedCompany, canViewJobs]);
+
+    const clearPersonalScope = () => {
+        if (!personalOnly) return;
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete("assignedTo");
+        setSearchParams(nextParams, { replace: true });
+    };
 
     const handleApplyFilters = (
         newOperationFilters,
@@ -910,6 +921,7 @@ const Jobs = () => {
         setOperationStatusFilter(newOperationFilters);
         setBillingStatusFilter(newBillingFilters);
         setPriorityFilter(newPriorityFilters);
+        if (!filterSetEquals(newAdminFilters, currentAdminFilterValues)) clearPersonalScope();
         setAdminFilterActive(nextAdminFilterActive);
         setAdminIdFilter(newAdminFilters);
         setShowFilterModal(false);
@@ -917,10 +929,11 @@ const Jobs = () => {
 
     const handleJobListViewChange = (nextView) => {
         applyJobListViewFilters(nextView);
-        navigate(`/company/jobs/${nextView}`);
+        navigate({ pathname: `/company/jobs/${nextView}`, search: searchParams.toString() });
     };
 
     const handleAssignedToMeFilter = () => {
+        if (personalOnly) return;
         if (currentAdminFilterValues.length === 0) {
             toast.error("Could not find your admin id for this company.");
             return;
@@ -931,6 +944,7 @@ const Jobs = () => {
     };
 
     const handleCompanyWideFilter = () => {
+        clearPersonalScope();
         setAdminFilterActive(false);
         setAdminIdFilter([]);
     };
@@ -940,15 +954,16 @@ const Jobs = () => {
     }, [currentJobListView, customFiltersActive]);
 
     const adminScopeLabel = useMemo(() => {
+        if (personalOnly) return "Assigned to me";
         if (!adminFilterActive) return "Company wide";
         if (assignedToMeActive) return "Assigned to me";
         if (adminIdFilter.length === 0) return "No admins selected";
 
         return `${adminIdFilter.length} admin${adminIdFilter.length === 1 ? "" : "s"} selected`;
-    }, [adminFilterActive, adminIdFilter.length, assignedToMeActive]);
+    }, [adminFilterActive, adminIdFilter.length, assignedToMeActive, personalOnly]);
 
     const [activeSortKey, activeSortDirection = "asc"] = sortBy.split("-");
-    const canUpdateJobs = can(UPDATE_JOBS_PERMISSION_ID);
+    const canUpdateJobs = canViewJobs && can(UPDATE_JOBS_PERMISSION_ID);
 
     const handleHeaderSort = (nextSortKey) => {
         if (activeSortKey === nextSortKey) {
@@ -1071,13 +1086,14 @@ const Jobs = () => {
     }, [visibleJobs]);
 
     const jobSummary = useMemo(() => {
+        const scopedQueueJobs = queueJobs.filter(matchesPersonalScope);
         return {
             visibleRateCents: visibleJobs.reduce((total, job) => total + Number(job.rate || 0), 0),
-            draftOperationCount: jobQueueCounts.draftOperations,
-            acceptedNotScheduledCount: jobQueueCounts.acceptedNotScheduled,
-            finishedOutstandingCount: jobQueueCounts.finishedOutstanding,
+            draftOperationCount: scopedQueueJobs.filter(isDraftOperationJob).length,
+            acceptedNotScheduledCount: scopedQueueJobs.filter(isAcceptedNotScheduledJob).length,
+            finishedOutstandingCount: scopedQueueJobs.filter(isFinishedOutstandingJob).length,
         };
-    }, [jobQueueCounts, visibleJobs]);
+    }, [matchesPersonalScope, queueJobs, visibleJobs]);
 
     const primaryQueueMetric = useMemo(() => {
         if (currentJobListView === "billing") {
@@ -1155,7 +1171,7 @@ const Jobs = () => {
         const [tempBillingFilters, setTempBillingFilters] = useState(billingStatusFilter);
         const [tempPriorityFilters, setTempPriorityFilters] = useState(priorityFilter);
         const [tempAdminFilters, setTempAdminFilters] = useState(
-            adminFilterActive ? adminIdFilter : allAdminFilterValues
+            personalOnly ? currentAdminFilterValues : (adminFilterActive ? adminIdFilter : allAdminFilterValues)
         );
 
         const handleOperationChange = (status) => {
@@ -1393,35 +1409,37 @@ const Jobs = () => {
         <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
             <div className="w-full space-y-6">
                 <WorkspaceHeader
-                    title="Jobs"
-                    eyebrow="Company operations"
-                    description="Track jobs, service schedules, and operational status."
+                    title={currentJobListView === "billing" ? "Finished Jobs" : "Jobs"}
+                    eyebrow={currentJobListView === "billing" ? "Company finance" : "Company operations"}
+                    description={currentJobListView === "billing"
+                        ? "Review finished work that needs billing."
+                        : "Track jobs, service schedules, and operational status."}
                     meta={<><span className="workspace-header-badge">Jobs: {visibleJobs.length}</span><span className="workspace-header-badge">Unique IDs: {uniqueJobsCount}</span></>}
                     actions={
                         <div className="flex flex-wrap gap-2 lg:justify-end">
-                            <button
+                            {can("920") && <button
                                 type="button"
                                 onClick={() => navigate("/company/settings/job-templates")}
                                 className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"
                             >
                                 Job Templates
-                            </button>
+                            </button>}
 
-                            <button
+                            {can("400") && featureFlagsLoaded && isFeatureEnabled("feature_flag_004") && <button
                                 type="button"
                                 onClick={() => navigate("/company/sales/catalog-items")}
                                 className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"
                             >
                                 Services
-                            </button>
+                            </button>}
 
-                            <button
+                            {can("850") && <button
                                 type="button"
                                 onClick={() => navigate("/company/product-catalog")}
                                 className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-50"
                             >
                                 Products
-                            </button>
+                            </button>}
 
                             <CreateJobFlowLauncher />
                         </div>
@@ -1455,7 +1473,7 @@ const Jobs = () => {
 
                 <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
                     <div className="flex flex-wrap gap-2 border-b border-slate-200 p-5">
-                        <button
+                        {canViewJobs && <button
                             type="button"
                             onClick={() => handleJobListViewChange("operations")}
                             className={getOutlinedButtonClass({
@@ -1464,8 +1482,8 @@ const Jobs = () => {
                             })}
                         >
                             Operations
-                        </button>
-                        <button
+                        </button>}
+                        {canViewFinishedJobs && <button
                             type="button"
                             onClick={() => handleJobListViewChange("billing")}
                             className={getOutlinedButtonClass({
@@ -1474,13 +1492,13 @@ const Jobs = () => {
                             })}
                         >
                             Finished Not Invoiced
-                        </button>
+                        </button>}
                         <button
                             type="button"
                             onClick={handleAssignedToMeFilter}
                             className={getOutlinedButtonClass({
                                 tone: "amber",
-                                active: assignedToMeActive,
+                                active: personalOnly || assignedToMeActive,
                             })}
                         >
                             Assigned to me
@@ -1490,7 +1508,7 @@ const Jobs = () => {
                             onClick={handleCompanyWideFilter}
                             className={getOutlinedButtonClass({
                                 tone: "slate",
-                                active: !adminFilterActive,
+                                active: !personalOnly && !adminFilterActive,
                             })}
                         >
                             Company Wide
@@ -1624,7 +1642,7 @@ const Jobs = () => {
                     )}
 
                     <div className="flex flex-col gap-1 border-b border-slate-200 px-5 py-3 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-                        <div>Showing {visibleJobs.length} of {jobs.length} job{jobs.length === 1 ? "" : "s"}</div>
+                        <div>Showing {visibleJobs.length} of {scopedJobs.length} job{scopedJobs.length === 1 ? "" : "s"}</div>
                         <div>{currentJobListView === "billing" ? "Finished not invoiced" : "Operations"} - {adminScopeLabel} - {customFiltersActive ? "Custom filters" : "Default filters"}</div>
                     </div>
 
@@ -1718,9 +1736,9 @@ const Jobs = () => {
                                                     : index % 2 === 0
                                                         ? "bg-white hover:bg-slate-50"
                                                         : "bg-slate-50/70 hover:bg-slate-100",
-                                                "transition-colors cursor-pointer",
+                                                canViewJobs ? "transition-colors cursor-pointer" : "",
                                             ].join(" ")}
-                                            onClick={() => navigate(currentJobListView === "billing" ? `/company/jobs/detail/${job.id}/billing` : `/company/jobs/detail/${job.id}`)}
+                                            onClick={canViewJobs ? () => navigate(currentJobListView === "billing" ? `/company/jobs/detail/${job.id}/billing` : `/company/jobs/detail/${job.id}`) : undefined}
                                         >
                                             <td className="border-r border-slate-200 bg-slate-100/70 px-1 py-1 text-sm font-bold text-slate-700">
                                                 <div className="flex items-center justify-center">
@@ -1743,7 +1761,7 @@ const Jobs = () => {
                                                 </div>
                                             </td>
                                             <td className="whitespace-nowrap border-r border-slate-200 px-5 py-3 text-sm font-semibold text-slate-900">
-                                                <button
+                                                {canViewJobs ? <button
                                                     type="button"
                                                     onClick={(event) => {
                                                         event.stopPropagation();
@@ -1765,7 +1783,7 @@ const Jobs = () => {
                                                             {commentCounts[job.id]}
                                                         </span>
                                                     )}
-                                                </button>
+                                                </button> : displayReferenceValue(job.internalId, "Job")}
                                             </td>
 
                                             <td className="whitespace-nowrap border-r border-slate-200 bg-amber-50/60 px-5 py-3 text-sm font-semibold text-slate-900">
@@ -1822,7 +1840,7 @@ const Jobs = () => {
                 />
             )}
 
-            {commentJob && commentJob.companyId === recentlySelectedCompany && commentJob.view === currentJobListView && (
+            {canViewJobs && commentJob && commentJob.companyId === recentlySelectedCompany && commentJob.view === currentJobListView && (
                 <JobCommentsDialog
                     key={`${commentJob.companyId}/${commentJob.job.id}`}
                     companyId={commentJob.companyId}

@@ -1,8 +1,8 @@
-import SalesWorkflowHeader from '../sales/components/SalesWorkflowHeader';
+import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
 import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, onSnapshot, or, query, where } from 'firebase/firestore';
 import {
   FaBriefcase,
   FaCalendarAlt,
@@ -446,6 +446,7 @@ const EstimatesTable = ({ rows, loading }) => {
 function Estimates() {
   const { recentlySelectedCompany } = useContext(Context);
   const { can } = useCompanyPermissions();
+  const canReadAgreementCollection = ['400', '430', '628'].some((permission) => can(permission));
   const [searchParams, setSearchParams] = useSearchParams();
   const searchParamsString = searchParams.toString();
 
@@ -474,11 +475,16 @@ function Estimates() {
     setError('');
     setLoadingSources({ salesAgreements: true, contracts: true });
 
+    const constraints = [where('companyId', '==', recentlySelectedCompany)];
+    if (!canReadAgreementCollection) {
+      constraints.push(or(
+        where('sourceType', '==', SalesAgreementSourceType.oneOffJob),
+        where('rateType', '==', 'oneTime'),
+        where('serviceCadence', '==', 'oneTime')
+      ));
+    }
     const unsubscribeSalesAgreements = onSnapshot(
-      query(
-        collection(db, salesCollectionNames.agreements),
-        where('companyId', '==', recentlySelectedCompany)
-      ),
+      query(collection(db, salesCollectionNames.agreements), ...constraints),
       (snapshot) => {
         setSalesAgreementRows(snapshot.docs.map(normalizeSalesAgreement));
         setLoadingSources((prev) => ({ ...prev, salesAgreements: false }));
@@ -510,7 +516,7 @@ function Estimates() {
       unsubscribeSalesAgreements();
       unsubscribeContracts();
     };
-  }, [recentlySelectedCompany]);
+  }, [recentlySelectedCompany, canReadAgreementCollection]);
 
   const allRows = useMemo(() => {
     const jobSalesAgreementRows = salesAgreementRows.filter((row) => (
@@ -591,7 +597,8 @@ function Estimates() {
   return (
     <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
       <div className="w-full space-y-6">
-        <SalesWorkflowHeader
+        <WorkspaceHeader
+          eyebrow="Company finance"
           title="Estimates"
           description="Review one-time job estimates and track customer approval before invoicing."
           actions={can('622') && (
