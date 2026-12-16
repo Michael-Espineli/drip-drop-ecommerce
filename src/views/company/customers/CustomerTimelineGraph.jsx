@@ -40,6 +40,11 @@ const measurementName = (item, fallback) => {
     return item.UOM ? `${name} (${item.UOM})` : name;
 };
 
+const escapeChartLabel = (label) => String(label ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+
 const eventGroupStyles = {
     serviceStop: { dot: 'bg-blue-600', rail: '#2563eb', chip: 'bg-blue-50 text-blue-700 border-blue-100' },
     workOrder: { dot: 'bg-violet-500', rail: '#8b5cf6', chip: 'bg-violet-50 text-violet-700 border-violet-100' },
@@ -190,6 +195,7 @@ const getChartOptions = ({
         position: 'top',
         horizontalAlign: 'left',
         fontSize: '12px',
+        formatter: escapeChartLabel,
         markers: { radius: 8 },
     },
     markers: {
@@ -198,6 +204,7 @@ const getChartOptions = ({
     },
     tooltip: {
         x: { format: 'MMM dd, yyyy' },
+        y: { title: { formatter: (name) => `${escapeChartLabel(name)}: ` } },
         shared: true,
         intersect: false,
     },
@@ -339,12 +346,26 @@ const CustomerTimelineGraph = ({ timeline, defaultRange, onRangeChange }) => {
             });
         const chemistry = rangedTimeline.filter((event) => event.type === 'chemistry');
         const markers = rangedTimeline.filter((event) => event.type !== 'chemistry');
+        const chemistryByBody = new Map();
+        for (const event of chemistry) {
+            if (!chemistryByBody.has(event.bodyOfWaterId)) chemistryByBody.set(event.bodyOfWaterId, []);
+            chemistryByBody.get(event.bodyOfWaterId).push(event);
+        }
+
+        const seriesByBody = (field, limit, options) => (
+            Array.from(chemistryByBody.values()).flatMap((events) => (
+                buildMeasurementSeries(events, field, 'line', limit, options).map((series) => ({
+                    ...series,
+                    name: `${events[0].bodyOfWaterName} · ${series.name}`,
+                }))
+            ))
+        );
 
         return {
             chemistryEvents: chemistry,
             markerEvents: markers,
-            readingSeries: buildMeasurementSeries(chemistry, 'readings', 'line', 4, { positiveOnly: true }),
-            dosageSeries: buildMeasurementSeries(chemistry, 'dosages', 'line', 5),
+            readingSeries: seriesByBody('readings', 4, { positiveOnly: true }),
+            dosageSeries: seriesByBody('dosages', 5),
             annotations: buildAnnotations(markers),
             rangeStart: selectedRangeStart,
             rangeEnd: selectedRangeEnd,
@@ -494,11 +515,11 @@ const CustomerTimelineGraph = ({ timeline, defaultRange, onRangeChange }) => {
                     <div className="mb-3 flex items-start justify-between gap-3">
                         <div>
                             <h4 className="text-sm font-bold text-slate-900">Reading Trends</h4>
-                            <p className="text-xs text-slate-500">Most common readings plotted over time.</p>
+                            <p className="text-xs text-slate-500">Most common readings by body of water.</p>
                         </div>
                         {readingSeries[0] && (
                             <span className="rounded-full border border-cyan-100 bg-cyan-50 px-2.5 py-1 text-xs font-semibold text-cyan-700">
-                                {getTrendDirection(readingSeries[0])}
+                                {readingSeries[0].name} · {getTrendDirection(readingSeries[0])}
                             </span>
                         )}
                     </div>
@@ -524,7 +545,7 @@ const CustomerTimelineGraph = ({ timeline, defaultRange, onRangeChange }) => {
                 <div className="rounded-2xl border border-slate-200 bg-white p-4">
                     <div className="mb-3">
                         <h4 className="text-sm font-bold text-slate-900">Dosage Activity</h4>
-                        <p className="text-xs text-slate-500">Most common dosages plotted as totals by stop date.</p>
+                        <p className="text-xs text-slate-500">Most common dosages by body of water and stop date.</p>
                     </div>
                     {dosageSeries.length > 0 ? (
                         <Chart

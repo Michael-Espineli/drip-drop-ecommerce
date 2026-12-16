@@ -5045,17 +5045,13 @@ const HistoryTab = ({ customer }) => {
         const fetchTimeline = async () => {
             setLoading(true);
             try {
-                const [events, bodyOfWaterSnapshot, expiredJobsSnapshot] = await Promise.all([
+                const [{ events, bodyOfWaterOptions }, expiredJobsSnapshot] = await Promise.all([
                     loadCustomerTimeline({
                         db,
                         companyId: recentlySelectedCompany,
                         customerId: customer.id,
                         todoIdentity: { userId: todoUserId, companyUserId, companyUserDocId },
                     }),
-                    getDocs(query(
-                        collection(db, 'companies', recentlySelectedCompany, 'bodiesOfWater'),
-                        where("customerId", "==", customer.id)
-                    )),
                     getDocs(collection(db, 'companies', recentlySelectedCompany, 'customers', customer.id, 'expiredJobs')),
                 ]);
                 if (cancelled) return;
@@ -5065,7 +5061,7 @@ const HistoryTab = ({ customer }) => {
                         .filter(Boolean)
                         .sort((left, right) => toMillis(right.date) - toMillis(left.date))
                 );
-                setBodyOfWaterOptions(bodyOfWaterSnapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+                setBodyOfWaterOptions(bodyOfWaterOptions);
                 setExpiredJobs(
                     expiredJobsSnapshot.docs
                         .map((item) => ({ id: item.id, ...item.data() }))
@@ -5289,7 +5285,7 @@ const HistoryTab = ({ customer }) => {
                         <option value="all">All customer information</option>
                         {bodyOfWaterOptions.map((body) => (
                             <option key={body.id} value={body.id}>
-                                {body.name || body.type || "Unnamed Body of Water"}
+                                {body.name}
                             </option>
                         ))}
                     </select>

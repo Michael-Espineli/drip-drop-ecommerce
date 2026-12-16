@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { getDocs, getDocsFromServer, onSnapshot, updateDoc, writeBatch } from 'firebase/firestore';
+import Chart from 'react-apexcharts';
 import { Context } from '../../../context/AuthContext';
 import RecurringServiceStopList from '../recurringServiceStops/RecurringServiceStopList';
 import CustomerDetails from './CustomerDetails';
@@ -14,7 +15,7 @@ jest.mock('../../../hooks/useCompanyPermissions', () => () => ({
 }));
 jest.mock('../jobs/CreateJobFlowLauncher', () => () => null);
 jest.mock('../partApprovals/PartApprovalCreateModal', () => () => null);
-jest.mock('./CustomerTimelineGraph', () => () => null);
+jest.mock('react-apexcharts', () => ({ __esModule: true, default: jest.fn(() => null) }));
 jest.mock('firebase/functions', () => ({ getFunctions: () => ({}), httpsCallable: jest.fn() }));
 jest.mock('firebase/firestore', () => {
     const db = {};
@@ -32,6 +33,7 @@ jest.mock('firebase/firestore', () => {
         },
         where: (field, operator, value) => ({ field, operator, value }),
         orderBy: jest.fn(),
+        limit: jest.fn(),
         getDocs: jest.fn(),
         getDocsFromServer: jest.fn(),
         onSnapshot: jest.fn(),
@@ -99,8 +101,8 @@ test('customer history shows accessible follow-ups linked to the current custome
 
     renderCustomerHistory();
 
-    expect(await screen.findByText('Office follow-up')).toBeInTheDocument();
-    expect(screen.getByText('Finished Follow-Up')).toBeInTheDocument();
+    const officeFollowUp = await screen.findByText('Office follow-up');
+    expect(within(officeFollowUp.closest('li')).getByText('Finished Follow-Up')).toBeInTheDocument();
     expect(screen.getByText('Mobile follow-up')).toBeInTheDocument();
     expect(screen.queryByText('Unrelated task')).not.toBeInTheDocument();
     expect(screen.queryByText('Equipment task')).not.toBeInTheDocument();
@@ -120,6 +122,74 @@ test('customer history skips follow-up queries without To-Do List permission', a
     expect(await screen.findByText(/no service, job, note/i)).toBeInTheDocument();
     expect(getDocsFromServer).not.toHaveBeenCalled();
     expect(getDocs).not.toHaveBeenCalledWith('companies/company/toDos');
+});
+
+test('customer history keeps readings and dosages for each body of water separate in charts and events', async () => {
+    Chart.mockClear();
+    const date = new Date();
+    const reading = { templateId: 'ph', name: 'pH' };
+    const dosage = { templateId: 'chlorine', name: 'Chlorine', UOM: 'oz' };
+    const docs = {
+        'companies/company/bodiesOfWater': [
+            record('pool-a', { name: 'Pool' }),
+            record('pool-b', { name: 'Pool' }),
+            record('spa', { type: 'Spa' }),
+        ],
+        'companies/company/stopData': [
+            record('mixed-stop-data', {
+                date,
+                bodyOfWaterId: 'pool-a',
+                readings: [
+                    { ...reading, amount: '7.2' },
+                    { ...reading, amount: '7.6', bodyOfWaterId: 'pool-b' },
+                    { ...reading, amount: '7.8', bodyOfWaterId: 'spa' },
+                ],
+                dosages: [
+                    { ...dosage, amount: '2' },
+                    { ...dosage, amount: '3', bodyOfWaterId: 'pool-b' },
+                    { ...dosage, amount: '5', bodyOfWaterId: 'spa' },
+                ],
+            }),
+            record('unassigned-stop-data', { date, dosages: [{ ...dosage, amount: '1' }] }),
+        ],
+    };
+    getDocs.mockImplementation(async (reference) => ({ docs: docs[reference] || [] }));
+
+    renderCustomerHistory();
+
+    const scope = await screen.findByLabelText('History Scope');
+    expect(screen.getByText('Pool (1) • 1 reading • 1 dosage')).toBeInTheDocument();
+    expect(screen.getByText('Pool (2) • 1 reading • 1 dosage')).toBeInTheDocument();
+    expect(screen.getByText('Spa • 1 reading • 1 dosage')).toBeInTheDocument();
+    expect(screen.getByText(/Body of water not recorded • 0 readings/)).toBeInTheDocument();
+
+    const chartProps = (id) => Chart.mock.calls
+        .map(([props]) => props)
+        .filter(({ options }) => options.chart.id === id)
+        .at(-1);
+    const chartValues = (id) => Object.fromEntries(chartProps(id).series
+        .map(({ name, data }) => [name, data.map(({ y }) => y)]));
+    expect(chartValues('customer-reading-trends')).toEqual({
+        'Pool (1) · pH': [7.2], 'Pool (2) · pH': [7.6], 'Spa · pH': [7.8],
+    });
+    expect(chartValues('customer-dosage-activity')).toEqual({
+        'Pool (1) · Chlorine (oz)': [2], 'Pool (2) · Chlorine (oz)': [3], 'Spa · Chlorine (oz)': [5],
+        'Body of water not recorded · Chlorine (oz)': [1],
+    });
+    const { legend, tooltip } = chartProps('customer-reading-trends').options;
+    expect(legend.formatter('Spa & Pool <East>')).toBe('Spa &amp; Pool &lt;East&gt;');
+    expect(tooltip.y.title.formatter('Spa & Pool <East>')).toBe('Spa &amp; Pool &lt;East&gt;: ');
+
+    fireEvent.change(scope, { target: { value: 'spa' } });
+    expect(chartValues('customer-reading-trends')).toEqual({ 'Spa · pH': [7.8] });
+    expect(chartValues('customer-dosage-activity')).toEqual({ 'Spa · Chlorine (oz)': [5] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    const rows = within(screen.getByRole('table')).getAllByRole('row');
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toHaveTextContent('Spa');
+    expect(rows[1]).toHaveTextContent('pH: 7.8');
+    expect(rows[1]).toHaveTextContent('Chlorine: 5 oz');
 });
 
 test('the customer page disables equipment linked only through a pool when the other choices are cleared', async () => {

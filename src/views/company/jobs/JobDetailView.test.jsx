@@ -300,6 +300,26 @@ test("Billing saves and opens emailed estimates for the selected plan rows", asy
   expect(within(pump).queryByText("Estimate #1772 approved")).not.toBeInTheDocument();
 });
 
+test.each([
+  ["Draft", "Estimate"],
+  ["Invoiced", "Invoiced"],
+])("saving an estimate draft moves %s billing to %s", async (before, expected) => {
+  installEditablePlan();
+  Object.assign(mockJob, { billingStatus: before, customerEmail: "customer@example.test" });
+  await openJob("/company/jobs/detail/job-1/billing", { isFeatureEnabled: flag => flag === "feature_flag_004" });
+
+  const saveDraft = await screen.findByRole("button", { name: "Save Draft" });
+  await waitFor(() => expect(saveDraft).toBeEnabled());
+  fireEvent.click(saveDraft);
+
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/^Estimate details saved/)));
+  expect(mockJob).toEqual(expect.objectContaining({ billingStatus: expected, operationStatus: "Estimate Pending" }));
+  expect(mockBatchWrites).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: "set", ref: expect.stringMatching(/^salesAgreements\//),
+      data: expect.objectContaining({ status: "draft", selectedPlanId: "plan-A" }) }),
+  ]));
+});
+
 test("the job header shows record details above the billing, operations, and priority pickers", async () => {
   mockJob.dateCreated = { toDate: () => new Date(2026, 10, 18, 9) };
   mockJob.updatedAt = { toDate: () => new Date(2026, 10, 20, 10, 30) };
@@ -1462,7 +1482,8 @@ test('plan metadata automatically saves with the selected job and removes the ex
   fireEvent.change(screen.getByRole('combobox', { name: 'Recommendation Rank' }), { target: { value: '3' } });
   await waitFor(() => expect(savedPlanWrites()).toHaveLength(1));
   expect(savedPlanWrites()[0].data).toEqual(expect.objectContaining({ title: 'Updated inspection', description: 'Updated scope', planTier: 3, totalAmountCents: 5000 }));
-  expect(mockJob).toEqual(expect.objectContaining({ activePlanId: 'plan-A', activePlanTier: 3, rate: 5000, laborCost: 0, estimateTotalCents: 5000 }));
+  expect(mockJob).toEqual(expect.objectContaining({ activePlanId: 'plan-A', activePlanTier: 3, rate: 5000, laborCost: 0,
+    estimateTotalCents: 5000, billingStatus: 'Estimate', operationStatus: 'Estimate Pending' }));
   await screen.findByText('All changes saved');
   expect(savedPlanWrites()).toHaveLength(1);
   expect(mockBatchWrites.some((write) => write.ref.endsWith('/plans/plan-B'))).toBe(false);
@@ -1502,12 +1523,16 @@ test('switching plans flushes pending edits without a discard confirmation', asy
   expect(mockJob.activePlanId).toBe('plan-B');
 });
 
-test('creating and editing a blank plan keeps its labor and products separate from the previous plan', async () => {
+test.each([
+  ['Draft', 'Estimate'],
+  ['Accepted', 'Accepted'],
+])('creating and editing a blank plan keeps its scope separate and moves %s billing to %s', async (before, expected) => {
   const { plans } = installEditablePlan();
   const originalPlan = plans[0];
   originalPlan.shoppingItems = [{ id: 'pump-seal', name: 'Pump seal', quantity: 1, plannedTotalPriceCents: 1200 }];
   originalPlan.isActivePlan = true;
-  Object.assign(mockJob, { acceptedPlanId: originalPlan.id, acceptedEstimateTotalCents: 6200, billingStatus: 'Accepted' });
+  mockJob.billingStatus = before;
+  if (before === 'Accepted') Object.assign(mockJob, { acceptedPlanId: originalPlan.id, acceptedEstimateTotalCents: 6200 });
   const recordsFor = getDocs.getMockImplementation();
   getDocs.mockImplementation(async (ref) => {
     const path = ref.path || ref;
@@ -1520,7 +1545,7 @@ test('creating and editing a blank plan keeps its labor and products separate fr
   });
   mockWorkspaceCall.mockImplementation(async ({ planId }) => {
     const plan = planId === originalPlan.id ? originalPlan
-      : setDoc.mock.calls.find(([path]) => path.endsWith(`/plans/${planId}`))[1];
+      : mockBatchWrites.find((write) => write.ref.endsWith(`/plans/${planId}`)).data;
     Object.assign(mockJob, { activePlanId: planId, laborLineItems: plan.laborLineItems });
     return { data: { planId } };
   });
@@ -1537,9 +1562,12 @@ test('creating and editing a blank plan keeps its labor and products separate fr
   await waitFor(() => expect(name).toHaveValue('Replace pump'));
   const newPlanId = mockJob.activePlanId;
   expect(newPlanId).not.toBe(originalPlan.id);
-  expect(setDoc).toHaveBeenCalledWith(expect.stringMatching(`/plans/${newPlanId}$`), expect.objectContaining({
-    isActivePlan: false, laborCostCents: 0, totalAmountCents: 0, tasks: [], laborLineItems: [], shoppingItems: [],
-  }), { merge: true });
+  expect(mockBatchWrites).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: 'set', ref: expect.stringMatching(`/plans/${newPlanId}$`), data: expect.objectContaining({
+      isActivePlan: false, laborCostCents: 0, totalAmountCents: 0, tasks: [], laborLineItems: [], shoppingItems: [],
+    }) }),
+  ]));
+  expect(mockJob.billingStatus).toBe(expected);
   expect(screen.queryByText('Inspection service')).not.toBeInTheDocument();
   expect(screen.queryByText('Pump seal')).not.toBeInTheDocument();
   expect(screen.getByText('No plan line items yet')).toBeInTheDocument();
@@ -1547,8 +1575,11 @@ test('creating and editing a blank plan keeps its labor and products separate fr
   fireEvent.change(name, { target: { value: 'Replace pump and motor' } });
   await waitFor(() => expect(mockBatchWrites.find((write) => write.ref.endsWith(`/plans/${newPlanId}`) && write.data.title === 'Replace pump and motor'))
     .toEqual(expect.objectContaining({ data: expect.objectContaining({ laborCostCents: 0, totalAmountCents: 0 }) })));
-  expect(mockJob.acceptedEstimateTotalCents).toBe(6200);
-  expect(mockJob.laborCost).toBe(1500);
+  expect(mockJob.billingStatus).toBe(expected);
+  if (before === 'Accepted') {
+    expect(mockJob.acceptedEstimateTotalCents).toBe(6200);
+    expect(mockJob.laborCost).toBe(1500);
+  }
 
   await waitFor(() => expect(selector).toBeEnabled());
   fireEvent.change(selector, { target: { value: originalPlan.id } });

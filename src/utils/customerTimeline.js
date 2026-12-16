@@ -63,32 +63,70 @@ const buildServiceStopEvent = (stop) => ({
   target: `/company/serviceStops/detail/${stop.id}`,
 });
 
-const buildStopDataEvent = (stopData, bodyOfWaterById = new Map()) => {
-  const readings = Array.isArray(stopData.readings) ? stopData.readings : [];
-  const dosages = Array.isArray(stopData.dosages) ? stopData.dosages : [];
-  const observations = Array.isArray(stopData.observation) ? stopData.observation : [];
-  const bodyOfWater = bodyOfWaterById.get(stopData.bodyOfWaterId) || {};
+const buildStopDataEvents = (stopData) => {
+  const recordBodyId = stopData.bodyOfWaterId || "";
+  const date = validDate(stopData.date);
+  const byBody = new Map();
+  const measurementsForBody = (bodyOfWaterId) => {
+    if (!byBody.has(bodyOfWaterId)) {
+      byBody.set(bodyOfWaterId, { readings: [], dosages: [], observations: [] });
+    }
+    return byBody.get(bodyOfWaterId);
+  };
 
-  return {
-    id: `stop-data-${stopData.id}`,
+  for (const field of ["readings", "dosages"]) {
+    if (!Array.isArray(stopData[field])) continue;
+    for (const item of stopData[field]) {
+      if (item) measurementsForBody(item.bodyOfWaterId || recordBodyId)[field].push(item);
+    }
+  }
+  if (Array.isArray(stopData.observation) && stopData.observation.length) {
+    measurementsForBody(recordBodyId).observations = stopData.observation;
+  }
+
+  return Array.from(byBody, ([bodyOfWaterId, { readings, dosages, observations }]) => ({
+    id: `stop-data-${stopData.id}:${bodyOfWaterId}`,
     type: "chemistry",
     label: "Readings & Dosages",
     title: "Water readings recorded",
-    subtitle: `${readings.length} readings • ${dosages.length} dosages`,
-    detail:
-      previewList(readings, (item) => `${item.name || "Reading"} ${item.amount || ""}${item.UOM ? ` ${item.UOM}` : ""}`) ||
-      previewList(dosages, (item) => `${item.name || "Dosage"} ${item.amount || ""}${item.UOM ? ` ${item.UOM}` : ""}`) ||
-      observations.slice(0, 2).join(", "),
-    date: validDate(stopData.date),
+    subtitle: `${readings.length} ${readings.length === 1 ? "reading" : "readings"} • ${dosages.length} ${dosages.length === 1 ? "dosage" : "dosages"}`,
+    detail: compact([
+      previewList(readings, (item) => compact([item.name || "Reading", valueWithUnit(item.amount, item.UOM)]).join(" ")),
+      previewList(dosages, (item) => compact([item.name || "Dosage", valueWithUnit(item.amount, item.UOM)]).join(" ")),
+    ]).join(" • ") || observations.slice(0, 2).join(", "),
+    date,
     readings,
     dosages,
     observations,
-    bodyOfWaterId: stopData.bodyOfWaterId || "",
-    bodyOfWaterName: bodyOfWater.name || "",
+    bodyOfWaterId,
+    bodyOfWaterName: bodyOfWaterId && bodyOfWaterId === recordBodyId
+      ? stopData.migrationSource?.sourcePoolName || ""
+      : "",
     serviceLocationId: stopData.serviceLocationId || "",
     serviceStopId: stopData.serviceStopId || "",
     target: stopData.serviceStopId ? `/company/serviceStops/detail/${stopData.serviceStopId}` : "",
-  };
+  }));
+};
+
+const buildHistoryWaterOptions = (bodiesOfWater, chemistryEvents) => {
+  const namesById = new Map(bodiesOfWater.map((body) => [body.id, body.name || body.type || "Unnamed body of water"]));
+  for (const event of chemistryEvents) {
+    if (event.bodyOfWaterId && !namesById.has(event.bodyOfWaterId)) {
+      namesById.set(event.bodyOfWaterId, event.bodyOfWaterName || "Unavailable body of water");
+    }
+  }
+
+  const totalsByName = new Map();
+  for (const name of namesById.values()) {
+    totalsByName.set(name, (totalsByName.get(name) || 0) + 1);
+  }
+  const countsByName = new Map();
+  return Array.from(namesById.keys()).sort().map((id) => {
+    const name = namesById.get(id);
+    const count = (countsByName.get(name) || 0) + 1;
+    countsByName.set(name, count);
+    return { id, name: totalsByName.get(name) > 1 ? `${name} (${count})` : name };
+  }).sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true }));
 };
 
 const buildEquipmentReadingEvents = (stopData, equipmentById = new Map(), bodyOfWaterById = new Map()) => {
@@ -384,7 +422,7 @@ const buildSalesPaymentEvent = (payment) => ({
 });
 
 export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIdentity }) => {
-  if (!db || !companyId || !customerId) return [];
+  if (!db || !companyId || !customerId) return { events: [], bodyOfWaterOptions: [] };
 
   const [
     serviceStopsSnap,
@@ -499,7 +537,11 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIden
     )
   ).flat();
 
-  return [
+  const chemistryEvents = stopData.flatMap(buildStopDataEvents);
+  const bodyOfWaterOptions = buildHistoryWaterOptions(bodiesOfWater, chemistryEvents);
+  const waterNameById = new Map(bodyOfWaterOptions.map(({ id, name }) => [id, name]));
+
+  const events = [
     ...serviceStops.map(buildServiceStopEvent),
     ...workOrders.map(buildWorkOrderEvent),
     ...expiredJobs.map(buildExpiredJobEvent),
@@ -513,12 +555,15 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIden
     ...payments.map(buildSalesPaymentEvent),
     ...customerNotes.map(buildCustomerNoteEvent),
     ...commentEvents,
-    ...stopData
-      .filter((item) => (item.readings?.length || item.dosages?.length || item.observation?.length))
-      .map((item) => buildStopDataEvent(item, bodyOfWaterById)),
+    ...chemistryEvents.map((event) => {
+      const bodyOfWaterName = waterNameById.get(event.bodyOfWaterId) || "Body of water not recorded";
+      return { ...event, bodyOfWaterName, subtitle: `${bodyOfWaterName} • ${event.subtitle}` };
+    }),
     ...stopData.flatMap((item) => buildEquipmentReadingEvents(item, equipmentById, bodyOfWaterById)),
     ...equipmentEvents,
     ...waterEvents,
     ...toDos.map(buildToDoEvent),
   ].sort((a, b) => b.date - a.date);
+
+  return { events, bodyOfWaterOptions };
 };

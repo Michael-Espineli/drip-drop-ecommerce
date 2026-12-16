@@ -179,6 +179,7 @@ import ShareItemButton from "../../components/share/ShareItemButton";
 import {
   JOB_BILLING_STATUS,
   JOB_OPERATION_STATUS,
+  normalizeJobStatus,
 } from "../../../utils/jobStatusFilters";
 import {
   SERVICE_STOP_TYPE_USE_CASES,
@@ -1023,6 +1024,15 @@ const jobHasAcceptedEstimate = (job) => Boolean(
   job.acceptedPlanId || job.acceptedSolutionId || job.dateEstimateAccepted ||
   job.acceptedEstimateTotalCents != null || String(job.billingStatus || "").trim().toLowerCase() === "accepted"
 );
+
+const planSavedBillingUpdate = (job) => {
+  const status = normalizeJobStatus(job.billingStatus);
+  if ((!status || status === normalizeJobStatus(JOB_BILLING_STATUS.draft)) &&
+    !jobHasAcceptedEstimate(job) && !job.salesInvoiceId && !job.invoiceDate) {
+    return { billingStatus: JOB_BILLING_STATUS.estimate };
+  }
+  return {};
+};
 
 const draftJobPricing = (plan) => ({
   rate: plan.totalAmountCents,
@@ -5373,6 +5383,25 @@ const JobDetailView = () => {
     });
   };
 
+  const saveEstimateRecord = async (recordRef, payload, jobFields = {}) => {
+    const jobRef = doc(db, "companies", recentlySelectedCompany, "workOrders", jobId);
+    const billingUpdate = await runTransaction(db, async (transaction) => {
+      const latest = (await transaction.get(jobRef)).data();
+      if (!latest) throw new Error("This job is no longer available.");
+      const billing = planSavedBillingUpdate(latest);
+      const updates = { ...jobFields, ...billing };
+      transaction.set(recordRef, payload, { merge: true });
+      if (Object.keys(updates).length) transaction.update(jobRef, updates);
+      return billing;
+    });
+
+    if (billingUpdate.billingStatus) {
+      setJob((previous) => ({ ...previous, ...billingUpdate }));
+      setSelectedBillingStatus(statusSelectOption(billingUpdate.billingStatus));
+    }
+    return billingUpdate;
+  };
+
   const saveCurrentEditorToPlan = async ({
     planId = "",
     title = "",
@@ -5386,6 +5415,7 @@ const JobDetailView = () => {
     switchToTab = "",
     scope = null,
     discountAmountCents,
+    advanceBillingStatus = false,
   } = {}) => {
     if (!recentlySelectedCompany || !jobId) throw new Error("Missing job context.");
 
@@ -5463,7 +5493,11 @@ const JobDetailView = () => {
         if (!latest || (latest.activePlanId || latest.activeSolutionId || "") !== expectedActivePlanId) {
           throw new Error("The active plan changed while you were editing. Reload this job before saving.");
         }
-        const updates = { ...activeFields, ...(!jobHasAcceptedEstimate(latest) && draftJobPricing(payload)) };
+        const updates = {
+          ...activeFields,
+          ...(!jobHasAcceptedEstimate(latest) && draftJobPricing(payload)),
+          ...(advanceBillingStatus && canUpdateCurrentJob && planSavedBillingUpdate(latest)),
+        };
         transaction.set(planRef, payload, { merge: true });
         transaction.update(jobRef, updates);
         (jobPlans || []).filter((solution) => solution.id !== solutionId && solution.isActivePlan)
@@ -5491,6 +5525,7 @@ const JobDetailView = () => {
         ...jobUpdates,
         updatedAt: new Date(nowMillis),
       }));
+      if (jobUpdates.billingStatus) setSelectedBillingStatus(statusSelectOption(jobUpdates.billingStatus));
       setSelectedPlanEditorId(solutionId);
     }
 
@@ -5512,6 +5547,7 @@ const JobDetailView = () => {
           buildHistoryChange("taskCount", "Tasks", existingSolution ? String(existingSolution.taskCount || 0) : "—", String(payload.taskCount || 0)),
           buildHistoryChange("plannedStopCount", "Planned Stops", existingSolution ? String(existingSolution.plannedStopCount || 0) : "—", String(payload.plannedStopCount || 0)),
           buildHistoryChange("materialCount", "Products", existingSolution ? String(existingSolution.materialCount || 0) : "—", String(payload.materialCount || 0)),
+          jobUpdates?.billingStatus && buildHistoryChange("billingStatus", "Billing Status", job.billingStatus || "—", jobUpdates.billingStatus),
         ],
         metadata: {
           planId: solutionId,
@@ -5556,7 +5592,10 @@ const JobDetailView = () => {
         nowMillis,
       });
 
-      await setDoc(doc(jobPlansPath(recentlySelectedCompany, jobId), solutionId), payload, { merge: true });
+      const planRef = doc(jobPlansPath(recentlySelectedCompany, jobId), solutionId);
+      let billingUpdate;
+      if (canUpdateCurrentJob) billingUpdate = await saveEstimateRecord(planRef, payload);
+      else await setDoc(planRef, payload, { merge: true });
       upsertLocalPlanOption(payload, { makeActive: false });
       await recordJobHistory({
         eventType: "Plan",
@@ -5566,6 +5605,7 @@ const JobDetailView = () => {
           buildHistoryChange("recommendationRank", "Recommendation Rank", "—", getJobPlanRecommendationDisplay(solutionTier)),
           buildHistoryChange("status", "Status", "—", payload.status),
           buildHistoryChange("scope", "Scope", "—", "Empty plan"),
+          billingUpdate?.billingStatus && buildHistoryChange("billingStatus", "Billing Status", job.billingStatus || "—", billingUpdate.billingStatus),
         ],
         metadata: {
           planId: solutionId,
@@ -5708,6 +5748,7 @@ const JobDetailView = () => {
       status: selectedEditorPlan.status || JOB_PLAN_STATUS.DRAFT,
       description: planEditorDraft.description,
       makeActive: editorPlanMatchesJob,
+      advanceBillingStatus: true,
       showToast: false,
       recordHistory: true,
       historyTitle: `Plan automatically saved: ${planEditorDraft.title.trim() || getJobPlanDisplayName(selectedEditorPlan, "Untitled Plan")}`,
@@ -6390,6 +6431,7 @@ const JobDetailView = () => {
     forceNew = false,
     status = "",
     planOptionOverrides = [],
+    advanceBillingStatus = false,
   } = {}) => {
     const email = getCustomerEmail();
     if (!email) throw new Error("Customer email is required before sending an estimate.");
@@ -6558,11 +6600,17 @@ const JobDetailView = () => {
       contractId: legacyContractId,
     };
 
-    await setDoc(doc(db, salesCollectionNames.agreements, id), payload, { merge: true });
-    await updateDoc(doc(db, "companies", recentlySelectedCompany, "workOrders", jobId), {
+    const agreementRef = doc(db, salesCollectionNames.agreements, id);
+    const jobFields = {
       salesAgreementId: id,
       salesEstimateAgreementId: id,
-    });
+    };
+    if (advanceBillingStatus && canUpdateCurrentJob) {
+      await saveEstimateRecord(agreementRef, payload, jobFields);
+    } else {
+      await setDoc(agreementRef, payload, { merge: true });
+      await updateDoc(doc(db, "companies", recentlySelectedCompany, "workOrders", jobId), jobFields);
+    }
 
     if (legacyContractId) {
       await updateDoc(doc(db, "contracts", legacyContractId), {
@@ -15018,6 +15066,7 @@ const JobDetailView = () => {
       const agreement = await ensureJobSalesAgreement({
         sourceRecord,
         status: nextStatus,
+        advanceBillingStatus: true,
       });
 
       setLinkedSalesAgreement(agreement);
