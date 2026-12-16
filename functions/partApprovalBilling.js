@@ -10,14 +10,15 @@ const { hash, key, money } = require('./billingMath');
 const AUTO_SEND_FIELD = 'partApprovalAutoSendInvoices';
 const text = value => String(value ?? '').trim();
 const approvalIdFor = item => text(item.partApprovalRequestId || item.approvalRequestId || item.customerApprovalRequestId);
-const invoiceIdFor = row => text(row.salesInvoiceId || row.invoiceId);
+const invoiceIdFor = row => text(row.salesInvoiceId || row.invoiceId || row.invoiceRef);
 const approved = row => ['approved', 'resolved'].includes(key(row.approvalStatus || row.status));
 const delivered = row => ['delivered', 'installed', 'invoiced'].includes(key(row.status || row.fulfillmentStatus));
 const preference = row => ['paynow', 'invoiceimmediately'].includes(key(row.paymentPreference || row.paymentCollectionPreference)) ? 'immediate' : 'delivery';
-const issued = invoice => Boolean(invoice.sentAt) || ['open', 'partiallypaid', 'paid', 'uncollectible'].includes(key(invoice.status));
+const issued = invoice => Boolean(invoice.sentAt) || ['open', 'overdue', 'partiallypaid', 'paid', 'uncollectible'].includes(key(invoice.status));
 const closed = invoice => ['void', 'voided', 'canceled', 'cancelled', 'uncollectible'].includes(key(invoice.status));
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const jobIdFor = row => text(row.jobId || row.workOrderId || row.assignedJobId);
+const purchaseLinkConflict = 'Conflicting purchases point to this shopping item. Review the purchase connection before billing.';
 
 function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } = {}) {
   const companyRef = companyId => db.collection('companies').doc(companyId);
@@ -26,6 +27,52 @@ function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } =
     if (Object.entries(fields).some(([field, value]) => !same(snap.data()?.[field], value))) {
       tx.set(snap.ref, { ...fields, updatedAt: now() }, { merge: true });
     }
+  };
+
+  async function readLinkedPurchase(tx, companyId, itemSnap, approval = {}) {
+    if (!itemSnap?.exists) return {};
+    const item = itemSnap.data();
+    const purchases = companyRef(companyId).collection('purchasedItems');
+    const directId = text(item.purchasedItem || item.purchasedItemId || approval.purchasedItem || approval.purchasedItemId);
+    if (directId.includes('/') || directId === '.' || directId === '..' || directId.length > 500) return { conflict: true };
+    const [reverse, direct] = await Promise.all([
+      tx.get(purchases.where('shoppingListItemId', '==', itemSnap.id).limit(2)),
+      directId ? tx.get(purchases.doc(documentId(directId, 'Purchase'))) : null,
+    ]);
+    if (reverse.size > 1 || directId && reverse.docs.some(snap => snap.id !== directId)) return { conflict: true };
+    return { purchase: direct?.exists ? direct : reverse.docs[0] };
+  }
+
+  function purchaseBillingConflict(purchase, shoppingItemId, companyId, customerId, invoiceId) {
+    if (!purchase) return '';
+    const row = purchase.data();
+    if (row.shoppingListItemId && row.shoppingListItemId !== shoppingItemId) return 'Purchase and shopping links do not agree.';
+    if (jobIdFor(row) || row.assignedToJob || row.billingOwner === 'job') return 'This purchase belongs to a job. Include its products and services on the job invoice.';
+    if (row.returned || row.personalPurchase) return 'The reconciled purchase is returned or personal. Review it before billing.';
+    if ((row.companyId && row.companyId !== companyId) || (row.customerId && row.customerId !== customerId)) return 'The reconciled purchase belongs to a different customer or company.';
+    const linkedInvoiceId = invoiceIdFor(row);
+    if (row.offlineBillingStatus || row.manuallyInvoiced || (linkedInvoiceId ? linkedInvoiceId !== invoiceId : row.invoiced)) {
+      return 'The purchase already has other billing. Review it before creating another invoice.';
+    }
+    return '';
+  }
+
+  function invoiceLinks(invoice, id) {
+    const invoiced = issued(invoice);
+    return {
+      invoiceId: id, salesInvoiceId: id, invoiceRef: id, invoiceType: 'salesInvoice', invoiceStatus: invoice.status || 'draft',
+      invoiced, billingAutomationStatus: invoice.automationEmailStatus === 'needsReview' ? 'emailNeedsReview' : invoiced ? 'invoiced' : 'draft',
+      billingAutomationError: invoice.automationEmailError || '',
+    };
+  }
+
+  const patchPurchase = (tx, purchase, itemId, links) => {
+    if (!purchase) return;
+    patch(tx, purchase, {
+      ...links,
+      shoppingListItemId: itemId,
+      status: links.invoiced ? 'Invoiced' : links.invoiceStatus === 'draft' ? 'Invoice Draft' : purchase.data().status || '',
+    });
   };
 
   async function reconcile({ companyId, approvalId = '', shoppingItemId = '', shoppingCollectionName = 'shoppingList', manualDraft = false, auth }) {
@@ -93,7 +140,8 @@ function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } =
         return needsReview('Previously marked invoiced without a sales invoice. Review existing billing before creating another invoice.');
       }
       if (source.returned === true || item.returned === true || item.personalPurchase === true) return { status: 'skipped', reason: 'returned_or_personal' };
-      if (!manualDraft && approvalSnap && preference(approval) === 'delivery' && !delivered(item) && !delivered({ status: approval.fulfillmentStatus })) {
+      if (!manualDraft && approvalSnap && preference(approval) === 'delivery' &&
+          !targets.some(snap => invoiceIdFor(snap.data())) && !delivered(item) && !delivered({ status: approval.fulfillmentStatus })) {
         for (const snap of targets) patch(tx, snap, { billingAutomationStatus: 'awaitingDelivery', billingAutomationError: '' });
         return { status: 'waiting', reason: 'awaiting_delivery' };
       }
@@ -121,16 +169,10 @@ function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } =
       if (current && (current.data().companyId !== companyId || current.data().customerId !== customerId)) return needsReview('The linked invoice belongs to a different customer or company.');
       if (current && !(approvalId && current.data().partApprovalRequestId === approvalId || shoppingItemId && current.data().shoppingListItemId === shoppingItemId)) return needsReview('The linked invoice does not identify this approved part. Review the source before billing.');
       if (current && closed(current.data())) return needsReview('The linked invoice is closed. Review it instead of issuing a duplicate.');
-      const purchaseId = text(item.purchasedItem || source.purchasedItem || source.purchasedItemId);
-      const purchaseSnap = purchaseId ? await tx.get(companyRef(companyId).collection('purchasedItems').doc(documentId(purchaseId, 'Purchase'))) : null;
-      if (purchaseSnap?.exists && purchaseSnap.data().shoppingListItemId && purchaseSnap.data().shoppingListItemId !== shoppingItemId) return needsReview('Purchase and shopping links do not agree.');
-      if (purchaseSnap?.exists) {
-        const purchase = purchaseSnap.data();
-        if (jobIdFor(purchase)) return needsReview('This purchase belongs to a job. Include its products and services on the job invoice.');
-        if (purchase.returned === true || purchase.personalPurchase === true) return needsReview('The reconciled purchase is returned or personal. Review it before billing.');
-        if (purchase.customerId && purchase.customerId !== customerId) return needsReview('The reconciled purchase belongs to a different customer.');
-        if (invoiceIdFor(purchase) && invoiceIdFor(purchase) !== (current?.id || deterministicId) || purchase.invoiced && !invoiceIdFor(purchase)) return needsReview('The purchase already has other billing. Review it before creating another invoice.');
-      }
+      const { purchase, conflict } = await readLinkedPurchase(tx, companyId, itemSnap, approval);
+      if (conflict) return needsReview(purchaseLinkConflict);
+      const purchaseConflict = purchaseBillingConflict(purchase, shoppingItemId, companyId, customerId, current?.id || deterministicId);
+      if (purchaseConflict) return needsReview(purchaseConflict);
       let invoice = current?.data(), id = current?.id;
       if (!current) {
         const pricingSource = approval.approvedPricingSnapshot || source;
@@ -168,13 +210,13 @@ function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } =
         tx.set(current.ref, { shoppingListItemId: shoppingItemId, shoppingCollectionName, updatedAt: now() }, { merge: true });
       }
       const queueRef = db.collection('billingEmailQueue').doc(`part_${hash(id)}`);
-      const status = invoice.automationEmailStatus === 'needsReview' ? 'emailNeedsReview' : issued(invoice) ? 'invoiced' : 'draft';
-      const links = { invoiceId: id, salesInvoiceId: id, invoiceRef: id, invoiceType: 'salesInvoice', invoiceStatus: invoice.status,
-        invoiced: issued(invoice), billingAutomationStatus: status, billingAutomationError: invoice.automationEmailError || '' };
-      for (const snap of [...targets, purchaseSnap].filter(snap => snap?.exists)) patch(tx, snap, {
+      const links = invoiceLinks(invoice, id);
+      for (const snap of targets) patch(tx, snap, {
         ...links,
+        ...(snap === itemSnap && purchase ? { purchasedItem: purchase.id } : {}),
         ...(snap === approvalSnap && ['delivered', 'installed'].includes(key(item.status)) ? { shoppingListItemStatus: item.status, fulfillmentStatus: key(item.status) } : {}),
       });
+      patchPurchase(tx, purchase, shoppingItemId, links);
       return { status: current ? 'existing' : 'created', invoiceId: id, queueId: queueRef.id, autoSend: settingsSnap.data()?.[AUTO_SEND_FIELD] === true && !invoice.autoSendSuppressed && !issued(invoice), shoppingPayload: links };
     });
   }
@@ -221,10 +263,9 @@ function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } =
       if (!source.customerId || [source, shopping].some(row => jobIdFor(row) || row.materialUsageOnly || row.returned || row.personalPurchase)) {
         fail('failed-precondition', 'Record offline billing here for a standalone customer part.');
       }
-      const purchase = shopping.purchasedItem
-        ? await tx.get(companyRef(companyId).collection('purchasedItems').doc(documentId(shopping.purchasedItem, 'Purchase'))) : null;
-      if (purchase?.exists && (purchase.data().shoppingListItemId && purchase.data().shoppingListItemId !== item.id ||
-          jobIdFor(purchase.data()) || purchase.data().returned || purchase.data().personalPurchase)) {
+      const { purchase, conflict } = await readLinkedPurchase(tx, companyId, item, approval?.data());
+      if (conflict || purchase && (purchase.data().shoppingListItemId && purchase.data().shoppingListItemId !== item.id ||
+          purchase.data().customerId && purchase.data().customerId !== source.customerId || jobIdFor(purchase.data()) || purchase.data().returned || purchase.data().personalPurchase)) {
         fail('failed-precondition', 'Review the linked purchase before recording billing.');
       }
 
@@ -267,6 +308,8 @@ function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } =
         ...(linkedInvoiceIds.length ? { invoiceId: '', salesInvoiceId: '', invoiceRef: '', offlinePreviousDraftId: linkedInvoiceIds[0] } : {}),
         offlineBillingRecordedAt: timestamp, offlineBillingRecordedByUserId: actor.uid,
         ...(cash ? { offlineCashAmountCents: amountCents, cashReceivedAt: timestamp } : { externalInvoiceReference: invoiceReference }),
+        ...(snap === item && purchase ? { purchasedItem: purchase.id } : {}),
+        ...(snap === purchase ? { shoppingListItemId: item.id, status: 'Invoiced' } : {}),
       });
       return { status: action };
     });
@@ -286,15 +329,16 @@ function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } =
       const approvalSnap = invoice?.partApprovalRequestId ? await tx.get(db.collection('customerPartApprovals').doc(invoice.partApprovalRequestId)) : null;
       const itemSnap = invoice?.shoppingListItemId ? await tx.get(shoppingRef(data.companyId, invoice.shoppingListItemId, invoice.shoppingCollectionName || 'shoppingList')) : null;
       const item = itemSnap?.data() || {};
-      const purchaseSnap = item.purchasedItem ? await tx.get(companyRef(data.companyId).collection('purchasedItems').doc(item.purchasedItem)) : null;
-      if ([invoice, approvalSnap?.data() || {}, item, purchaseSnap?.data() || {}].some(row => jobIdFor(row || {})) || approvalSnap && (!approvalSnap.exists || !approved(approvalSnap.data())) || item.returned === true || item.personalPurchase === true || purchaseSnap?.data()?.returned === true || purchaseSnap?.data()?.personalPurchase === true) {
+      const { purchase, conflict } = await readLinkedPurchase(tx, data.companyId, itemSnap, approvalSnap?.data());
+      const purchaseConflict = purchaseBillingConflict(purchase, itemSnap?.id, data.companyId, invoice?.customerId, invoiceSnap.id);
+      if (conflict || purchaseConflict || [invoice, approvalSnap?.data() || {}, item].some(row => jobIdFor(row || {})) || approvalSnap && (!approvalSnap.exists || !approved(approvalSnap.data())) || item.returned === true || item.personalPurchase === true) {
         tx.set(ref, { status: 'cancelled', updatedAt: now() }, { merge: true });
         if (invoiceSnap.exists) tx.set(invoiceRef, { automationEmailStatus: 'needsReview', automationEmailError: 'Fulfillment changed before sending. Review this invoice in Sales.', updatedAt: now() }, { merge: true });
         return null;
       }
       if (!invoiceSnap.exists || invoice.companyId !== data.companyId ||
           !customerBillingEnabled(company.data(), settings.data()) ||
-          [approvalSnap?.data(), item, purchaseSnap?.data()].some(source => source?.offlineBillingStatus) || settings.data()?.[AUTO_SEND_FIELD] !== true || invoice.autoSendSuppressed || invoice.billingMutation || invoice.paymentProcessing || closed(invoice) || issued(invoice)) {
+          [approvalSnap?.data(), item].some(source => source?.offlineBillingStatus) || settings.data()?.[AUTO_SEND_FIELD] !== true || invoice.autoSendSuppressed || invoice.billingMutation || invoice.paymentProcessing || closed(invoice) || issued(invoice)) {
         tx.set(ref, { status: issued(invoice || {}) ? 'complete' : 'cancelled', updatedAt: now() }, { merge: true }); return null;
       }
       tx.set(ref, { status: 'sending', startedAt: now() }, { merge: true });
@@ -316,32 +360,67 @@ function createPartApprovalBilling(db, { now = () => new Date(), sendInvoice } =
     await syncInvoice(reserved.invoiceId);
   }
 
-  async function syncInvoice(id) {
+  async function syncInvoice(id, expectedLink) {
     return db.runTransaction(async tx => {
-      const invoiceSnap = await tx.get(db.collection('salesInvoices').doc(id));
+      let approvalSnap;
+      let invoiceId = id;
+      if (expectedLink?.approvalId) {
+        const { companyId, approvalId, auth } = expectedLink;
+        await billingActor(db, tx, companyId, auth?.uid);
+        approvalSnap = await tx.get(db.collection('customerPartApprovals').doc(documentId(approvalId, 'Part approval')));
+        if (!approvalSnap.exists || approvalSnap.data().companyId !== companyId) fail('not-found', 'Part approval not found.');
+        invoiceId = invoiceIdFor(approvalSnap.data());
+        if (!invoiceId) fail('failed-precondition', 'This approval has no existing sales invoice.');
+      }
+      const invoiceSnap = await tx.get(db.collection('salesInvoices').doc(documentId(invoiceId, 'Invoice')));
       const invoice = invoiceSnap.data();
-      if (!invoiceSnap.exists) return;
+      if (expectedLink?.approvalId && (!invoice || invoice.companyId !== expectedLink.companyId ||
+          invoice.partApprovalRequestId !== expectedLink.approvalId || invoice.billingScope && invoice.billingScope !== 'approvedPart')) {
+        fail('failed-precondition', 'The existing invoice does not identify this approved part.');
+      }
+      if (!invoiceSnap.exists || (expectedLink && invoice.companyId !== expectedLink.companyId)) return;
       if (invoice.billingScope === 'job') {
-        await syncJobMaterialInvoice(tx, db, { ...invoice, id }, now);
+        await syncJobMaterialInvoice(tx, db, { ...invoice, id: invoiceId }, now);
         return;
       }
-      if (invoice.billingScope !== 'approvedPart') return;
-      const targets = [];
-      if (invoice.partApprovalRequestId) targets.push(await tx.get(db.collection('customerPartApprovals').doc(invoice.partApprovalRequestId)));
-      let itemSnap;
-      if (invoice.shoppingListItemId) { itemSnap = await tx.get(shoppingRef(invoice.companyId, invoice.shoppingListItemId, invoice.shoppingCollectionName || 'shoppingList')); targets.push(itemSnap); }
-      const purchaseId = text(itemSnap?.data()?.purchasedItem);
-      if (purchaseId) targets.push(await tx.get(companyRef(invoice.companyId).collection('purchasedItems').doc(documentId(purchaseId, 'Purchase'))));
-      for (const snap of targets.filter(snap => snap.exists)) {
-        if (snap.data().offlineBillingStatus || invoiceIdFor(snap.data()) && invoiceIdFor(snap.data()) !== id) continue;
-        if (snap.data().companyId && snap.data().companyId !== invoice.companyId || snap.data().customerId && snap.data().customerId !== invoice.customerId) continue;
-        patch(tx, snap, { invoiceId: id, salesInvoiceId: id, invoiceRef: id, invoiceType: 'salesInvoice', invoiceStatus: invoice.status,
-          invoiced: issued(invoice), billingAutomationStatus: invoice.automationEmailStatus === 'needsReview' ? 'emailNeedsReview' : issued(invoice) ? 'invoiced' : 'draft', billingAutomationError: invoice.automationEmailError || '' });
-      }
+      if (invoice.billingScope !== 'approvedPart' && (invoice.billingScope || !invoice.partApprovalRequestId)) return;
+      if (!approvalSnap && invoice.partApprovalRequestId) approvalSnap = await tx.get(db.collection('customerPartApprovals').doc(invoice.partApprovalRequestId));
+      const approval = approvalSnap?.data() || {};
+      const approvalItemId = approval.shoppingListItemId || approval.shoppingItemId;
+      if (approvalSnap?.exists && (approval.companyId !== invoice.companyId || approval.customerId !== invoice.customerId ||
+          approvalItemId && invoice.shoppingListItemId && approvalItemId !== invoice.shoppingListItemId)) return;
+      const itemId = invoice.shoppingListItemId || approvalItemId;
+      if (expectedLink?.shoppingItemId && itemId !== expectedLink.shoppingItemId) return;
+      const itemSnap = itemId ? await tx.get(shoppingRef(invoice.companyId, itemId, invoice.shoppingCollectionName || 'shoppingList')) : null;
+      const item = itemSnap?.data() || {};
+      if (approvalIdFor(item) && approvalIdFor(item) !== invoice.partApprovalRequestId) return;
+      const targets = [approvalSnap, itemSnap].filter(snap => snap?.exists);
+      if (targets.some(snap => {
+        const row = snap.data();
+        return (row.companyId && row.companyId !== invoice.companyId) || (row.customerId && row.customerId !== invoice.customerId) ||
+          jobIdFor(row) || row.offlineBillingStatus || (invoiceIdFor(row) && invoiceIdFor(row) !== invoiceId);
+      })) return;
+      const { purchase, conflict } = await readLinkedPurchase(tx, invoice.companyId, itemSnap, approval);
+      const review = conflict ? purchaseLinkConflict
+        : purchaseBillingConflict(purchase, itemId, invoice.companyId, invoice.customerId, invoiceId);
+      const links = invoiceLinks(invoice, invoiceId);
+      for (const snap of targets) patch(tx, snap, review ? {
+        ...links, billingAutomationStatus: 'needsReview', billingAutomationError: review,
+      } : { ...links, ...(snap === itemSnap && purchase ? { purchasedItem: purchase.id } : {}) });
+      if (!review) patchPurchase(tx, purchase, itemId, links);
+      return review ? { status: 'needsReview', reason: review } : { status: purchase ? 'synced' : 'noPurchase' };
     });
   }
 
-  return { ensure, recordOffline, processEmail, syncInvoice };
+  async function syncLinkedPurchase(companyId, shoppingItemId) {
+    const item = (await shoppingRef(companyId, shoppingItemId).get()).data();
+    const invoiceId = item && invoiceIdFor(item);
+    if (invoiceId && !invoiceId.includes('/') && invoiceId !== '.' && invoiceId !== '..' && !jobIdFor(item)) {
+      await syncInvoice(invoiceId, { companyId, shoppingItemId });
+    }
+  }
+
+  return { ensure, recordOffline, processEmail, syncInvoice, syncLinkedPurchase };
 }
 
 const service = () => createPartApprovalBilling(admin.firestore(), { sendInvoice: payload => require('./sendGrid/general').sendSalesInvoiceEmailForAutomation(payload) });
@@ -362,6 +441,10 @@ const reconcileEvent = async (event, options) => {
 exports.createPartApprovalBilling = createPartApprovalBilling;
 exports.recordPartOfflineBilling = onCall({ cors: true }, request => service().recordOffline({ ...request.data, auth: request.auth }));
 exports.ensurePartApprovalInvoice = onCall({ cors: true }, request => service().ensure({ ...request.data, auth: request.auth || { uid: '' }, manualDraft: request.data?.manualDraft === true }));
+exports.syncPartApprovalPurchaseInvoice = onCall({ cors: true }, request => {
+  const { companyId, approvalId } = request.data || {};
+  return service().syncInvoice('', { companyId, approvalId: documentId(approvalId, 'Part approval'), auth: request.auth });
+});
 exports.reconcilePartApprovalInvoice = onDocumentWritten({ document: 'customerPartApprovals/{approvalId}', retry: true }, event => {
   const data = event.data?.after?.data();
   if (!data?.companyId) return null;
@@ -372,9 +455,14 @@ exports.reconcilePartApprovalInvoice = onDocumentWritten({ document: 'customerPa
 exports.reconcileShoppingItemInvoice = onDocumentWritten({ document: 'companies/{companyId}/shoppingList/{shoppingItemId}', retry: true }, event => {
   const data = event.data?.after?.data();
   if (!data) return null;
-  const fields = ['status', 'purchasedItem', 'partApprovalRequestId', 'approvalRequestId', 'autoInvoiceOnInstall', 'customerId', 'returned', 'personalPurchase', 'jobId', 'workOrderId', 'assignedJobId'];
+  const fields = ['status', 'purchasedItem', 'purchasedItemId', 'partApprovalRequestId', 'approvalRequestId', 'autoInvoiceOnInstall', 'customerId', 'returned', 'personalPurchase', 'jobId', 'workOrderId', 'assignedJobId'];
   if (fields.every(field => same(event.data?.before?.data()?.[field], data[field]))) return null;
   return reconcileEvent(event, event.params);
+});
+exports.syncPurchasedPartInvoice = onDocumentWritten({ document: 'companies/{companyId}/purchasedItems/{purchaseId}', retry: true }, event => {
+  const itemId = event.data?.after?.data()?.shoppingListItemId;
+  if (typeof itemId !== 'string' || !itemId || itemId.includes('/') || itemId === event.data?.before?.data()?.shoppingListItemId) return null;
+  return service().syncLinkedPurchase(event.params.companyId, itemId);
 });
 exports.processPartInvoiceEmail = onDocumentWritten({ document: 'billingEmailQueue/{queueId}', retry: true, timeoutSeconds: 120 }, event => service().processEmail(event.params.queueId));
 exports.syncPartInvoiceLinks = onDocumentWritten({ document: 'salesInvoices/{invoiceId}', retry: true }, event => service().syncInvoice(event.params.invoiceId));

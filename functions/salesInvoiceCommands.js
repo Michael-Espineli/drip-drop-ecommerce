@@ -117,9 +117,16 @@ function createSalesInvoiceCommands(db, stripeProvider = getStripe, now = () => 
       if (!snap.exists) fail('not-found', 'Invoice not found.');
       const invoice = snap.data();
       if (invoice.companyId !== companyId) fail('permission-denied', 'Select the company that owns this invoice.');
+      if (action === 'recordPayment' || action === 'update' && changes?.status && changes.status !== 'draft') {
+        require('./chemicalDeliveryBilling').assertDeliveryReady(invoice);
+      }
       if (stripeOwned(invoice)) fail('failed-precondition', 'This invoice is managed by Stripe. Make payment, credit, or void changes in Stripe.');
       if (invoice.automationEmailStatus === 'sending' && Date.now() - millis(invoice.automationEmailStartedAt) < 300000) fail('failed-precondition', 'An invoice email is being sent. Wait for its result before changing this invoice.');
       if (invoice.paymentProcessing) fail('failed-precondition', 'A payment is being confirmed. Wait for its result before changing this invoice.');
+      if (require('./chemicalInvoiceReview').blocksCustomerPayment(invoice) &&
+        (action === 'recordPayment' || invoice.chemicalInvoiceReview.status !== 'pendingReview')) {
+        fail('failed-precondition', 'Review the scheduled chemical bill before recording a payment or changing the invoice.');
+      }
       if (action === 'recordPayment') {
         await assertCustomerBillingResetIdle(db, tx, companyId);
         const amounts = savedAmounts(invoice);

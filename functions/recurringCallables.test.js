@@ -301,6 +301,22 @@ test('actual rolling worker keeps the biweekly anchor and a repeat dispatch adds
   assert.equal(taskCopies().length, count * 2);
 });
 
+test('a queued recurring worker rechecks the current agreement before creating visits', async () => {
+  fixture();
+  const start = new Date();
+  start.setDate(start.getDate() - 14);
+  memory.set(c + '/recurringServiceStop/rss', { ...rss, salesAgreementId: 'agreement', startDate: start, lastCreated: start });
+  memory.set('salesAgreements/agreement', { companyId: 'company', customerId: 'customer', status: 'accepted', serviceLifecycle: { status: 'paused' } });
+  const task = { data: { companyId: 'company', recurringServiceStopId: 'rss' } };
+  const visits = () => [...memory.records].filter(([path, value]) => path.startsWith(c + '/serviceStops/') && value.recurringServiceStopId === 'rss' && value.serviceDate);
+  await timed.processRecurringServiceStopTask.run(task);
+  assert.equal(visits().length, 0);
+  memory.set('salesAgreements/agreement', { serviceLifecycle: { status: 'active' } }, { merge: true });
+  await timed.processRecurringServiceStopTask.run(task);
+  assert.ok(visits().length > 0);
+  assert.ok(visits().every(([, stop]) => stop.salesAgreementId === 'agreement'));
+});
+
 // Canonical task-group defaults are shared by initial and later recurring generation.
 test('actual recurring creation consumes the historical taskGroup/taskGroup/taskItems default', async () => {
   fixture();

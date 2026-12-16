@@ -7,6 +7,8 @@ const {createStripeProxy}=require('./stripe/stripeClient');
 const {customerPaymentFeeCents}=require('./stripe/applicationFee');
 const {HttpsError}=require('./appErrors');
 const {assertCustomerBillingResetIdle}=require('./companyBillingResetState');
+const {agreementServiceHeld,customerBillingEnabled}=require('./agreementServiceState');
+const chemicalReview=require('./chemicalInvoiceReview');
 const text=value=>String(value ?? '').trim();
 const account=company=>text(company.stripeConnectedAccountId || company.stripeConnectAccountId);
 const open=invoice=>['open','overdue','partiallypaid'].includes(text(invoice.status).replace(/[^a-z]/gi,'').toLowerCase());
@@ -15,32 +17,35 @@ const consentVersion='invoice-authorization-v1';
 function setupReturnUrl(value,origin){
  let url;try{url=new URL(value);}catch(_){fail('invalid-argument','Choose a valid DripDrop return page.');}
  const origins=['https://dripdrop-poolapp.com','https://www.dripdrop-poolapp.com','https://the-pool-app-dev.web.app','https://the-pool-app-dev.firebaseapp.com','https://the-pool-app-3e652.web.app','https://the-pool-app-3e652.firebaseapp.com'];
+ const devPreview=(process.env.GCLOUD_PROJECT==='the-pool-app-dev'||process.env.GOOGLE_CLOUD_PROJECT==='the-pool-app-dev')&&
+  /^https:\/\/the-pool-app-dev--[a-z0-9-]+\.web\.app$/.test(process.env.VARIABLE_AUTOPAY_DEV_PREVIEW_ORIGIN||'')&&
+  url.origin===process.env.VARIABLE_AUTOPAY_DEV_PREVIEW_ORIGIN;
  const local=['localhost','127.0.0.1'].includes(url.hostname)&&(process.env.FUNCTIONS_EMULATOR==='true'||process.env.GCLOUD_PROJECT==='the-pool-app-dev');
- if((!origins.includes(url.origin)&&!local)||origin&&origin!==url.origin||url.username||url.password||!url.pathname.startsWith('/'))fail('invalid-argument','Return to the DripDrop application.');
+ if((!origins.includes(url.origin)&&!local&&!devPreview)||origin&&origin!==url.origin||url.username||url.password||!url.pathname.startsWith('/'))fail('invalid-argument','Return to the DripDrop application.');
  return url;
 }
 
 function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
- async function context(request,reader={get:ref=>ref.get()},{agreementSetup=false,subscriptionId=''}={}){
+ async function context(request,reader={get:ref=>ref.get()},{agreementSetup=false,subscriptionId='',variableAutopay=false,charging=false}={}){
   const data=request.data || {};
   if(agreementSetup&&data.agreementId){
    const {agreement,company,actor}=await require('./serviceOnboarding').createServiceOnboarding(db,now).context(request,reader);
-   if(agreement.status!=='accepted'||agreement.onboardingBilling?.collectionMethod==='invoice')fail('failed-precondition','Accept the agreement before setting up online payment.');
+   if(agreement.status!=='accepted'||agreementServiceHeld(agreement)||agreement.onboardingBilling?.collectionMethod==='invoice')fail('failed-precondition','An active accepted agreement is required to set up online payments.');
    const billing=agreement.onboardingBilling;
    if(billing?.prorationEnabled&&millis(billing.reviewedStartAt)!==require('./billingCalendar').dayStart(now(),billing.timeZone||company.billingTimeZone||company.timeZone||'UTC').getTime())fail('failed-precondition','The office needs to refresh the prorated first-period preview for today.');
    const connected=account(company),companyId=agreement.companyId,customerId=documentId(agreement.customerId,'Customer');
-   if(!connected||![company.customerBillingEnabled,company.salesBillingEnabled,company.salesBillingAutomationEnabled].includes(true))fail('failed-precondition','The company needs to finish online billing setup. Contact the office.');
+   if(!connected||!customerBillingEnabled(company))fail('failed-precondition','The company needs to finish online billing setup. Contact the office.');
    const profileId=hash(`${companyId}:${customerId}:${connected}`),profileRef=db.collection('salesPaymentProfiles').doc(profileId);
    return {data,actor:{...actor,company},companyId,customerId,connected,profileId,profileRef,agreement,
     invoice:{customerName:agreement.customerName,email:agreement.onboardingBilling?.contact?.email||agreement.email,currency:agreement.currency||'usd'}};
   }
   const companyId=documentId(data.companyId,'Company'),invoiceId=documentId(data.invoiceId,'Invoice');
-  let actor;
+  let actor, sub, agreement;
   if(subscriptionId){
-   const sub=(await reader.get(db.collection('salesBillingSubscriptions').doc(subscriptionId))).data();
-   const agreement=sub?.agreementId?(await reader.get(db.collection('salesAgreements').doc(sub.agreementId))).data():null;
+   sub=(await reader.get(db.collection('salesBillingSubscriptions').doc(subscriptionId))).data();
+   agreement=sub?.agreementId?(await reader.get(db.collection('salesAgreements').doc(sub.agreementId))).data():null;
    const company=(await reader.get(db.collection('companies').doc(companyId))).data();
-   if(!company||sub?.companyId!==companyId||sub.onboardingWorkflowVersion!==1||sub.onboardingCollectionMethod!=='savedMethod'||sub.status!=='active'||
+   if(!company||agreementServiceHeld(agreement)||agreementServiceHeld(sub)||sub?.companyId!==companyId||sub.onboardingWorkflowVersion!==1||sub.onboardingCollectionMethod!=='savedMethod'||sub.status!=='active'||
     !sub.onboardingPaymentAuthorizedAt||sub.onboardingPaymentMethodId!==data.paymentMethodId||agreement?.status!=='accepted'||agreement.companyId!==companyId||agreement.billingSubscriptionId!==subscriptionId||agreement.onboardingBilling?.collectionMethod==='invoice'||agreement.customerId!==sub.customerId||sub.onboardingAuthorizationHash!==require('./serviceOnboarding').authorizationHash({...agreement,id:sub.agreementId}))
     fail('failed-precondition','The current agreement does not authorize recurring collection.');
    actor={uid:'system:onboarding',company};
@@ -49,8 +54,11 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
   if(!invoice||invoice.companyId!==companyId)fail('permission-denied','Select the company that owns this invoice.');
   if(subscriptionId&&invoice.billingSubscriptionId!==subscriptionId)fail('permission-denied','This invoice is not part of the authorized recurring plan.');
   if(subscriptionId&&invoice.chemicalCustomerPaymentRequired)fail('failed-precondition','This invoice includes chemical usage and requires a customer payment.');
+  if(variableAutopay) chemicalReview.assertScheduledCharge(invoice,sub,now(),agreement);
+  else if(charging&&(chemicalReview.blocksCustomerPayment(invoice)||subscriptionId&&sub?.variableAutopayAuthorization))
+   fail('failed-precondition','Use the chemical billing review and scheduled payment workflow for this invoice.');
   const customerId=documentId(invoice.customerId,'Customer'),connected=account(actor.company);
-  if(!connected||![actor.company.customerBillingEnabled,actor.company.salesBillingEnabled,actor.company.salesBillingAutomationEnabled].includes(true))fail('failed-precondition','Enable customer billing and connect the company’s Stripe account.');
+  if(!connected||!customerBillingEnabled(actor.company))fail('failed-precondition','Enable customer billing and connect the company’s Stripe account.');
   const profileId=hash(`${companyId}:${customerId}:${connected}`),profileRef=db.collection('salesPaymentProfiles').doc(profileId);
   return {data,actor,companyId,invoiceId,invoice,invoiceRef:snap.ref,customerId,connected,profileId,profileRef};
  }
@@ -62,18 +70,34 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
   if(method==='ach'&&(ctx.invoice.currency || 'usd').toLowerCase()!=='usd')fail('failed-precondition','ACH requires USD billing.');
   const returnTo=setupReturnUrl(data.returnUrl,request.rawRequest?.headers?.origin);
   const schedule=ctx.agreement?require('./onboardingPolicy').onboardingSchedule(ctx.agreement,actor.company,now()):null;
-  const consent=ctx.agreement
+  const variableOptIn=data.variableAutopayOptIn===true;
+  if(variableOptIn&&(!ctx.agreement||ctx.actor.permissions||!await chemicalReview.signupAvailable(db,{get:ref=>ref.get()},ctx.agreement)))
+   fail('failed-precondition','Variable autopay is unavailable. Complete the customer signup from the service agreement.');
+  const limitCents=variableOptIn?chemicalReview.authorizationLimit(ctx.agreement,data.variableAutopayLimitCents):null;
+  const version=variableOptIn?chemicalReview.consentVersion:consentVersion;
+  const chemicalTermsHash=variableOptIn?chemicalReview.variableTermsHash(ctx.agreement):'';
+  const dollars=cents=>new Intl.NumberFormat('en-US',{style:'currency',currency:ctx.invoice.currency}).format(cents/100);
+  const consent=variableOptIn
+   ? `I authorize ${text(actor.company.name).slice(0,150)||'my service company'} to collect my monthly itemized bill automatically, up to ${dollars(limitCents)} per bill. Service is ${dollars(Number(ctx.agreement.totalAmountCents||0))} per month, plus separately billed chemicals based on recorded usage and agreed per-unit pricing. The first service amount is ${dollars(schedule.initialAmountCents||0)} before any additional charges. The total may vary. Email me the amount and scheduled date at least 10 days before each payment. Bills above my limit require my payment separately. Contact the company to revoke authorization.`
+   : ctx.agreement
    ? `You authorize ${text(actor.company.name).slice(0,150)||'your service company'} to charge ${((schedule.initialAmountCents||0)/100).toFixed(2)} ${String(ctx.invoice.currency).toUpperCase()} when setup completes, then ${((ctx.agreement.totalAmountCents||0)/100).toFixed(2)} monthly in advance. Billing uses your signup day${ctx.agreement.onboardingBilling?.scheduleMode==='companyOverride'?' or the company-approved billing day':''}, using month-end in shorter months and returning to the original day afterward. ${schedule.prorated?'The first amount includes the office-approved calendar-day proration. ':''}Contact the company to revoke authorization.`
    : `By saving this payment method, you authorize ${text(actor.company.name).slice(0,150)||'your service company'} to collect invoices you authorize under your service agreement. Amounts and payment dates follow those invoices and your agreement. Contact the company to revoke this authorization. Saving a method does not pay an invoice today.`;
   const authorizationHash=ctx.agreement?require('./serviceOnboarding').authorizationHash(ctx.agreement):'';
-  const fingerprint=hash({method,returnUrl:returnTo.toString(),consentVersion,authorizationHash});
+  const fingerprint=hash({method,returnUrl:returnTo.toString(),consentVersion:version,authorizationHash,...(variableOptIn?{limitCents,chemicalTermsHash}:{})});
   const attemptRef=profileRef.collection('setupAttempts').doc(hash(requestId));
   const attempt=await db.runTransaction(async tx=>{
-   await context(request,tx,{agreementSetup:true});
+   const latest=await context(request,tx,{agreementSetup:true});
+   if(variableOptIn){
+    if(!await chemicalReview.signupAvailable(db,tx,latest.agreement)||require('./serviceOnboarding').authorizationHash(latest.agreement)!==authorizationHash||
+      chemicalReview.variableTermsHash(latest.agreement)!==chemicalTermsHash)
+     fail('failed-precondition','Review the current agreement before authorizing payments.');
+    chemicalReview.authorizationLimit(latest.agreement,limitCents);
+   }
    await assertCustomerBillingResetIdle(db,tx,companyId);
    const [profile,saved]=await Promise.all([tx.get(profileRef),tx.get(attemptRef)]);
    if(saved.exists){if(saved.data().fingerprint!==fingerprint)fail('already-exists','Retry the original payment setup request.');return saved.data();}
-   const value={fingerprint,method,consent,consentVersion,createdAt:now(),createdByUserId:request.auth?.uid||'email-link',status:'creating',
+   const value={fingerprint,method,consent,consentVersion:version,createdAt:now(),createdByUserId:request.auth?.uid||'email-link',status:'creating',
+    ...(variableOptIn?{variableAutopayLimitCents:limitCents,chemicalTermsHash}:{}),
     ...(ctx.agreement?{onboardingAgreementId:ctx.agreement.id,onboardingRevision:Number(ctx.agreement.revisionNumber||0),authorizationHash}:{})};
    tx.set(profileRef,{companyId,customerId,stripeConnectedAccountId:connected,createdAt:profile.data()?.createdAt || now(),updatedAt:now()},{merge:true});
    tx.set(attemptRef,value);return value;
@@ -118,6 +142,11 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
   const company=profile?await db.collection('companies').doc(profile.companyId).get():null;
   if(!profile||!attempt.exists||profile.stripeConnectedAccountId!==connected||account(company?.data() || {})!==connected||meta.companyId!==profile.companyId||meta.salesCustomerId!==profile.customerId||id(intent.customer)!==profile.stripeCustomerId||intent.usage!=='off_session')fail('permission-denied','Payment setup ownership does not match.');
   if(intent.status==='succeeded'){
+   if(attempt.data().consentVersion===chemicalReview.consentVersion){
+    const sessionId=attempt.data().sessionId;
+    const session=sessionId&&await stripe.checkout.sessions.retrieve(sessionId,{}, {stripeAccount:connected});
+    if(session?.status!=='complete'||id(session.setup_intent)!==intent.id)fail('failed-precondition','Confirm the completed variable autopay signup session.');
+   }
    const method=await stripe.paymentMethods.retrieve(id(intent.payment_method),{}, {stripeAccount:connected});
    if(id(method.customer)!==profile.stripeCustomerId||!['card','us_bank_account'].includes(method.type))fail('permission-denied','Saved method does not belong to this customer.');
    if(method.type==='us_bank_account'){
@@ -131,6 +160,9 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
     const customer=await stripe.customers.retrieve(profile.stripeCustomerId,{}, {stripeAccount:connected});
     const address=customer.address||{};
     await require('./serviceOnboarding').createServiceOnboarding(db,now).activatePayment({agreementId:attempt.data().onboardingAgreementId,profileId:profileRef.id,methodId:method.id,authorizedAt:value.authorizedAt,authorizationHash:attempt.data().authorizationHash,
+     ...(attempt.data().consentVersion===chemicalReview.consentVersion?{variableAutopayAuthorization:{id:intent.id,version:chemicalReview.consentVersion,
+      limitCents:attempt.data().variableAutopayLimitCents,chemicalTermsHash:attempt.data().chemicalTermsHash,
+      authorizedAt:now(),consentText:attempt.data().consent,setupAttemptId:attempt.id}}:{}),
      contact:{name:customer.name||'',email:customer.email||'',address:{streetAddress:address.line1||'',city:address.city||'',state:address.state||'',zip:address.postal_code||'',country:address.country||'US'}}});
     await collectOnboardingPeriod(attempt.data().onboardingAgreementId);
    }
@@ -164,11 +196,11 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
   return {methods:visible,pending};
  }
 
- async function charge(request,{subscriptionId=''}={}){
+ async function charge(request,{subscriptionId='',variableAutopay=false}={}){
   const data=request.data || {},requestId=documentId(data.requestId,'Request'),methodId=documentId(data.paymentMethodId,'Payment method');
   const authorization=text(data.authorizationReference);
   if(data.authorizationConfirmed!==true||authorization.length<8||authorization.length>1000)fail('invalid-argument','Confirm customer authorization and identify the agreement or approval covering this invoice.');
-  const paymentContext=reader=>context(request,reader,{subscriptionId});
+  const paymentContext=reader=>context(request,reader,{subscriptionId,variableAutopay,charging:true});
   const ctx=await paymentContext(),commandId=hash(`${ctx.companyId}:${ctx.invoiceId}:${requestId}`),commandRef=ctx.invoiceRef.collection('officePaymentAttempts').doc(commandId);
   const fingerprint=hash({methodId,authorization});
   const reserved=await db.runTransaction(async tx=>{
@@ -182,7 +214,7 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
    if(!profile.data()?.stripeCustomerId||!method.exists||method.data().status!=='ready')fail('failed-precondition','Complete payment setup before collecting an invoice.');
    if(method.data().type==='us_bank_account'&&(current.invoice.currency || 'usd').toLowerCase()!=='usd')fail('failed-precondition','ACH requires USD billing.');
    const attempt=current.invoice.portalPaymentAttemptId?await tx.get(current.invoiceRef.collection('portalPaymentAttempts').doc(current.invoice.portalPaymentAttemptId)):null;
-   const value={companyId:ctx.companyId,invoiceId:ctx.invoiceId,customerId:ctx.customerId,connectedAccount:ctx.connected,profileId:ctx.profileId,customer:profile.data().stripeCustomerId,methodId,methodType:method.data().type,mandateId:method.data().mandateId || '',amountCents:amount,currency:(current.invoice.currency || 'usd').toLowerCase(),fingerprint,authorizationReference:authorization,authorizationConfirmed:true,actorUserId:ctx.actor.uid,createdAt:now(),status:'reserved',portalAttempt:attempt?.data() || null,portalAttemptId:attempt?.id || ''};
+   const value={companyId:ctx.companyId,invoiceId:ctx.invoiceId,customerId:ctx.customerId,connectedAccount:ctx.connected,profileId:ctx.profileId,customer:profile.data().stripeCustomerId,methodId,methodType:method.data().type,mandateId:method.data().mandateId || '',amountCents:amount,currency:(current.invoice.currency || 'usd').toLowerCase(),fingerprint,authorizationReference:authorization,authorizationConfirmed:true,actorUserId:ctx.actor.uid,createdAt:now(),status:'reserved',portalAttempt:attempt?.data() || null,portalAttemptId:attempt?.id || '',...(variableAutopay?{variableAutopay:true}:{})};
    tx.set(commandRef,value);tx.set(current.invoiceRef,{officePaymentAttemptId:commandId,paymentProcessing:true,billingMutation:{id:commandId,startedAt:now()}},{merge:true});return value;
   });
   if(reserved.status==='complete')return reserved.result;
@@ -251,6 +283,12 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
    const patch={updatedAt:now()};
    if(invoice.officePaymentAttemptId===commandRef.id){patch.paymentProcessing=!(terminal||alreadyPosted);patch.billingMutation=null;patch.lastPaymentFailure=intent.status==='canceled'?'The saved method needs customer attention. Send the invoice payment link.':alreadyPosted&&!posted?'A previously collected payment needs review. Confirm its Stripe return or reversal.':'';}
    if(posted&&!alreadyPosted){const paid=Number(invoice.amountPaidCents || 0)+intent.amount,due=invoiceDue({...invoice,amountPaidCents:paid}),closed=!open(invoice);Object.assign(patch,{amountPaidCents:paid,amountDueCents:closed?invoice.amountDueCents:due,status:closed?invoice.status:due?'partiallyPaid':'paid',paidAt:due===0?now():null,lastPaymentAt:now(),lastPaymentId:paymentRef.id,paymentReviewRequired:closed||paid+Number(invoice.writeOffAmountCents || 0)+require('./billingMath').invoiceCredits(invoice)>Number(invoice.totalAmountCents || 0)});}
+   if(command.variableAutopay&&invoice.officePaymentAttemptId===commandRef.id&&invoice.chemicalInvoiceReview){
+    const review=invoice.chemicalInvoiceReview;
+    const status=posted?'paid':terminal||alreadyPosted?'pendingReview':'submitted';
+    patch.chemicalInvoiceReview={...review,status,...(status==='pendingReview'?{reasons:[...new Set([...review.reasons,'paymentFailed'])],chargeAt:null}:{})};
+    if(status==='pendingReview')chemicalReview.reviewAlert(db,tx,invoiceRef.id,invoice.companyId,patch.chemicalInvoiceReview,now(),true);
+   }
    tx.set(invoiceRef,patch,{merge:true});
    tx.set(db.collection('salesPaymentEvents').doc(`office_${hash(`${intent.id}:${intent.status}`)}`),{companyId:invoice.companyId,invoiceId:invoiceRef.id,paymentId:paymentRef.id,type:'officePaymentStatus',status:intent.status,actorUserId:command.actorUserId,authorizationReference:command.authorizationReference,amountCents:intent.amount,createdAt:now()});
    return {wasPosted:alreadyPosted};
@@ -275,13 +313,14 @@ function createSavedCustomerPayments(db,stripe,now=()=>new Date()){
   if(value.metadata?.flow==='office_invoice_payment'&&event.type.startsWith('payment_intent.'))return syncPayment(value.id,event.account);
   return false;
  }
- async function collectRecurringInvoice({subscriptionId,invoiceId}){
+ async function collectRecurringInvoice({subscriptionId,invoiceId,variableAutopay=false}){
   const sub=(await db.collection('salesBillingSubscriptions').doc(subscriptionId).get()).data();
   if(!sub||sub.onboardingWorkflowVersion!==1||sub.onboardingCollectionMethod!=='savedMethod')return {skipped:true};
   const invoice=(await db.collection('salesInvoices').doc(invoiceId).get()).data();
-  if(invoice?.chemicalCustomerPaymentRequired)return {skipped:true};
+  if(invoice?.chemicalCustomerPaymentRequired || (!variableAutopay&&(sub.variableAutopayAuthorization||invoice?.chemicalInvoiceReview)))return {skipped:true};
   return charge({data:{companyId:sub.companyId,invoiceId,requestId:`recurring_${invoiceId}`,paymentMethodId:sub.onboardingPaymentMethodId,
-   authorizationConfirmed:true,authorizationReference:`Accepted service agreement ${sub.agreementId}; payment setup ${sub.onboardingPaymentProfileId}`}}, {subscriptionId});
+   authorizationConfirmed:true,authorizationReference:variableAutopay?`Variable autopay authorization ${sub.variableAutopayAuthorization?.id}; invoice notice ${invoice?.chemicalInvoiceReview?.deliveryKey}`:
+    `Accepted service agreement ${sub.agreementId}; payment setup ${sub.onboardingPaymentProfileId}`}}, {subscriptionId,variableAutopay});
  }
  async function collectOnboardingPeriod(agreementId){
   const agreement=(await db.collection('salesAgreements').doc(agreementId).get()).data();

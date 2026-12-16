@@ -13,27 +13,30 @@ import {
   productOptionSearchText, vendorItemDocRef, vendorItemsCollectionRef,
 } from "../../../utils/productCatalog";
 import { saveVendorProductConnection } from "../../../utils/productVendorConnections";
-import CreateVendorItemModal from "../databaseItems/CreateVendorItemModal";
 import { ProductAvailabilityDisclosure } from "../productCatalog/ProductAvailabilityFields";
+import AlphaReceiptVendorItemModal from "./AlphaReceiptVendorItemModal";
+import { receiptVendorValues } from "./alphaReceiptFields";
 import { emailReceiptButton } from "./emailReceiptApi";
 import {
-  AlphaReceiptLineItemsHeader, alphaReceiptTable, alphaReceiptTableHeading, alphaReceiptTableRow,
+  AlphaReceiptLineItemsHeader, alphaReceiptLineInput, alphaReceiptReadOnlyInput, alphaReceiptTable, alphaReceiptTableHeading, alphaReceiptTableRow,
 } from "./AlphaReceiptWorkspace";
 
 const selectStyles = workspaceSelectStyles({ menuPortal: (base) => ({ ...base, zIndex: 60 }) });
 const selectMenuPortalTarget = typeof document === "undefined" ? undefined : document.body;
 const identityFields = [
-  ["sku", "SKU", "SKU", "w-28"],
-  ["name", "Description", "Description", "w-44"],
+  ["sku", "SKU", "SKU", "w-[11%]"],
+  ["name", "Name", "Name"],
+  ["description", "Description", "Description", "w-[19%]"],
 ];
 const invoiceFields = [
-  ["quantity", "Qty", "Quantity", "w-16"],
-  ["uom", "UOM", "Unit", "w-16"],
-  ["lotSerial", "Lot / serial", "Lot / serial", "w-24"],
-  ["price", "Unit price", "Unit price", "w-24"],
-  ["amount", "Amount", "Line amount", "w-24"],
+  ["quantity", "Qty", "Quantity", "w-12"],
+  ["uom", "UOM", "Unit", "w-10"],
+  ["lotSerial", "Lot", "Lot / serial", "w-16"],
+  ["price", "Unit price", "Unit price", "w-[4.75rem]"],
+  ["amount", "Amount", "Line amount", "w-[4.5rem]"],
 ];
-const fieldHeading = ([name, heading]) => <th key={name} scope="col" className="whitespace-nowrap px-2 py-1">{heading}</th>;
+const fieldHeading = ([name, heading, , width = ""]) =>
+  <th key={name} scope="col" className={`${width} whitespace-nowrap px-1 py-1`}>{heading}</th>;
 const usable = item => item.active !== false && !item.archived && !isMergedCatalogRecord(item);
 const skuKey = value => String(value || "").trim().toUpperCase();
 const itemVendorId = item => item.vendorId || item.venderId || item.storeId;
@@ -144,25 +147,25 @@ export default function EmailReceiptLineItems({
   const creatingLine = lines.find(line => line.clientId === creatingFor);
   const mayEditCatalog = !disabled && !creditReview;
 
-  function chooseItem(line, item) {
-    const cost = item.rate ?? item.cost;
-    const price = line.price || (cost != null && Number.isFinite(Number(cost)) ? (Number(cost) / 100).toFixed(2) : "");
+  function chooseItem(line, item, created = false) {
+    const values = receiptVendorValues(line, item, "price");
     onChange(line.clientId, {
-      vendorItemId: item.id, sku: item.sku || line.sku, name: line.name || getVendorItemDisplayName(item),
-      uom: line.uom || item.UOM || item.uom || "ea",
-      price, amount: line.amount || receiptLineAmount(line.quantity, price),
+      vendorItemId: item.id, sku: item.sku || line.sku, name: getVendorItemDisplayName(item) || line.name,
+      description: created ? item.description : line.description || item.description || "",
+      ...(!creditReview ? { ...values, amount: receiptLineAmount(line.quantity, values.price) } : {}),
     });
   }
 
-  function itemCreated(item) {
+  function itemCreated(item, product) {
     setVendorItems(current => [...(current || []).filter(row => row.id !== item.id), item]);
-    chooseItem(creatingLine, item);
+    if (product) setProducts(current => [...(current || []).filter(row => row.id !== product.id), product]);
+    chooseItem(creatingLine, item, true);
     setCreatingFor("");
     onBusyChange(false);
     setNotice("Vendor item added to the line.");
   }
 
-  async function updateCost(item, rate) {
+  async function updateCost(line, item, rate) {
     setError("");
     setNotice("");
     setUpdatingCost(true);
@@ -178,6 +181,8 @@ export default function EmailReceiptLineItems({
         }
         transaction.update(ref, { rate, dateUpdated: new Date() });
       });
+      const price = (rate / 100).toFixed(2);
+      onChange(line.clientId, { price, amount: receiptLineAmount(line.quantity, price) });
       setNotice("Vendor item cost updated.");
     } catch (problem) {
       setError(userFacingErrorMessage(problem, "Could not update vendor item cost."));
@@ -195,14 +200,14 @@ export default function EmailReceiptLineItems({
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     {notice && <p role="status" className="text-sm text-slate-700">{notice}</p>}
     <div className="overflow-x-auto" role="region" aria-label="Scrollable line items" tabIndex={0}>
-      <table className={alphaReceiptTable} aria-label="Emailed receipt line items">
+      <table className={`min-w-[74rem] ${alphaReceiptTable}`} aria-label="Emailed receipt line items">
         <thead>
           <tr className={alphaReceiptTableHeading}>
             {identityFields.map(fieldHeading)}
-            <th scope="col" className="px-2 py-1">Vendor item</th>
+            <th scope="col" className="w-[20%] px-1 py-1">Vendor item</th>
             {invoiceFields.map(fieldHeading)}
-            <th scope="col" className="px-2 py-1">Tax</th>
-            <th scope="col" className="px-2 py-1"><span className="sr-only">Actions</span></th>
+            <th scope="col" className="w-8 px-1 py-1">Tax</th>
+            <th scope="col" className="w-16 px-1 py-1"><span className="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
@@ -212,22 +217,23 @@ export default function EmailReceiptLineItems({
             const selected = options.find(option => option.value === line.vendorItemId) || (matches.length === 1 ? matches[0] : null);
             const item = selected?.item;
             const product = item && products ? findLinkedProductForVendorItem(item, products) : null;
-            const price = inputAmount(line.price);
+            const price = inputAmount(line.invoicePrice);
             const cost = price === null ? null : Math.round(price * 100);
             const canUpdateCost = item && can("854") && mayEditCatalog && cost > 0 && getVendorItemCostCents(item) !== cost;
             const selectorId = "receipt-line-vendor-item-" + line.clientId;
-            const lineInput = ([name, , label, width]) => (
-              <td key={name} className="px-2 py-2">
-                <input className={`${width} rounded-lg border border-slate-300 px-2 py-1`} value={line[name] ?? ""}
-                  aria-label={label + " for line " + number}
-                  onChange={event => onChange(line.clientId, name === "sku"
+            const lineInput = ([name, , label]) => {
+              const readOnly = ["uom", "lotSerial", "price", "amount"].includes(name);
+              return <td key={name}>
+                <input className={readOnly ? alphaReceiptReadOnlyInput : alphaReceiptLineInput} value={line[name] ?? ""}
+                  aria-label={label + " for line " + number} title={line[name]} readOnly={readOnly}
+                  onChange={readOnly ? undefined : event => onChange(line.clientId, name === "sku"
                     ? { sku: event.target.value, vendorItemId: "" } : { [name]: event.target.value })} />
-              </td>
-            );
+              </td>;
+            };
             return <tr key={line.clientId} className={alphaReceiptTableRow}>
               {identityFields.map(lineInput)}
-              <td className="px-2 py-2">
-                <div className="w-56 space-y-2">
+              <td>
+                <div className="min-w-0 space-y-2">
                   <Select inputId={selectorId} aria-label={"Search vendor items for line " + number} value={selected} options={options}
                     isDisabled={disabled || !vendor || !vendorItems} isSearchable isClearable filterOption={filterOption} styles={selectStyles}
                     menuPortalTarget={selectMenuPortalTarget} menuPosition="fixed"
@@ -243,16 +249,16 @@ export default function EmailReceiptLineItems({
                   {canUpdateCost && <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span>Vendor cost {currency(getVendorItemCostCents(item))} · Invoice cost {currency(cost)}</span>
                     <button type="button" className={emailReceiptButton} disabled={updatingCost}
-                      onClick={() => updateCost(item, cost)}>Update vendor item cost</button>
+                      onClick={() => updateCost(line, item, cost)}>Update vendor item cost</button>
                   </div>}
                 </div>
               </td>
               {invoiceFields.map(lineInput)}
-              <td className="px-2 py-2">
+              <td>
                 <input type="checkbox" aria-label={"Taxable for line " + number} checked={Boolean(line.taxable)}
                   onChange={event => onChange(line.clientId, { taxable: event.target.checked })} />
               </td>
-              <td className="px-2 py-2 text-right">
+              <td className="text-right">
                 <button type="button" className="rounded-lg px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
                   aria-label={"Remove line " + number} disabled={disabled} onClick={() => onRemove(line.clientId)}>Remove</button>
               </td>
@@ -262,8 +268,8 @@ export default function EmailReceiptLineItems({
       </table>
       {!lines.length && <p className="rounded-lg border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">No line items yet.</p>}
     </div>
-    {creatingLine && vendor && <CreateVendorItemModal initialItem={{ ...creatingLine, vendor }} onSavingChange={onBusyChange}
-      onClose={() => { setCreatingFor(""); onBusyChange(false); }}
-      onCreated={itemCreated} />}
+    {creatingLine && vendor && <AlphaReceiptVendorItemModal companyId={companyId} vendor={vendor}
+      line={creatingLine} products={(products || []).filter(usable)} onSavingChange={onBusyChange}
+      onClose={() => setCreatingFor("")} onCreated={itemCreated} />}
   </section>;
 }

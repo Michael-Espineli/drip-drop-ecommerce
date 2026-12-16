@@ -16,6 +16,8 @@ import { FaBell, FaCheckCircle, FaExclamationTriangle, FaRegBell } from "react-i
 import { MdNotificationsActive, MdNotificationsOff, MdOutlineSchedule } from "react-icons/md";
 import { db, functions } from "../../utils/config";
 import { Context } from "../../context/AuthContext";
+import useCompanyPermissions from '../../hooks/useCompanyPermissions';
+import { MANAGE_CUSTOMER_BILLING_PERMISSION_ID } from '../../utils/companyPermissions';
 import {
   getConversationLinkLabel,
   getConversationLinkRoute,
@@ -111,6 +113,8 @@ const StatCard = ({ icon: Icon, label, value, helper, tone = "slate" }) => {
 
 const Alerts = () => {
   const { recentlySelectedCompany, recentlySelectedCompanyName, user, name } = useContext(Context);
+  const { can } = useCompanyPermissions();
+  const canViewBillingAlerts = can(MANAGE_CUSTOMER_BILLING_PERMISSION_ID);
   const [alertSources, setAlertSources] = useState({ company: [], personal: [] });
   const [companyUsers, setCompanyUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -189,8 +193,9 @@ const Alerts = () => {
     mergeAlertNotifications([
       ...alertSources.personal,
       ...alertSources.company,
-    ]).filter((alert) => alertBelongsToCompany(alert, recentlySelectedCompany))
-  ), [alertSources, recentlySelectedCompany]);
+    ]).filter((alert) => alertBelongsToCompany(alert, recentlySelectedCompany) &&
+      (!['monthlyBillingReview', 'chemicalInvoiceReview'].includes(alert.source) || canViewBillingAlerts))
+  ), [alertSources, canViewBillingAlerts, recentlySelectedCompany]);
 
   const companyUserOptions = useMemo(() => companyUsers
     .map((companyUser) => ({

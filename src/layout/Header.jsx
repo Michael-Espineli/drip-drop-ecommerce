@@ -10,7 +10,7 @@ import StartChatModal from "../views/components/chat/StartChatModal";
 import { useTheme } from "../context/ThemeContext";
 import { db } from "../utils/config";
 import { isChatUnreadFor, listenVisibleChats } from "../utils/chatMessaging";
-import { COMPANY_WIDE_MESSAGES_PERMISSION_ID } from "../utils/companyPermissions";
+import { COMPANY_WIDE_MESSAGES_PERMISSION_ID, MANAGE_CUSTOMER_BILLING_PERMISSION_ID } from "../utils/companyPermissions";
 import {
     getCustomerTagOptions,
     getEffectiveCustomerRegionAccess,
@@ -69,6 +69,8 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed }) => {
     const alertsEnabled = (accountType === 'Client' || isCompanyShell)
         && featureFlagsLoaded
         && isFeatureEnabled(ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID);
+    const canViewBillingAlerts = Boolean(isCompanyShell && companyRoleLoaded && !companyRoleLoading &&
+        hasCompanyPermission?.(MANAGE_CUSTOMER_BILLING_PERMISSION_ID));
     const messagingEnabled = featureFlagsLoaded && isFeatureEnabled("feature_flag_001");
     const customerAreaFilteringEnabled = accountType === 'Company'
         && recentlySelectedCompany
@@ -106,6 +108,7 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed }) => {
                 ...alertSources.company,
             ])
                 .filter((alert) => alertBelongsToCompany(alert, companyId))
+                .filter((alert) => !['monthlyBillingReview', 'chemicalInvoiceReview'].includes(alert.source) || canViewBillingAlerts)
                 .filter(alertNeedsAttention)
                 .length;
 
@@ -150,7 +153,7 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed }) => {
             unsubscribeCompanyAlerts();
             unsubscribePersonalAlerts();
         };
-    }, [alertsEnabled, isCompanyShell, recentlySelectedCompany, user]);
+    }, [alertsEnabled, canViewBillingAlerts, isCompanyShell, recentlySelectedCompany, user]);
 
     useEffect(() => {
         const companyId = isCompanyShell ? recentlySelectedCompany : "";

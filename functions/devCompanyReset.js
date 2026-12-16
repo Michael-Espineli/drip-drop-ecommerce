@@ -20,7 +20,7 @@ const companyProjections = [
   'homeownerServiceStops', 'homeownerStopData', 'stopData',
 ];
 const companyDocuments = [
-  'billingReminderPolicies', 'chemicalBillingPolicies', 'devMockBillingScenarios',
+  'billingReminderPolicies', 'chemicalBillingPolicies', 'chemicalInvoiceReviewPolicies', 'devMockBillingScenarios',
   'quickBooksSandboxConnections', 'companyUserPerformanceReviews', 'companyEmailVerifications',
 ];
 const platformCollections = new Set(['subscriptions', 'checkoutAttempts']);

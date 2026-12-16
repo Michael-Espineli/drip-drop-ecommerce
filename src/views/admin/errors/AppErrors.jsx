@@ -138,7 +138,7 @@ function AppErrors() {
   const [errors, setErrors] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedStatus, setSelectedStatus] = useState('all');
+  const [selectedStatus, setSelectedStatus] = useState('New');
   const [selectedSeverity, setSelectedSeverity] = useState('all');
 
   const loadErrors = useCallback(async () => {

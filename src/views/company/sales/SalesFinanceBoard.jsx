@@ -1,9 +1,10 @@
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
+import { ChemicalBillingLink } from './components/BillingReviewLinks';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { netPaymentCents, hasPostedPayment, monthlyRecurringCents } from '../../../utils/sales/financialMetrics';
 import PaymentAdjustmentNote from '../../../components/billing/PaymentAdjustmentNote';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import toast from 'react-hot-toast';
@@ -58,6 +59,12 @@ const manualPaymentMethods = [
   SalesPaymentMethod.other,
 ];
 
+const statusOptionsByView = {
+  invoices: ['invoiced', 'openAr', 'overdue', 'draft', 'open', 'partiallyPaid', 'paid', 'void', 'uncollectible'],
+  payments: ['received', 'posted', 'pending', 'failed', 'refunded', 'void'],
+  subscriptions: ['active', 'notStarted', 'pendingPaymentMethod', 'pendingStripe', 'pastDue', 'paused', 'canceled'],
+};
+
 const normalizeStatus = (value) => String(value || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 
 const labelize = (value) => {
@@ -105,6 +112,8 @@ const daysUntil = (value) => {
   return Math.ceil((target.getTime() - today.getTime()) / 86400000);
 };
 
+const invoiceIsInvoiced = (invoice) => !['draft', 'void'].includes(normalizeStatus(invoice.status));
+
 const invoiceHasOpenBalance = (invoice = {}) => {
   const status = normalizeStatus(invoice.status);
   return invoiceBalanceCents(invoice) > 0 && !['draft', 'paid', 'void', 'uncollectible'].includes(status);
@@ -120,7 +129,10 @@ const invoiceIsOverdue = (invoice = {}) => {
   return dueDelta !== null && dueDelta < 0;
 };
 
-const invoiceIsOpenAr = (invoice = {}) => invoiceHasOpenBalance(invoice) && !invoiceIsOverdue(invoice);
+const filtersByView = {
+  invoices: { invoiced: invoiceIsInvoiced, openAr: invoiceHasOpenBalance, overdue: invoiceIsOverdue },
+  payments: { received: hasPostedPayment },
+};
 
 const pluralizeDays = (days) => `${days} day${days === 1 ? '' : 's'}`;
 
@@ -347,6 +359,7 @@ const customerLink = (customerId) => (customerId ? `/company/customers/details/$
 
 const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const authContext = useContext(Context);
   const { recentlySelectedCompany, recentlySelectedCompanyName, stripeConnectedAccountId, user } = authContext;
   const canManageBilling = canManageCustomerBilling(authContext);
@@ -355,7 +368,6 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
   const [payments, setPayments] = useState([]);
   const [subscriptions, setSubscriptions] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
   const [recordPaymentInvoice, setRecordPaymentInvoice] = useState(null);
   const [paymentForm, setPaymentForm] = useState({
     amount: '',
@@ -375,6 +387,9 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
   }, [paymentForm, recordPaymentInvoice, recentlySelectedCompany, user?.uid]);
 
   const activeView = ['invoices', 'payments', 'subscriptions'].includes(defaultView) ? defaultView : 'invoices';
+  const statusOptions = statusOptionsByView[activeView];
+  const requestedStatus = searchParams.get('status');
+  const statusFilter = statusOptions.includes(requestedStatus) ? requestedStatus : 'all';
   const pageMeta = {
     invoices: {
       title: 'Invoices',
@@ -430,12 +445,10 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
   const summary = useMemo(() => {
     const postedPayments = payments.filter(hasPostedPayment);
     const invoicedCents = invoices
-      .filter((invoice) => !['draft', 'void'].includes(normalizeStatus(invoice.status)))
+      .filter(invoiceIsInvoiced)
       .reduce((total, invoice) => total + Number(invoice.totalAmountCents || 0), 0);
-    const openArInvoices = invoices.filter(invoiceIsOpenAr);
-    const openArCents = invoices
-      .filter(invoiceIsOpenAr)
-      .reduce((total, invoice) => total + invoiceBalanceCents(invoice), 0);
+    const openArInvoices = invoices.filter(invoiceHasOpenBalance);
+    const openArCents = openArInvoices.reduce((total, invoice) => total + invoiceBalanceCents(invoice), 0);
     const receivedCents = postedPayments.reduce((total, payment) => total + netPaymentCents(payment), 0);
     const paidThroughAppCents = postedPayments
       .filter((payment) => appPaymentMethods.has(payment.method) || payment.stripePaymentIntentId || payment.stripeChargeId)
@@ -516,15 +529,12 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
         ? subscriptions
         : invoices;
     const queryText = searchTerm.trim().toLowerCase();
+    const matchesCard = filtersByView[activeView]?.[statusFilter];
 
     return sortByFreshest(source).filter((record) => {
-      const status = normalizeStatus(record.status || record.stripeStatus);
-      const matchesStatus = (() => {
-        if (statusFilter === 'all') return true;
-        if (activeView === 'invoices' && statusFilter === 'openAr') return invoiceIsOpenAr(record);
-        if (activeView === 'invoices' && statusFilter === 'overdue') return invoiceIsOverdue(record);
-        return status === normalizeStatus(statusFilter);
-      })();
+      const matchesStatus = matchesCard
+        ? matchesCard(record)
+        : statusFilter === 'all' || normalizeStatus(record.status || record.stripeStatus) === normalizeStatus(statusFilter);
       const matchesSearch = !queryText || [
         record.customerName,
         record.email,
@@ -555,13 +565,20 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
     [openActionInvoiceId, recordsForView]
   );
 
-  const setInvoiceCardFilter = (filter) => {
-    if (activeView !== 'invoices') {
-      navigate('/company/sales/invoices');
+  const setStatusFilter = (filter) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (filter === 'all') nextParams.delete('status');
+    else nextParams.set('status', filter);
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  const setCardFilter = (view, filter) => {
+    if (activeView !== view) {
+      navigate(`/company/sales/${view}?status=${filter}`);
       return;
     }
 
-    setStatusFilter((current) => (current === filter ? 'all' : filter));
+    setStatusFilter(statusFilter === filter ? 'all' : filter);
   };
 
   const closeInvoiceActions = () => {
@@ -733,6 +750,7 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
           title={pageMeta.title}
           description={`${recentlySelectedCompanyName || 'Selected company'} · ${pageMeta.helper}`}
           backLink={{ to: "/company/sales", label: "Back to Sales Dashboard" }}
+          actions={activeView !== 'payments' && canManageBilling ? <ChemicalBillingLink /> : undefined}
           titleAccessory={
             <FeatureInfoButton title={pageMeta.infoTitle} align="left">
               <p>
@@ -748,26 +766,42 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
         />
 
         <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-7">
-          <StatTile icon={FaFileInvoiceDollar} label="Invoiced" value={formatCurrency(summary.invoicedCents)} helper="Non-draft invoice total" />
+          <StatTile
+            icon={FaFileInvoiceDollar}
+            label="Invoiced"
+            value={formatCurrency(summary.invoicedCents)}
+            helper="Issued invoice total"
+            onClick={() => setCardFilter('invoices', 'invoiced')}
+            selected={activeView === 'invoices' && statusFilter === 'invoiced'}
+            title="Show invoices included in the invoiced total"
+          />
           <StatTile
             icon={FaReceipt}
             label="Open AR"
             value={formatCurrency(summary.openArCents)}
-            helper={`${summary.openArInvoiceCount} outstanding, not late`}
-            onClick={() => setInvoiceCardFilter('openAr')}
+            helper={`${summary.openArInvoiceCount} outstanding, including overdue`}
+            onClick={() => setCardFilter('invoices', 'openAr')}
             selected={activeView === 'invoices' && statusFilter === 'openAr'}
-            title="Show open invoices that are not overdue"
+            title="Show all outstanding invoices"
           />
           <StatTile
             icon={FaExclamationTriangle}
             label="Overdue"
             value={formatCurrency(summary.overdueInvoiceCents)}
             helper={`${summary.overdueInvoiceCount} invoice${summary.overdueInvoiceCount === 1 ? '' : 's'}`}
-            onClick={() => setInvoiceCardFilter('overdue')}
+            onClick={() => setCardFilter('invoices', 'overdue')}
             selected={activeView === 'invoices' && statusFilter === 'overdue'}
             title="Show overdue invoices"
           />
-          <StatTile icon={FaCheckCircle} label="Received" value={formatCurrency(summary.receivedCents)} helper="Posted payments" />
+          <StatTile
+            icon={FaCheckCircle}
+            label="Received"
+            value={formatCurrency(summary.receivedCents)}
+            helper="Posted payments"
+            onClick={() => setCardFilter('payments', 'received')}
+            selected={activeView === 'payments' && statusFilter === 'received'}
+            title="Show payments included in the received total"
+          />
           <StatTile icon={FaCreditCard} label="Paid In App" value={formatCurrency(summary.paidThroughAppCents)} helper="Stripe card or ACH" />
           <StatTile icon={FaMoneyBillWave} label="Manual Paid" value={formatCurrency(summary.manualPaymentCents)} helper="Cash, check, external" />
           <StatTile icon={FaClock} label="Needs Checkout" value={summary.pendingCheckoutCount} helper="Pending subscriptions" />
@@ -806,12 +840,7 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
                     className="rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
                   >
                     <option value="all">All statuses</option>
-                    {(activeView === 'payments'
-                      ? ['posted', 'pending', 'failed', 'refunded', 'void']
-                      : activeView === 'subscriptions'
-                        ? ['active', 'notStarted', 'pendingPaymentMethod', 'pendingStripe', 'pastDue', 'paused', 'canceled']
-                        : ['openAr', 'overdue', 'draft', 'open', 'partiallyPaid', 'paid', 'void', 'uncollectible']
-                    ).map((status) => (
+                    {statusOptions.map((status) => (
                       <option key={status} value={status}>{statusOptionLabel(status)}</option>
                     ))}
                   </select>

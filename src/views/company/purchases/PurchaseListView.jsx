@@ -15,7 +15,7 @@ import Select from "react-select";
 import { syncLinkedShoppingPurchase } from "../../../utils/shoppingPurchaseSync";
 import { addShoppingItemCustomerNames } from "./shoppingItemCustomerNames";
 import { getCompanyUserDisplayName, sortCompanyUsersByName } from "../../../utils/companyUsers";
-import { purchaseIsConnectedToJob, purchaseNeedsStandaloneInvoice } from "../../../utils/purchaseBillingStatus";
+import { purchaseInvoiceId, purchaseIsConnectedToJob, purchaseNeedsStandaloneInvoice } from "../../../utils/purchaseBillingStatus";
 import {
   ArrowsRightLeftIcon,
   ArrowsPointingInIcon,
@@ -152,8 +152,9 @@ const purchaseStatusLabel = (item = {}) => {
   if (purchaseIsConnectedToJob(item)) {
     return item.invoiced ? "Job invoiced" : "Connected to Job";
   }
+  if (item.invoiced) return "Invoiced";
+  if (purchaseInvoiceId(item)) return item.invoiceStatus?.toLowerCase() === "draft" ? "Invoice Draft" : "Invoice Linked";
   if (purchaseNeedsStandaloneInvoice(item)) return "Needs invoice";
-  if (item.billable === true) return "Invoiced";
   return "Non-billable";
 };
 
@@ -165,6 +166,8 @@ const purchaseStatusClassName = (item = {}) => {
     case "Invoiced":
       return "border-emerald-200 bg-emerald-50 text-emerald-800";
     case "Connected to Job":
+    case "Invoice Draft":
+    case "Invoice Linked":
       return "border-blue-200 bg-blue-50 text-blue-800";
     case "Needs invoice":
       return "border-red-200 bg-red-50 text-red-800";
@@ -917,7 +920,7 @@ const PurchaseListView = () => {
         orderBy("name")
       );
       const querySnapshot = await getDocs(shoppingQuery);
-      const items = await addShoppingItemCustomerNames(db, recentlySelectedCompany, querySnapshot.docs.map((docSnap) => {
+      const items = querySnapshot.docs.map((docSnap) => {
         const data = docSnap.data();
         const firestoreId = docSnap.id;
 
@@ -931,10 +934,11 @@ const PurchaseListView = () => {
           purchaserName: data.purchaserName || "",
           quantity: data.quantity || "",
         };
-      }));
+      });
 
-      setShoppingListItems(items);
-      return items;
+      const itemsWithCustomerNames = await addShoppingItemCustomerNames(db, recentlySelectedCompany, items);
+      setShoppingListItems(itemsWithCustomerNames);
+      return itemsWithCustomerNames;
     } catch (err) {
       console.error(err);
       appAlert(userFacingErrorMessage(err, "Could not load shopping list items."));
@@ -1507,12 +1511,21 @@ const PurchaseListView = () => {
             }}
             className="fixed z-50 w-56 overflow-hidden rounded-xl border border-gray-200 bg-white py-1 shadow-xl"
           >
-            <QuickActionMenuItem
-              label={openActionPurchase.invoiced ? "Mark not invoiced" : "Mark as invoiced"}
-              icon={CheckCircleIcon}
-              tone="green"
-              onClick={() => markPurchaseInvoiced(openActionPurchase, !openActionPurchase.invoiced)}
-            />
+            {purchaseInvoiceId(openActionPurchase) ? (
+              <Link
+                to={`/company/sales/invoices/${purchaseInvoiceId(openActionPurchase)}`}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-semibold text-blue-700 hover:bg-gray-50"
+              >
+                <CheckCircleIcon className="h-4 w-4 shrink-0" /> Open invoice
+              </Link>
+            ) : (
+              <QuickActionMenuItem
+                label={openActionPurchase.invoiced ? "Mark not invoiced" : "Mark as invoiced"}
+                icon={CheckCircleIcon}
+                tone="green"
+                onClick={() => markPurchaseInvoiced(openActionPurchase, !openActionPurchase.invoiced)}
+              />
+            )}
             <QuickActionMenuItem
               label="Edit notes"
               icon={PencilSquareIcon}
@@ -1525,11 +1538,13 @@ const PurchaseListView = () => {
                 onClick={() => openDatabaseItem(openActionPurchase)}
               />
             ) : null}
-            <QuickActionMenuItem
-              label="Select customer"
-              icon={UserCircleIcon}
-              onClick={() => openCustomerSelector(openActionPurchase)}
-            />
+            {!purchaseInvoiceId(openActionPurchase) && (
+              <QuickActionMenuItem
+                label="Select customer"
+                icon={UserCircleIcon}
+                onClick={() => openCustomerSelector(openActionPurchase)}
+              />
+            )}
             <QuickActionMenuItem
               label="Connect shopping item"
               icon={ShoppingCartIcon}

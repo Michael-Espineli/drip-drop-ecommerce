@@ -38,6 +38,7 @@ import {
 import { JOB_OPERATION_STATUS, isFinishedOutstandingJob } from '../../../utils/jobStatusFilters';
 import FeatureInfoButton from '../../../components/FeatureInfoButton';
 import BillingReadinessCard from './components/BillingReadinessCard';
+import { SalesBillingReviewCard } from './components/BillingReviewLinks';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -436,6 +437,8 @@ const Sales = () => {
             </Link>}
           </div>}
         />
+
+        {canManageBilling && <SalesBillingReviewCard />}
 
         {errors.length > 0 && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">

@@ -2,6 +2,7 @@ import { httpsCallable } from "firebase/functions";
 import { functions } from "../../../utils/config";
 
 export const receiptReviewPath = "/company/receipts/review";
+export const ignoredReceiptReviewPath = receiptReviewPath + "/ignored";
 export const customAlphaCompanyId = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
 export const technicianAliasesPath = receiptReviewPath + "/technician-aliases";
 export const emailReceiptInput = "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm";

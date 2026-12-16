@@ -13,23 +13,27 @@ import AlphaReceiptWorkspace, {
 } from "./AlphaReceiptWorkspace";
 import {
   emailReceiptButton, emailReceiptInput, emailReceiptPrimary, emailReceiptRequest, receiptReviewPath,
-  hasAlphaCreditAmounts, sourceDate, sourceTime, technicianAliasesPath,
+  hasAlphaCreditAmounts, ignoredReceiptReviewPath, sourceDate, sourceTime, technicianAliasesPath,
 } from "./emailReceiptApi";
 
-const blankLine = { vendorItemId: "", sku: "", name: "", quantity: "1", uom: "", price: "", amount: "", lotSerial: "", taxable: false };
-const editableLine = line => ({ ...blankLine, ...line, clientId: uuidv4() });
+const blankLine = { vendorItemId: "", sku: "", name: "", description: "", quantity: "1", uom: "", price: "", amount: "", lotSerial: "", taxable: false };
+const editableLine = (line = {}) => ({
+  ...blankLine, ...line, description: line.description ?? line.name ?? "",
+  invoicePrice: line.price ?? "", invoiceLotSerial: line.lotSerial ?? "", clientId: uuidv4(),
+});
 
-function ReviewQueue({ companyId, mayManageAliases }) {
+function ReviewQueue({ companyId, canUpdateReceipts, ignored }) {
   const { refreshReceiptReviewCount } = usePurchaseActionCounts();
   const [drafts, setDrafts] = useState([]);
   const [cursor, setCursor] = useState("");
   const [busy, setBusy] = useState(true);
+  const [pendingId, setPendingId] = useState("");
   const [error, setError] = useState("");
   const load = useCallback(async (next = "") => {
     setBusy(true);
     setError("");
     try {
-      const data = await emailReceiptRequest(companyId, "list", { cursor: next });
+      const data = await emailReceiptRequest(companyId, "list", { cursor: next, ...(ignored ? { ignored: true } : {}) });
       setDrafts((previous) => next ? [...previous, ...data.drafts] : data.drafts);
       setCursor(data.cursor);
     } catch (problem) {
@@ -37,28 +41,50 @@ function ReviewQueue({ companyId, mayManageAliases }) {
     } finally {
       setBusy(false);
     }
-  }, [companyId]);
+  }, [companyId, ignored]);
 
   useEffect(() => { load(); }, [load]);
 
+  async function changeQueue(id) {
+    setPendingId(id);
+    setError("");
+    try {
+      await emailReceiptRequest(companyId, ignored ? "restore" : "ignore", { id });
+      setDrafts(previous => previous.filter(draft => draft.id !== id));
+      refreshReceiptReviewCount();
+      toast.success(ignored ? "Receipt restored to reconciliation." : "Receipt moved to Ignored Receipts.");
+    } catch (problem) {
+      setError(userFacingErrorMessage(problem, ignored ? "Could not restore the emailed receipt." : "Could not ignore the emailed receipt."));
+    } finally {
+      setPendingId("");
+    }
+  }
+
   return (
     <>
-      <WorkspaceHeader title="Receipt Reconciliation" backLink={{ to: "/company/receipts", label: "Receipts" }}
+      <WorkspaceHeader title={ignored ? "Ignored Receipts" : "Receipt Reconciliation"}
+        backLink={ignored ? { to: receiptReviewPath, label: "Receipt Reconciliation" } : { to: "/company/receipts", label: "Receipts" }}
         actions={<>
-          {mayManageAliases && <Link className={emailReceiptButton} to={technicianAliasesPath}>Manage Technician Aliases</Link>}
-          <button type="button" className={emailReceiptButton} onClick={() => { load(); refreshReceiptReviewCount(); }} disabled={busy}>Refresh</button>
+          {!ignored && <Link className={emailReceiptButton} to={ignoredReceiptReviewPath}>Ignored Receipts</Link>}
+          {!ignored && canUpdateReceipts && <Link className={emailReceiptButton} to={technicianAliasesPath}>Manage Technician Aliases</Link>}
+          <button type="button" className={emailReceiptButton} onClick={() => { load(); refreshReceiptReviewCount(); }} disabled={busy || Boolean(pendingId)}>Refresh</button>
         </>} />
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {busy && <p role="status" className="text-sm text-slate-600">Loading receipts…</p>}
-      {!busy && !error && drafts.length === 0 && <p className="rounded-lg border border-slate-200 bg-white p-5 text-slate-600">No emailed receipts to review.</p>}
+      {!busy && drafts.length === 0 && <p className="rounded-lg border border-slate-200 bg-white p-5 text-slate-600">
+        {ignored ? "No ignored receipts." : "No emailed receipts to review."}
+      </p>}
       {drafts.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-700">
-              <tr>{["Invoice", "Technician", "Total", "Status"].map((label) => <th key={label} scope="col" className="px-4 py-3">{label}</th>)}</tr>
+              <tr>{["Invoice", "Technician", "Total", ignored ? "Ignored on" : "Status"].map((label) => <th key={label} scope="col" className="px-4 py-3">{label}</th>)}
+                {canUpdateReceipts && <th scope="col" className="sr-only">Actions</th>}
+              </tr>
             </thead>
             <tbody>
-              {[...drafts].sort((first, second) => sourceTime(second.receivedAt) - sourceTime(first.receivedAt)).map((draft) => (
+              {[...drafts].sort((first, second) => sourceTime(ignored ? second.ignoredAt : second.receivedAt)
+                - sourceTime(ignored ? first.ignoredAt : first.receivedAt)).map((draft) => (
                 <tr key={draft.id} className="border-b border-slate-100 last:border-0">
                   <td className="px-4 py-3">
                     <Link className="font-semibold text-blue-800 underline" to={receiptReviewPath + "/" + draft.id}>
@@ -69,20 +95,27 @@ function ReviewQueue({ companyId, mayManageAliases }) {
                   <td className="px-4 py-3">{draft.technician || draft.poValue || "—"}</td>
                   <td className="px-4 py-3">{draft.total ? "$" + draft.total : "—"}</td>
                   <td className="min-w-56 px-4 py-3">
-                    {draft.reasons.length ? (
+                    {ignored ? sourceDate(draft.ignoredAt) || "—" : draft.reasons.length ? (
                       <>
                         <p className="font-semibold text-amber-800">Needs Review</p>
                         <p className="text-xs text-slate-600">{draft.reasons.join(" · ")}</p>
                       </>
                     ) : <p className="font-semibold text-emerald-800">Ready to Save</p>}
                   </td>
+                  {canUpdateReceipts && <td className="px-4 py-3 text-right">
+                    <button type="button" className={emailReceiptButton} disabled={busy || Boolean(pendingId)}
+                      aria-label={`${ignored ? "Restore" : "Ignore"} receipt ${draft.number || draft.subject || ""}`.trim()}
+                      onClick={() => changeQueue(draft.id)}>
+                      {pendingId === draft.id ? "Updating…" : ignored ? "Restore to Review" : "Ignore"}
+                    </button>
+                  </td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      {cursor && <button type="button" className={emailReceiptButton} onClick={() => load(cursor)} disabled={busy}>Load more</button>}
+      {cursor && <button type="button" className={emailReceiptButton} onClick={() => load(cursor)} disabled={busy || Boolean(pendingId)}>Load more</button>}
     </>
   );
 }
@@ -124,6 +157,7 @@ function ReceiptDraft({ companyId, id }) {
   const [attachments, setAttachments] = useState({});
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [moving, setMoving] = useState(false);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -214,7 +248,7 @@ function ReceiptDraft({ companyId, id }) {
         total: parsed.total || previous.total,
         confirmTotals: false,
         lines: parsed.lines.map((line) => editableLine({
-          sku: line.sku, name: line.name || line.description || line.sku, quantity: String(line.quantity),
+          sku: line.sku, name: line.name || line.description || line.sku, description: line.description, quantity: String(line.quantity),
           uom: line.uom, lotSerial: line.lotSerial, price: String(line.unitPrice ?? ""), amount: String(line.amount ?? ""),
           taxable: line.taxable,
         })),
@@ -229,12 +263,12 @@ function ReceiptDraft({ companyId, id }) {
 
   async function save(event) {
     event.preventDefault();
-    if (saving || attachmentBusy || catalogBusy || hasAlphaCreditAmounts(draft, draft.lines)) return;
+    if (saving || moving || attachmentBusy || catalogBusy || !data.maySave || hasAlphaCreditAmounts(draft, draft.lines)) return;
     setSaving(true);
     setError("");
     try {
       const result = await emailReceiptRequest(companyId, "save", {
-        id, draft: { ...draft, lines: draft.lines.map(({ clientId, ...line }) => line) },
+        id, draft: { ...draft, lines: draft.lines.map(({ clientId, invoicePrice, invoiceLotSerial, ...line }) => line) },
         vendorId, techId, remember, confirmNoTechnician: noTechnician,
       });
       refreshReceiptReviewCount();
@@ -247,16 +281,35 @@ function ReceiptDraft({ companyId, id }) {
     }
   }
 
+  const ignored = data?.status === "ignored";
+  async function changeQueue() {
+    setMoving(true);
+    setError("");
+    try {
+      await emailReceiptRequest(companyId, ignored ? "restore" : "ignore", { id });
+      refreshReceiptReviewCount();
+      toast.success(ignored ? "Receipt restored to reconciliation." : "Receipt moved to Ignored Receipts.");
+      navigate(ignored ? ignoredReceiptReviewPath : receiptReviewPath, { replace: true });
+    } catch (problem) {
+      setError(userFacingErrorMessage(problem, ignored ? "Could not restore the emailed receipt." : "Could not ignore the emailed receipt."));
+      setMoving(false);
+    }
+  }
+
   const creditReview = draft && hasAlphaCreditAmounts(draft, draft.lines);
-  const readOnly = saving || catalogBusy || !data?.maySave;
+  const readOnly = saving || moving || catalogBusy || !data?.maySave;
   const sourceEmail = data && (
-    <SourceEmail data={data} attachments={attachments} attachmentBusy={attachmentBusy || catalogBusy || saving}
+    <SourceEmail data={data} attachments={attachments} attachmentBusy={attachmentBusy || catalogBusy || saving || moving}
       requestAttachment={(index) => loadAttachment(index, false)} applyPdf={(index) => loadAttachment(index, true)} />
   );
 
   return (
-    <AlphaReceiptWorkspace title={data?.number ? "Review " + data.number : "Review emailed receipt"}
-      backLink={{ to: receiptReviewPath, label: "Receipt Reconciliation" }}>
+    <AlphaReceiptWorkspace title={data?.number ? `${ignored ? "Ignored" : "Review"} ${data.number}` : "Review emailed receipt"}
+      backLink={ignored ? { to: ignoredReceiptReviewPath, label: "Ignored Receipts" } : { to: receiptReviewPath, label: "Receipt Reconciliation" }}
+      actions={data?.mayIgnore && <button type="button" className={emailReceiptButton}
+        disabled={moving || saving || catalogBusy || attachmentBusy} onClick={changeQueue}>
+        {moving ? "Updating…" : ignored ? "Restore to Review" : "Ignore Receipt"}
+      </button>}>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {notice && <p role="status" className="text-sm text-slate-700">{notice}</p>}
       {!data && !error && <p role="status" className="text-sm text-slate-600">Opening receipt…</p>}
@@ -268,7 +321,14 @@ function ReceiptDraft({ companyId, id }) {
           </section>
         </div>
       )}
-      {data && draft && !data.receiptId && (
+      {ignored && <div className={alphaReceiptColumns}>
+        {sourceEmail}
+        <section className={alphaReceiptPanel}>
+          <h2 className="text-lg font-bold text-slate-900">Ignored Receipt</h2>
+          <p className="mt-2 text-sm text-slate-600">{[data.date, data.total && "$" + data.total].filter(Boolean).join(" · ")}</p>
+        </section>
+      </div>}
+      {data && draft && !data.receiptId && !ignored && (
         <>
           {creditReview && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
@@ -374,7 +434,7 @@ function ReceiptDraft({ companyId, id }) {
   );
 }
 
-export default function EmailReceiptReview() {
+export default function EmailReceiptReview({ ignored = false }) {
   const { recentlySelectedCompany, emailWorkflowFlags } = useContext(Context);
   const { can, permissionsReady } = useCompanyPermissions();
   const { draftId } = useParams();
@@ -385,7 +445,7 @@ export default function EmailReceiptReview() {
   if (draftId) return <ReceiptDraft key={recentlySelectedCompany + "/" + draftId} companyId={recentlySelectedCompany} id={draftId} />;
   return (
     <div className="space-y-4 bg-slate-50 p-4 text-slate-900 sm:p-6">
-      <ReviewQueue key={recentlySelectedCompany} companyId={recentlySelectedCompany} mayManageAliases={can("104")} />
+      <ReviewQueue key={`${recentlySelectedCompany}/${ignored}`} companyId={recentlySelectedCompany} canUpdateReceipts={can("104")} ignored={ignored} />
     </div>
   );
 }

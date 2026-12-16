@@ -355,7 +355,7 @@ const ClientBilling = () => {
                     <tr key={invoice.id} className="hover:bg-slate-50">
                       <td className="px-5 py-4">
                         <p className="font-semibold text-slate-950">{invoice.invoiceNumber || 'Invoice'}</p>
-                        <p className="mt-1 text-xs text-slate-500">Due {formatDate(invoice.dueDate)}</p>
+                        <p className="mt-1 text-xs text-slate-500">{invoice.scheduledAutopayDate ? `Autopay ${invoice.scheduledAutopayDate}` : `Due ${formatDate(invoice.dueDate)}`}</p>
                       </td>
                       <td className="px-5 py-4 text-slate-700">{invoice.companyName || 'Pool company'}</td>
                       <td className="px-5 py-4 font-semibold text-slate-950">{formatCurrency(invoice.totalAmountCents)}</td>

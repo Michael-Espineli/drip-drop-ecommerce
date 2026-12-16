@@ -19,6 +19,7 @@ import { EQUIPMENT_STATUS, EQUIPMENT_STATUS_OPTIONS } from '../../../utils/model
 import { Context } from "../../../context/AuthContext";
 import { format } from 'date-fns';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import { PART_APPROVALS_PERMISSION_ID } from '../../../utils/companyPermissions';
 import { displayRecordReference, linkedReferenceText } from '../../../utils/displayReferences';
 import {
   buildCompanyRepairRequestPhotoPath,
@@ -40,6 +41,8 @@ import PartApprovalCreateModal from '../partApprovals/PartApprovalCreateModal';
 import CreateJobFlowLauncher from '../jobs/CreateJobFlowLauncher';
 import RepairRequestPriority from '../../../components/RepairRequestPriority';
 import { getIssuePriorityLabel } from '../../../utils/models/JobPlan';
+
+const partApprovalDetailPath = (id) => `/company/part-approvals?approvalId=${encodeURIComponent(id)}`;
 
 const RepairRequestDetailView = () => {
   const { recentlySelectedCompany, dataBaseUser, user } = useContext(Context);
@@ -169,7 +172,6 @@ const RepairRequestDetailView = () => {
   }, [repairRequest]);
 
   const partApprovalDefaultForm = useMemo(() => ({
-    mode: "manual",
     description: repairRequest?.description || "",
     quantity: "1",
   }), [repairRequest?.description]);
@@ -893,7 +895,8 @@ const RepairRequestDetailView = () => {
   const connectedJobIds = new Set(jobIds);
   const connectableJobs = availableJobs.filter((job) => !connectedJobIds.has(job.id));
   const availableJobsById = new Map(availableJobs.map((job) => [job.id, job]));
-  const partApprovalIds = repairRequest.partApprovalIds || [];
+  const partApprovalIds = [...new Set([...(repairRequest.partApprovalIds || []), repairRequest.lastPartApprovalId].filter(Boolean))];
+  const latestPartApprovalId = repairRequest.lastPartApprovalId || partApprovalIds[partApprovalIds.length - 1];
   const openCommentsCount = comments.filter((comment) => !comment.resolved).length;
   const commentFilters = ["All", "Open", "Resolved"];
 
@@ -905,7 +908,12 @@ const RepairRequestDetailView = () => {
           eyebrow="Company operations"
           description={`${displayRepairRequestStatus(repairRequest.status)} request`}
           backLink={{ to: "/company/repair-requests", label: "Back to Repair Requests" }}
-          actions={
+          actions={<>
+            {latestPartApprovalId && can(PART_APPROVALS_PERMISSION_ID) && (
+              <Link to={partApprovalDetailPath(latestPartApprovalId)} className="workspace-button">
+                {partApprovalIds.length > 1 ? "View Latest Part Approval" : "View Part Approval"}
+              </Link>
+            )}
             <ShareItemButton
               type="repairRequest"
               recordId={repairRequestId}
@@ -917,7 +925,7 @@ const RepairRequestDetailView = () => {
               collectionPath={sourcePath === "homeowner" ? "homeownerRepairRequests" : `companies/${recentlySelectedCompany}/repairRequests`}
               webPath={`/company/repair-requests/detail/${repairRequestId}`}
             />
-          }
+          </>}
         />
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -1174,7 +1182,7 @@ const RepairRequestDetailView = () => {
                       {partApprovalIds.map((id) => (
                         <Link
                           key={id}
-                          to="/company/part-approvals"
+                          to={partApprovalDetailPath(id)}
                           className="block text-emerald-700 hover:underline font-medium"
                         >
                           {linkedReferenceText("Part Approval", id)}

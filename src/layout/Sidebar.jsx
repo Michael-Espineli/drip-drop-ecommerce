@@ -4,6 +4,7 @@ import { getCompanyPermissionIds } from "../utils/companyPermissionAccess";
 import { Link, useLocation } from 'react-router-dom';
 import { Context } from '../context/AuthContext';
 import { usePurchaseActionCounts } from '../context/PurchaseActionCounts';
+import { companyBillingNav } from '../navigation/allNav';
 import { COMPANY_PINNED_CATEGORY, getNav } from '../navigation/index';
 import { canShowCompanyNavigationItem, splitSidebarNavigation } from '../navigation/companyNavigationPreferences';
 import NavigationOrderDialog from '../components/navigation/NavigationOrderDialog';
@@ -37,6 +38,14 @@ import {
 } from '../utils/jobStatusFilters';
 import { isWorkOfferRecord } from '../utils/workOffers';
 import { isPartApprovalPending } from '../utils/partApprovalShopping';
+import { SalesAgreementStatus, salesCollectionNames } from '../utils/models/Sales';
+import { AgreementBillingType, getAgreementBillingType, normalizeSalesStatusKey } from '../utils/sales/agreementRouting';
+import { loadServiceStops, SERVICE_STOPS_PATH, UNFINISHED_STOPS_PATH } from '../utils/serviceStops/serviceStopList';
+
+const serviceAgreementsNavItem = companyBillingNav.find((item) => item.path === '/company/sales/agreements');
+const unfinishedStopsPath = UNFINISHED_STOPS_PATH.toLowerCase();
+const unfinishedStopsPermissions = getCompanyPermissionIds({ path: UNFINISHED_STOPS_PATH });
+const MAX_BADGE_COUNT = 99;
 
 const normalizeBookmarkPaths = (savedBookmarks) => (
     Array.isArray(savedBookmarks)
@@ -101,9 +110,21 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
     const auth = getAuth();
     const { role, recentlySelectedCompany, user, dataBaseUser, companyUserAccess, companyRoleLoading, companyRoleLoaded, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
     const { pathname } = useLocation();
+    const normalizedPathname = pathname.toLowerCase();
     const { receiptReviewCount, standaloneInvoiceCount } = usePurchaseActionCounts();
     const [navItemsByCategory, setNavItemsByCategory] = useState({});
     const [counts, setCounts] = useState({ leads: 0, messages: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
+    const [draftServiceAgreementCount, setDraftServiceAgreementCount] = useState(0);
+    const [unfinishedStopsBadge, setUnfinishedStopsBadge] = useState(null);
+    const userId = user?.uid;
+    const canCountDraftServiceAgreements = role === 'Company' && companyRoleLoaded &&
+        canShowCompanyNavigationItem(serviceAgreementsNavItem, {
+            companyRoleLoaded, companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled,
+        });
+    const canCountUnfinishedStops = role === 'Company' && companyRoleLoaded && !companyRoleLoading &&
+        unfinishedStopsPermissions.some(hasCompanyPermission);
+    // Refresh after service stop navigation so returning from a stop picks up changes.
+    const serviceStopPage = normalizedPathname.startsWith(SERVICE_STOPS_PATH.toLowerCase()) ? normalizedPathname : '';
     const [isNavigationEditorOpen, setIsNavigationEditorOpen] = useState(false);
     const [isAllTheRestOpen, setIsAllTheRestOpen] = useState(false);
     const { main: mainNavItemsByCategory, allTheRest: allTheRestItems } = splitSidebarNavigation(
@@ -170,6 +191,35 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
             setNavItemsByCategory(filteredNavs);
         }
     }, [role, dataBaseUser, recentlySelectedCompany, companyRoleLoaded, companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled]);
+
+    useEffect(() => {
+        setDraftServiceAgreementCount(0);
+        if (!recentlySelectedCompany || !userId || !canCountDraftServiceAgreements) return;
+
+        let cancelled = false;
+        const unsubscribe = onSnapshot(
+            query(collection(db, salesCollectionNames.agreements), where('companyId', '==', recentlySelectedCompany)),
+            (snapshot) => {
+                if (cancelled) return;
+                const drafts = snapshot.docs.filter((agreementDoc) => {
+                    const agreement = agreementDoc.data();
+                    return normalizeSalesStatusKey(agreement.status) === SalesAgreementStatus.draft &&
+                        getAgreementBillingType(agreement) === AgreementBillingType.recurring;
+                });
+                setDraftServiceAgreementCount(drafts.length);
+            },
+            (error) => {
+                if (cancelled) return;
+                console.error('Error loading draft service agreement count:', error);
+                setDraftServiceAgreementCount(0);
+            }
+        );
+
+        return () => {
+            cancelled = true;
+            unsubscribe();
+        };
+    }, [recentlySelectedCompany, userId, canCountDraftServiceAgreements]);
 
     useEffect(() => {
         if (!recentlySelectedCompany || !user || !companyRoleLoaded || companyRoleLoading) {
@@ -436,6 +486,42 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
         };
     }, [recentlySelectedCompany, user, dataBaseUser, companyRoleLoaded, companyRoleLoading, companyUserAccess, featureFlagsLoaded, isFeatureEnabled, hasCompanyPermission]);
 
+    useEffect(() => {
+        if (!recentlySelectedCompany || !userId || !canCountUnfinishedStops) {
+            setUnfinishedStopsBadge(null);
+            return;
+        }
+
+        let active = true;
+        let loading = false;
+        let paused = false;
+        const refresh = async () => {
+            if (!active || loading || paused) return;
+            loading = true;
+            try {
+                const stops = await loadServiceStops(db, recentlySelectedCompany, {
+                    isActive: () => active,
+                    maxRows: MAX_BADGE_COUNT + 1,
+                });
+                if (active) setUnfinishedStopsBadge({ companyId: recentlySelectedCompany, userId, count: stops.length });
+            } catch (error) {
+                if (!active) return;
+                paused = isFirestorePermissionDenied(error) || isFirebaseClientStorageError(error);
+                setUnfinishedStopsBadge(null);
+                console.error('Error loading unfinished stop count:', error);
+            } finally {
+                loading = false;
+            }
+        };
+
+        refresh();
+        const removeForegroundRefresh = listenForForegroundRefresh(refresh);
+        return () => {
+            active = false;
+            removeForegroundRefresh();
+        };
+    }, [recentlySelectedCompany, userId, canCountUnfinishedStops, serviceStopPage]);
+
     const logout = async () => {
         try {
             await signOut(auth);
@@ -458,22 +544,28 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
         '/company/migration/skimmer-previous-dosages-upload',
         '/company/migration/performance-history-import',
     ]);
-    const normalizedPathname = pathname.toLowerCase();
     const settingsFooterIsActive = (
         normalizedPathname.startsWith(settingsFooterPath) ||
         settingsFooterUploadPaths.has(normalizedPathname)
     );
     const showSettingsFooterLink = role === 'Company' && companyRoleLoaded && !companyRoleLoading &&
         getCompanyPermissionIds({ path: settingsFooterPath }).some(hasCompanyPermission);
+    const unfinishedStopCount = canCountUnfinishedStops && unfinishedStopsBadge &&
+        unfinishedStopsBadge.companyId === recentlySelectedCompany && unfinishedStopsBadge.userId === userId
+        ? unfinishedStopsBadge.count : 0;
 
     const renderNavigationItem = (item, sectionKey) => {
         const path = item.path.toLowerCase();
         const isActive = normalizedPathname === path;
         const isReceipts = path === '/company/receipts';
         const isPurchases = path === '/company/purchased-items';
+        const isServiceAgreements = path === serviceAgreementsNavItem.path;
+        const isUnfinishedStops = path === unfinishedStopsPath;
         const count =
             isReceipts ? receiptReviewCount
             : isPurchases ? standaloneInvoiceCount
+            : isServiceAgreements ? draftServiceAgreementCount
+            : isUnfinishedStops ? unfinishedStopCount
             : item.title === 'Leads'
                 ? counts.leads
                 : item.title === 'Messages'
@@ -495,6 +587,12 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
                                         : item.title === 'Equipment'
                                             ? counts.equipmentMaintenance
                                         : 0;
+        const badgeText = count > MAX_BADGE_COUNT ? `${MAX_BADGE_COUNT}+` : count;
+        const countLabel = isReceipts ? `${count} to reconcile`
+            : isPurchases ? `${count} awaiting invoice`
+            : isServiceAgreements ? `${count} draft service agreement${count === 1 ? '' : 's'}`
+            : isUnfinishedStops ? `${badgeText} unfinished stop${count === 1 ? '' : 's'}`
+            : undefined;
 
         return (
             <li key={`${sectionKey}-${item.path}-${item.title}`}>
@@ -506,9 +604,9 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
                     <span className={isCollapsed ? 'lg:hidden' : ''}>{item.title}</span>
                     {count > 0 && (
                         <span
-                            aria-label={isReceipts ? `${count} to reconcile` : isPurchases ? `${count} awaiting invoice` : undefined}
-                            className={`app-sidebar-count ml-auto rounded-full px-2.5 py-0.5 text-xs font-semibold ${isReceipts || isPurchases || ['Repair Requests', 'Equipment', 'Part Approvals'].includes(item.title) ? 'app-sidebar-count-attention' : item.title === 'Messages' ? 'app-sidebar-count-unread' : ''} ${isCollapsed ? 'lg:absolute lg:-right-1 lg:-top-1 lg:ml-0 lg:flex lg:h-[1.125rem] lg:min-w-[1.125rem] lg:items-center lg:justify-center lg:px-1 lg:text-[0.625rem]' : ''}`}>
-                            {count > 99 ? '99+' : count}
+                            aria-label={countLabel}
+                            className={`app-sidebar-count ml-auto rounded-full px-2.5 py-0.5 text-xs font-semibold ${isReceipts || isPurchases || isServiceAgreements || isUnfinishedStops || ['Repair Requests', 'Equipment', 'Part Approvals'].includes(item.title) ? 'app-sidebar-count-attention' : item.title === 'Messages' ? 'app-sidebar-count-unread' : ''} ${isCollapsed ? 'lg:absolute lg:-right-1 lg:-top-1 lg:ml-0 lg:flex lg:h-[1.125rem] lg:min-w-[1.125rem] lg:items-center lg:justify-center lg:px-1 lg:text-[0.625rem]' : ''}`}>
+                            {badgeText}
                         </span>
                     )}
                 </Link>

@@ -746,37 +746,16 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
         setAcceptingAgreement(true);
 
         try {
-            if (linkedAgreement.onboardingWorkflowVersion === 1) {
-                const authPayload = await getCallableAuthPayload();
-                await httpsCallable(functions, 'acceptSalesServiceAgreement')({...authPayload,
-                    agreementId: linkedAgreement.id, companyId: recentlySelectedCompany,
-                    acceptanceSource: 'customerOffline', acceptanceNote: 'Office recorded customer acceptance from the lead.',
-                    acceptedByName: actorName, signatureName: actorName, acceptedTerms: true, acceptedPricing: true,
-                    acceptedAutopayNotice: true, createBillingSubscription: false});
-                setLinkedAgreement(current => ({...current, status: SalesAgreementStatus.accepted}));
-                if (completeLead) setLead(current => ({...current, status: 'Completed', leadStatus: 'Completed'}));
-                toast.success('Agreement accepted. Billing and service setup are still checked separately.');
-                return true;
-            }
-            const acceptancePayload = {
-                status: SalesAgreementStatus.accepted,
-                acceptedAt: serverTimestamp(),
-                acceptedByUserId: user?.uid || user?.id || '',
-                acceptedByUserName: actorName,
-                acceptedByEmail: user?.email || dataBaseUser?.email || '',
-                acceptedSource: 'customerOffline',
-                acceptedNote: completeLead
-                    ? 'Marked accepted from the linked lead.'
-                    : 'Marked accepted while completing the linked lead.',
-                statusChangedAt: serverTimestamp(),
-                statusChangedByUserId: user?.uid || user?.id || '',
-                statusChangedByUserName: actorName,
-                statusChangeReason: 'Agreement manually accepted from the linked lead.',
-                updatedAt: serverTimestamp(),
-            };
-            const updates = [
-                updateDoc(doc(db, salesCollectionNames.agreements, linkedAgreement.id), acceptancePayload),
-            ];
+            const authPayload = await getCallableAuthPayload();
+            const { data } = await httpsCallable(functions, 'acceptSalesServiceAgreement')({
+                ...authPayload,
+                agreementId: linkedAgreement.id, companyId: recentlySelectedCompany,
+                acceptanceSource: 'customerOffline', acceptanceNote: 'Office recorded customer acceptance from the lead.',
+                acceptedByName: actorName, signatureName: actorName, acceptedTerms: true, acceptedPricing: true,
+                acceptedAutopayNotice: true, customerBillingPreference: 'requestInvoice',
+                completeLinkedLead: completeLead,
+            });
+            const updates = [];
 
             if (estimateVisit?.id) {
                 updates.push(updateDoc(doc(db, 'companies', recentlySelectedCompany, 'serviceStops', estimateVisit.id), {
@@ -815,6 +794,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                     acceptedByUserName: actorName,
                     acceptedByEmail: user?.email || dataBaseUser?.email || '',
                     acceptedSource: 'customerOffline',
+                    billingSubscriptionId: data?.billingSubscriptionId || current.billingSubscriptionId || '',
                 }
                 : current);
             setLead((current) => current

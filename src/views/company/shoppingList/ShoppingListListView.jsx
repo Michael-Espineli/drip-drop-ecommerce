@@ -15,7 +15,7 @@ import toast from "react-hot-toast";
 import { db, functions, storage } from "../../../utils/config";
 import { Context } from "../../../context/AuthContext";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
-import { format } from "date-fns";
+import { endOfDay, format, startOfDay, subDays } from "date-fns";
 import { appConfirm } from "../../../utils/appDialog";
 import { getCallableAuthPayload } from "../../../utils/callableAuth";
 import { userFacingErrorMessage } from "../../../utils/permissionErrors";
@@ -50,12 +50,14 @@ import {
     isShoppingItemFromPartApproval,
 } from "../../../utils/shoppingListDelete";
 import { compareCompanyUsersByName, getCompanyUserDisplayName } from "../../../utils/companyUsers";
+import { normalizeDateValue } from "../../../utils/customerLocationData";
 import { getProductDisplayName } from "../../../utils/productCatalog";
 
 const statusOptions = SHOPPING_LIST_STATUS_OPTIONS;
 const recentActiveStatuses = [SHOPPING_LIST_STATUS.needToPurchase, SHOPPING_LIST_STATUS.purchased];
 const defaultVisibleStatuses = [SHOPPING_LIST_STATUS.needToPurchase];
 const recentShoppingItemLimit = 60;
+const shoppingHistoryDays = 30;
 const statusQuickFilters = [
     { label: "Need to Purchase", statuses: [SHOPPING_LIST_STATUS.needToPurchase], presetValue: "needToPurchase" },
     { label: "Purchased", statuses: [SHOPPING_LIST_STATUS.purchased], presetValue: "purchased" },
@@ -76,8 +78,18 @@ const viewPresetOptions = [
     { value: "recentActive", label: "Recent Active", statuses: recentActiveStatuses, limit: recentShoppingItemLimit },
     { value: "allActive", label: "All Active", statuses: recentActiveStatuses },
     { value: "needToPurchase", label: "Need to Purchase", statuses: [SHOPPING_LIST_STATUS.needToPurchase] },
-    { value: "purchased", label: "Purchased", statuses: [SHOPPING_LIST_STATUS.purchased] },
-    { value: "installed", label: "Installed", statuses: [SHOPPING_LIST_STATUS.installed] },
+    {
+        value: "purchased",
+        label: "Purchased",
+        statuses: [SHOPPING_LIST_STATUS.purchased],
+        historyDateMillis: (item) => item.purchaseDateMillis || item.purchasedAtMillis,
+    },
+    {
+        value: "installed",
+        label: "Installed",
+        statuses: [SHOPPING_LIST_STATUS.installed],
+        historyDateMillis: (item) => item.installedAtMillis,
+    },
     { value: "invoiced", label: "Invoiced", statuses: [SHOPPING_LIST_INVOICED_STATUS] },
     { value: "allStatuses", label: "All Statuses", statuses: statusOptions },
     { value: "custom", label: "Custom Filters", statuses: null },
@@ -94,23 +106,12 @@ const canMarkItemPurchased = (item) => (!item.invoiced || shoppingBillingIsRecor
     !["cancelled", "canceled", "returned"].includes(normalizeShoppingListStatus(item.status)) &&
     shoppingItemIsReadyToPurchase(item);
 
-const timestampToDate = (value) => {
-    if (value?.toDate) return value.toDate();
-    if (value instanceof Date) return value;
-    return null;
-};
-
-const dateToMillis = (value) => {
-    const date = timestampToDate(value);
-    if (date) return date.getTime();
-    if (typeof value === "number") return value;
-    return 0;
-};
+const dateToMillis = (value) => normalizeDateValue(value)?.getTime() || 0;
 
 const buildPurchasedItemOption = (docSnap) => {
     const data = docSnap.data();
     const id = data.id || docSnap.id;
-    const date = timestampToDate(data.date || data.datePurchased || data.createdAt);
+    const date = normalizeDateValue(data.date || data.datePurchased || data.createdAt);
     const dateLabel = date ? format(date, "MM/dd/yyyy") : "";
     const name = data.name || data.dbItemName || data.itemName || "Purchased Item";
     const techName = data.techName || data.userName || data.purchaserName || "";
@@ -295,6 +296,7 @@ const ShoppingListListView = () => {
     const [search, setSearch] = useState("");
     const [categoryFilter, setCategoryFilter] = useState("All");
     const [viewPreset, setViewPreset] = useState("needToPurchase");
+    const [showAllHistory, setShowAllHistory] = useState(false);
     const [selectedStatuses, setSelectedStatuses] = useState(defaultVisibleStatuses);
     const [sortOption, setSortOption] = useState("recentActivityDesc");
 
@@ -346,13 +348,13 @@ const ShoppingListListView = () => {
 
             const list = querySnapshot.docs.map((docSnap) => {
                 const data = docSnap.data();
-                const purchasedDate = data.datePurchased?.toDate
-                    ? data.datePurchased.toDate()
-                    : null;
+                const purchasedDate = normalizeDateValue(data.datePurchased);
+                const purchaseDateMillis = purchasedDate?.getTime() || 0;
+                const purchasedAtMillis = dateToMillis(data.purchasedAt);
                 const activityDateMillis =
                     dateToMillis(data.updatedAt) ||
-                    dateToMillis(data.purchasedAt) ||
-                    dateToMillis(data.datePurchased) ||
+                    purchasedAtMillis ||
+                    purchaseDateMillis ||
                     dateToMillis(data.createdAt);
 
                 return {
@@ -369,6 +371,10 @@ const ShoppingListListView = () => {
                     description: data.description || "",
                     datePurchased: purchasedDate ? format(purchasedDate, "MM / d / yyyy") : "",
                     datePurchasedInput: purchasedDate ? format(purchasedDate, "yyyy-MM-dd") : "",
+                    purchaseDateMillis,
+                    purchasedAtMillis,
+                    installedAtMillis: dateToMillis(data.installedAt),
+                    actionDateMillis: dateToMillis(data.actionDate),
                     quantity: data.quantity || "",
                     jobId: data.jobId || "",
                     jobName: data.jobName || data.jobInternalId || "",
@@ -615,6 +621,7 @@ const ShoppingListListView = () => {
         if (!preset) return;
 
         setViewPreset(preset.value);
+        setShowAllHistory(false);
         if (preset.statuses) {
             setSelectedStatuses(preset.statuses);
         }
@@ -763,7 +770,7 @@ const ShoppingListListView = () => {
     const updateShoppingItemPurchasedConnection = (shoppingItemId, purchasedItemId, updates = {}) => {
         setShoppingList((prev) => prev.map((item) => {
             if (item.id !== shoppingItemId) return item;
-            const nextItem = { ...item, purchasedItem: purchasedItemId, ...updates };
+            const nextItem = { ...item, purchasedItem: purchasedItemId, ...updates, activityDateMillis: Date.now() };
             return {
                 ...nextItem,
                 forPrimary: buildForPrimary(nextItem),
@@ -894,7 +901,7 @@ const ShoppingListListView = () => {
                 const snapshot = await transaction.get(itemRef);
                 const current = snapshot.data();
                 if (!current || !canMarkItemPurchased(current)) return null;
-                const date = timestampToDate(current.datePurchased) || timestampToDate(current.purchasedAt) || now.toDate();
+                const date = normalizeDateValue(current.datePurchased) || normalizeDateValue(current.purchasedAt) || now.toDate();
                 const purchaserId = current.purchaserId || actorId;
                 const purchaserName = current.purchaserName || companyUserOptions.find((option) => option.id === purchaserId)?.userName ||
                     (purchaserId === actorId ? actorName : "");
@@ -911,7 +918,7 @@ const ShoppingListListView = () => {
                     updatedAt: serverTimestamp(),
                 });
 
-                return { date, purchaserId, purchaserName };
+                return { date, purchaserId, purchaserName, purchasedAtMillis: dateToMillis(current.purchasedAt) || now.toMillis() };
             });
 
             if (!purchase) {
@@ -924,6 +931,8 @@ const ShoppingListListView = () => {
                 status: SHOPPING_LIST_STATUS.purchased,
                 datePurchased: format(purchase.date, "MM / d / yyyy"),
                 datePurchasedInput: format(purchase.date, "yyyy-MM-dd"),
+                purchaseDateMillis: purchase.date.getTime(),
+                purchasedAtMillis: purchase.purchasedAtMillis,
                 purchaserId: purchase.purchaserId,
                 purchaserName: purchase.purchaserName,
                 activityDateMillis: now.toMillis(),
@@ -1023,6 +1032,7 @@ const ShoppingListListView = () => {
                     ...payload,
                     ...syncedShoppingPayload,
                     ...automationShoppingPayload,
+                    activityDateMillis: payload.updatedAt.toMillis(),
                 };
 
                 return {
@@ -1176,6 +1186,8 @@ const ShoppingListListView = () => {
                     ...automationShoppingPayload,
                     datePurchased: purchasedDate ? format(purchasedDate, "MM / d / yyyy") : "",
                     datePurchasedInput: editForm.datePurchasedInput || "",
+                    purchaseDateMillis: purchasedDate?.getTime() || 0,
+                    activityDateMillis: payload.updatedAt.toMillis(),
                 };
 
                 return {
@@ -1201,6 +1213,11 @@ const ShoppingListListView = () => {
 
     const filteredMatches = useMemo(() => {
         const searchText = search.toLowerCase().trim();
+        const historyDateMillis = activeViewPreset.historyDateMillis;
+        const limitHistory = historyDateMillis && !showAllHistory;
+        const today = new Date();
+        const historyStart = startOfDay(subDays(today, shoppingHistoryDays - 1)).getTime();
+        const historyEnd = endOfDay(today).getTime();
         const valueForSort = (item, key) => {
             switch (key) {
                 case "recentActivityDesc":
@@ -1241,7 +1258,11 @@ const ShoppingListListView = () => {
             const matchesStatus =
                 selectedStatuses.length > 0 && shoppingListStatusMatches(item.status, selectedStatuses);
 
-            return matchesSearch && matchesCategory && matchesStatus;
+            if (!matchesSearch || !matchesCategory || !matchesStatus) return false;
+            if (!limitHistory) return true;
+
+            const itemDate = historyDateMillis(item) || Math.max(item.actionDateMillis, item.activityDateMillis);
+            return itemDate >= historyStart && itemDate <= historyEnd;
         });
 
         return matches.sort((left, right) => {
@@ -1253,7 +1274,7 @@ const ShoppingListListView = () => {
             if (sortOption === "nameDesc" || sortOption === "datePurchasedDesc" || sortOption === "recentActivityDesc") return -result;
             return result;
         });
-    }, [shoppingList, search, categoryFilter, selectedStatuses, sortOption]);
+    }, [shoppingList, search, categoryFilter, selectedStatuses, sortOption, activeViewPreset, showAllHistory]);
 
     const filteredList = useMemo(() => {
         if (!activeViewPreset.limit) return filteredMatches;
@@ -1300,7 +1321,11 @@ const ShoppingListListView = () => {
                 />
 
                 <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
-                    <div className="grid grid-cols-1 gap-3 border-b border-slate-200 p-5 md:grid-cols-[minmax(0,1fr)_220px_auto] md:items-center">
+                    <div className={`grid grid-cols-1 gap-3 border-b border-slate-200 p-5 md:items-center ${
+                        activeViewPreset.historyDateMillis
+                            ? "md:grid-cols-[minmax(0,1fr)_180px_150px_auto]"
+                            : "md:grid-cols-[minmax(0,1fr)_220px_auto]"
+                    }`}>
                         <input
                             type="text"
                             value={search}
@@ -1322,6 +1347,18 @@ const ShoppingListListView = () => {
                                 </option>
                             ))}
                         </select>
+
+                        {activeViewPreset.historyDateMillis && (
+                            <select
+                                aria-label="Date range"
+                                value={showAllHistory ? "all" : "recent"}
+                                onChange={(event) => setShowAllHistory(event.target.value === "all")}
+                                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                            >
+                                <option value="recent">Last {shoppingHistoryDays} days</option>
+                                <option value="all">All dates</option>
+                            </select>
+                        )}
 
                         <button
                             type="button"

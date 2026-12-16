@@ -41,7 +41,7 @@ function newActiveRoute({companyId, workerId, workerName, dayKey, zone}) {
     vehicleLabel:'', vehiclePlate:'', vehicleKind:'', startTime:null, endTime:null, startMilage:null, endMilage:null, startMileage:null, endMileage:null };
 }
 function orderedRoute(route, stops) {
-  stops = stops.filter(stop => !stop.customerDeactivatedAt);
+  stops = stops.filter(stop => !stop.customerDeactivatedAt && !stop.agreementServiceHold);
   const byId = new Map(stops.map(s=>[s.id,s]));
   const orderIds = ids([...[...(route.order || [])].sort((a,b)=>Number(a.order||0)-Number(b.order||0)).map(v=>v.serviceStopId),...(route.serviceStopsIds || [])]);
   const ordered = [...orderIds.filter(id=>byId.has(id)),...stops.map(s=>s.id).filter(id=>!orderIds.includes(id))];

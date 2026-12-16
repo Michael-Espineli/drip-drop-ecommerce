@@ -164,9 +164,9 @@ function DispenserCard({ dispenser, stopId, canEdit, busy, onSave }) {
       <div className="flex flex-wrap gap-2">
         {stopId && <button className={BUTTON} onClick={() => setSelectedAction("observe")}>Record level or setting</button>}
         {stopId && stock.full > 0 && <button className={BUTTON} onClick={() => setSelectedAction("swap")}>Swap drum</button>}
-        {stopId && !openRequest && <button className={BUTTON} onClick={() => setSelectedAction("request")}>Request delivery</button>}
+        {(stopId || canEdit) && !openRequest && <button className={BUTTON} onClick={() => setSelectedAction("request")}>Request delivery</button>}
         {canEdit && !stopId && <button className={BUTTON} onClick={() => setSelectedAction("adjust")}>Adjust site stock</button>}
-        {canEdit && !stopId && openRequest && <button className={BUTTON} onClick={() => setSelectedAction("closeRequest")}>Close delivery request</button>}
+        {canEdit && !stopId && openRequest?.status === "requested" && <button className={BUTTON} onClick={() => setSelectedAction("closeRequest")}>Close delivery request</button>}
       </div>
       {selectedAction === "observe" && (
         <form key={`observe-${dispenser.revision}-${connection.revision}`} className="space-y-2" onSubmit={event => submit(event, values => save("observe", {

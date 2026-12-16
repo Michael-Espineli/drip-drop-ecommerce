@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { getDocs, onSnapshot } from 'firebase/firestore';
+import { getDocs, getDocsFromServer, onSnapshot } from 'firebase/firestore';
 import { getFilteredDocsCount, getServerCount, sumServerCounts, listenForForegroundRefresh } from '../utils/firestoreCounts';
 import { signOut } from 'firebase/auth';
 import { Context } from '../context/AuthContext';
@@ -26,7 +26,11 @@ jest.mock('firebase/firestore', () => ({
   query: (path, ...filters) => ({ path, filters }),
   where: (field, operator, value) => ({ field, operator, value }),
   orderBy: (field, direction) => ({ field, direction }),
+  documentId: () => '__name__',
+  limit: (size) => ({ size }),
+  startAfter: (cursor) => ({ cursor }),
   getDocs: jest.fn(async () => ({ docs: [] })),
+  getDocsFromServer: jest.fn(),
   onSnapshot: jest.fn(),
 }));
 jest.mock('../utils/firestoreCounts', () => ({
@@ -43,14 +47,22 @@ jest.mock('../views/company/purchases/emailReceiptApi', () => ({
 var mockShowPurchasing;
 jest.mock('../navigation/index', () => ({
   ...jest.requireActual('../navigation/index'),
-  getNav: () => ({ Operations: [
-    { path: '/company/part-approvals', title: 'Part Approvals', role: 'Company' },
-    { path: '/company/repair-requests', title: 'Repair Requests', role: 'Company' },
-    ...(mockShowPurchasing ? [
-      { path: '/company/receipts', title: 'Receipts', role: 'Company', permissionId: '100' },
-      { path: '/company/purchased-items', title: 'Purchased Items', role: 'Company', permissionId: '100' },
-    ] : []),
-  ] }),
+  getNav: (role) => ({
+    Operations: [
+      { path: '/company/part-approvals', title: 'Part Approvals', role: 'Company' },
+      { path: '/company/repair-requests', title: 'Repair Requests', role: 'Company' },
+      ...(mockShowPurchasing ? [
+        { path: '/company/receipts', title: 'Receipts', role: 'Company', permissionId: '100' },
+        { path: '/company/purchased-items', title: 'Purchased Items', role: 'Company', permissionId: '100' },
+      ] : []),
+    ],
+    Management: role === 'Company' ? jest.requireActual('../navigation/allNav').allNav.filter(
+      (item) => item.path === '/company/serviceStops/unfinished'
+    ) : [],
+    Finance: role === 'Company' ? jest.requireActual('../navigation/allNav').companyBillingNav.filter(
+      (item) => item.path === '/company/sales/agreements'
+    ) : [],
+  }),
 }));
 
 const context = {
@@ -70,6 +82,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockShowPurchasing = false;
   getDocs.mockResolvedValue({ docs: [] });
+  getDocsFromServer.mockReset().mockResolvedValue({ docs: [] });
   getServerCount.mockResolvedValue(0);
   getFilteredDocsCount.mockResolvedValue(0);
   sumServerCounts.mockResolvedValue(0);
@@ -97,6 +110,113 @@ const renderSidebar = async (value, props) => {
   await act(async () => { await Promise.resolve(); });
   return view;
 };
+
+test('the Service Agreements badge follows the company’s recurring drafts and hides at zero', async () => {
+  await renderSidebar({
+    ...context,
+    isFeatureEnabled: (id) => id === 'feature_flag_004',
+    hasCompanyPermission: (id) => id === '430',
+  });
+  const link = screen.getByRole('link', { name: 'Service Agreements' });
+  expect(link).toHaveAttribute('href', '/company/sales/agreements');
+  const agreements = subscriptions.find(({ query }) => query.path === 'salesAgreements');
+  expect(agreements.query.filters).toEqual([{ field: 'companyId', operator: '==', value: 'company-1' }]);
+
+  const recurringDraft = { status: 'Draft', sourceType: 'recurringService' };
+  const draftWithCadence = { status: 'draft', serviceCadence: 'weekly' };
+  const oneTimeDraft = { status: 'draft', sourceType: 'oneOffJob' };
+  emit(agreements, [recurringDraft, draftWithCadence, oneTimeDraft, { ...draftWithCadence, status: 'sent' }]);
+  expect(within(link).getByLabelText('2 draft service agreements')).toHaveTextContent('2');
+
+  emit(agreements, [{ ...recurringDraft, status: 'sent' }, draftWithCadence, oneTimeDraft]);
+  expect(within(link).getByLabelText('1 draft service agreement')).toHaveTextContent('1');
+  emit(agreements, [oneTimeDraft]);
+  expect(link).toHaveTextContent(/^Service Agreements$/);
+});
+
+test('draft agreement counts require access to Service Agreements and reset when companies change', async () => {
+  const withSales = { ...context, isFeatureEnabled: (id) => id === 'feature_flag_004' };
+  const view = await renderSidebar({ ...withSales, hasCompanyPermission: () => false });
+  expect(subscriptions.some(({ query }) => query.path === 'salesAgreements')).toBe(false);
+
+  const withBillingAccess = { ...context, hasCompanyPermission: (id) => id === '404' };
+  view.rerender(sidebar(withBillingAccess));
+  expect(subscriptions.some(({ query }) => query.path === 'salesAgreements')).toBe(false);
+
+  const withAgreementAccess = { ...withBillingAccess, isFeatureEnabled: withSales.isFeatureEnabled };
+  view.rerender(sidebar(withAgreementAccess));
+  const firstCompany = subscriptions.find(({ query }) => query.path === 'salesAgreements');
+  const draft = { status: 'draft', serviceCadence: 'weekly' };
+  emit(firstCompany, [draft]);
+  expect(screen.getByLabelText('1 draft service agreement')).toBeInTheDocument();
+
+  view.rerender(sidebar({ ...withAgreementAccess, recentlySelectedCompany: 'company-2' }));
+  expect(firstCompany.unsubscribe).toHaveBeenCalledTimes(1);
+  emit(firstCompany, [draft]);
+  expect(screen.queryByLabelText('1 draft service agreement')).not.toBeInTheDocument();
+  const secondCompany = subscriptions.find(({ query }) => (
+    query.path === 'salesAgreements' && query.filters[0].value === 'company-2'
+  ));
+  emit(secondCompany, [draft]);
+  expect(screen.getByLabelText('1 draft service agreement')).toBeInTheDocument();
+  view.unmount();
+  expect(secondCompany.unsubscribe).toHaveBeenCalledTimes(1);
+});
+
+test('the Unfinished Stops badge uses the list’s status rules and refreshes on focus and navigation', async () => {
+  const complete = new Date(2026, 11, 16);
+  const openStops = [{}, { status: 'Scheduled', serviceDate: new Date(2027, 0, 1) }, { startTime: complete }];
+  const closedStops = [
+    { status: 'Completed' },
+    { operationStatus: 'Not Finished', endTime: complete },
+    { operationStatus: 'Skipped' },
+    { cancelledAt: complete },
+  ];
+  const docs = (stops) => ({ docs: stops.map((stop, id) => ({ id: String(id), data: () => stop })) });
+  getDocsFromServer.mockResolvedValueOnce(docs([...openStops, ...closedStops]));
+
+  await renderSidebar({ ...context, hasCompanyPermission: (id) => id === '240' });
+  const link = screen.getByRole('link', { name: /^Unfinished Stops/ });
+  expect(link).toHaveAttribute('href', '/company/serviceStops/unfinished');
+  expect(within(link).getByLabelText('3 unfinished stops')).toHaveTextContent('3');
+  expect(getDocsFromServer).toHaveBeenCalledWith({
+    path: 'companies/company-1/serviceStops',
+    filters: [{ field: '__name__' }, { size: 500 }],
+  });
+
+  getDocsFromServer.mockResolvedValueOnce(docs(closedStops));
+  await act(async () => { await listenForForegroundRefresh.mock.calls.at(-1)[0](); });
+  expect(link).toHaveTextContent(/^Unfinished Stops$/);
+
+  getDocsFromServer.mockResolvedValueOnce(docs([openStops[0], ...closedStops]));
+  fireEvent.click(link);
+  expect(await within(link).findByLabelText('1 unfinished stop')).toHaveTextContent('1');
+});
+
+test('the Unfinished Stops badge requires list permission and stops reading at 99+', async () => {
+  const view = await renderSidebar({ ...context, hasCompanyPermission: () => false });
+  expect(getDocsFromServer).not.toHaveBeenCalled();
+  expect(screen.queryByRole('link', { name: 'Unfinished Stops' })).not.toBeInTheDocument();
+
+  const open = { data: () => ({ operationStatus: 'Not Finished' }) };
+  const closed = { data: () => ({ operationStatus: 'Finished' }) };
+  const lastOnFirstPage = { ...open, id: 'stop-500' };
+  getDocsFromServer
+    .mockResolvedValueOnce({ docs: [...Array(499).fill(closed), lastOnFirstPage] })
+    .mockResolvedValueOnce({ docs: Array(500).fill(open) });
+  const access = { ...context, hasCompanyPermission: (id) => id === '240' };
+  view.rerender(sidebar(access));
+
+  expect(await screen.findByLabelText('99+ unfinished stops')).toHaveTextContent('99+');
+  expect(getDocsFromServer).toHaveBeenCalledTimes(2);
+  expect(getDocsFromServer.mock.calls[1][0].filters).toContainEqual({ cursor: lastOnFirstPage });
+
+  view.rerender(sidebar({ ...access, recentlySelectedCompany: 'company-2' }));
+  expect(screen.queryByLabelText('99+ unfinished stops')).not.toBeInTheDocument();
+  await waitFor(() => expect(getDocsFromServer).toHaveBeenLastCalledWith(expect.objectContaining({
+    path: 'companies/company-2/serviceStops',
+  })));
+});
 
 test('receipt badges share one queue count and purchase badges exclude invoiced, returned and job-linked items', async () => {
   mockShowPurchasing = true;

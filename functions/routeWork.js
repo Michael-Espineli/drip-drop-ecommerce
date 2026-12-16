@@ -82,10 +82,59 @@ async function planDailyRouteChanges({ t, c, companyId, zone, at, originals, mov
 }
 
 function createRouteWork(db, now = () => new Date()) {
+  async function saveDailyOrder(request, data, companyId) {
+    const routeId = documentId(data.routeId, 'Route');
+    if (!Array.isArray(data.stopIds) || !data.stopIds.length || data.stopIds.length > 400) {
+      fail('invalid-argument', 'Select between 1 and 400 stops to order.');
+    }
+    const stopIds = data.stopIds.map(id => documentId(id, 'Service stop'));
+    if (new Set(stopIds).size !== stopIds.length) fail('invalid-argument', 'Each stop must appear once.');
+
+    const company = db.collection('companies').doc(companyId);
+    const routeRef = company.collection('activeRoutes').doc(routeId);
+    return db.runTransaction(async transaction => {
+      const [actor, snapshot] = await Promise.all([
+        companyActor(db, transaction, companyId, request.auth.uid, request.auth.token),
+        transaction.get(routeRef),
+      ]);
+      if (!snapshot.exists) fail('not-found', 'The route is still loading or no longer exists. Refresh and try again.');
+      const route = snapshot.data();
+      if (route.techId !== actor.uid && !can(actor, '234')) {
+        fail('permission-denied', 'You can only reorder your assigned route.');
+      }
+      if (route.duplicateOf) fail('failed-precondition', 'Open the current route before saving its order.');
+
+      const members = new Set(routeStopIds(route));
+      if (stopIds.length !== members.size || stopIds.some(id => !members.has(id))) {
+        fail('failed-precondition', 'Route stops changed. Close the reorder screen and reopen it to see the current stops.');
+      }
+
+      const zone = timeZone(actor.company, data.timeZone);
+      const day = route.serviceDateKey || dateKey(route.date, zone);
+      const snapshots = await Promise.all(stopIds.map(id => transaction.get(company.collection('serviceStops').doc(id))));
+      const stops = snapshots.map(snapshot => snapshot.data());
+      if (stops.some(stop => !stop?.serviceDate || stop.techId !== route.techId || dateKey(stop.serviceDate, zone) !== day)) {
+        fail('failed-precondition', 'A stop’s date or assignment changed. Close the reorder screen and reopen it to see the current stops.');
+      }
+
+      const previousOrder = new Map((route.order || []).map(item => [item.serviceStopId, item]));
+      const order = stopIds.map((id, index) => ({
+        id: previousOrder.get(id)?.id || `route_order_${id}`,
+        serviceStopId: id,
+        recurringServiceStopId: stops[index].recurringServiceStopId || '',
+        order: index + 1,
+      }));
+      transaction.update(routeRef, { order, serviceStopsIds: stopIds, dailyOrderOverride: true, updatedAt: now() });
+      return { order };
+    });
+  }
+
   async function command(request) {
     if (!request.auth?.uid) fail('unauthenticated', 'Sign in first.');
     const data = request.data || {};
-    const companyId = documentId(data.companyId, 'Company'), requestId = documentId(data.requestId, 'Move request');
+    const companyId = documentId(data.companyId, 'Company');
+    if (data.action === 'saveDailyOrder') return saveDailyOrder(request, data, companyId);
+    const requestId = documentId(data.requestId, 'Move request');
     if (data.action !== 'oneTime') fail('invalid-argument', 'Select a supported route move.');
     const workerId = documentId(data.techId, 'Technician');
     if (!Array.isArray(data.stops) || !data.stops.length || data.stops.length > 100) fail('invalid-argument', 'Select between 1 and 100 stops per move.');

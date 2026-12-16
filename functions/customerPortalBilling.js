@@ -68,6 +68,7 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
     const invoiceRef = db.collection('salesInvoices').doc(invoiceId);
     if (data.availabilityOnly === true) {
       const invoice = authorizedInvoice(await invoiceRef.get(), request);
+      if (require('./chemicalInvoiceReview').blocksCustomerPayment(invoice)) return { cardAvailable: false, achAvailable: false };
       const provider = await availableAccount(invoice);
       return {
         cardAvailable: acceptsCards(provider?.account),
@@ -89,6 +90,7 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
     }
     const draft = await db.runTransaction(async tx => {
       const invoice = authorizedInvoice(await tx.get(invoiceRef), request);
+      if (require('./chemicalInvoiceReview').blocksCustomerPayment(invoice)) fail('failed-precondition', 'This bill is in review or already scheduled for payment.');
       if (invoice.paymentReviewRequired) fail('failed-precondition','Contact your company while this payment adjustment is under review.');
       if (invoice.stripeInvoiceId || invoice.stripeHostedInvoiceUrl || invoice.stripeSubscriptionId) fail('failed-precondition', 'Pay this Stripe invoice through its existing hosted invoice page.');
       const staleMutation = invoice.billingMutation && millis(invoice.billingMutation.startedAt) + 120000 <= now().getTime();

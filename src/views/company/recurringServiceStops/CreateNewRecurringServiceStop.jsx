@@ -33,6 +33,7 @@ import { getCompanyUserDisplayName, sortCompanyUsersByName } from '../../../util
 
 const functions = getFunctions();
 const PREVIEW_MAP_HEIGHT = "520px";
+const PREVIEW_MAP_ID = process.env.REACT_APP_GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID';
 const ROUTE_PREVIEW_FALLBACK_ZOOM = 11;
 const SINGLE_STOP_PREVIEW_ZOOM = 15;
 const EMPTY_ROUTE_STOPS = Object.freeze([]);
@@ -66,7 +67,9 @@ const getMapCoordinate = (value) => {
     return Number.isFinite(coordinate) ? coordinate : null;
 };
 
-const hasGoogleMaps = () => typeof window !== 'undefined' && Boolean(window.google?.maps);
+const hasGoogleMaps = () => (
+    typeof window !== 'undefined' && Boolean(window.google?.maps?.Map && window.google.maps.importLibrary)
+);
 
 const routeOrderValue = (item) => Number(item?.order || 0);
 
@@ -143,17 +146,30 @@ const LocationPreviewMap = ({ latitude, longitude, referenceStops = [], height =
         const map = new googleMaps.Map(mapRef.current, {
             center: selectedPosition,
             zoom: referencePositions.length > 1 ? ROUTE_PREVIEW_FALLBACK_ZOOM : SINGLE_STOP_PREVIEW_ZOOM,
+            mapId: PREVIEW_MAP_ID,
             mapTypeControl: false,
             streetViewControl: false,
             fullscreenControl: true,
         });
-        const marker = new googleMaps.Marker({
-            position: selectedPosition,
-            map,
-            title: "Selected service location",
-        });
+        let marker;
         let idleListener = null;
         let disposed = false;
+
+        const placeMarker = async () => {
+            try {
+                const { AdvancedMarkerElement } = await googleMaps.importLibrary('marker');
+                if (disposed) return;
+
+                marker = new AdvancedMarkerElement({
+                    position: selectedPosition,
+                    map,
+                    title: 'Selected service location',
+                });
+            } catch (error) {
+                if (!disposed) console.warn('Unable to show the service location marker.', error);
+            }
+        };
+        placeMarker();
 
         if (referencePositions.length > 1) {
             const bounds = new googleMaps.LatLngBounds();
@@ -170,7 +186,7 @@ const LocationPreviewMap = ({ latitude, longitude, referenceStops = [], height =
         return () => {
             disposed = true;
             if (idleListener) idleListener.remove();
-            marker.setMap(null);
+            if (marker) marker.map = null;
         };
     }, [hasCoordinates, lat, lng, mapsReady, referencePositions]);
 
@@ -180,6 +196,7 @@ const LocationPreviewMap = ({ latitude, longitude, referenceStops = [], height =
 const PlannedRoutePreviewMap = ({ stops = [], height = PREVIEW_MAP_HEIGHT }) => {
     const mapRef = React.useRef(null);
     const [mapsReady, setMapsReady] = useState(hasGoogleMaps);
+    const [hasStraightLineSegments, setHasStraightLineSegments] = useState(false);
 
     const routePoints = useMemo(() => (
         stops
@@ -211,18 +228,20 @@ const PlannedRoutePreviewMap = ({ stops = [], height = PREVIEW_MAP_HEIGHT }) => 
         const googleMaps = window.google.maps;
         const map = new googleMaps.Map(mapRef.current, {
             zoom: ROUTE_PREVIEW_FALLBACK_ZOOM,
+            mapId: PREVIEW_MAP_ID,
             mapTypeControl: false,
             streetViewControl: false,
             fullscreenControl: true,
         });
         const bounds = new googleMaps.LatLngBounds();
         const infoWindow = new googleMaps.InfoWindow();
-        const overlays = [];
-        const directionsService = googleMaps.DirectionsService ? new googleMaps.DirectionsService() : null;
+        const markers = [];
+        const polylines = [];
         let disposed = false;
+        setHasStraightLineSegments(false);
 
         const drawFallbackPath = (positions) => {
-            const path = new googleMaps.Polyline({
+            const polyline = new googleMaps.Polyline({
                 path: positions,
                 geodesic: true,
                 strokeColor: '#2563eb',
@@ -230,82 +249,86 @@ const PlannedRoutePreviewMap = ({ stops = [], height = PREVIEW_MAP_HEIGHT }) => 
                 strokeWeight: 4,
                 map,
             });
-            overlays.push(path);
+            polylines.push(polyline);
+            setHasStraightLineSegments(true);
         };
 
-        routePoints.forEach(({ stop, index, position }) => {
-            bounds.extend(position);
+        const placeMarkers = async () => {
+            try {
+                const { AdvancedMarkerElement } = await googleMaps.importLibrary('marker');
+                if (disposed) return;
 
-            const marker = new googleMaps.Marker({
-                position,
-                map,
-                title: stop.customerName || `Stop ${index + 1}`,
-                label: {
-                    text: String(index + 1),
-                    color: '#ffffff',
-                    fontSize: '12px',
-                    fontWeight: '700',
-                },
-                icon: {
-                    path: googleMaps.SymbolPath.CIRCLE,
-                    fillColor: '#2563eb',
-                    fillOpacity: 1,
-                    strokeColor: '#ffffff',
-                    strokeWeight: 3,
-                    scale: 13,
-                },
-            });
+                routePoints.forEach(({ stop, index, position }) => {
+                    const marker = new AdvancedMarkerElement({
+                        position,
+                        map,
+                        title: stop.customerName || `Stop ${index + 1}`,
+                        anchorTop: '-50%',
+                        gmpClickable: true,
+                    });
+                    markers.push(marker);
 
-            marker.addListener('click', () => {
-                infoWindow.setContent(`
-                    <div style="font-family: Arial, sans-serif; padding: 6px;">
-                        <p style="font-weight: 700; margin: 0 0 4px 0;">Stop ${index + 1}: ${escapeMapHtml(stop.customerName || 'Recurring Service Stop')}</p>
-                        <p style="margin: 0;">${escapeMapHtml(formatServiceLocationAddress(stop.address) || 'No address')}</p>
-                    </div>
-                `);
-                infoWindow.open(map, marker);
-            });
+                    const label = document.createElement('span');
+                    label.className = 'flex h-7 w-7 items-center justify-center rounded-full border-[3px] border-white bg-blue-600 text-xs font-bold text-white';
+                    label.textContent = String(index + 1);
+                    marker.append(label);
 
-            overlays.push(marker);
-        });
-
-        const positions = routePoints.map((point) => point.position);
-        if (positions.length > 1) {
-            if (directionsService && googleMaps.DirectionsRenderer && googleMaps.TravelMode?.DRIVING) {
-                chunkRoutePoints(positions).forEach((chunk) => {
-                    directionsService.route({
-                        origin: chunk[0],
-                        destination: chunk[chunk.length - 1],
-                        waypoints: chunk.slice(1, -1).map((position) => ({
-                            location: position,
-                            stopover: true,
-                        })),
-                        optimizeWaypoints: false,
-                        travelMode: googleMaps.TravelMode.DRIVING,
-                    }, (result, status) => {
-                        if (disposed) return;
-
-                        if (status === 'OK' && result) {
-                            const renderer = new googleMaps.DirectionsRenderer({
-                                directions: result,
-                                map,
-                                preserveViewport: true,
-                                suppressMarkers: true,
-                                polylineOptions: {
-                                    strokeColor: '#2563eb',
-                                    strokeOpacity: 0.84,
-                                    strokeWeight: 5,
-                                },
-                            });
-                            overlays.push(renderer);
-                        } else {
-                            drawFallbackPath(chunk);
-                        }
+                    marker.addEventListener('gmp-click', () => {
+                        infoWindow.setContent(`
+                            <div style="font-family: Arial, sans-serif; padding: 6px;">
+                                <p style="font-weight: 700; margin: 0 0 4px 0;">Stop ${index + 1}: ${escapeMapHtml(stop.customerName || 'Recurring Service Stop')}</p>
+                                <p style="margin: 0;">${escapeMapHtml(formatServiceLocationAddress(stop.address) || 'No address')}</p>
+                            </div>
+                        `);
+                        infoWindow.open({ map, anchor: marker });
                     });
                 });
-            } else {
-                drawFallbackPath(positions);
+            } catch (error) {
+                if (!disposed) console.warn('Unable to show the route stop markers.', error);
             }
+        };
+
+        const drawStreetPath = async (routesLibrary, chunk) => {
+            try {
+                const { Route } = await routesLibrary;
+                if (disposed) return;
+
+                const { routes } = await Route.computeRoutes({
+                    origin: chunk[0],
+                    destination: chunk[chunk.length - 1],
+                    intermediates: chunk.slice(1, -1).map((location) => ({ location })),
+                    travelMode: 'DRIVING',
+                    fields: ['path'],
+                });
+                if (disposed) return;
+
+                const streetPolylines = routes?.[0]?.createPolylines({
+                    polylineOptions: {
+                        strokeColor: '#2563eb',
+                        strokeOpacity: 0.84,
+                        strokeWeight: 5,
+                    },
+                });
+                if (streetPolylines?.length) {
+                    streetPolylines.forEach((polyline) => {
+                        polyline.setMap(map);
+                        polylines.push(polyline);
+                    });
+                    return;
+                }
+            } catch {
+                // A failed request can still show the planned stop order.
+            }
+            if (!disposed) drawFallbackPath(chunk);
+        };
+
+        const positions = routePoints.map((point) => point.position);
+        positions.forEach((position) => bounds.extend(position));
+        placeMarkers();
+
+        if (positions.length > 1) {
+            const routesLibrary = googleMaps.importLibrary('routes');
+            chunkRoutePoints(positions).forEach((chunk) => drawStreetPath(routesLibrary, chunk));
         }
 
         if (!bounds.isEmpty()) {
@@ -317,12 +340,22 @@ const PlannedRoutePreviewMap = ({ stops = [], height = PREVIEW_MAP_HEIGHT }) => 
 
         return () => {
             disposed = true;
-            overlays.forEach((overlay) => overlay.setMap(null));
+            markers.forEach((marker) => { marker.map = null; });
+            polylines.forEach((polyline) => polyline.setMap(null));
             infoWindow.close();
         };
     }, [mapsReady, routePoints]);
 
-    return <div ref={mapRef} style={{ width: '100%', height }} />;
+    return (
+        <>
+            <div ref={mapRef} style={{ width: '100%', height }} />
+            {hasStraightLineSegments && (
+                <p role="status" className="px-3 py-2 text-sm text-slate-600">
+                    Straight lines connect stops where road directions are unavailable.
+                </p>
+            )}
+        </>
+    );
 };
 
 const CreateNewRecurringServiceStop = () => {

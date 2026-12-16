@@ -1,4 +1,5 @@
-import { arrayUnion, doc, getDoc, Timestamp, updateDoc } from "firebase/firestore";
+import { arrayUnion, doc, getDoc, runTransaction, Timestamp, updateDoc } from "firebase/firestore";
+import { purchaseInvoiceId } from "./purchaseBillingStatus";
 import {
   SHOPPING_LIST_INVOICED_STATUS,
   SHOPPING_LIST_STATUS,
@@ -38,6 +39,7 @@ const isInvoicedValue = (value) => {
   const normalizedValue = normalizeShoppingListStatus(value);
   return normalizedValue === "invoiced" || normalizedValue === "paid";
 };
+const issuedInvoiceStatuses = new Set(["open", "overdue", "partiallypaid", "paid", "uncollectible", "invoiced"]);
 
 const truthyBoolean = (...values) => values.some((value) => Boolean(value));
 
@@ -100,11 +102,15 @@ export const buildShoppingPurchaseSyncPayloads = ({
 } = {}) => {
   const jobId = firstString(linkedJobIdFrom(shoppingItem, purchasedItem, preferPurchasedContext), jobData.id);
   const offlineSource = shoppingItem.offlineBillingStatus ? shoppingItem : purchasedItem.offlineBillingStatus ? purchasedItem : null;
-  const nextInvoiced = !shoppingItem.materialUsageOnly && (Boolean(offlineSource) || (jobId
+  const salesInvoiceSource = !jobId && !offlineSource && (purchaseInvoiceId(shoppingItem) ? shoppingItem : purchaseInvoiceId(purchasedItem) ? purchasedItem : null);
+  const salesInvoiceStatus = normalizeShoppingListStatus(salesInvoiceSource?.invoiceStatus);
+  const salesInvoiceIssued = salesInvoiceStatus !== "draft" &&
+    (salesInvoiceSource?.invoiced === true || issuedInvoiceStatuses.has(salesInvoiceStatus));
+  const nextInvoiced = !shoppingItem.materialUsageOnly && (salesInvoiceSource ? salesInvoiceIssued : Boolean(offlineSource) || (jobId
     ? truthyBoolean(shoppingItem.invoiced, purchasedItem.invoiced, isInvoicedValue(shoppingItem.status))
     : invoiced ?? truthyBoolean(purchasedItem.invoiced, shoppingItem.invoiced,
       isInvoicedValue(purchasedItem.invoiceStatus), isInvoicedValue(shoppingItem.invoiceStatus), isInvoicedValue(shoppingItem.status))));
-  const invoiceStatus = offlineSource?.invoiceStatus || (nextInvoiced ? "Invoiced" : "");
+  const invoiceStatus = salesInvoiceSource?.invoiceStatus || offlineSource?.invoiceStatus || (nextInvoiced ? "Invoiced" : "");
   const jobName = preferPurchasedContext
     ? firstString(purchasedItem.jobName, purchasedItem.jobInternalId, shoppingItem.jobName, shoppingItem.jobInternalId, jobData.jobName, jobData.internalId)
     : firstString(shoppingItem.jobName, shoppingItem.jobInternalId, purchasedItem.jobName, purchasedItem.jobInternalId, jobData.jobName, jobData.internalId);
@@ -143,7 +149,7 @@ export const buildShoppingPurchaseSyncPayloads = ({
   const databaseItemName = preferPurchasedContext
     ? firstString(purchasedItem.dbItemName, shoppingItem.dbItemName, shoppingItem.itemName)
     : firstString(shoppingItem.dbItemName, shoppingItem.itemName, purchasedItem.dbItemName);
-  const invoiceId = firstString(
+  const invoiceId = purchaseInvoiceId(salesInvoiceSource || {}) || firstString(
     purchasedItem.invoiceRef,
     purchasedItem.invoiceId,
     purchasedItem.salesInvoiceId,
@@ -154,11 +160,11 @@ export const buildShoppingPurchaseSyncPayloads = ({
     jobData.invoiceId,
     jobData.salesInvoiceId
   );
-  const invoiceType = firstString(
+  const invoiceType = salesInvoiceSource?.invoiceType || firstString(
     purchasedItem.invoiceType,
     shoppingItem.invoiceType,
     jobData.invoiceType,
-    invoiceId ? "job" : ""
+    salesInvoiceSource ? "salesInvoice" : invoiceId ? "job" : ""
   );
   const nonInvoicedJobBillingStatus = isInvoicedValue(purchasedItem.jobBillingStatus)
     ? "handledByJob"
@@ -167,7 +173,7 @@ export const buildShoppingPurchaseSyncPayloads = ({
   const existingShoppingStatusIsInvoiced = isInvoicedValue(existingShoppingStatus);
   const linkedShoppingStatus =
     shoppingItem.installedAt ? "Installed"
-      : nextInvoiced && !jobId && !shoppingBillingIsRecordedSeparately(shoppingItem)
+      : nextInvoiced && !jobId && !salesInvoiceSource && !shoppingBillingIsRecordedSeparately(shoppingItem)
       ? SHOPPING_LIST_INVOICED_STATUS
       : existingShoppingStatusIsInvoiced
         ? purchasedItemId ? "Purchased" : ""
@@ -181,7 +187,7 @@ export const buildShoppingPurchaseSyncPayloads = ({
     shoppingListItemId: shoppingItemId,
     invoiced: nextInvoiced,
     invoiceStatus,
-    status: nextInvoiced ? "Invoiced" : jobId ? "Connected to Job" : purchasedItem.status || "",
+    status: nextInvoiced ? "Invoiced" : jobId ? "Connected to Job" : invoiceStatus === "draft" ? "Invoice Draft" : purchasedItem.status || "",
   };
 
   if (offlineSource) {
@@ -223,10 +229,11 @@ export const buildShoppingPurchaseSyncPayloads = ({
   if (productName && !purchasedItem.productName) purchasePayload.productName = productName;
   if (databaseItemId && !purchasedItem.itemId) purchasePayload.itemId = databaseItemId;
 
-  if (nextInvoiced && invoiceId) {
+  if (invoiceId && (salesInvoiceSource || nextInvoiced)) {
     purchasePayload.invoiceId = invoiceId;
     purchasePayload.invoiceRef = invoiceId;
     purchasePayload.invoiceType = invoiceType || "job";
+    if (salesInvoiceSource) purchasePayload.salesInvoiceId = invoiceId;
   }
 
   const shoppingPayload = {
@@ -263,10 +270,11 @@ export const buildShoppingPurchaseSyncPayloads = ({
   if (!productId && databaseItemName && !shoppingItem.dbItemName) shoppingPayload.dbItemName = databaseItemName;
   if (!shoppingItem.name && (productName || purchasedItem.name)) shoppingPayload.name = productName || purchasedItem.name;
 
-  if (nextInvoiced && invoiceId) {
+  if (invoiceId && (salesInvoiceSource || nextInvoiced)) {
     shoppingPayload.invoiceId = invoiceId;
     shoppingPayload.invoiceRef = invoiceId;
     shoppingPayload.invoiceType = invoiceType || "job";
+    if (salesInvoiceSource) shoppingPayload.salesInvoiceId = invoiceId;
   }
 
   return {
@@ -314,14 +322,72 @@ export const syncLinkedShoppingPurchase = async ({
   }
 
   const now = Timestamp.now();
+  if (resolvedShoppingItemId && shoppingItem && resolvedPurchasedItemId && purchasedItem) {
+    const shoppingRef = shoppingDocRef(db, companyId, resolvedShoppingItemId, shoppingCollectionName);
+    const purchaseRef = purchaseDocRef(db, companyId, resolvedPurchasedItemId);
+    const { purchasePayload, shoppingPayload } = await runTransaction(db, async (transaction) => {
+      const [currentShopping, currentPurchase] = await Promise.all([transaction.get(shoppingRef), transaction.get(purchaseRef)]);
+      if (!currentShopping.exists() || !currentPurchase.exists()) throw new Error("The shopping item or purchase was removed.");
+      const shopping = { ...shoppingItem, ...currentShopping.data() };
+      const purchase = { ...purchasedItem, ...currentPurchase.data() };
+      const shoppingInvoiceId = purchaseInvoiceId(shopping);
+      const existingPurchaseInvoiceId = purchaseInvoiceId(purchase);
+      if (shoppingInvoiceId && (
+        (existingPurchaseInvoiceId && existingPurchaseInvoiceId !== shoppingInvoiceId) ||
+        (purchase.invoiced && !existingPurchaseInvoiceId) || purchase.offlineBillingStatus ||
+        purchase.returned || purchase.personalPurchase ||
+        (shopping.customerId && purchase.customerId && shopping.customerId !== purchase.customerId)
+      )) throw new Error("Review the purchase and invoice before connecting these items.");
+      if (existingPurchaseInvoiceId && purchase.shoppingListItemId && purchase.shoppingListItemId !== resolvedShoppingItemId) {
+        throw new Error("This purchase is already linked to an invoice on another shopping item.");
+      }
+      const currentJobId = linkedJobIdFrom(shopping, purchase, preferPurchasedContext);
+      if (currentJobId && ((shopping.jobId && purchase.jobId && shopping.jobId !== purchase.jobId) ||
+          purchase.returned || purchase.personalPurchase)) {
+        throw new Error("Review the purchase assignment before matching this job material.");
+      }
+
+      const previousPurchase = previousPurchasedItemId && previousPurchasedItemId !== resolvedPurchasedItemId
+        ? await transaction.get(purchaseDocRef(db, companyId, previousPurchasedItemId)) : null;
+      const previousShopping = previousShoppingItemId && previousShoppingItemId !== resolvedShoppingItemId
+        ? await transaction.get(shoppingDocRef(db, companyId, previousShoppingItemId, shoppingCollectionName)) : null;
+      const currentJob = currentJobId ? await transaction.get(jobDocRef(db, companyId, currentJobId)) : null;
+      const payloads = buildShoppingPurchaseSyncPayloads({
+        shoppingItem: shopping,
+        purchasedItem: purchase,
+        shoppingItemId: resolvedShoppingItemId,
+        purchasedItemId: resolvedPurchasedItemId,
+        invoiced: currentJobId ? undefined : invoiced,
+        preferPurchasedContext,
+        jobData: currentJob?.exists() ? { id: currentJob.id, ...currentJob.data() } : {},
+      });
+
+      if (previousPurchase?.exists()) transaction.update(previousPurchase.ref, { shoppingListItemId: "", updatedAt: now });
+      if (previousShopping?.exists()) transaction.update(previousShopping.ref, { purchasedItem: "", updatedAt: now });
+      transaction.update(purchaseRef, {
+        ...payloads.purchasePayload,
+        updatedAt: now,
+        ...(payloads.purchasePayload.invoiced ? { invoicedAt: purchase.invoicedAt || now } : {}),
+      });
+      transaction.update(shoppingRef, {
+        ...payloads.shoppingPayload,
+        updatedAt: now,
+        ...(payloads.shoppingPayload.invoiced ? { invoicedAt: shopping.invoicedAt || now } : {}),
+      });
+      return payloads;
+    });
+    if (purchasePayload.jobId) {
+      await addPurchasedItemToJob({
+        db, companyId, jobId: purchasePayload.jobId, purchasedItemId: resolvedPurchasedItemId,
+        shoppingItemId: resolvedShoppingItemId, now,
+      });
+    }
+    return { purchasePayload, shoppingPayload, shoppingItemId: resolvedShoppingItemId, purchasedItemId: resolvedPurchasedItemId };
+  }
+
   const linkedJobId = linkedJobIdFrom(shoppingItem || {}, purchasedItem || {}, preferPurchasedContext);
   const linkedJob = linkedJobId ? await safeGetDocData(jobDocRef(db, companyId, linkedJobId)) : null;
   const effectiveInvoiced = linkedJobId ? undefined : invoiced;
-
-  if (linkedJobId && ((shoppingItem?.jobId && purchasedItem?.jobId && shoppingItem.jobId !== purchasedItem.jobId) ||
-    (purchasedItem?.returned || purchasedItem?.personalPurchase))) {
-    throw new Error("Review the purchase assignment before matching this job material.");
-  }
 
   if (previousPurchasedItemId && previousPurchasedItemId !== resolvedPurchasedItemId) {
     const previousPurchaseRef = purchaseDocRef(db, companyId, previousPurchasedItemId);
@@ -445,47 +511,5 @@ export const syncLinkedShoppingPurchase = async ({
     };
   }
 
-  if (!resolvedShoppingItemId || !resolvedPurchasedItemId || !shoppingItem || !purchasedItem) {
-    return { purchasePayload: {}, shoppingPayload: {} };
-  }
-
-  const { purchasePayload, shoppingPayload } = buildShoppingPurchaseSyncPayloads({
-    shoppingItem,
-    purchasedItem,
-    shoppingItemId: resolvedShoppingItemId,
-    purchasedItemId: resolvedPurchasedItemId,
-    invoiced: effectiveInvoiced,
-    preferPurchasedContext,
-    jobData: linkedJob || {},
-  });
-
-  await updateDoc(purchaseDocRef(db, companyId, resolvedPurchasedItemId), {
-    ...purchasePayload,
-    updatedAt: now,
-    ...(purchasePayload.invoiced ? { invoicedAt: purchasedItem.invoicedAt || now } : {}),
-  });
-
-  await updateDoc(shoppingDocRef(db, companyId, resolvedShoppingItemId, shoppingCollectionName), {
-    ...shoppingPayload,
-    updatedAt: now,
-    ...(shoppingPayload.invoiced ? { invoicedAt: shoppingItem.invoicedAt || now } : {}),
-  });
-
-  if (purchasePayload.jobId) {
-    await addPurchasedItemToJob({
-      db,
-      companyId,
-      jobId: purchasePayload.jobId,
-      purchasedItemId: resolvedPurchasedItemId,
-      shoppingItemId: resolvedShoppingItemId,
-      now,
-    });
-  }
-
-  return {
-    purchasePayload,
-    shoppingPayload,
-    shoppingItemId: resolvedShoppingItemId,
-    purchasedItemId: resolvedPurchasedItemId,
-  };
+  return { purchasePayload: {}, shoppingPayload: {} };
 };

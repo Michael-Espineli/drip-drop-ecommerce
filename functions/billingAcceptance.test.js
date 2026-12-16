@@ -57,4 +57,68 @@ test('change requests need an explanatory note, while an ordinary decline still 
  assert.equal(memory.records.get('salesAgreements/agreement').customerResponseType,'rejected');
  assert.equal(memory.records.get('salesAgreements/agreement').changesRequestedAt,null);
 });
+test('enabled recurring acceptance links exactly one plan for both invoice and online preferences', async () => {
+  const context = { auth: { uid: 'home', token: { email: 'home@example.test', email_verified: true } }, rawRequest: {} };
+  for (const preference of ['requestInvoice', 'payNow']) {
+    seed();
+    memory.records.delete('salesBillingSubscriptions/sbs_agreement');
+    const request = { ...payload(), customerBillingPreference: preference };
+    const attempts = await Promise.allSettled([
+      handlers.acceptSalesServiceAgreement.run(request, context),
+      handlers.acceptSalesServiceAgreement.run(request, context),
+    ]);
+    assert.ok(attempts.some(attempt => attempt.status === 'fulfilled'));
+    const agreement = memory.records.get('salesAgreements/agreement');
+    const plans = await memory.collection('salesBillingSubscriptions').where('agreementId', '==', 'agreement').get();
+    assert.equal(plans.size, 1);
+    assert.equal(agreement.billingSubscriptionId, plans.docs[0].id);
+    assert.equal(plans.docs[0].data().manualBillingEnabled, preference === 'requestInvoice');
+    assert.equal(plans.docs[0].data().autopayEnabled, false);
+  }
+});
+
+test('new onboarding links a pending plan at signing, while explicit disabled billing wins over legacy switches', async () => {
+  for (const enabled of [true, false]) {
+    seed();
+    memory.records.delete('salesBillingSubscriptions/sbs_agreement');
+    memory.set('companies/company', { customerBillingEnabled: enabled, salesBillingEnabled: true }, { merge: true });
+    memory.set('salesAgreements/agreement', { onboardingWorkflowVersion: 1, terms: 'Weekly pool service' }, { merge: true });
+    await handlers.acceptPublicSalesServiceAgreement.run(payload(), { rawRequest: {} });
+    const agreement = memory.records.get('salesAgreements/agreement');
+    assert.equal(agreement.status, 'accepted');
+    assert.equal(Boolean(agreement.billingSubscriptionId), enabled);
+    const plan = memory.records.get('salesBillingSubscriptions/sbs_agreement');
+    assert.equal(Boolean(plan), enabled);
+    if (enabled) {
+      assert.equal(plan.status, 'notStarted');
+      assert.equal(plan.manualBillingEnabled, false);
+      assert.equal(plan.nextAction, 'completeSignupBilling');
+    }
+  }
+});
+
+test('permanent deletion refuses accepted service and allows an unused draft', async () => {
+  seed();
+  const context = { auth: { uid: 'owner', token: {} }, rawRequest: {} };
+  const request = { companyId: 'company', agreementId: 'agreement' };
+  memory.set('salesAgreements/agreement', { status: 'accepted' }, { merge: true });
+  await assert.rejects(handlers.deleteSalesAgreement.run(request, context), { code: 'failed-precondition' });
+  memory.records.delete('salesBillingSubscriptions/sbs_agreement');
+  memory.set('salesAgreements/agreement', { status: 'draft' }, { merge: true });
+  await handlers.deleteSalesAgreement.run(request, context);
+  assert.equal(memory.records.has('salesAgreements/agreement'), false);
+});
+
+test('a renewal cannot start a new plan while the previous Stripe subscription is still live', async () => {
+  seed();
+  memory.set('salesAgreements/agreement', { previousAgreementId: 'earlier' }, { merge: true });
+  memory.set('salesAgreements/earlier', { companyId: 'company', customerId: 'customer', status: 'accepted', billingSubscriptionId: 'earlier-plan' });
+  memory.set('salesBillingSubscriptions/earlier-plan', { companyId: 'company', customerId: 'customer', agreementId: 'earlier', stripeSubscriptionId: 'sub_previous', stripeStatus: 'active' });
+  await assert.rejects(handlers.acceptPublicSalesServiceAgreement.run(payload(), { rawRequest: {} }), /End the previous Stripe billing plan/);
+  assert.equal(memory.records.get('salesAgreements/agreement').status, 'sent');
+  assert.equal(memory.records.get('salesAgreements/earlier').status, 'accepted');
+  memory.set('salesBillingSubscriptions/earlier-plan', { stripeStatus: 'canceled' }, { merge: true });
+  await handlers.acceptPublicSalesServiceAgreement.run(payload(), { rawRequest: {} });
+  assert.equal(memory.records.get('salesAgreements/agreement').status, 'accepted');
+});
 after(async()=>admin.app().delete());

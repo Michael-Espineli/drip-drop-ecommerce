@@ -14,7 +14,7 @@ import { catalogDuplicatesPath } from "./catalogMergeRecords";
 import { DetailRow, SummaryRow } from "./CatalogDetailRows";
 import WorkspaceHeader from "../../../components/workspace/WorkspaceHeader";
 import { workspaceButtonClass } from "../../../components/workspace/workspaceStyles";
-import ProductAvailabilityFields from "./ProductAvailabilityFields";
+import ProductAvailabilityFields, { ProductActiveField } from "./ProductAvailabilityFields";
 import ProductBulkAvailability from "./ProductBulkAvailability";
 import ProductCatalogFilters, { DEFAULT_PRODUCT_SORT } from "./ProductCatalogFilters";
 import ProductDeleteDialog from "./ProductDeleteDialog";
@@ -260,13 +260,14 @@ const productPatchFromForm = (form, productId, now = new Date()) => {
     cost: centsFromDollarInput(form.defaultCost),
     billable: Boolean(form.billable),
     ...productCatalogAvailabilityFields(form),
+    ...(typeof form.availableForDelivery === "boolean" ? { availableForDelivery: form.availableForDelivery } : {}),
     dateUpdated: now,
     updatedAt: now,
   };
 };
 
 const ProductCatalog = () => {
-  const { recentlySelectedCompany } = useContext(Context);
+  const { recentlySelectedCompany, isFeatureEnabled } = useContext(Context);
   const { can, requirePermission } = useCompanyPermissions();
   const location = useLocation();
   const navigate = useNavigate();
@@ -479,6 +480,7 @@ const ProductCatalog = () => {
       availableForJobs: isProductAvailableForJobs(product),
       availableForPartApproval: isProductAvailableForPartApproval(product),
       availableForPartPurchase: isProductAvailableForPartPurchase(product),
+      availableForDelivery: product.availableForDelivery,
     });
   };
 
@@ -743,7 +745,15 @@ const ProductCatalog = () => {
                   </span>
                 </label>
               </div>
-              <ProductAvailabilityFields value={form} onChange={updateForm} disabled={busy} />
+              {editing && <ProductActiveField value={form} onChange={updateForm} disabled={busy} />}
+              <ProductAvailabilityFields
+                value={form}
+                onChange={updateForm}
+                disabled={busy}
+                showDelivery={isFeatureEnabled?.('feature_flag_022')}
+                showActive={!editing}
+                stacked={editing}
+              />
             </div>
 
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-4">

@@ -7,6 +7,8 @@ export const purchaseIsConnectedToJob = (purchase = {}) => Boolean(
   purchase.billingOwner === "job"
 );
 
+export const purchaseInvoiceId = (purchase = {}) => purchase.salesInvoiceId || purchase.invoiceId || purchase.invoiceRef || "";
+
 export const purchaseNeedsStandaloneInvoice = (purchase = {}) => (
-  purchase.billable === true && !purchase.invoiced && !purchase.returned && !purchaseIsConnectedToJob(purchase)
+  purchase.billable === true && !purchase.invoiced && !purchaseInvoiceId(purchase) && !purchase.returned && !purchaseIsConnectedToJob(purchase)
 );

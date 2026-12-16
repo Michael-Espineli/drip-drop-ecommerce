@@ -65,6 +65,8 @@ exports.getPublicPoolHistory = onCall(poolHistory.read);
 exports.manageFieldServiceAgreement = onCall(require('./fieldServiceAgreement').createFieldServiceAgreement(db));
 exports.deactivateCustomerServices = onCall({ timeoutSeconds: 120 },
   require('./customerDeactivation').createCustomerDeactivation(db, require('./stripe/stripeClient').createStripeProxy()));
+exports.manageSalesAgreementService = onCall({ timeoutSeconds: 120 },
+  require('./agreementServiceLifecycle').createAgreementServiceLifecycle(db, require('./stripe/stripeClient').createStripeProxy()));
 
 if (firebaseProject === 'the-pool-app-dev') {
   Object.assign(exports, require('./quickBooksSandbox').createQuickBooksSandboxFunctions(db, firebaseProject));
@@ -355,6 +357,7 @@ exports.acceptPublicSalesServiceAgreement = connectedAcctFunc.acceptPublicSalesS
 exports.rejectSalesServiceAgreement = connectedAcctFunc.rejectSalesServiceAgreement;
 exports.rejectPublicSalesServiceAgreement = connectedAcctFunc.rejectPublicSalesServiceAgreement;
 exports.deleteSalesAgreement = connectedAcctFunc.deleteSalesAgreement;
+exports.manageAcceptedAgreementBilling = connectedAcctFunc.manageAcceptedAgreementBilling;
 exports.createSalesBillingSubscriptionCheckoutSession = connectedAcctFunc.createSalesBillingSubscriptionCheckoutSession;
 exports.syncSalesBillingSubscriptionFromStripe = connectedAcctFunc.syncSalesBillingSubscriptionFromStripe;
 exports.cancelSalesBillingSubscription = connectedAcctFunc.cancelSalesBillingSubscription;
@@ -595,6 +598,21 @@ exports.deliverSalesPaymentReceipt = require('./salesPaymentReceipts').deliverSa
 exports.reviewSalesReceiptDeliveries = require('./salesPaymentReceipts').reviewSalesReceiptDeliveries;
 
 exports.createManualSalesSubscriptionInvoice = require('./manualRecurringBilling').createManualSalesSubscriptionInvoice;
+const monthlyBillingReview = require('./monthlyBillingReview').createMonthlyBillingReview(db);
+exports.getMonthlyBillingReview = onCall({ timeoutSeconds: 60 }, monthlyBillingReview.read);
+exports.refreshMonthlyBillingReviewAlerts = onSchedule({
+  schedule: 'every 24 hours', timeoutSeconds: 540, maxInstances: 1, concurrency: 1, retryCount: 2,
+}, monthlyBillingReview.run);
+const chemicalInvoiceReview = require('./chemicalInvoiceReview').createChemicalInvoiceReview(db, {
+  stripeProvider: require('./stripe/stripeClient').createStripeProxy,
+  sendInvoice: sendGridGeneral.sendSalesInvoiceEmailForAutomation,
+});
+exports.manageChemicalInvoicePolicy = onCall(chemicalInvoiceReview.managePolicy);
+exports.reviewChemicalInvoice = onCall(chemicalInvoiceReview.manageInvoice);
+exports.revokeVariableChemicalAutopay = onCall(chemicalInvoiceReview.revoke);
+exports.processChemicalInvoiceReviews = onSchedule({
+  schedule: 'every 15 minutes', timeoutSeconds: 540, maxInstances: 1, concurrency: 1,
+}, chemicalInvoiceReview.run);
 exports.refreshCompanyPayoutReconciliation = require('./payoutReconciliation').refreshCompanyPayoutReconciliation;
 exports.getBillingReconciliationReport = require('./billingReconciliation').getBillingReconciliationReport;
 exports.confirmStripePayoutDeposit = require('./billingReconciliation').confirmStripePayoutDeposit;
@@ -606,6 +624,11 @@ exports.createJobSalesInvoice = require('./jobBilling').createJobSalesInvoice;
 exports.ensureOwnTechnicianRoute = require("./technicianWork").ensureOwnTechnicianRoute;
 exports.updateRouteMileage = onCall(require("./routeMileage").createRouteMileage(db));
 exports.manageChemicalDispensers = onCall(require("./chemicalDispensers").createChemicalDispensers(db));
+exports.manageChemicalDeliveries = onCall(require("./chemicalDeliveries").createChemicalDeliveries(db));
+exports.processChemicalDeliveryEmail = require('firebase-functions/v2/firestore').onDocumentWritten(
+  { document: 'billingEmailQueue/{queueId}', timeoutSeconds: 120 }, event =>
+    require('./chemicalDeliveryBilling').processDeliveryEmail(db, event.params.queueId, sendGridGeneral.sendSalesInvoiceEmailForAutomation)
+);
 
 // Personal, read-only paysheet; identity comes from Firebase Auth.
 exports.getTechnicianPaysheet = onCall({ timeoutSeconds: 120 }, require("./technicianPaysheet").createTechnicianPaysheet(admin.firestore()));
@@ -617,6 +640,7 @@ exports.deleteCatalogProductAndVendorItems = onCall(require("./catalogMerge").cr
 // Approved-part invoices follow customer timing across web and native fulfillment.
 const partApprovalBilling = require('./partApprovalBilling');
 exports.ensurePartApprovalInvoice = partApprovalBilling.ensurePartApprovalInvoice;
+exports.syncPartApprovalPurchaseInvoice = partApprovalBilling.syncPartApprovalPurchaseInvoice;
 exports.rejectPartApproval = require('./partApprovalRejection').rejectPartApproval;
 exports.recordPartOfflineBilling = partApprovalBilling.recordPartOfflineBilling;
 const jobStopMaterials = require('./jobStopMaterials');
@@ -624,6 +648,7 @@ exports.recordJobStopMaterial = jobStopMaterials.recordJobStopMaterial;
 exports.reconcileJobMaterialPurchase = jobStopMaterials.reconcileJobMaterialPurchase;
 exports.reconcilePartApprovalInvoice = partApprovalBilling.reconcilePartApprovalInvoice;
 exports.reconcileShoppingItemInvoice = partApprovalBilling.reconcileShoppingItemInvoice;
+exports.syncPurchasedPartInvoice = partApprovalBilling.syncPurchasedPartInvoice;
 exports.processPartInvoiceEmail = partApprovalBilling.processPartInvoiceEmail;
 exports.syncPartInvoiceLinks = partApprovalBilling.syncPartInvoiceLinks;
 

@@ -358,7 +358,7 @@ const CompanySettings = () => {
                 title: 'Service History Upload',
                 description: 'Upload previous service readings and dosage history for migrated customers.',
                 permissionId: '910',
-                featureFlagIds: ['feature_flag_008', 'feature_flag_009'],
+                featureFlagId: 'feature_flag_009',
             },
             {
                 to: '/company/migration/performance-history-import',
@@ -400,7 +400,7 @@ const CompanySettings = () => {
                 title: 'Service History Export',
                 description: 'Export stop data, readings, dosages, observations, and service history details.',
                 permissionId: '910',
-                featureFlagIds: ['feature_flag_008', 'feature_flag_009'],
+                featureFlagId: 'feature_flag_008',
             },
             {
                 to: '/company/migration/performance-history-export',

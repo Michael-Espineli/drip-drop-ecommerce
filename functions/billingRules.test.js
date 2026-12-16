@@ -60,7 +60,7 @@ test('chemical billing activation is scoped to billing managers and the current 
   for (const store of [manager, owner, master]) for (const type of ['recurringChemicalCharges', 'recurringChemicalInvoiceBatches'])
     await denied(() => setDoc(doc(store, type + '/forged'), { companyId: 'company', status: 'complete' }));
 });
-test('a billing manager can link an accepted agreement to its initial matching plan only after company billing is enabled', async () => {
+test('only the server may link an accepted agreement to its initial billing plan', async () => {
   await seeded;
   const companyId = 'legacy-conversion-company';
   const agreementId = 'legacy-conversion-agreement';
@@ -68,7 +68,7 @@ test('a billing manager can link an accepted agreement to its initial matching p
   const subscriptionId = 'sbs_' + agreementId;
   const company = db.doc('companies/' + companyId);
   await company.set({ ownerId: 'owner', customerBillingEnabled: false });
-  await db.doc(agreementPath).set({ companyId, customerId: 'existing-customer', status: 'accepted' });
+  await db.doc(agreementPath).set({ companyId, customerId: 'existing-customer', status: 'accepted', sourceType: 'recurringService' });
   const attempt = (patch = {}) => {
     const batch = writeBatch(owner);
     batch.set(doc(owner, 'salesBillingSubscriptions/' + subscriptionId), { companyId, customerId: 'existing-customer', agreementId, ...patch });
@@ -79,7 +79,9 @@ test('a billing manager can link an accepted agreement to its initial matching p
   await company.update({ customerBillingEnabled: true });
   await denied(() => attempt({ customerId: 'different-customer' }));
   await denied(() => updateDoc(doc(owner, agreementPath), { billingSubscriptionId: 'other-plan' }));
-  await attempt();
+  await denied(() => attempt());
+  const { manageAcceptedAgreementBilling } = require('./stripe/stripeCallableForConnectedAccounts');
+  await manageAcceptedAgreementBilling.run({ companyId, agreementId }, { auth: { uid: 'owner', token: {} }, rawRequest: {} });
   assert.equal((await db.doc(agreementPath).get()).data().billingSubscriptionId, subscriptionId);
   await denied(() => updateDoc(doc(owner, agreementPath), { billingSubscriptionId: 'other-plan' }));
 });

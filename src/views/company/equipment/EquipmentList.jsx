@@ -113,14 +113,6 @@ import {
   recurringStopTechnicianIds,
 } from "../../../utils/equipmentListFilters";
 
-const EMPTY_TOP_COUNTS = {
-  all: 0,
-  maintenance: 0,
-  upcoming: 0,
-  repair: 0,
-  nonOperational: 0,
-};
-
 const DEFAULT_EQUIPMENT_FILTER = "maintenance";
 const DEFAULT_ACTIVE_STATUS_FILTER = "active";
 const ACTIVE_STATUS_FILTER_LABELS = {
@@ -781,16 +773,6 @@ const RecurringStopsCell = ({ stops = [], loading = false }) => {
   );
 };
 
-const getEquipmentListMeta = (equipmentData = []) => ({
-  types: [...new Set(equipmentData.map((item) => item.type))].filter(Boolean),
-  topCounts: {
-    all: equipmentData.length,
-    maintenance: equipmentData.filter(isNeedsMaintenance).length,
-    repair: equipmentData.filter(isNeedsRepair).length,
-    nonOperational: equipmentData.filter(isNonOperational).length,
-  },
-});
-
 const getQuickStatusOption = (status) => {
   const normalizedStatus = normalizeEquipmentStatus(status);
   if (!normalizedStatus) return "";
@@ -965,11 +947,11 @@ export default function EquipmentList() {
     user,
     companyUserAccess,
     defaultJobAdminId,
+    isFeatureEnabled,
   } = useContext(Context);
   const { can } = useCompanyPermissions();
 
   const [equipmentList, setEquipmentList] = useState([]);
-  const [filteredEquipmentList, setFilteredEquipmentList] = useState([]);
   const [serviceLocationsById, setServiceLocationsById] = useState({});
   const [customerActiveById, setCustomerActiveById] = useState({});
   const [customersById, setCustomersById] = useState({});
@@ -1000,8 +982,6 @@ export default function EquipmentList() {
   const [sortBy, setSortBy] = useState("nextServiceDate");
   const [sortOrder, setSortOrder] = useState("asc");
 
-  const [types, setTypes] = useState([]);
-  const [topCounts, setTopCounts] = useState(EMPTY_TOP_COUNTS);
   const [loadingEquipment, setLoadingEquipment] = useState(false);
   const [equipmentError, setEquipmentError] = useState("");
 
@@ -1644,8 +1624,6 @@ export default function EquipmentList() {
     const fetchEquipment = async () => {
       if (!recentlySelectedCompany) {
         setEquipmentList([]);
-        setTypes([]);
-        setTopCounts(EMPTY_TOP_COUNTS);
         setEquipmentError("");
         setLoadingEquipment(false);
         return;
@@ -1681,8 +1659,6 @@ export default function EquipmentList() {
         if (!cancelled) {
           setEquipmentError(userFacingErrorMessage(error, "Could not load equipment for the selected view."));
           setEquipmentList([]);
-          setTypes([]);
-          setTopCounts(EMPTY_TOP_COUNTS);
         }
       } finally {
         if (!cancelled) {
@@ -1698,46 +1674,7 @@ export default function EquipmentList() {
     };
   }, [recentlySelectedCompany]);
 
-  useEffect(() => {
-    const { types: uniqueTypes } = getEquipmentListMeta(equipmentList);
-    const countableEquipment = equipmentList.filter(matchesRelatedFilters).filter((equipment) => equipmentMatchesDetailFilters(equipment, {
-      activeStatusFilter,
-      customerActiveById,
-      typeFilter,
-      needsServiceFilter,
-    }));
-    const { topCounts: nextTopCounts } = getEquipmentListMeta(countableEquipment);
-    const maintenanceBoardCount = equipmentList
-      .filter((equipment) => equipmentNeedsMaintenanceForActiveBoard(equipment, customerActiveById))
-      .length;
-    const upcomingMaintenanceBoardCount = equipmentList
-      .filter((equipment) => equipmentUpcomingMaintenanceForActiveBoard(
-        equipment,
-        customerActiveById,
-        upcomingMaintenanceWeeks
-      ))
-      .length;
-
-    setTypes(uniqueTypes);
-    setTopCounts({
-      ...nextTopCounts,
-      maintenance: maintenanceBoardCount,
-      upcoming: upcomingMaintenanceBoardCount,
-    });
-  }, [activeStatusFilter, customerActiveById, equipmentList, matchesRelatedFilters, needsServiceFilter, typeFilter, upcomingMaintenanceWeeks]);
-
-  // -----------------------------
-  // ✅ Unique customer count
-  // -----------------------------
-  const uniqueCustomerCount = useMemo(() => {
-    const ids = new Set(
-      (filteredEquipmentList || [])
-        .map((e) => (e?.customerId ?? "").toString().trim())
-        .filter(Boolean)
-    );
-    return ids.size;
-  }, [filteredEquipmentList]);
-
+  const types = useMemo(() => [...new Set(equipmentList.map((item) => item.type))].filter(Boolean), [equipmentList]);
   const maintenanceBoardEquipment = useMemo(() => (
     equipmentList.filter((equipment) => equipmentNeedsMaintenanceForActiveBoard(equipment, customerActiveById))
   ), [customerActiveById, equipmentList]);
@@ -1749,6 +1686,20 @@ export default function EquipmentList() {
       upcomingMaintenanceWeeks
     ))
   ), [customerActiveById, equipmentList, upcomingMaintenanceWeeks]);
+  const topCounts = useMemo(() => {
+    const countableEquipment = equipmentList.filter(matchesRelatedFilters).filter((equipment) => equipmentMatchesDetailFilters(equipment, {
+      activeStatusFilter,
+      customerActiveById,
+      typeFilter,
+      needsServiceFilter,
+    }));
+
+    return {
+      all: countableEquipment.length,
+      repair: countableEquipment.filter(isNeedsRepair).length,
+      nonOperational: countableEquipment.filter(isNonOperational).length,
+    };
+  }, [activeStatusFilter, customerActiveById, equipmentList, matchesRelatedFilters, needsServiceFilter, typeFilter]);
   const maintenanceScheduledJobSummary = useMemo(() => {
     const scheduledEquipmentIds = new Set();
     const scheduledJobIds = new Set();
@@ -2134,7 +2085,7 @@ export default function EquipmentList() {
     return equipment?.[field];
   }, [getEquipmentActiveJobs, getEquipmentRecurringStops, getEquipmentServiceAddress]);
 
-  useEffect(() => {
+  const filteredEquipmentList = useMemo(() => {
     let filtered = topFilter === "maintenance"
       ? [...maintenanceBoardEquipment]
       : topFilter === "upcoming"
@@ -2195,7 +2146,7 @@ export default function EquipmentList() {
     }
 
     // Sort
-    filtered.sort((a, b) => {
+    return filtered.sort((a, b) => {
       const fieldA = getSortValue(a, sortBy);
       const fieldB = getSortValue(b, sortBy);
 
@@ -2224,8 +2175,6 @@ export default function EquipmentList() {
       else if (fieldA < fieldB) comparison = -1;
       return sortOrder === "desc" ? comparison * -1 : comparison;
     });
-
-    setFilteredEquipmentList(filtered);
   }, [
     activeStatusFilter,
     customerActiveById,
@@ -2245,6 +2194,10 @@ export default function EquipmentList() {
     typeFilter,
     upcomingMaintenanceBoardEquipment,
   ]);
+
+  const uniqueCustomerCount = useMemo(() => new Set(
+    filteredEquipmentList.map((equipment) => String(equipment.customerId ?? "").trim()).filter(Boolean)
+  ).size, [filteredEquipmentList]);
 
   const handleSort = (field) => {
     const order = sortBy === field && sortOrder === "asc" ? "desc" : "asc";
@@ -2298,12 +2251,6 @@ export default function EquipmentList() {
     maintenanceDueCount > 0 &&
     filteredEquipmentList.length === 0 &&
     maintenanceTableFiltersActive;
-  const maintenanceTableMismatch =
-    topFilter === "maintenance" &&
-    !loadingEquipment &&
-    maintenanceDueCount > 0 &&
-    filteredEquipmentList.length === 0 &&
-    !maintenanceTableFiltersActive;
   const maintenanceTroubleshooting = useMemo(() => ({
     equipmentLoaded: equipmentList.length,
     dueByOperationsRule: maintenanceDueCount,
@@ -2321,25 +2268,6 @@ export default function EquipmentList() {
     searchTerm,
     typeFilter,
   ]);
-
-  useEffect(() => {
-    if (!maintenanceTableMismatch) return;
-
-    console.warn("Equipment maintenance page mismatch", {
-      ...maintenanceTroubleshooting,
-      dueEquipmentIds: maintenanceBoardEquipment.map((equipment) => equipment.id),
-      dueEquipmentPreview: maintenanceBoardEquipment.slice(0, 10).map((equipment) => ({
-        id: equipment.id,
-        name: equipment.name || equipment.type || equipment.model || "",
-        customerName: equipment.customerName || "",
-        status: equipment.status || equipment.operationStatus || equipment.equipmentStatus || "",
-        needsService: equipment.needsService,
-        nextServiceDate: equipment.nextServiceDate,
-        isActive: equipment.isActive,
-        active: equipment.active,
-      })),
-    });
-  }, [maintenanceBoardEquipment, maintenanceTableMismatch, maintenanceTroubleshooting]);
 
   const resetDetailFilters = () => {
     setTypeFilter("");
@@ -2411,7 +2339,6 @@ export default function EquipmentList() {
       equipment.id === equipmentId ? { ...equipment, ...updates } : equipment;
 
     setEquipmentList((current) => current.map(applyUpdates));
-    setFilteredEquipmentList((current) => current.map(applyUpdates));
 
     if (Object.prototype.hasOwnProperty.call(updates, "notes")) {
       setNoteDrafts((current) => ({
@@ -4042,8 +3969,13 @@ export default function EquipmentList() {
             <span className="workspace-header-badge">Customers shown: {uniqueCustomerCount}</span>
             <span className="workspace-header-badge">Equipment shown: {filteredEquipmentList.length}</span>
           </>}
-          actions={(canViewSuggestions || canCreateEquipment) && <>
+          actions={(canViewSuggestions || canCreateEquipment || isFeatureEnabled?.('feature_flag_022')) && <>
             {canViewSuggestions && <EquipmentSuggestionsAction />}
+            {isFeatureEnabled?.('feature_flag_022') && (
+              <Link to="/company/chemical-deliveries" className="rounded border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-900">
+                Chemical deliveries
+              </Link>
+            )}
 
             {canCreateEquipment && (
               <Link
@@ -4066,13 +3998,13 @@ export default function EquipmentList() {
           />
           <TopFilterButton
             label="Needs Maintenance"
-            count={topCounts.maintenance}
+            count={maintenanceDueCount}
             active={topFilter === "maintenance"}
             onClick={() => handleTopFilterChange("maintenance")}
           />
           <TopFilterButton
             label="Upcoming"
-            count={topCounts.upcoming}
+            count={upcomingMaintenanceBoardEquipment.length}
             active={topFilter === "upcoming"}
             onClick={() => handleTopFilterChange("upcoming")}
           />
@@ -4099,15 +4031,13 @@ export default function EquipmentList() {
           </div>
         )}
 
-        {(maintenanceEmptyAfterFilters || maintenanceTableMismatch) && (
+        {maintenanceEmptyAfterFilters && (
           <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900" role="alert">
             <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
               <div>
                 <p className="font-bold">Maintenance list troubleshooting</p>
                 <p className="mt-1">
-                  {maintenanceEmptyAfterFilters
-                    ? "Due equipment was loaded, but your current search or filters hide it from the table."
-                    : "Due equipment was loaded, but the table is empty. Try resetting filters or refreshing the page."}
+                  Due equipment was loaded, but your current search or filters hide it from the table.
                 </p>
                 <div className="mt-3 grid gap-2 text-xs font-semibold sm:grid-cols-2 lg:grid-cols-4">
                   <span>Loaded: {maintenanceTroubleshooting.equipmentLoaded}</span>

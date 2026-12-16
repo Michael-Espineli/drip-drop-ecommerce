@@ -5,7 +5,7 @@ const {id,hash,millis} = require('./billingMath');
 // Fence setup first, then recover/retire its original Stripe request. An unknown
 // create result must never be treated as proof that there is no payable session.
 function createSalesSubscriptionCancellation(db,stripe,now=()=>new Date()) {
-  async function cancelPending({companyId,subscriptionId,uid,expectedCustomerId}) {
+  async function cancelPending({companyId,subscriptionId,uid,expectedCustomerId,markCustomerDeactivated=Boolean(expectedCustomerId)}) {
     documentId(companyId,'Company'); documentId(subscriptionId,'Billing subscription');
     const ref=db.collection('salesBillingSubscriptions').doc(subscriptionId);
     const reservation=await db.runTransaction(async tx=>{
@@ -20,7 +20,7 @@ function createSalesSubscriptionCancellation(db,stripe,now=()=>new Date()) {
       const operationId=record.checkoutCancellationId || `cancel_${hash(`${ref.path}:${record.checkoutAttemptId || record.checkoutSessionId || 'local'}`)}`;
       const hadSetup=record.checkoutCancellationHadSetup ?? Boolean(record.checkoutHold || record.checkoutAttemptId || record.checkoutSessionId || record.stripeSubscriptionId);
       tx.set(ref,{checkoutCancellationRequested:true,checkoutCancellationHadSetup:hadSetup,checkoutCancellationId:operationId,checkoutCancellationStatus:'pending',checkoutCancellationRequestedAt:record.checkoutCancellationRequestedAt || now(),
-        ...(expectedCustomerId ? {customerDeactivatedAt:record.customerDeactivatedAt || now()} : {}),
+        ...(markCustomerDeactivated ? {customerDeactivatedAt:record.customerDeactivatedAt || now()} : {}),
         checkoutHold:true,status:'cancellationPending',autopayEnabled:false,manualBillingEnabled:false,manualBillingAutoSendEnabled:false,nextAction:'finishCancellation',updatedAt:now()},{merge:true});
       return {record,attempt:attempt?.data(),attemptRef:attempt?.ref,connected,operationId,hadSetup};
     });
@@ -56,7 +56,7 @@ function createSalesSubscriptionCancellation(db,stripe,now=()=>new Date()) {
       processorSubscription=await stripe.subscriptions.retrieve(subscriptionIdInStripe,{},options);
       if(processorSubscription.metadata?.salesBillingSubscriptionId!==subscriptionId || processorSubscription.metadata?.companyId!==companyId || record.stripeCustomerId && id(processorSubscription.customer)!==record.stripeCustomerId)
         fail('permission-denied','The Stripe subscription does not match this billing setup.');
-      if(!['canceled','incomplete_expired'].includes(processorSubscription.status))processorSubscription=await stripe.subscriptions.cancel(subscriptionIdInStripe,{}, {...options,idempotencyKey:operationId});
+      if(!['canceled','incomplete_expired'].includes(processorSubscription.status))processorSubscription=await stripe.subscriptions.cancel(subscriptionIdInStripe,{invoice_now:false,prorate:false}, {...options,idempotencyKey:operationId});
     }
     await db.runTransaction(async tx=>{
       await billingActor(db,tx,companyId,uid);

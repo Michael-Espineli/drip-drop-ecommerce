@@ -26,6 +26,7 @@ import { db, functions } from "../../../utils/config";
 import { Context } from "../../../context/AuthContext";
 import { CHEMICAL_DISPENSERS_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import ChemicalDispenserPanel from "../../../components/ChemicalDispenserPanel";
+import { ChemicalDeliveriesAtStop } from "../../../components/ChemicalDeliveries";
 import { ServiceStop } from "../../../utils/models/ServiceStop";
 import { format } from "date-fns";
 import toast from "react-hot-toast";
@@ -4941,6 +4942,11 @@ const ServiceStopDetails = () => {
                                                 placeholder="One observation per line"
                                             />
                                         </label>
+
+                                        {isFeatureEnabled?.(CHEMICAL_DISPENSERS_FEATURE_FLAG_ID) && canManagePartWorkflow &&
+                                            !serviceStop.otherCompany && serviceStop.serviceLocationId && (
+                                                <ChemicalDeliveriesAtStop key={serviceStopId} companyId={recentlySelectedCompany} stopId={serviceStopId} />
+                                        )}
 
                                         {isFeatureEnabled?.(CHEMICAL_DISPENSERS_FEATURE_FLAG_ID) && canManagePartWorkflow &&
                                             !serviceStop.otherCompany && serviceStop.serviceLocationId && selectedBodyOfWaterId && (

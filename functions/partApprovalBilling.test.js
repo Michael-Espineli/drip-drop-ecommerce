@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { MemoryFirestore } = require('./testSupport/memoryFirestore');
 const { createPartApprovalBilling } = require('./partApprovalBilling');
 const c = 'companies/company', a = 'customerPartApprovals/approval', s = `${c}/shoppingList/shopping`;
+const purchasePath = `${c}/purchasedItems/purchase`;
 const at = new Date('2026-11-06T19:00:00Z');
 function fixture(extra = {}) {
   const db = new MemoryFirestore({
@@ -63,6 +64,89 @@ test('provider success followed by bookkeeping failure cannot send a second emai
 test('late purchase reconciliation inherits the invoice instead of creating another bill', async () => {
   const f = fixture(), r = await f.ensure(); f.db.set(`${c}/purchasedItems/purchase`, { shoppingListItemId: 'shopping', customerId: 'customer' }); f.db.set(s, { purchasedItem: 'purchase' }, { merge: true });
   await f.service.ensure({ companyId: 'company', shoppingItemId: 'shopping' }); assert.equal(f.row(`${c}/purchasedItems/purchase`).salesInvoiceId, r.invoiceId); assert.equal(f.invoices().length, 1);
+});
+test('a purchase-only link is repaired when a part invoice is saved, then follows its issue status', async () => {
+  const f = fixture({ [purchasePath]: { shoppingListItemId: 'shopping', customerId: 'customer', billable: false } });
+  const { invoiceId } = await f.ensure({ manualDraft: true, auth: { uid: 'owner' } });
+  assert.equal(f.row(s).purchasedItem, 'purchase');
+  assert.equal(f.row(purchasePath).salesInvoiceId, invoiceId);
+  assert.equal(f.row(purchasePath).invoiced, false);
+  assert.equal(f.row(purchasePath).status, 'Invoice Draft');
+
+  f.db.set(`salesInvoices/${invoiceId}`, { status: 'overdue' }, { merge: true });
+  await f.service.syncInvoice(invoiceId);
+  const version = f.db.version;
+  await f.service.syncInvoice(invoiceId);
+  assert.equal(f.db.version, version);
+  for (const path of [a, s, purchasePath]) {
+    assert.equal(f.row(path).invoiceId, invoiceId);
+    assert.equal(f.row(path).invoiceStatus, 'overdue');
+    assert.equal(f.row(path).invoiced, true);
+  }
+  assert.equal(f.row(s).status, 'Need to Purchase');
+  assert.equal(f.row(purchasePath).status, 'Invoiced');
+  assert.equal(f.row(purchasePath).billable, false);
+  assert.equal(f.invoices().length, 1);
+});
+
+test('a purchase linked after manual invoicing inherits the same issued invoice before delivery', async () => {
+  const f = fixture();
+  f.db.set(a, { paymentPreference: 'sendInvoice' }, { merge: true });
+  const { invoiceId } = await f.ensure({ manualDraft: true, auth: { uid: 'owner' } });
+  f.db.set(`salesInvoices/${invoiceId}`, { status: 'open', sentAt: at }, { merge: true });
+  await f.service.syncInvoice(invoiceId);
+  f.db.set(purchasePath, { shoppingListItemId: 'shopping', customerId: 'customer' });
+  await f.service.syncLinkedPurchase('company', 'shopping');
+  assert.equal(f.row(s).purchasedItem, 'purchase');
+  assert.equal(f.row(purchasePath).invoiceRef, invoiceId);
+  assert.equal(f.row(purchasePath).invoiced, true);
+  assert.equal((await f.ensure()).invoiceId, invoiceId);
+  assert.equal(f.invoices().length, 1);
+  assert.equal(f.emails.length, 0);
+});
+
+test('legacy approval invoices and shopping-only purchase links recover from the invoice record', async () => {
+  const f = fixture({
+    'salesInvoices/legacy': { companyId: 'company', customerId: 'customer', partApprovalRequestId: 'approval', status: 'paid' },
+    [purchasePath]: { customerId: 'customer' },
+  });
+  f.db.set(s, { purchasedItemId: 'purchase' }, { merge: true });
+  await f.service.syncInvoice('legacy');
+  assert.equal(f.row(purchasePath).shoppingListItemId, 'shopping');
+  assert.equal(f.row(purchasePath).salesInvoiceId, 'legacy');
+  assert.equal(f.row(purchasePath).invoiceStatus, 'paid');
+  assert.equal(f.row(purchasePath).invoiced, true);
+});
+
+test('invoice updates preserve a conflicting receipt assignment and surface it for review', async () => {
+  const f = fixture();
+  const { invoiceId } = await f.ensure();
+  f.db.set(s, { purchasedItem: 'purchase' }, { merge: true });
+  const otherPurchase = { shoppingListItemId: 'other-shopping', invoiced: true, invoiceRef: 'other-invoice' };
+  f.db.set(purchasePath, otherPurchase);
+  f.db.set(`salesInvoices/${invoiceId}`, { status: 'open' }, { merge: true });
+  await f.service.syncInvoice(invoiceId);
+  assert.deepEqual(f.row(purchasePath), otherPurchase);
+  assert.equal(f.row(a).billingAutomationStatus, 'needsReview');
+  assert.equal(f.row(s).invoiced, true);
+});
+
+test('repair of an existing approval invoice is permissioned and never creates or sends an invoice', async () => {
+  const f = fixture();
+  const sync = uid => f.service.syncInvoice('', { companyId: 'company', approvalId: 'approval', auth: { uid } });
+  await assert.rejects(sync('outsider'), { code: 'permission-denied' });
+  await assert.rejects(sync('owner'), { code: 'failed-precondition' });
+  assert.equal(f.invoices().length, 0);
+
+  const { invoiceId } = await f.ensure({ manualDraft: true, auth: { uid: 'owner' } });
+  f.db.set(`salesInvoices/${invoiceId}`, { status: 'open', sentAt: at }, { merge: true });
+  f.db.set(s, { purchasedItem: 'purchase' }, { merge: true });
+  f.db.set(purchasePath, { customerId: 'customer' });
+  assert.deepEqual(await sync('owner'), { status: 'synced' });
+  assert.equal(f.row(purchasePath).invoiceId, invoiceId);
+  assert.equal(f.row(purchasePath).invoiced, true);
+  assert.equal(f.invoices().length, 1);
+  assert.equal(f.emails.length, 0);
 });
 test('foreign approval and mismatched links cannot write invoices', async () => {
   for (const change of [{ companyId: 'foreign' }, { shoppingListItemId: 'other' }]) {

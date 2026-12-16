@@ -1216,7 +1216,13 @@ const salesInvoiceSummary = (invoice) => ({
     createdAt: serializeDateValue(invoice.createdAt),
     updatedAt: serializeDateValue(invoice.updatedAt),
     paidAt: serializeDateValue(invoice.paidAt),
+    scheduledAutopayDate: invoice.chemicalInvoiceReview?.collection === 'variable' &&
+        ['scheduled', 'collecting', 'submitted'].includes(invoice.chemicalInvoiceReview.status)
+        ? require('../chemicalInvoiceReview').displayDate(invoice.chemicalInvoiceReview.chargeAt, invoice.chemicalInvoiceReview.timeZone) : '',
 });
+
+const customerCanSeeSalesInvoice = invoice => !invoice.chemicalInvoiceReview || Boolean(invoice.sentAt) ||
+    ['sent', 'scheduled', 'collecting', 'submitted', 'paid', 'closed'].includes(invoice.chemicalInvoiceReview.status);
 
 const publicSalesInvoiceSnapshot = (invoice, options = {}) => {
     const summary = salesInvoiceSummary(invoice);
@@ -1247,6 +1253,7 @@ const publicSalesInvoiceSnapshot = (invoice, options = {}) => {
         refundCreditCents: Number(invoice.refundCreditCents || 0),
         paymentReviewRequired: invoice.paymentReviewRequired === true,
         paymentProcessing: Boolean(invoice.paymentProcessing),
+        chemicalPaymentOnHold: require('../chemicalInvoiceReview').blocksCustomerPayment(invoice),
         balanceCents: summary.amountDueCents,
         paymentTerms: invoice.paymentTerms || "",
         billingSubscriptionId: invoice.billingSubscriptionId || "",
@@ -1582,7 +1589,7 @@ exports.getCustomerSalesInvoices = onCall(async (request) => {
 
     if (data.invoiceId !== undefined) {
         const snap = await invoices.doc(documentId(data.invoiceId, "Invoice")).get();
-        if (!snap.exists || !belongsToCustomer(snap.data())) {
+        if (!snap.exists || !belongsToCustomer(snap.data()) || !customerCanSeeSalesInvoice(snap.data())) {
             throw new HttpsError("permission-denied", "This invoice is unavailable for your account.");
         }
         return { invoice: publicSalesInvoiceSnapshot({ ...snap.data(), id: snap.id }) };
@@ -1595,7 +1602,7 @@ exports.getCustomerSalesInvoices = onCall(async (request) => {
     for (const snapshot of snapshots) {
         for (const doc of snapshot.docs) {
             const invoice = doc.data();
-            if (belongsToCustomer(invoice)) summaries.set(doc.id, {
+            if (belongsToCustomer(invoice) && customerCanSeeSalesInvoice(invoice)) summaries.set(doc.id, {
                 ...salesInvoiceSummary({ ...invoice, id: doc.id }),
                 customerUserId: invoice.customerUserId || "",
             });
@@ -1990,9 +1997,12 @@ const buildSalesInvoiceFallbackText = (templateData) => {
         `Invoice: ${templateData.invoiceNumber}`,
         templateData.totalAmount !== templateData.amountDue ? `Invoice total: ${templateData.totalAmount}` : "",
         `Amount due: ${templateData.amountDue}`,
-        templateData.dueDate ? `Due date: ${templateData.dueDate}` : "",
+        templateData.scheduledChargeDate ? `Automatic payment scheduled for ${templateData.scheduledChargeDate}: ${templateData.amountDue}.` :
+            templateData.dueDate ? `Due date: ${templateData.dueDate}` : "",
+        ...(templateData.scheduledChargeDate ? templateData.lineItems.map(item => `${item.name} × ${item.quantity}: ${item.totalAmount}`) : []),
         "",
         `Review invoice: ${templateData.invoiceUrl}`,
+        templateData.chemicalAuthorizationText ? `Autopay authorization: ${templateData.chemicalAuthorizationText}` : "",
         templateData.claimAccountUrl ? `Create or link your homeowner account: ${templateData.claimAccountUrl}` : "",
     ];
 
@@ -2024,7 +2034,7 @@ const buildSalesInvoiceFallbackHtml = (templateData) => {
                         <div style="font-size:13px;color:#64748b;">Amount due</div>
                         <div style="font-size:28px;font-weight:700;margin-top:2px;">${escapeHtml(templateData.amountDue)}</div>
                         ${templateData.totalAmount !== templateData.amountDue ? `<div style="font-size:13px;color:#64748b;margin-top:6px;">Invoice total ${escapeHtml(templateData.totalAmount)}</div>` : ""}
-                        ${templateData.dueDate ? `<div style="font-size:13px;color:#64748b;margin-top:6px;">Due ${escapeHtml(templateData.dueDate)}</div>` : ""}
+                        ${templateData.scheduledChargeDate ? `<div style="font-size:14px;font-weight:700;margin-top:6px;">Automatic payment scheduled for ${escapeHtml(templateData.scheduledChargeDate)}</div>` : templateData.dueDate ? `<div style="font-size:13px;color:#64748b;margin-top:6px;">Due ${escapeHtml(templateData.dueDate)}</div>` : ""}
                     </div>
                     ${rows ? `
                         <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:14px;">
@@ -2041,6 +2051,7 @@ const buildSalesInvoiceFallbackHtml = (templateData) => {
                     <a href="${escapeHtml(templateData.invoiceUrl)}" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:6px;padding:12px 18px;font-weight:700;">Review Invoice</a>
                     ${templateData.claimAccountUrl ? `<p style="margin:16px 0 0;color:#475569;font-size:14px;">Need to link your homeowner account? <a href="${escapeHtml(templateData.claimAccountUrl)}" style="color:#2563eb;font-weight:700;">Connect your account</a>.</p>` : ""}
                     ${templateData.memo ? `<p style="margin:20px 0 0;color:#475569;">${escapeHtml(templateData.memo)}</p>` : ""}
+                    ${templateData.chemicalAuthorizationText ? `<p style="margin:16px 0 0;color:#475569;font-size:13px;">${escapeHtml(templateData.chemicalAuthorizationText)}</p>` : ""}
                     <p style="margin:24px 0 0;color:#94a3b8;font-size:12px;">This message was sent by ${escapeHtml(templateData.companyName)} through DripDrop.</p>
                 </div>
             </div>
@@ -2052,6 +2063,8 @@ const sendSalesInvoiceEmailCore = async ({
     companyId,
     invoiceId,
     automationDeliveryKey = "",
+    chemicalReviewDelivery = false,
+    chemicalAuthorizationText = '',
     customerPresentation,
     invoiceBaseUrl = process.env.SALES_INVOICE_BASE_URL || process.env.APP_BASE_URL || "",
 }) => {
@@ -2086,14 +2099,22 @@ const sendSalesInvoiceEmailCore = async ({
     if (invoice.companyId !== companyId) {
         throw new HttpsError("permission-denied", "Invoice does not belong to the selected company.");
     }
+    const chemicalReview = require('../chemicalInvoiceReview');
+    const chemicalState = invoice.chemicalInvoiceReview;
+    const reviewSending = chemicalReviewDelivery && chemicalState?.status === 'notifying' && chemicalState.deliveryKey === automationDeliveryKey;
+    const scheduledNotice = reviewSending && chemicalState.collection === 'variable';
+    if ((chemicalReview.blocksCustomerPayment(invoice) || chemicalReviewDelivery) && !reviewSending) {
+        throw new HttpsError('failed-precondition', 'Send this invoice from the Chemical Billing review.');
+    }
 
     const presentation = parseCustomerPresentation(customerPresentation) ??
         (invoice.customerPresentation === "totalOnly" ? "totalOnly" : "itemized");
+    require('../chemicalDeliveryBilling').assertDeliveryReady(invoice);
     if (presentation === "totalOnly" && !supportsTotalOnly(invoice)) {
         throw new HttpsError("failed-precondition", "Total only is available for one-time Drip Drop invoices.");
     }
     // The configured template can have a published layout that always shows an item table.
-    const templateId = presentation === "totalOnly" ? "" :
+    const templateId = presentation === "totalOnly" || scheduledNotice ? "" :
         process.env.SEND_GRID_SALES_INVOICE_TEMPLATE_ID || process.env.SENDGRID_SALES_INVOICE_TEMPLATE_ID || "";
 
     if (hasDraftTaskCharges(invoice)) {
@@ -2160,12 +2181,22 @@ const sendSalesInvoiceEmailCore = async ({
         baseUrl: invoiceBaseUrl,
     });
     const emailDelivery = await resolveEmailDeliveryRecipient(invoice.email);
+    const fixtureNotice = scheduledNotice && emailDelivery.testMode &&
+        (process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT) === 'the-pool-app-dev' &&
+        process.env.FORCE_TEST_EMAIL_DELIVERY === 'true' && companyData.devVariableAutopayFixture === true &&
+        Boolean(emailDelivery.intendedTo) && emailDelivery.intendedTo.toLowerCase() === emailDelivery.actualTo.toLowerCase();
+    if (scheduledNotice && emailDelivery.testMode && !fixtureNotice) throw new HttpsError('failed-precondition', 'Actual customer email delivery is required before scheduling automatic payment.');
     const dynamicTemplateData = buildSalesInvoiceTemplateData({
         invoice: { ...invoice, customerPresentation: presentation },
         companyData,
         invoiceUrl,
         customerAccess,
     });
+    if (scheduledNotice) {
+        dynamicTemplateData.scheduledChargeDate = chemicalReview.displayDate(chemicalState.chargeAt, chemicalState.timeZone);
+        dynamicTemplateData.subject = `${dynamicTemplateData.companyName} automatic payment on ${dynamicTemplateData.scheduledChargeDate}`;
+        dynamicTemplateData.chemicalAuthorizationText = chemicalAuthorizationText;
+    }
     const invoiceTemplateData = addDeliveryModeTemplateData(dynamicTemplateData, emailDelivery);
     const templateMode = templateId ? "sendGridDynamicTemplate" : "fallbackHtml";
 
@@ -2277,6 +2308,7 @@ const sendSalesInvoiceEmailCore = async ({
         testMode: emailDelivery.testMode,
         realEmailsFeatureFlagId: emailDelivery.realEmailsFeatureFlagId,
         realEmailsEnabled: emailDelivery.realEmailsEnabled,
+        ...(fixtureNotice ? { devNoticeDeliveredToFixture: true } : {}),
         templateMode
     };
 };

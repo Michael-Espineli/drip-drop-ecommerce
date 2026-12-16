@@ -55,6 +55,17 @@ const pick = async (label, value) => {
   fireEvent.click(await screen.findByRole("option", { name: value }));
 };
 
+test("due equipment loads without a maintenance page mismatch", async () => {
+  const warn = jest.spyOn(console, "warn");
+  try {
+    render(renderList("company-1", "needs-maintenance"));
+    await waitFor(() => expect(customerRows()).toHaveLength(3));
+    expect(warn).not.toHaveBeenCalledWith("Equipment maintenance page mismatch", expect.anything());
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 test("equipment suggestions explains catalog matches on hover, keyboard focus, and tap", async () => {
   render(renderList());
   await waitFor(() => expect(customerRows()).toHaveLength(3));

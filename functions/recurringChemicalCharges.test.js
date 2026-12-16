@@ -185,6 +185,18 @@ test('Stripe draft switches to customer payment before adding usage and retries 
   assert.equal((await db.collection('recurringChemicalCharges').get()).docs[0].data().status, 'invoiced');
 });
 
+test('a company review policy pauses the full Stripe bill before attaching chemical usage', async () => {
+  const db = fixture({ 'chemicalInvoiceReviewPolicies/pools': { mode: 'review', variableAutopayEnabled: true } });
+  const { engine, event, getInvoice, items } = stripeFixture(db);
+  await engine.applyStripeInvoice(event);
+  assert.equal(getInvoice().status, 'draft');
+  assert.equal(getInvoice().auto_advance, false);
+  assert.equal(getInvoice().collection_method, 'send_invoice');
+  assert.equal(items.size, 1);
+  const batch = (await db.doc('recurringChemicalInvoiceBatches/' + hash(['acct_pools', 'in_next'])).get()).data();
+  assert.equal(batch.reviewPolicy.mode, 'review');
+});
+
 test('if Stripe finalizes during attachment, definite missing items carry over without duplicate billing', async () => {
   const db = fixture();
   const { engine, event, stripe, finalize } = stripeFixture(db);

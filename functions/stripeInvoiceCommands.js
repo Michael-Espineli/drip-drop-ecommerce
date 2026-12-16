@@ -30,6 +30,9 @@ function createStripeInvoiceCommands(db,stripe,now=()=>new Date(),sync){
   const reserved=await db.runTransaction(async tx=>{
    const actor=await billingActor(db,tx,companyId,request.auth?.uid),[saved,command]=await Promise.all([tx.get(invoiceRef),tx.get(commandRef)]),invoice=saved.data();
    if(!invoice||invoice.companyId!==companyId||!invoice.stripeInvoiceId||invoice.stripeConnectedAccountId!==(actor.company.stripeConnectedAccountId || actor.company.stripeConnectAccountId))fail('permission-denied','This Stripe invoice does not belong to the selected company account.');
+   if(action==='finalize'||action==='recordExternalPayment') require('./chemicalDeliveryBilling').assertDeliveryReady(invoice);
+   if(['finalize','recordExternalPayment'].includes(action)&&require('./chemicalInvoiceReview').blocksCustomerPayment(invoice))
+    fail('failed-precondition','Use Chemical Billing to review and release this invoice.');
    if(command.exists){if(command.data().fingerprint!==fingerprint)fail('already-exists','Retry the original Stripe invoice instructions.');return command.data();}
    if(invoice.stripeInvoiceMutation&&action!=='refresh')fail('failed-precondition','Another Stripe invoice change needs confirmation. Retry that original request.');
    const value={fingerprint,action,reason,payment,amountCents:action==='credit'?amount:null,lines,connectedAccount:invoice.stripeConnectedAccountId,stripeInvoiceId:invoice.stripeInvoiceId,stripeCustomerId:invoice.stripeCustomerId || '',expectedTotalAmountCents:data.expectedTotalAmountCents ?? null,actorUserId:request.auth.uid,createdAt:now(),status:'reserved'};

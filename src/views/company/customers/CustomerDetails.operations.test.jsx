@@ -1,7 +1,7 @@
 import React, { act } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { getDocs, onSnapshot, updateDoc, writeBatch } from 'firebase/firestore';
+import { getDocs, getDocsFromServer, onSnapshot, updateDoc, writeBatch } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
 import RecurringServiceStopList from '../recurringServiceStops/RecurringServiceStopList';
 import CustomerDetails from './CustomerDetails';
@@ -24,6 +24,7 @@ jest.mock('firebase/firestore', () => {
         doc: path,
         collection: path,
         query: (reference, ...filters) => {
+            if (/\/todo(Items|Boards)$/.test(reference)) return { reference, filters };
             const location = filters.find(filter => filter?.field === 'serviceLocationId')?.value;
             const body = filters.find(filter => filter?.field === 'bodyOfWaterId')?.value;
             if (body) return `${reference}?body=${body}`;
@@ -32,6 +33,7 @@ jest.mock('firebase/firestore', () => {
         where: (field, operator, value) => ({ field, operator, value }),
         orderBy: jest.fn(),
         getDocs: jest.fn(),
+        getDocsFromServer: jest.fn(),
         onSnapshot: jest.fn(),
         updateDoc: jest.fn(),
         serverTimestamp: () => 'server timestamp',
@@ -44,6 +46,7 @@ const record = (id, data) => ({ id, exists: () => true, data: () => data });
 beforeEach(() => {
     mockPermissions = [];
     getDocs.mockReset().mockResolvedValue({ docs: [] });
+    getDocsFromServer.mockReset().mockResolvedValue({ docs: [] });
     updateDoc.mockReset().mockResolvedValue(undefined);
     onSnapshot.mockImplementation((reference, listener) => {
         if (reference === 'companies/company/customers/customer') {
@@ -61,6 +64,62 @@ beforeEach(() => {
         }
         return () => {};
     });
+});
+
+const renderCustomerHistory = () => render(
+    <MemoryRouter initialEntries={['/company/customers/details/customer/history']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <Context.Provider value={{
+            recentlySelectedCompany: 'company',
+            user: { uid: 'worker' },
+            companyUserAccess: { companyUserDocId: 'worker-doc' },
+            featureFlagsLoaded: true,
+            isFeatureEnabled: (id) => id === 'feature_flag_010',
+        }}>
+            <Routes>
+                <Route path="/company/customers/details/:customerId/:tab" element={<CustomerDetails />} />
+            </Routes>
+        </Context.Provider>
+    </MemoryRouter>
+);
+
+test('customer history shows accessible follow-ups linked to the current customer', async () => {
+    mockPermissions = ['312'];
+    const today = new Date();
+    const customerLink = { type: 'customer', id: 'customer' };
+    const scopedDocs = {
+        'companies/company/todoBoards/memberCompanyUserDocIds': [record('dispatch', {})],
+        'companies/company/todoItems/assignedToUserId': [
+            record('office', { title: 'Office follow-up', status: 'done', createdAt: today, relatedEntity: customerLink }),
+            record('unrelated', { title: 'Unrelated task', createdAt: today, relatedEntity: { type: 'customer', id: 'another-customer' } }),
+            record('different-type', { title: 'Equipment task', createdAt: today, relatedEntity: { type: 'equipment', id: 'customer' } }),
+        ],
+        'companies/company/todoItems/boardId': [record('legacy', { title: 'Mobile follow-up', dateCreated: today, linkedCustomerId: 'customer' })],
+    };
+    getDocsFromServer.mockImplementation(async ({ reference, filters }) => ({ docs: scopedDocs[`${reference}/${filters[0].field}`] || [] }));
+
+    renderCustomerHistory();
+
+    expect(await screen.findByText('Office follow-up')).toBeInTheDocument();
+    expect(screen.getByText('Finished Follow-Up')).toBeInTheDocument();
+    expect(screen.getByText('Mobile follow-up')).toBeInTheDocument();
+    expect(screen.queryByText('Unrelated task')).not.toBeInTheDocument();
+    expect(screen.queryByText('Equipment task')).not.toBeInTheDocument();
+    expect(getDocsFromServer).toHaveBeenCalledWith({ reference: 'companies/company/todoItems', filters: [
+        { field: 'assignedToUserId', operator: 'in', value: ['worker', 'worker-doc'] },
+    ] });
+    expect(getDocsFromServer).toHaveBeenCalledWith({ reference: 'companies/company/todoItems', filters: [
+        { field: 'boardId', operator: '==', value: 'dispatch' },
+        { field: 'boardShared', operator: '==', value: true },
+    ] });
+    expect(getDocs).not.toHaveBeenCalledWith('companies/company/toDos');
+});
+
+test('customer history skips follow-up queries without To-Do List permission', async () => {
+    renderCustomerHistory();
+
+    expect(await screen.findByText(/no service, job, note/i)).toBeInTheDocument();
+    expect(getDocsFromServer).not.toHaveBeenCalled();
+    expect(getDocs).not.toHaveBeenCalledWith('companies/company/toDos');
 });
 
 test('the customer page disables equipment linked only through a pool when the other choices are cleared', async () => {

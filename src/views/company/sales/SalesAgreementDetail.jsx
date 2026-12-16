@@ -1,4 +1,5 @@
 import ServiceOnboardingPanel from './components/ServiceOnboardingPanel';
+import { ChemicalBillingLink } from './components/BillingReviewLinks';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { capJobDiscountCents } from '../../../utils/jobTemplateDiscount';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
@@ -57,7 +58,8 @@ import FeatureInfoButton from '../../../components/FeatureInfoButton';
 import CustomerBillingNotesPanel from './components/CustomerBillingNotesPanel';
 import ServiceAgreementSendDialog from './components/ServiceAgreementSendDialog';
 import { getCallableAuthPayload } from '../../../utils/callableAuth';
-import { ensureBillingSubscriptionForAgreement } from '../../../utils/sales/agreementBilling';
+import AgreementServiceControls from './components/AgreementServiceControls';
+import { AgreementChemicalDeliveryPolicy } from '../../../components/ChemicalDeliveries';
 import {
   salesCatalogCollection,
   saveSalesCatalogItem,
@@ -1379,6 +1381,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
   const shouldOpenSendDialogFromQuery = searchParams.get('send') === '1';
   const {
     customerBillingEnabled,
+    isFeatureEnabled,
     dataBaseUser,
     recentlySelectedCompany,
     recentlySelectedCompanyName,
@@ -2074,13 +2077,15 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     returnTo: `/company/sales/agreements/${agreement?.id || agreementId || ''}`,
   });
   const recurringSetupUrl = `/company/recurring-service-stops/create/${encodeURIComponent(agreement?.customerId || 'NA')}?${recurringSetupQuery.toString()}`;
+  const lifecycleStatus = agreement?.serviceLifecycle?.status || 'active';
+  const serviceOnHold = lifecycleStatus !== 'active';
   const canScheduleRecurringRoute = Boolean(
     agreement &&
     user &&
     !companyMismatch &&
     isAccepted &&
     isRecurringAgreement &&
-    !hasRecurringRouteSetup
+    !hasRecurringRouteSetup && !serviceOnHold
   );
   const canCustomerStartPayment = Boolean(
     billingSubscription?.customerCanPayImmediately ||
@@ -2090,7 +2095,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     agreement &&
     user &&
     !companyMismatch &&
-    !creatingBilling &&
+    !creatingBilling && can('404') && !agreement.billingSubscriptionId && !serviceOnHold &&
     isAccepted &&
     isRecurringAgreement &&
     customerBillingEnabled
@@ -2102,7 +2107,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     customerBillingEnabled &&
     isAccepted &&
     isRecurringAgreement &&
-    !startingStripeCheckout &&
+    !startingStripeCheckout && !serviceOnHold &&
     !hasActiveStripeSubscription &&
     Number(totalAmountCents || 0) > 0 &&
     stripeConnectedAccountId
@@ -2126,78 +2131,6 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     setAcceptanceNote('');
     setAcceptanceSource('customerOffline');
     setCreateBillingSubscriptionOnAcceptance(defaultCreateBillingSubscriptionOnAcceptance);
-  };
-
-  const linkedJobIdForAgreement = (targetAgreement = agreement) => {
-    if (!targetAgreement) return '';
-    if (targetAgreement.jobId) return targetAgreement.jobId;
-    if (targetAgreement.workOrderId) return targetAgreement.workOrderId;
-    if (normalizeStatus(targetAgreement.sourceType) === 'oneoffjob' && targetAgreement.sourceId) {
-      return targetAgreement.sourceId;
-    }
-    return '';
-  };
-
-  const linkedLeadIdForAgreement = (targetAgreement = agreement) => {
-    if (!targetAgreement) return '';
-    if (targetAgreement.leadId) return targetAgreement.leadId;
-    if (targetAgreement.homeownerServiceRequestId) return targetAgreement.homeownerServiceRequestId;
-    if (normalizeStatus(targetAgreement.sourceType) === 'lead' && targetAgreement.sourceId) {
-      return targetAgreement.sourceId;
-    }
-    return '';
-  };
-
-  const syncLinkedJobForAcceptedAgreement = async () => {
-    const linkedJobId = linkedJobIdForAgreement();
-    const companyId = agreement?.companyId || recentlySelectedCompany;
-    if (!companyId || !linkedJobId) return;
-
-    try {
-      const jobRef = doc(db, 'companies', companyId, 'workOrders', linkedJobId);
-      const jobSnap = await getDoc(jobRef);
-      const jobData = jobSnap.exists() ? jobSnap.data() : {};
-      const updatePayload = {
-        billingStatus: 'Accepted',
-        salesAgreementId: agreement.id,
-        salesAgreementStatus: SalesAgreementStatus.accepted,
-        salesAgreementAcceptedAt: serverTimestamp(),
-        salesAgreementStatusUpdatedAt: serverTimestamp(),
-        salesAgreementStatusUpdatedByUserId: user?.uid || '',
-        salesAgreementStatusUpdatedByUserName: actorName,
-        updatedAt: serverTimestamp(),
-      };
-
-      if (!jobData.operationStatus || ['Estimate Pending', 'Unscheduled'].includes(jobData.operationStatus)) {
-        updatePayload.operationStatus = 'Unscheduled';
-      }
-
-      await updateDoc(jobRef, updatePayload);
-    } catch (syncError) {
-      console.warn('Unable to sync linked job after agreement acceptance', syncError);
-    }
-  };
-
-  const syncLinkedLeadForAcceptedAgreement = async () => {
-    const linkedLeadId = linkedLeadIdForAgreement();
-    if (!linkedLeadId) return;
-
-    try {
-      await updateDoc(doc(db, 'homeownerServiceRequests', linkedLeadId), {
-        status: 'Completed',
-        leadStatus: 'Completed',
-        serviceAgreementId: agreement.id,
-        serviceAgreementTitle: agreement.title || 'Service Agreement',
-        serviceAgreementStatus: SalesAgreementStatus.accepted,
-        serviceAgreementAcceptedAt: serverTimestamp(),
-        dateCompleted: serverTimestamp(),
-        lostReason: '',
-        cancelReason: '',
-        updatedAt: serverTimestamp(),
-      });
-    } catch (syncError) {
-      console.warn('Unable to sync linked lead after agreement acceptance', syncError);
-    }
   };
 
   const createRenewalAgreement = async () => {
@@ -2961,105 +2894,32 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     setMarkingAccepted(true);
 
     try {
-      if (agreementIsJobEstimate || agreement.onboardingWorkflowVersion === 1) {
-        const selectedPlanId =
-          selectedEstimatePlanId ||
-          salesPlanOptionId(selectedEstimatePlanOption || {}) ||
-          selectedPlanIdForSalesAgreement(agreement);
-        const selectedPlanTitle = selectedEstimatePlanOption
-          ? salesPlanOptionTitle(selectedEstimatePlanOption)
-          : 'selected plan';
-
-        if (estimatePlanOptions.length > 1 && !selectedPlanId) {
-          toast.error('Choose which plan the customer accepted.');
-          return;
-        }
-
-        const acceptCallable = httpsCallable(functions, 'acceptSalesServiceAgreement');
-        const authPayload = await getCallableAuthPayload();
-        const result = await acceptCallable({
-          companyId: agreement.companyId,
-          agreementId: agreement.id,
-          selectedPlanId,
-          selectedSolutionId: selectedPlanId,
-          acceptanceSource,
-          acceptanceNote: acceptanceNote.trim(),
-          acceptedByName: actorName,
-          acceptedTerms: true,
-          acceptedPricing: true,
-          acceptedAutopayNotice: true,
-          signatureName: actorName,
-          customerBillingPreference: 'requestInvoice',
-          createBillingSubscription: false,
-          ...authPayload,
-        });
-
-        setSelectedEstimatePlanId(result.data?.selectedPlanId || selectedPlanId);
-        toast.success(agreementIsJobEstimate ? `Estimate accepted: ${selectedPlanTitle}.` : 'Service agreement accepted. Complete the onboarding checklist before first service.');
-        closeAcceptanceModal();
+      const selectedPlanId = selectedEstimatePlanId || salesPlanOptionId(selectedEstimatePlanOption || {}) ||
+        selectedPlanIdForSalesAgreement(agreement);
+      if (estimatePlanOptions.length > 1 && !selectedPlanId) {
+        toast.error('Choose which plan the customer accepted.');
         return;
       }
-
-      const shouldCreateBillingSubscription = Boolean(
-        customerBillingEnabled &&
-        isRecurringAgreement &&
-        createBillingSubscriptionOnAcceptance
-      );
-      const billingSubscriptionDraft = await ensureBillingSubscriptionForAgreement(db, agreement, {
-        customerBillingEnabled,
-        billingAutomationEnabled: shouldCreateBillingSubscription,
-        stripeConnectedAccountId,
-        agreementUpdates: {
-          status: SalesAgreementStatus.accepted,
-          acceptedAt: serverTimestamp(),
-          acceptedByUserId: user?.uid || '',
-          acceptedByUserName: actorName,
-          acceptedByEmail: user?.email || dataBaseUser?.email || '',
-          acceptedSource: acceptanceSource,
-          acceptedNote: acceptanceNote.trim(),
-          createBillingSubscriptionOnAcceptance: shouldCreateBillingSubscription,
-          acceptedSnapshot: {
-            agreementId: agreement.id,
-            title: agreement.title || 'Service Agreement',
-            customerName: agreement.customerName || 'Customer',
-            customerId: agreement.customerId || '',
-            email: agreement.email || '',
-            totalAmountCents: String(totalAmountCents || 0),
-            serviceCadence: agreement.serviceCadence || '',
-            serviceCadenceCount: String(agreement.serviceCadenceCount || 1),
-            serviceFrequencyLabel: agreement.serviceFrequencyLabel || '',
-            billingFrequency: billingFrequencyForAgreement(agreement),
-            billingFrequencyCount: String(agreement.billingFrequencyCount || 1),
-            rateType: agreement.rateType || '',
-            termsTemplateId: agreement.termsTemplateId || '',
-            termsTemplateName: agreement.termsTemplateName || '',
-            revisionNumber: String(agreement.revisionNumber || 0),
-            previousAgreementId: agreement.previousAgreementId || agreement.supersedesAgreementId || '',
-            supersedesAgreementId: agreement.supersedesAgreementId || agreement.previousAgreementId || '',
-            agreementHistoryGroupId: agreementHistoryGroupId(agreement),
-            agreementVersion: String(agreement.agreementVersion || 1),
-          },
-          statusChangedAt: serverTimestamp(),
-          statusChangedByUserId: user?.uid || '',
-          statusChangedByUserName: actorName,
-          statusChangeReason: acceptanceSource === 'customerOffline'
-            ? 'Customer accepted outside the portal.'
-            : 'Agreement manually accepted internally.',
-        },
+      const accept = httpsCallable(functions, 'acceptSalesServiceAgreement');
+      const { data } = await accept({
+        ...(await getCallableAuthPayload()),
+        companyId: agreement.companyId,
+        agreementId: agreement.id,
+        selectedPlanId,
+        acceptanceSource,
+        acceptanceNote: acceptanceNote.trim(),
+        acceptedByName: actorName,
+        acceptedTerms: true,
+        acceptedPricing: true,
+        acceptedAutopayNotice: true,
+        signatureName: actorName,
+        customerBillingPreference: createBillingSubscriptionOnAcceptance ? 'payNow' : 'requestInvoice',
       });
 
-      await syncLinkedJobForAcceptedAgreement();
-      await syncLinkedLeadForAcceptedAgreement();
-
-      toast.success(billingSubscriptionDraft.billingSkipped
-        ? billingSubscriptionDraft.billingSkippedReason === 'oneTimeAgreement'
-          ? 'Agreement accepted. One-time job estimates convert to invoices instead of billing subscriptions.'
-          : customerBillingEnabled
-            ? 'Agreement accepted without creating a billing subscription.'
-            : 'Agreement accepted. Customer billing is off, so no billing subscription was created.'
-        : billingSubscriptionDraft.customerCanPayImmediately
-          ? 'Agreement accepted and billing subscription is ready for payment setup.'
-          : 'Agreement accepted and billing subscription was created.');
+      setSelectedEstimatePlanId(data?.selectedPlanId || selectedPlanId);
+      toast.success(agreementIsJobEstimate
+        ? 'Estimate accepted.'
+        : data?.billingSubscriptionId ? 'Service agreement accepted and billing plan linked.' : 'Service agreement accepted.');
       closeAcceptanceModal();
     } catch (acceptError) {
       console.error('Unable to mark service agreement accepted', acceptError);
@@ -3075,16 +2935,9 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     setCreatingBilling(true);
 
     try {
-      const billingSubscriptionDraft = await ensureBillingSubscriptionForAgreement(db, agreement, {
-        customerBillingEnabled,
-        billingAutomationEnabled: customerBillingEnabled,
-        requireBillingAutomationEnabled: true,
-        stripeConnectedAccountId,
-      });
-
-      toast.success(billingSubscriptionDraft.customerCanPayImmediately
-        ? 'Billing subscription is ready for payment setup.'
-        : 'Billing subscription created.');
+      const ensure = httpsCallable(functions, 'manageAcceptedAgreementBilling');
+      await ensure({ ...(await getCallableAuthPayload()), agreementId: agreement.id, companyId: agreement.companyId });
+      toast.success('Billing subscription linked.');
     } catch (billingError) {
       console.error('Unable to create billing subscription from agreement', billingError);
       toast.error(userFacingErrorMessage(billingError, billingError.message || 'Failed to create billing subscription.'));
@@ -3099,18 +2952,14 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     setStartingStripeCheckout(true);
 
     try {
-      const targetBillingSubscription = await ensureBillingSubscriptionForAgreement(db, agreement, {
-        customerBillingEnabled,
-        billingAutomationEnabled: customerBillingEnabled,
-        requireBillingAutomationEnabled: true,
-        stripeConnectedAccountId,
-      });
-
-      const billingSubscriptionId = targetBillingSubscription.id || agreement.billingSubscriptionId;
+      const authPayload = await getCallableAuthPayload();
+      const ensure = httpsCallable(functions, 'manageAcceptedAgreementBilling');
+      const { data } = agreement.billingSubscriptionId ? { data: { billingSubscriptionId: agreement.billingSubscriptionId } }
+        : await ensure({ ...authPayload, agreementId: agreement.id, companyId: agreement.companyId });
+      const billingSubscriptionId = data?.billingSubscriptionId;
       if (!billingSubscriptionId) throw new Error('Create the billing subscription before starting Stripe Checkout.');
 
       const startCheckoutCallable = httpsCallable(functions, 'createSalesBillingSubscriptionCheckoutSession');
-      const authPayload = await getCallableAuthPayload();
       const result = await startCheckoutCallable({
         ...authPayload,
         billingSubscriptionId,
@@ -3223,6 +3072,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
 
             <div className="flex flex-col gap-3 lg:items-end">
               <div className="flex flex-wrap gap-2 lg:justify-end">
+                {!agreementIsJobEstimate && !companyMismatch && <ChemicalBillingLink />}
                 <ShareItemButton
                   type="serviceAgreement"
                   recordId={agreementId}
@@ -3327,6 +3177,13 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                 </button>
               </div>
 
+              {isFeatureEnabled?.('feature_flag_022') && !companyMismatch && can('404') && isAccepted && (
+                <AgreementChemicalDeliveryPolicy key={agreementId} companyId={recentlySelectedCompany} agreementId={agreementId} />
+              )}
+              {isRecurringAgreement && (isAccepted || agreement.serviceLifecycle || currentStatusKey === SalesAgreementStatus.revised && agreement.acceptedAt) && (
+                <AgreementServiceControls agreement={agreement} canManage={!companyMismatch && canEditServiceAgreements &&
+                  (!agreement.billingSubscriptionId || can('404'))} />
+              )}
               {emailSettingsCompanyId && ['off', 'unverified'].includes(companyEmailStatus) && (
                 <div className="w-full max-w-md rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
                   <p role="status" className="font-semibold">{companyEmailStatus === 'unverified' ? 'Verify your company email with SendGrid before sending.' : 'Email settings turned off.'}</p>
@@ -4837,7 +4694,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                   setConfirmingDelete(true);
                   setDeleteConfirmation('');
                 }}
-                disabled={!agreement || companyMismatch || deleting || savingEdit || !canDeleteServiceAgreements}
+                disabled={!agreement || currentStatusKey !== SalesAgreementStatus.draft || companyMismatch || deleting || savingEdit || !canDeleteServiceAgreements}
                 title={!canDeleteServiceAgreements ? `Your role cannot delete ${documentPluralLabel.toLowerCase()}.` : ''}
                 className="inline-flex items-center justify-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50 sm:mr-auto"
               >
@@ -5155,7 +5012,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
               {supersedesAgreementId ? ' It will also end the previous agreement and mark it superseded.' : ''}
             </div>
 
-            {isRecurringAgreement && customerBillingEnabled ? (
+            {isRecurringAgreement && customerBillingEnabled && agreement.onboardingWorkflowVersion !== 1 ? (
               <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm">
                 <input
                   type="checkbox"
@@ -5166,16 +5023,16 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                 <span>
                   <span className="flex items-center gap-2 font-semibold text-blue-950">
                     <FaCreditCard className="text-xs" />
-                    Create Billing Subscription
+                    Set up online autopay
                   </span>
                   <span className="mt-1 block text-blue-800">
-                    The default for this checkbox comes from Company Settings.
+                    Leave unchecked to use recurring invoices. The customer must authorize autopay.
                   </span>
                 </span>
               </label>
             ) : (
               <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
-                {!isRecurringAgreement
+                {agreement.onboardingWorkflowVersion === 1 && customerBillingEnabled ? 'Billing is set up in the onboarding checklist.' : !isRecurringAgreement
                   ? `${agreementIsJobEstimate ? 'Job estimates' : 'One-time agreements'} do not create billing subscriptions.`
                   : 'Customer billing is off in Company Settings, so this acceptance will not create a billing subscription.'}
               </div>
@@ -5209,8 +5066,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
           <div className="w-full max-w-md rounded-lg bg-white p-5 shadow-2xl">
             <h2 className="text-xl font-bold text-slate-950">Delete {documentLabel}</h2>
             <p className="mt-2 text-sm text-slate-600">
-              This permanently removes the {documentLabelLower} snapshot and any linked billing subscription records.
-              Active Stripe subscriptions must be canceled before deleting.
+              This permanently removes the unused draft.
             </p>
             <label className="mt-4 block text-sm font-semibold text-slate-700" htmlFor="deleteAgreementConfirmation">
               Type DELETE to confirm

@@ -1198,7 +1198,7 @@ const RouteDashboard = () => {
             );
             const stopsSnapshot = await getDocs(stopsQuery);
             const fetchedStops = stopsSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
-                .filter(stop => !stop.customerDeactivatedAt);
+                .filter(stop => !stop.customerDeactivatedAt && !stop.agreementServiceHold);
             setServiceStops(fetchedStops);
 
             const techQuery = query(collection(db, "companies", recentlySelectedCompany, 'companyUsers'));
@@ -1311,7 +1311,7 @@ const RouteDashboard = () => {
 
             stopsSnapshot.docs.forEach(stopDoc => {
                 const stop = stopDoc.data();
-                if (stop.customerDeactivatedAt) return;
+                if (stop.customerDeactivatedAt || stop.agreementServiceHold) return;
                 const stopDate = getDateValue(stop.serviceDate);
                 if (!stopDate) return;
 

@@ -43,7 +43,7 @@ export class PurchasedItem {
 
     static fromFirestore(snapshot, options) {
         const data = snapshot.data(options);
-        return new PurchasedItem(
+        const item = new PurchasedItem(
             snapshot.id,
             data.receiptId,
             data.invoiceNum,
@@ -80,6 +80,14 @@ export class PurchasedItem {
             data.jobName || data.type || "",
             data.status || (data.invoiced ? "Invoiced" : (data.jobId || data.workOrderId || data.assignedToJob ? "Connected to Job" : ""))
         );
+        return Object.assign(item, {
+            invoiceId: data.invoiceId || "",
+            salesInvoiceId: data.salesInvoiceId || "",
+            invoiceRef: data.invoiceRef || "",
+            invoiceType: data.invoiceType || "",
+            invoiceStatus: data.invoiceStatus || "",
+            personalPurchase: data.personalPurchase === true,
+        });
     }
 
     get total() {

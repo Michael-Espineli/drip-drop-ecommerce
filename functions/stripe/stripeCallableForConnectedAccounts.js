@@ -262,11 +262,14 @@ const userCanAccessSalesAgreement = async ({ auth, record }) => {
   return userCanAccessSalesRecord({ auth, record });
 };
 
-const companyCustomerBillingEnabled = (companyData = {}) => (
-  companyData.customerBillingEnabled === true ||
-  companyData.salesBillingEnabled === true ||
-  companyData.salesBillingAutomationEnabled === true
-);
+const canRecordSalesAgreementAcceptance = async ({ auth, record, source }) => {
+  if (['customerOffline', 'internalManual'].includes(source) &&
+      await hasActiveCompanyPermission(db, record.companyId, auth.uid, ['434', '404'])) return true;
+  return userCanAccessSalesAgreement({ auth, record });
+};
+
+const { customerBillingEnabled: companyCustomerBillingEnabled, agreementServiceHeld } = require('../agreementServiceState');
+const { linkedPlans } = require('../agreementServiceLifecycle');
 
 const companyCreateBillingSubscriptionOnAcceptanceDefault = (companyData = {}) => {
   if (typeof companyData.salesCreateBillingSubscriptionOnAcceptanceDefault === 'boolean') {
@@ -317,12 +320,12 @@ const agreementSupportsBillingSubscription = (agreement = {}) => {
     normalizeStatus(item.billingBehavior || item.metadata?.billingBehavior) === 'recurring'
   ));
 
-  if (serviceCadenceKey === 'onetime' || rateTypeKey === 'onetime' || sourceTypeKey === 'oneoffjob') {
+  if (!require('../onboardingPolicy').isRecurringAgreement(agreement)) {
     return false;
   }
 
   return (
-    sourceTypeKey === 'recurringservice' ||
+    agreement.onboardingWorkflowVersion === 1 || sourceTypeKey === 'recurringservice' ||
     Boolean(agreement.billingSubscriptionId) ||
     hasRecurringLineItem ||
     Boolean(serviceCadenceKey || rateTypeKey)
@@ -401,18 +404,14 @@ const agreementHistoryGroupId = (agreement = {}) => (
   ''
 );
 
-const activeStripeStatusKeys = new Set(['active', 'trialing', 'pastdue', 'unpaid', 'paused']);
-
-const canDeleteBillingSubscriptionRecord = (subscription = {}) => (
-  !subscription.checkoutHold && (!subscription.checkoutCancellationRequested || subscription.checkoutCancellationStatus==='complete') &&
-  (!subscription?.stripeSubscriptionId || normalizeStatus(subscription.stripeStatus || subscription.status) === 'canceled')
-);
-
 const supersededSubscriptionUpdates = (subscription = {}, timestamp) => {
-  if(subscription.checkoutHold || subscription.checkoutCancellationRequested && subscription.checkoutCancellationStatus!=='complete')throw new HttpsError('failed-precondition','Finish canceling the previous payment setup before replacing this billing agreement.');
-  const hasStripeSubscription = Boolean(subscription.stripeSubscriptionId);
-  const statusKey = normalizeStatus(subscription.stripeStatus || subscription.status);
-  const keepStripeManagedStatus = hasStripeSubscription && activeStripeStatusKeys.has(statusKey);
+  if (subscription.checkoutHold || subscription.checkoutCancellationRequested && subscription.checkoutCancellationStatus !== 'complete') {
+    throw new HttpsError('failed-precondition', 'Finish canceling the previous payment setup before accepting this renewal.');
+  }
+  const processorStatus = normalizeStatus(subscription.stripeStatus);
+  if (subscription.stripeSubscriptionId && !['canceled', 'cancelled', 'incompleteexpired'].includes(processorStatus)) {
+    throw new HttpsError('failed-precondition', 'End the previous Stripe billing plan before accepting this renewal.');
+  }
 
   return {
     supersededAt: timestamp,
@@ -420,14 +419,10 @@ const supersededSubscriptionUpdates = (subscription = {}, timestamp) => {
     manualBillingAutoSendEnabled: false,
     manualBillingStatus: 'disabledSupersededAgreement',
     manualBillingReason: 'agreementSuperseded',
-    nextAction: keepStripeManagedStatus ? 'reviewStripeSubscriptionAfterRenewal' : 'agreementSuperseded',
-    ...(keepStripeManagedStatus
-      ? {}
-      : {
-        status: 'canceled',
-        autopayStatus: 'canceled',
-        canceledAt: timestamp,
-      }),
+    nextAction: 'agreementSuperseded',
+    status: 'canceled',
+    autopayStatus: 'canceled',
+    canceledAt: subscription.canceledAt || timestamp,
     updatedAt: timestamp,
   };
 };
@@ -450,6 +445,7 @@ const syncLinkedLeadForAgreementStatus = async ({
   agreement,
   status,
   timestamp = admin.firestore.FieldValue.serverTimestamp(),
+  completeLead = true,
 }) => {
   const leadId = linkedLeadIdForAgreement(agreement);
   if (!leadId) return;
@@ -463,12 +459,14 @@ const syncLinkedLeadForAgreementStatus = async ({
   };
 
   if (statusKey === 'accepted') {
-    update.status = 'Completed';
-    update.leadStatus = 'Completed';
     update.serviceAgreementAcceptedAt = timestamp;
-    update.dateCompleted = timestamp;
-    update.lostReason = '';
-    update.cancelReason = '';
+    if (completeLead) {
+      update.status = 'Completed';
+      update.leadStatus = 'Completed';
+      update.dateCompleted = timestamp;
+      update.lostReason = '';
+      update.cancelReason = '';
+    }
   }
 
   if (statusKey === 'sent') {
@@ -1507,6 +1505,21 @@ exports.createStripeObjectForSalesCatalogItem = legacyCallable(async (data, cont
   }
 });
 
+function agreementAcceptanceBillingPlan(draft, agreement, preference) {
+  if (agreement.onboardingWorkflowVersion === 1) {
+    return { ...draft, status: 'notStarted',
+      nextAction: 'completeSignupBilling', customerCanPayImmediately: false,
+      manualBillingStatus: 'pendingSignupBilling', manualBillingReason: 'pendingAuthorizationOrInvoiceApproval' };
+  }
+  if (preference === 'payNow') {
+    return { ...draft, manualBillingEnabled: false, manualBillingAutoSendEnabled: false,
+      manualBillingStatus: 'pendingPaymentMethod',
+      nextAction: draft.customerCanPayImmediately ? 'collectPaymentMethod' : 'connectStripeAccount' };
+  }
+  return { ...draft, status: 'notStarted', billingCollectionMethod: 'manualInvoices',
+    nextAction: 'generateRecurringInvoice', customerCanPayImmediately: false };
+}
+
 exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
   const callableAuth = await getCallableAuth(data, context, 'You must be signed in to accept a service agreement.');
   const receivedData = getCallableData(data);
@@ -1534,8 +1547,8 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
     throw new HttpsError('not-found', 'Service agreement was not found.');
   }
 
-  const agreement = { id: agreementSnap.id, ...agreementSnap.data() };
-  const canAccess = await userCanAccessSalesAgreement({ auth: callableAuth, record: agreement });
+  const agreement = { ...agreementSnap.data(), id: agreementSnap.id };
+  const canAccess = await canRecordSalesAgreementAcceptance({ auth: callableAuth, record: agreement, source: acceptedSource });
 
   if (!canAccess) {
     throw new HttpsError('permission-denied', 'This service agreement does not belong to your account.');
@@ -1572,9 +1585,7 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
     createBillingSubscriptionOnAcceptance ? 'payNow' : 'requestInvoice'
   );
   const salesBillingAutomationEnabled = (
-    acceptanceAgreement.onboardingWorkflowVersion !== 1 &&
     companyBillingEnabled &&
-    createBillingSubscriptionOnAcceptance &&
     agreementSupportsBillingSubscription(acceptanceAgreement)
   );
   const agreementBillingSubscriptionEligible = agreementSupportsBillingSubscription(acceptanceAgreement);
@@ -1594,9 +1605,7 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
       ? 'convertToInvoice'
       : 'createBillingSubscription';
   const skippedBillingCollectionMethod = companyBillingEnabled ? 'manualInvoices' : 'externalBilling';
-  const stripeConnectedAccountId = acceptanceAgreement.stripeConnectedAccountId || companyData.stripeConnectedAccountId || '';
-  const subscriptionDraft = buildSalesBillingSubscriptionFromAgreement({ agreement: acceptanceAgreement, stripeConnectedAccountId, companyData });
-  const subscriptionRef = db.collection(salesCollectionNames.billingSubscriptions).doc(subscriptionDraft.id);
+  const preferredSubscriptionId = acceptanceAgreement.billingSubscriptionId || `sbs_${agreementId}`;
   const acceptedAt = admin.firestore.FieldValue.serverTimestamp();
   const acceptedByEmail = callableAuth.token?.email || agreement.email || '';
   const acceptedByName = String(receivedData.acceptedByName || receivedData.acceptedByUserName || '').trim()
@@ -1605,23 +1614,35 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
     || acceptedByEmail
     || 'Customer';
 
-  await db.runTransaction(async (transaction) => {
+  const acceptedBillingPlan = await db.runTransaction(async (transaction) => {
     const freshAgreementSnap = await transaction.get(agreementRef);
     if (salesBillingAutomationEnabled) await assertCustomerBillingResetIdle(db, transaction, agreement.companyId);
-    const subscriptionSnap = salesBillingAutomationEnabled
-      ? await transaction.get(subscriptionRef)
-      : null;
-
     if (!freshAgreementSnap.exists) {
       throw new HttpsError('not-found', 'Service agreement was not found.');
     }
 
-    const freshSelection = agreementWithSelectedSolution({ id: freshAgreementSnap.id, ...freshAgreementSnap.data() }, selectedSolutionId);
+    const freshSelection = agreementWithSelectedSolution({ ...freshAgreementSnap.data(), id: freshAgreementSnap.id }, selectedSolutionId);
     if (freshSelection.selectedSolutionId !== selectedSolutionId) {
       throw new HttpsError('failed-precondition', 'The estimate plan options have changed. Reload the estimate before accepting.');
     }
     const freshAgreement = freshSelection.agreement;
-    if (!await userCanAccessSalesAgreement({ auth: callableAuth, record: freshAgreement })) {
+    if (agreementServiceHeld(freshAgreement)) throw new HttpsError('failed-precondition', 'Resume service before accepting a revision.');
+    const freshCompany = (await transaction.get(db.collection('companies').doc(freshAgreement.companyId))).data() || {};
+    if (freshAgreement.companyId !== acceptanceAgreement.companyId ||
+        companyCustomerBillingEnabled(freshCompany) !== companyBillingEnabled ||
+        agreementSupportsBillingSubscription(freshAgreement) !== agreementBillingSubscriptionEligible) {
+      throw new HttpsError('aborted', 'Agreement or company billing settings changed. Reload before accepting.');
+    }
+    const subscriptionMatches = salesBillingAutomationEnabled ? await linkedPlans(transaction, db, freshAgreement) : [];
+    if (subscriptionMatches.length > 1) throw new HttpsError('failed-precondition', 'Review the duplicate subscriptions linked to this agreement before accepting.');
+    const subscriptionRef = subscriptionMatches[0]?.ref || db.collection(salesCollectionNames.billingSubscriptions).doc(preferredSubscriptionId);
+    const subscriptionSnap = salesBillingAutomationEnabled ? subscriptionMatches[0] || await transaction.get(subscriptionRef) : null;
+    const subscriptionDraft = { ...agreementAcceptanceBillingPlan(
+      buildSalesBillingSubscriptionFromAgreement({ agreement: freshAgreement,
+        stripeConnectedAccountId: freshAgreement.stripeConnectedAccountId || freshCompany.stripeConnectedAccountId || freshCompany.stripeConnectAccountId || '', companyData: freshCompany }),
+      freshAgreement, customerBillingPreference), id: subscriptionRef.id };
+
+    if (!await canRecordSalesAgreementAcceptance({ auth: callableAuth, record: freshAgreement, source: acceptedSource })) {
       throw new HttpsError('permission-denied', 'This service agreement is not available to your account.');
     }
     const freshStatusKey = normalizeStatus(freshAgreement.status);
@@ -1633,6 +1654,14 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
     const existingSubscription = subscriptionSnap?.exists
       ? { id: subscriptionSnap.id, ...subscriptionSnap.data() }
       : null;
+    if (existingSubscription && (existingSubscription.companyId !== freshAgreement.companyId ||
+        existingSubscription.customerId !== freshAgreement.customerId ||
+        existingSubscription.agreementId && existingSubscription.agreementId !== freshAgreement.id)) {
+      throw new HttpsError('failed-precondition', 'The billing subscription belongs to another agreement or customer.');
+    }
+    if (existingSubscription?.onboardingCollectionMethod || agreementServiceHeld(existingSubscription)) {
+      throw new HttpsError('failed-precondition', 'Review existing billing before accepting changes to this agreement.');
+    }
     if(existingSubscription?.checkoutHold || existingSubscription?.checkoutCancellationRequested)throw new HttpsError('failed-precondition','Finish or cancel the existing payment setup before accepting another pricing revision.');
     const hasStripeSubscription = Boolean(existingSubscription?.stripeSubscriptionId);
     const existingStatusKey = normalizeStatus(existingSubscription?.stripeStatus || existingSubscription?.status);
@@ -1747,21 +1776,17 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
     const historyGroupId = agreementHistoryGroupId(freshAgreement);
     let previousAgreementRef = null;
     let previousAgreement = null;
-    let previousSubscriptionRef = null;
-    let previousSubscription = null;
+    let previousPlans = [];
 
     if (previousAgreementId && previousAgreementId !== freshAgreement.id) {
       previousAgreementRef = db.collection(salesCollectionNames.agreements).doc(previousAgreementId);
       const previousAgreementSnap = await transaction.get(previousAgreementRef);
       if (previousAgreementSnap.exists) {
-        previousAgreement = { id: previousAgreementSnap.id, ...previousAgreementSnap.data() };
-        if (salesBillingAutomationEnabled && previousAgreement.billingSubscriptionId) {
-          previousSubscriptionRef = db.collection(salesCollectionNames.billingSubscriptions).doc(previousAgreement.billingSubscriptionId);
-          const previousSubscriptionSnap = await transaction.get(previousSubscriptionRef);
-          if (previousSubscriptionSnap.exists) {
-            previousSubscription = { id: previousSubscriptionSnap.id, ...previousSubscriptionSnap.data() };
-          }
+        previousAgreement = { ...previousAgreementSnap.data(), id: previousAgreementSnap.id };
+        if (previousAgreement.companyId !== freshAgreement.companyId || previousAgreement.customerId !== freshAgreement.customerId) {
+          throw new HttpsError('failed-precondition', 'The previous agreement does not belong to this company and customer.');
         }
+        previousPlans = await linkedPlans(transaction, db, previousAgreement);
       }
     }
 
@@ -1895,7 +1920,6 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
       customerBillingPreferenceSelectedAt: acceptedAt,
       requestedBillingPreference: customerBillingPreference,
       ...billingAcceptanceFields,
-      ...(freshAgreement.onboardingWorkflowVersion === 1 ? {billingFlowStatus: 'onboardingPending', billingFlowNextAction: 'completeSignupBilling'} : {}),
       customerUserId: freshAgreement.customerUserId || callableAuth.uid,
       agreementHistoryGroupId: historyGroupId,
       agreementVersion: Math.max(Number(freshAgreement.agreementVersion || 1), 1),
@@ -1916,8 +1940,9 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
 
     if (previousAgreementRef && previousAgreement) {
       transaction.set(previousAgreementRef, {
-        status: 'superseded',
-        endDate: freshAgreement.startDate || acceptedAt,
+        ...(previousAgreement.serviceLifecycle?.status === 'ended' ? {} : {
+          status: 'superseded', endDate: freshAgreement.startDate || acceptedAt,
+        }),
         supersededAt: acceptedAt,
         supersededByAgreementId: freshAgreement.id,
         supersededByAgreementTitle: freshAgreement.title || 'Service Agreement',
@@ -1928,35 +1953,36 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
       }, { merge: true });
     }
 
-    if (salesBillingAutomationEnabled && previousSubscriptionRef && previousSubscription) {
-      transaction.set(previousSubscriptionRef, {
-        ...supersededSubscriptionUpdates(previousSubscription, acceptedAt),
+    for (const plan of previousPlans) {
+      transaction.set(plan.ref, {
+        ...supersededSubscriptionUpdates(plan.data(), acceptedAt),
         supersededByAgreementId: freshAgreement.id,
-        supersededByBillingSubscriptionId: subscriptionDraft.id,
+        ...(salesBillingAutomationEnabled ? { supersededByBillingSubscriptionId: subscriptionDraft.id } : {}),
       }, { merge: true });
     }
+    return salesBillingAutomationEnabled ? nextSubscription : null;
   });
 
   await syncLinkedLeadForAgreementStatus({
     agreement: acceptanceAgreement,
     status: 'accepted',
     timestamp: acceptedAt,
+    completeLead: receivedData.completeLinkedLead !== false || !['customerOffline', 'internalManual'].includes(acceptedSource) ||
+      !await hasActiveCompanyPermission(db, agreement.companyId, callableAuth.uid, ['434', '404']),
   });
 
   return {
     status: 'success',
     agreementId,
-    billingSubscriptionId: salesBillingAutomationEnabled ? subscriptionDraft.id : '',
+    billingSubscriptionId: acceptedBillingPlan?.id || '',
     billingSkipped: !salesBillingAutomationEnabled,
-    billingSkippedReason,
+    billingSkippedReason: salesBillingAutomationEnabled ? '' : billingSkippedReason,
     salesBillingAutomationEnabled,
     customerBillingPreference,
     selectedPlanId: selectedSolutionId,
     selectedSolutionId,
-    customerCanPayImmediately: salesBillingAutomationEnabled ? subscriptionDraft.customerCanPayImmediately : false,
-    nextAction: salesBillingAutomationEnabled
-      ? subscriptionDraft.nextAction
-      : skippedBillingFlowNextAction,
+    customerCanPayImmediately: acceptedBillingPlan?.customerCanPayImmediately === true,
+    nextAction: acceptedBillingPlan?.nextAction || skippedBillingFlowNextAction,
   };
 });
 
@@ -2190,7 +2216,7 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
     throw new HttpsError('not-found', 'Service agreement was not found.');
   }
 
-  const agreement = { id: agreementSnap.id, ...agreementSnap.data() };
+  const agreement = { ...agreementSnap.data(), id: agreementSnap.id };
   if (!publicAgreementLinkCanAccess({ agreement, accessToken, email })) {
     throw new HttpsError('permission-denied', 'This service agreement link is invalid or has been replaced by a newer email.');
   }
@@ -2226,9 +2252,7 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
     createBillingSubscriptionOnAcceptance ? 'payNow' : 'requestInvoice'
   );
   const salesBillingAutomationEnabled = (
-    acceptanceAgreement.onboardingWorkflowVersion !== 1 &&
     companyBillingEnabled &&
-    createBillingSubscriptionOnAcceptance &&
     agreementSupportsBillingSubscription(acceptanceAgreement)
   );
   const agreementBillingSubscriptionEligible = agreementSupportsBillingSubscription(acceptanceAgreement);
@@ -2248,30 +2272,40 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
       ? 'convertToInvoice'
       : 'createBillingSubscription';
   const skippedBillingCollectionMethod = companyBillingEnabled ? 'manualInvoices' : 'externalBilling';
-  const stripeConnectedAccountId = acceptanceAgreement.stripeConnectedAccountId || companyData.stripeConnectedAccountId || '';
-  const subscriptionDraft = buildSalesBillingSubscriptionFromAgreement({ agreement: acceptanceAgreement, stripeConnectedAccountId, companyData });
-  const subscriptionRef = db.collection(salesCollectionNames.billingSubscriptions).doc(subscriptionDraft.id);
+  const preferredSubscriptionId = acceptanceAgreement.billingSubscriptionId || `sbs_${agreementId}`;
   const acceptedAt = admin.firestore.FieldValue.serverTimestamp();
   const acceptedByEmail = normalizeEmail(email || agreement.email || agreement.customerEmail || agreement.billingEmail);
   const acceptedByName = agreement.customerName || acceptedByEmail || 'Customer';
   const acceptedByUserId = agreement.customerUserId || '';
 
-  await db.runTransaction(async (transaction) => {
+  const acceptedBillingPlan = await db.runTransaction(async (transaction) => {
     const freshAgreementSnap = await transaction.get(agreementRef);
     if (salesBillingAutomationEnabled) await assertCustomerBillingResetIdle(db, transaction, agreement.companyId);
-    const subscriptionSnap = salesBillingAutomationEnabled
-      ? await transaction.get(subscriptionRef)
-      : null;
-
     if (!freshAgreementSnap.exists) {
       throw new HttpsError('not-found', 'Service agreement was not found.');
     }
 
-    const freshSelection = agreementWithSelectedSolution({ id: freshAgreementSnap.id, ...freshAgreementSnap.data() }, selectedSolutionId);
+    const freshSelection = agreementWithSelectedSolution({ ...freshAgreementSnap.data(), id: freshAgreementSnap.id }, selectedSolutionId);
     if (freshSelection.selectedSolutionId !== selectedSolutionId) {
       throw new HttpsError('failed-precondition', 'The estimate plan options have changed. Reload the estimate before accepting.');
     }
     const freshAgreement = freshSelection.agreement;
+    if (agreementServiceHeld(freshAgreement)) throw new HttpsError('failed-precondition', 'Resume service before accepting a revision.');
+    const freshCompany = (await transaction.get(db.collection('companies').doc(freshAgreement.companyId))).data() || {};
+    if (freshAgreement.companyId !== acceptanceAgreement.companyId ||
+        companyCustomerBillingEnabled(freshCompany) !== companyBillingEnabled ||
+        agreementSupportsBillingSubscription(freshAgreement) !== agreementBillingSubscriptionEligible) {
+      throw new HttpsError('aborted', 'Agreement or company billing settings changed. Reload before accepting.');
+    }
+    const subscriptionMatches = salesBillingAutomationEnabled ? await linkedPlans(transaction, db, freshAgreement) : [];
+    if (subscriptionMatches.length > 1) throw new HttpsError('failed-precondition', 'Review the duplicate subscriptions linked to this agreement before accepting.');
+    const subscriptionRef = subscriptionMatches[0]?.ref || db.collection(salesCollectionNames.billingSubscriptions).doc(preferredSubscriptionId);
+    const subscriptionSnap = salesBillingAutomationEnabled ? subscriptionMatches[0] || await transaction.get(subscriptionRef) : null;
+    const subscriptionDraft = { ...agreementAcceptanceBillingPlan(
+      buildSalesBillingSubscriptionFromAgreement({ agreement: freshAgreement,
+        stripeConnectedAccountId: freshAgreement.stripeConnectedAccountId || freshCompany.stripeConnectedAccountId || freshCompany.stripeConnectAccountId || '', companyData: freshCompany }),
+      freshAgreement, customerBillingPreference), id: subscriptionRef.id };
+
     if (!publicAgreementLinkCanAccess({ agreement: freshAgreement, accessToken, email })) {
       throw new HttpsError('permission-denied', 'This service agreement link is invalid or has been replaced by a newer email.');
     }
@@ -2284,6 +2318,14 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
     const existingSubscription = subscriptionSnap?.exists
       ? { id: subscriptionSnap.id, ...subscriptionSnap.data() }
       : null;
+    if (existingSubscription && (existingSubscription.companyId !== freshAgreement.companyId ||
+        existingSubscription.customerId !== freshAgreement.customerId ||
+        existingSubscription.agreementId && existingSubscription.agreementId !== freshAgreement.id)) {
+      throw new HttpsError('failed-precondition', 'The billing subscription belongs to another agreement or customer.');
+    }
+    if (existingSubscription?.onboardingCollectionMethod || agreementServiceHeld(existingSubscription)) {
+      throw new HttpsError('failed-precondition', 'Review existing billing before accepting changes to this agreement.');
+    }
     if(existingSubscription?.checkoutHold || existingSubscription?.checkoutCancellationRequested)throw new HttpsError('failed-precondition','Finish or cancel the existing payment setup before accepting another pricing revision.');
     const hasStripeSubscription = Boolean(existingSubscription?.stripeSubscriptionId);
     const existingStatusKey = normalizeStatus(existingSubscription?.stripeStatus || existingSubscription?.status);
@@ -2398,21 +2440,17 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
     const historyGroupId = agreementHistoryGroupId(freshAgreement);
     let previousAgreementRef = null;
     let previousAgreement = null;
-    let previousSubscriptionRef = null;
-    let previousSubscription = null;
+    let previousPlans = [];
 
     if (previousAgreementId && previousAgreementId !== freshAgreement.id) {
       previousAgreementRef = db.collection(salesCollectionNames.agreements).doc(previousAgreementId);
       const previousAgreementSnap = await transaction.get(previousAgreementRef);
       if (previousAgreementSnap.exists) {
-        previousAgreement = { id: previousAgreementSnap.id, ...previousAgreementSnap.data() };
-        if (salesBillingAutomationEnabled && previousAgreement.billingSubscriptionId) {
-          previousSubscriptionRef = db.collection(salesCollectionNames.billingSubscriptions).doc(previousAgreement.billingSubscriptionId);
-          const previousSubscriptionSnap = await transaction.get(previousSubscriptionRef);
-          if (previousSubscriptionSnap.exists) {
-            previousSubscription = { id: previousSubscriptionSnap.id, ...previousSubscriptionSnap.data() };
-          }
+        previousAgreement = { ...previousAgreementSnap.data(), id: previousAgreementSnap.id };
+        if (previousAgreement.companyId !== freshAgreement.companyId || previousAgreement.customerId !== freshAgreement.customerId) {
+          throw new HttpsError('failed-precondition', 'The previous agreement does not belong to this company and customer.');
         }
+        previousPlans = await linkedPlans(transaction, db, previousAgreement);
       }
     }
 
@@ -2545,7 +2583,6 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
       customerBillingPreferenceSelectedAt: acceptedAt,
       requestedBillingPreference: customerBillingPreference,
       ...billingAcceptanceFields,
-      ...(freshAgreement.onboardingWorkflowVersion === 1 ? {billingFlowStatus: 'onboardingPending', billingFlowNextAction: 'completeSignupBilling'} : {}),
       customerUserId: freshAgreement.customerUserId || null,
       agreementHistoryGroupId: historyGroupId,
       agreementVersion: Math.max(Number(freshAgreement.agreementVersion || 1), 1),
@@ -2566,8 +2603,9 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
 
     if (previousAgreementRef && previousAgreement) {
       transaction.set(previousAgreementRef, {
-        status: 'superseded',
-        endDate: freshAgreement.startDate || acceptedAt,
+        ...(previousAgreement.serviceLifecycle?.status === 'ended' ? {} : {
+          status: 'superseded', endDate: freshAgreement.startDate || acceptedAt,
+        }),
         supersededAt: acceptedAt,
         supersededByAgreementId: freshAgreement.id,
         supersededByAgreementTitle: freshAgreement.title || 'Service Agreement',
@@ -2578,13 +2616,14 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
       }, { merge: true });
     }
 
-    if (salesBillingAutomationEnabled && previousSubscriptionRef && previousSubscription) {
-      transaction.set(previousSubscriptionRef, {
-        ...supersededSubscriptionUpdates(previousSubscription, acceptedAt),
+    for (const plan of previousPlans) {
+      transaction.set(plan.ref, {
+        ...supersededSubscriptionUpdates(plan.data(), acceptedAt),
         supersededByAgreementId: freshAgreement.id,
-        supersededByBillingSubscriptionId: subscriptionDraft.id,
+        ...(salesBillingAutomationEnabled ? { supersededByBillingSubscriptionId: subscriptionDraft.id } : {}),
       }, { merge: true });
     }
+    return salesBillingAutomationEnabled ? nextSubscription : null;
   });
 
   await syncLinkedLeadForAgreementStatus({
@@ -2596,111 +2635,104 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
   return {
     status: 'success',
     agreementId,
-    billingSubscriptionId: salesBillingAutomationEnabled ? subscriptionDraft.id : '',
+    billingSubscriptionId: acceptedBillingPlan?.id || '',
     billingSkipped: !salesBillingAutomationEnabled,
-    billingSkippedReason,
+    billingSkippedReason: salesBillingAutomationEnabled ? '' : billingSkippedReason,
     salesBillingAutomationEnabled,
     customerBillingPreference,
     selectedPlanId: selectedSolutionId,
     selectedSolutionId,
-    customerCanPayImmediately: salesBillingAutomationEnabled ? subscriptionDraft.customerCanPayImmediately : false,
-    nextAction: salesBillingAutomationEnabled
-      ? subscriptionDraft.nextAction
-      : skippedBillingFlowNextAction,
+    customerCanPayImmediately: acceptedBillingPlan?.customerCanPayImmediately === true,
+    nextAction: acceptedBillingPlan?.nextAction || skippedBillingFlowNextAction,
   };
 });
 
 exports.deleteSalesAgreement = legacyCallable(async (data, context) => {
-  const callableAuth = await getCallableAuth(data, context, 'You must be signed in to delete a service agreement.');
-  const receivedData = getCallableData(data);
-  const agreementId = String(receivedData.agreementId || '').trim();
-  const companyId = String(receivedData.companyId || '').trim();
-
-  if (!agreementId || !companyId) {
-    throw new HttpsError('invalid-argument', 'agreementId and companyId are required.');
-  }
-
-  const agreementRef = db.collection(salesCollectionNames.agreements).doc(agreementId);
-  const agreementSnap = await agreementRef.get();
-
-  if (!agreementSnap.exists) {
-    throw new HttpsError('not-found', 'Service agreement was not found.');
-  }
-
-  const agreement = { id: agreementSnap.id, ...agreementSnap.data() };
-
-  if (agreement.companyId !== companyId) {
-    throw new HttpsError('permission-denied', 'This service agreement belongs to another company.');
-  }
-
-  const hasAccess = await userHasAnyCompanyPermission(callableAuth.uid, companyId, [
-    FINANCE_PERMISSION_ID,
-    DELETE_SERVICE_AGREEMENTS_PERMISSION_ID,
-  ]);
-  if (!hasAccess) {
-    throw new HttpsError('permission-denied', 'You do not have permission to delete service agreements for this company.');
-  }
-
-  const subscriptionsToDelete = new Map();
-
-  if (agreement.billingSubscriptionId) {
-    const linkedSubscriptionSnap = await db
-      .collection(salesCollectionNames.billingSubscriptions)
-      .doc(String(agreement.billingSubscriptionId))
-      .get();
-
-    if (linkedSubscriptionSnap.exists) {
-      subscriptionsToDelete.set(linkedSubscriptionSnap.id, {
-        id: linkedSubscriptionSnap.id,
-        ...linkedSubscriptionSnap.data(),
-      });
+  const auth = await getCallableAuth(data, context, 'You must be signed in to delete a service agreement.');
+  const received = getCallableData(data);
+  const { documentId } = require('../companyActor');
+  const companyId = documentId(received.companyId, 'Company'), agreementId = documentId(received.agreementId, 'Agreement');
+  const hasAccess = await userHasAnyCompanyPermission(auth.uid, companyId, [FINANCE_PERMISSION_ID, DELETE_SERVICE_AGREEMENTS_PERMISSION_ID]);
+  if (!hasAccess) throw new HttpsError('permission-denied', 'You do not have permission to delete service agreements for this company.');
+  const ref = db.collection(salesCollectionNames.agreements).doc(agreementId);
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref), agreement = { ...snap.data(), id: snap.id };
+    if (!snap.exists) throw new HttpsError('not-found', 'Service agreement was not found.');
+    if (agreement.companyId !== companyId) throw new HttpsError('permission-denied', 'This service agreement belongs to another company.');
+    if (normalizeStatus(agreement.status) !== 'draft' || agreement.acceptedAt || agreement.serviceLifecycle ||
+        agreement.billingSubscriptionId || agreement.recurringServiceStopId || agreement.recurringRouteId) {
+      throw new HttpsError('failed-precondition', 'Only unused drafts can be deleted. Use End Service for an accepted recurring agreement.');
     }
-  }
-
-  const linkedSubscriptionsSnap = await db
-    .collection(salesCollectionNames.billingSubscriptions)
-    .where('agreementId', '==', agreementId)
-    .get();
-
-  linkedSubscriptionsSnap.docs.forEach((subscriptionSnap) => {
-    subscriptionsToDelete.set(subscriptionSnap.id, {
-      id: subscriptionSnap.id,
-      ...subscriptionSnap.data(),
-    });
+    const company = db.collection('companies').doc(companyId);
+    const related = await Promise.all([
+      tx.get(db.collection('salesBillingSubscriptions').where('agreementId', '==', agreementId).limit(1)),
+      tx.get(db.collection('salesInvoices').where('agreementId', '==', agreementId).limit(1)),
+      tx.get(company.collection('recurringServiceStop').where('salesAgreementId', '==', agreementId).limit(1)),
+      tx.get(company.collection('serviceStops').where('salesAgreementId', '==', agreementId).limit(1)),
+    ]);
+    if (related.some(result => !result.empty)) throw new HttpsError('failed-precondition', 'This draft has linked service or billing history.');
+    tx.delete(ref);
+    return { status: 'success', agreementId, deletedBillingSubscriptionIds: [] };
   });
+});
 
-  const mismatchedSubscription = [...subscriptionsToDelete.values()].find(
-    (subscription) => subscription.companyId !== companyId
-  );
-  if (mismatchedSubscription) {
-    throw new HttpsError(
-      'permission-denied',
-      `Linked billing subscription ${mismatchedSubscription.id || ''} belongs to another company.`
-    );
-  }
-
-  const liveStripeSubscription = [...subscriptionsToDelete.values()].find(
-    (subscription) => !canDeleteBillingSubscriptionRecord(subscription)
-  );
-  if (liveStripeSubscription) {
-    throw new HttpsError(
-      'failed-precondition',
-      'Cancel the active Stripe billing subscription before deleting this agreement.'
-    );
-  }
-
-  const batch = db.batch();
-  [...subscriptionsToDelete.keys()].forEach((subscriptionId) => {
-    batch.delete(db.collection(salesCollectionNames.billingSubscriptions).doc(subscriptionId));
+exports.manageAcceptedAgreementBilling = legacyCallable(async (data, context) => {
+  const auth = await getCallableAuth(data, context, 'Sign in to manage service agreement billing.');
+  const received = getCallableData(data);
+  const { documentId } = require('../companyActor');
+  const { billingActor } = require('../billingAccess');
+  const { assertAgreementServiceActive } = require('../agreementServiceState');
+  const companyId = documentId(received.companyId, 'Company');
+  const agreementId = documentId(received.agreementId, 'Agreement');
+  const action = received.action || 'ensure';
+  if (!['ensure', 'enableInvoices'].includes(action)) throw new HttpsError('invalid-argument', 'Choose a billing action.');
+  const ref = db.collection(salesCollectionNames.agreements).doc(agreementId);
+  return db.runTransaction(async tx => {
+    const { company } = await billingActor(db, tx, companyId, auth.uid);
+    await assertCustomerBillingResetIdle(db, tx, companyId);
+    const snap = await tx.get(ref), agreement = { ...snap.data(), id: snap.id };
+    if (!snap.exists || agreement.companyId !== companyId) throw new HttpsError('not-found', 'The agreement was not found for this company.');
+    if (normalizeStatus(agreement.status) !== 'accepted' || !agreementSupportsBillingSubscription(agreement) || !companyCustomerBillingEnabled(company)) {
+      throw new HttpsError('failed-precondition', 'Enable billing for this company and select an accepted recurring agreement.');
+    }
+    assertAgreementServiceActive(agreement);
+    const matches = await linkedPlans(tx, db, agreement);
+    if (matches.length > 1) throw new HttpsError('failed-precondition', 'Review the duplicate subscriptions linked to this agreement.');
+    const planRef = matches[0]?.ref || db.collection(salesCollectionNames.billingSubscriptions).doc(agreement.billingSubscriptionId || `sbs_${agreementId}`);
+    const saved = matches[0] || await tx.get(planRef);
+    const plan = saved.data();
+    if (plan && (plan.companyId !== companyId || plan.customerId !== agreement.customerId || (plan.agreementId && plan.agreementId !== agreementId))) {
+      throw new HttpsError('failed-precondition', 'The billing subscription belongs to another agreement or customer.');
+    }
+    if (action === 'enableInvoices') {
+      if (!plan || agreement.onboardingWorkflowVersion === 1 || plan.stripeSubscriptionId || plan.checkoutHold || plan.checkoutCancellationRequested ||
+          ['paused', 'canceled', 'expired', 'superseded'].includes(normalizeStatus(plan.status))) {
+        throw new HttpsError('failed-precondition', 'Use the agreement’s billing setup or resolve any pending online payment setup first.');
+      }
+      if (plan.manualBillingEnabled !== true) {
+        const stamp = admin.firestore.Timestamp.now();
+        const { dayStart } = require('../billingCalendar');
+        const first = dayStart(stamp, plan.billingTimeZone || company.billingTimeZone || company.timeZone || 'UTC');
+        const existingStart = valueToMillis(plan.manualBillingNextPeriodStart || plan.currentPeriodStart);
+        const start = new Date(Math.max(first.getTime(), existingStart || 0));
+        tx.update(planRef, { manualBillingEnabled: true, manualBillingAutoSendEnabled: false,
+          manualBillingNextPeriodStart: start, manualBillingNextInvoiceAt: start,
+          billingCollectionMethod: 'manualInvoices', nextAction: 'generateRecurringInvoice', manualBillingStatus: 'readyToInvoice', updatedAt: stamp });
+        tx.update(ref, { billingSubscriptionId: planRef.id, billingCollectionMethod: 'manualInvoices',
+          billingFlowNextAction: 'generateRecurringInvoice', manualBillingEnabled: true, manualBillingAutoSendEnabled: false, updatedAt: stamp });
+      }
+    } else if (!plan) {
+      const draft = agreementAcceptanceBillingPlan(buildSalesBillingSubscriptionFromAgreement({ agreement,
+        stripeConnectedAccountId: company.stripeConnectedAccountId || company.stripeConnectAccountId || '', companyData: company }), agreement, 'payNow');
+      tx.set(planRef, { ...draft, id: planRef.id, createdAt: admin.firestore.FieldValue.serverTimestamp(), updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+      tx.update(ref, { billingSubscriptionId: planRef.id, billingFlowStatus: draft.status,
+        billingFlowNextAction: draft.nextAction, billingCollectionMethod: draft.billingCollectionMethod,
+        customerCanPayImmediately: draft.customerCanPayImmediately, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+    } else if (agreement.billingSubscriptionId !== planRef.id) {
+      tx.update(ref, { billingSubscriptionId: planRef.id, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+    }
+    return { billingSubscriptionId: planRef.id };
   });
-  batch.delete(agreementRef);
-  await batch.commit();
-
-  return {
-    status: 'success',
-    agreementId,
-    deletedBillingSubscriptionIds: [...subscriptionsToDelete.keys()],
-  };
 });
 
 exports.createSalesBillingSubscriptionCheckoutSession = legacyCallable(async (data, context) => {

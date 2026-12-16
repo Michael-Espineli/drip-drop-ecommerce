@@ -47,7 +47,7 @@ function toListRow(id, stop) {
     };
 }
 
-export async function loadServiceStops(db, companyId, { from, to, isActive }) {
+export async function loadServiceStops(db, companyId, { from, to, isActive, maxRows = Infinity }) {
     const stops = collection(db, 'companies', companyId, 'serviceStops');
     const allDates = !from && !to;
     const constraints = allDates
@@ -61,7 +61,9 @@ export async function loadServiceStops(db, companyId, { from, to, isActive }) {
         if (!isActive()) break;
         for (const doc of docs) {
             const row = toListRow(doc.id, doc.data());
-            if (!allDates || row.statusGroup === 'unfinished') rows.push(row);
+            if (allDates && row.statusGroup !== 'unfinished') continue;
+            rows.push(row);
+            if (rows.length === maxRows) return rows;
         }
         if (docs.length < READ_BATCH_SIZE) break;
         cursor = docs[docs.length - 1];

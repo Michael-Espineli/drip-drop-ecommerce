@@ -1,4 +1,5 @@
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
+import { ChemicalBillingLink } from './components/BillingReviewLinks';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -27,8 +28,6 @@ import { db, functions } from '../../../utils/config';
 import { SalesAgreementStatus, salesCollectionNames } from '../../../utils/models/Sales';
 import { getCallableAuthPayload } from '../../../utils/callableAuth';
 import { appConfirm } from '../../../utils/appDialog';
-import { ensureBillingSubscriptionForAgreement } from '../../../utils/sales/agreementBilling';
-import { billingFrequencyForAgreement } from '../../../utils/sales/agreementCadence';
 import {
   AgreementBillingType,
   agreementNeedsRecurringRouting,
@@ -130,19 +129,6 @@ const agreementAmountCents = (agreement = {}) => (
   Number(agreement.totalAmountCents || agreement.rateAmountCents || 0) || 0
 );
 
-const agreementSubtotalAmountCents = (agreement = {}) => {
-  const directAmount = Number(agreement.subtotalAmountCents || agreement.totalAmountCents || agreement.rateAmountCents || 0);
-  if (directAmount) return directAmount;
-
-  const lineItems = Array.isArray(agreement.lineItems) ? agreement.lineItems : [];
-  return lineItems.reduce((total, item) => {
-    const quantity = Number(item.quantity || 1) || 1;
-    const lineTotal = Number(item.totalAmountCents || 0);
-    if (lineTotal) return total + lineTotal;
-    return total + (Number(item.unitAmountCents || 0) * quantity);
-  }, 0);
-};
-
 const sortText = (value) => String(value || '').trim().toLowerCase();
 
 const agreementTemplateName = (agreement = {}) => {
@@ -179,13 +165,6 @@ const renewalPreviousAgreementId = (agreement = {}) => (
   agreement.supersedesAgreementId ||
   agreement.previousAgreementId ||
   agreement.renewalSourceAgreementId ||
-  ''
-);
-
-const agreementHistoryGroupId = (agreement = {}) => (
-  agreement.agreementHistoryGroupId ||
-  renewalPreviousAgreementId(agreement) ||
-  agreement.id ||
   ''
 );
 
@@ -649,7 +628,6 @@ const SalesAgreements = ({
     currentuser,
     dataBaseUser,
     salesBillingAutomationEnabled,
-    stripeConnectedAccountId,
   } = useContext(Context);
   const activeUser = currentUser || user || currentuser || {};
   const activeUserId = activeUser?.uid || activeUser?.id || dataBaseUser?.id || '';
@@ -1481,63 +1459,23 @@ const SalesAgreements = ({
     setActionLoadingKey(`${agreement.id}:accept`);
 
     try {
-      const totalAmountCents = agreementAmountCents(agreement) || agreementSubtotalAmountCents(agreement);
-      const billingSubscriptionDraft = await ensureBillingSubscriptionForAgreement(db, agreement, {
-        customerBillingEnabled,
-        billingAutomationEnabled: shouldCreateBillingSubscription,
-        stripeConnectedAccountId,
-        agreementUpdates: {
-          status: SalesAgreementStatus.accepted,
-          acceptedAt: serverTimestamp(),
-          acceptedByUserId: activeUserId,
-          acceptedByUserName: actorName,
-          acceptedByEmail: activeUser?.email || dataBaseUser?.email || '',
-          acceptedSource: acceptanceSource,
-          acceptedNote: acceptanceNote.trim(),
-          createBillingSubscriptionOnAcceptance: shouldCreateBillingSubscription,
-          acceptedSnapshot: {
-            agreementId: agreement.id,
-            title: agreement.title || 'Service Agreement',
-            customerName: agreement.customerName || 'Customer',
-            customerId: agreement.customerId || '',
-            email: agreement.email || '',
-            totalAmountCents: String(totalAmountCents || 0),
-            serviceCadence: agreement.serviceCadence || '',
-            serviceCadenceCount: String(agreement.serviceCadenceCount || 1),
-            serviceFrequencyLabel: agreement.serviceFrequencyLabel || '',
-            billingFrequency: billingFrequencyForAgreement(agreement),
-            billingFrequencyCount: String(agreement.billingFrequencyCount || 1),
-            rateType: agreement.rateType || '',
-            termsTemplateId: agreement.termsTemplateId || '',
-            termsTemplateName: agreement.termsTemplateName || '',
-            revisionNumber: String(agreement.revisionNumber || 0),
-            previousAgreementId: agreement.previousAgreementId || agreement.supersedesAgreementId || '',
-            supersedesAgreementId: agreement.supersedesAgreementId || agreement.previousAgreementId || '',
-            agreementHistoryGroupId: agreementHistoryGroupId(agreement),
-            agreementVersion: String(agreement.agreementVersion || 1),
-          },
-          statusChangedAt: serverTimestamp(),
-          statusChangedByUserId: activeUserId,
-          statusChangedByUserName: actorName,
-          statusChangeReason: acceptanceSource === 'customerOffline'
-            ? 'Customer accepted outside the portal.'
-            : 'Agreement manually accepted internally.',
-        },
+      const accept = httpsCallable(functions, 'acceptSalesServiceAgreement');
+      const { data } = await accept({
+        ...(await getCallableAuthPayload()),
+        agreementId: agreement.id,
+        companyId: agreement.companyId,
+        acceptanceSource,
+        acceptanceNote: acceptanceNote.trim(),
+        acceptedByName: actorName,
+        signatureName: actorName,
+        acceptedTerms: true,
+        acceptedPricing: true,
+        acceptedAutopayNotice: true,
+        customerBillingPreference: shouldCreateBillingSubscription ? 'payNow' : 'requestInvoice',
       });
 
-      await syncLinkedJobForAgreementStatus(agreement, SalesAgreementStatus.accepted);
-      await syncLinkedLeadForAgreementStatus(agreement, SalesAgreementStatus.accepted);
-
       if (!silent) {
-        toast.success(billingSubscriptionDraft.billingSkipped
-          ? billingSubscriptionDraft.billingSkippedReason === 'oneTimeAgreement'
-            ? 'Agreement accepted. One-time job estimates convert to invoices instead of billing subscriptions.'
-            : customerBillingEnabled
-              ? 'Agreement accepted without creating a billing subscription.'
-              : 'Agreement accepted. Customer billing is off, so no billing subscription was created.'
-          : billingSubscriptionDraft.customerCanPayImmediately
-            ? 'Agreement accepted and billing subscription is ready for payment setup.'
-            : 'Agreement accepted and billing subscription was created.');
+        toast.success(data?.billingSubscriptionId ? 'Agreement accepted and billing plan linked.' : 'Agreement accepted.');
         closeAcceptAgreementDialog();
       }
     } catch (acceptError) {
@@ -1748,6 +1686,7 @@ const SalesAgreements = ({
             </FeatureInfoButton>
           }
           actions={<>
+            <ChemicalBillingLink />
             {routingQueueOnly ? (
               <Link
                 to="/company/sales/agreements"
@@ -2170,7 +2109,7 @@ const SalesAgreements = ({
                           <BillingTypeBadge agreement={agreement} />
                         </td>
                         <td className="px-5 py-4">
-                          <StatusBadge status={agreement.status} />
+                          <StatusBadge status={agreement.serviceLifecycle?.status && agreement.serviceLifecycle.status !== 'active' ? agreement.serviceLifecycle.status : agreement.status} />
                         </td>
                         <td className="px-5 py-4 text-slate-500">{formatDate(agreement.sentAt)}</td>
                         <td className="px-5 py-4 text-slate-500">{formatDate(agreement.updatedAt || agreement.createdAt)}</td>
@@ -2352,7 +2291,7 @@ const SalesAgreements = ({
               {acceptDialogSupersedesAgreementId ? ' It will also end the previous agreement and mark it superseded.' : ''}
             </div>
 
-            {acceptDialogCanCreateBilling ? (
+            {acceptDialogCanCreateBilling && acceptDialogAgreement?.onboardingWorkflowVersion !== 1 ? (
               <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm">
                 <input
                   type="checkbox"
@@ -2363,16 +2302,16 @@ const SalesAgreements = ({
                 <span>
                   <span className="flex items-center gap-2 font-semibold text-blue-950">
                     <FaCreditCard className="text-xs" />
-                    Create Billing Subscription
+                    Set up online autopay
                   </span>
                   <span className="mt-1 block text-blue-800">
-                    The default for this checkbox comes from Company Settings.
+                    Leave unchecked to use recurring invoices. The customer must authorize autopay.
                   </span>
                 </span>
               </label>
             ) : (
               <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
-                {!acceptDialogIsRecurring
+                {customerBillingEnabled && acceptDialogAgreement.onboardingWorkflowVersion === 1 ? 'Billing is set up in the onboarding checklist.' : !acceptDialogIsRecurring
                   ? 'One-time agreements do not create billing subscriptions.'
                   : 'Customer billing is off in Company Settings, so this acceptance will not create a billing subscription.'}
               </div>

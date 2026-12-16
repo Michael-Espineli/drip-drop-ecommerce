@@ -8,7 +8,7 @@ import { v4 as uuidv4 } from "uuid";
 import toast from "react-hot-toast";
 import * as pdfjsLib from "pdfjs-dist/webpack";
 import { FaCheckCircle, FaReceipt, FaSpinner, FaStepForward } from "react-icons/fa";
-import ProductAvailabilityFields, { ProductAvailabilityDisclosure } from "../productCatalog/ProductAvailabilityFields";
+import { ProductAvailabilityDisclosure } from "../productCatalog/ProductAvailabilityFields";
 import { Context } from "../../../context/AuthContext";
 import { db, storage } from "../../../utils/config";
 import { createReceiptBatch } from "../../../utils/receiptBatch";
@@ -21,13 +21,14 @@ import {
   isMergedCatalogRecord,
   productCatalogCollectionRef,
   productCatalogDocRef,
-  productOptionSearchText,
 } from "../../../utils/productCatalog";
 import { fetchCompanyVendors } from "../../../utils/vendors";
 import { customAlphaCompanyId, emailReceiptRequest, hasAlphaCreditAmounts, technicianAliasesPath } from "./emailReceiptApi";
+import AlphaReceiptVendorItemModal from "./AlphaReceiptVendorItemModal";
+import { categoryOptions, inferCategory, normalizedDatabaseUom, receiptVendorValues, uomOptions } from "./alphaReceiptFields";
 import AlphaReceiptWorkspace, {
   AlphaReceiptLineItemsHeader, alphaReceiptColumns, alphaReceiptFields, alphaReceiptPanel,
-  alphaReceiptSourceText, alphaReceiptTable, alphaReceiptTableHeading, alphaReceiptTableRow,
+  alphaReceiptLineInput, alphaReceiptReadOnlyInput, alphaReceiptSourceText, alphaReceiptTable, alphaReceiptTableHeading, alphaReceiptTableRow,
 } from "./AlphaReceiptWorkspace";
 
 const DEFAULT_PURCHASE_TECH_NAME = "Michael Espineli";
@@ -37,9 +38,6 @@ const moneyCellPattern = new RegExp(`^${moneyPattern.source}$`);
 const quantityPattern = /[−-]?\d+(?:\.\d+)?/;
 const quantityCellPattern = new RegExp(`^${quantityPattern.source}$`);
 const creditReviewMessage = "This document includes a return or vendor credit. Review it against the original invoice before posting.";
-
-const uomOptions = ["ea", "gal", "lb", "lbs", "oz", "ft", "unit", "tab", "quart"];
-const categoryOptions = ["PVC", "Galvanized", "Chemicals", "Useables", "Equipment", "Parts", "Electrical", "Tools", "Misc"];
 
 const blankParsedReceipt = {
   invoiceNum: "",
@@ -52,26 +50,6 @@ const blankParsedReceipt = {
   rawText: "",
 };
 
-const blankDatabaseItemForm = {
-  lineId: "",
-  name: "",
-  description: "",
-  sku: "",
-  uom: "ea",
-  category: "Misc",
-  subCategory: "Misc",
-  size: "",
-  color: "",
-  rate: "",
-  billable: false,
-  billingRate: "",
-  matchedProductId: "",
-  createProduct: true,
-  productName: "",
-  productSellPrice: "",
-  shareProductSellPrice: true,
-};
-
 const money = (value) =>
   new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -82,56 +60,7 @@ const centsFromDollars = (value) => {
   return Math.round(dollarsFromText(value) * 100);
 };
 
-const formatDollarsFromCents = (value) => {
-  const cents = Number(value || 0);
-  return cents ? (cents / 100).toFixed(2) : "";
-};
-
 const moneyFromCents = (value) => money(Number(value || 0) / 100);
-
-const normalizedDatabaseUom = (value) => {
-  const normalized = String(value || "").trim().toLowerCase();
-  const uomMap = {
-    ea: "Unit",
-    each: "Unit",
-    unit: "Unit",
-    gal: "Gallon",
-    gallon: "Gallon",
-    lb: "Pounds",
-    lbs: "Pounds",
-    pounds: "Pounds",
-    oz: "Ounce",
-    ounce: "Ounce",
-    ft: "Feet",
-    feet: "Feet",
-    tab: "Tab",
-    quart: "Quart",
-  };
-
-  return uomMap[normalized] || value || "Unit";
-};
-
-const alphaWaterUomFromDatabaseUom = (value) => {
-  const normalized = String(value || "").trim().toLowerCase();
-  const uomMap = {
-    ea: "ea",
-    each: "ea",
-    unit: "ea",
-    gal: "gal",
-    gallon: "gal",
-    lb: "lbs",
-    lbs: "lbs",
-    pounds: "lbs",
-    oz: "oz",
-    ounce: "oz",
-    ft: "ft",
-    feet: "ft",
-    tab: "tab",
-    quart: "quart",
-  };
-
-  return uomMap[normalized] || (uomOptions.includes(normalized) ? normalized : "");
-};
 
 const selectTheme = (theme) => ({
   ...theme,
@@ -257,16 +186,6 @@ const appendNote = (currentNotes, note) => {
   return [cleanCurrent, cleanNote].filter(Boolean).join("\n");
 };
 
-const inferCategory = (name) => {
-  const text = String(name || "").toLowerCase();
-  if (/(^|[^a-z])pvc([^a-z]|$)|sch\s*40|schedule\s*40/.test(text)) return "PVC";
-  if (/(acid|chlor|hypochlorite|sodium bromide|bleach|test strips|aquachek)/.test(text)) return "Chemicals";
-  if (/(valve|oring|o-ring|gasket|union|fitting)/.test(text)) return "Parts";
-  if (/(wire|breaker|gfci|light|relay)/.test(text)) return "Electrical";
-  if (/(pump|filter|heater|chlorinator|cleaner)/.test(text)) return "Equipment";
-  return "Misc";
-};
-
 const findMatchingItem = (line, databaseItems) => {
   const skuKey = normalizeKey(line.sku);
   const nameKey = normalizeKey(line.name);
@@ -305,12 +224,8 @@ const calculatedLineAmount = (quantity, unitPrice) => {
   return (numericInputValue(quantity) * numericInputValue(unitPrice)).toFixed(2);
 };
 
-const hydrateLineFromDatabaseItem = (line, item) => {
-  if (!item) return line;
-
-  const databaseUom = alphaWaterUomFromDatabaseUom(item.UOM || item.uom || "");
-  const billingRate = billingRateFromDatabaseItem(item);
-  const unitPrice = databaseItemRateCents(item) ? formatDollarsFromCents(databaseItemRateCents(item)) : line.unitPrice;
+const hydrateLineFromDatabaseItem = (line, item, { creditReview = false, created = false } = {}) => {
+  const vendorValues = receiptVendorValues(line, item, "unitPrice");
 
   return {
     ...line,
@@ -318,24 +233,20 @@ const hydrateLineFromDatabaseItem = (line, item) => {
     createDatabaseItem: false,
     sku: item.sku || line.sku,
     name: item.name || item.description || line.name,
-    description: item.description || item.name || line.description,
-    uom: databaseUom || line.uom,
-    unitPrice,
-    amount: calculatedLineAmount(line.quantity, unitPrice),
+    description: created ? item.description : line.description || item.description || "",
+    ...(!creditReview ? { ...vendorValues, amount: calculatedLineAmount(line.quantity, vendorValues.unitPrice) } : {}),
     category: item.category || line.category,
     billable: Boolean(item.billable),
-    billingRate,
+    billingRate: billingRateFromDatabaseItem(item),
   };
 };
 
-const databaseItemRateCents = (item) => Number(item?.rate || 0);
-
-const lineUnitPriceCents = (line) => centsFromDollars(line?.unitPrice);
+const databaseItemRateCents = (item) => Number(item?.rate ?? item?.cost ?? 0);
 
 const getLinePriceChange = (line, databaseItem) => {
   if (!line?.matchedItemId || !databaseItem) return null;
 
-  const nextRateCents = lineUnitPriceCents(line);
+  const nextRateCents = centsFromDollars(line.invoiceUnitPrice);
   if (!nextRateCents) return null;
 
   const currentRateCents = databaseItemRateCents(databaseItem);
@@ -746,10 +657,8 @@ const AlphaWaterReceiptImport = () => {
   });
   const [receipt, setReceipt] = useState(blankParsedReceipt);
   const [lines, setLines] = useState([]);
-  const [createItemModalOpen, setCreateItemModalOpen] = useState(false);
-  const [creatingDatabaseItem, setCreatingDatabaseItem] = useState(false);
+  const [creatingLineId, setCreatingLineId] = useState("");
   const [updatingDatabaseItemCostIds, setUpdatingDatabaseItemCostIds] = useState({});
-  const [databaseItemForm, setDatabaseItemForm] = useState(blankDatabaseItemForm);
   const [sourceInputKey, setSourceInputKey] = useState(0);
   const [pendingSaveOptions, setPendingSaveOptions] = useState(null);
 
@@ -912,28 +821,6 @@ const AlphaWaterReceiptImport = () => {
     () => new Map(databaseItemOptions.map((option) => [option.value, option])),
     [databaseItemOptions]
   );
-  const productOptions = useMemo(
-    () =>
-      products.map((product) => {
-        const name = getProductDisplayName(product);
-        const sellPriceCents = getProductSellPriceCents(product);
-
-        return {
-          value: product.id,
-          label: name,
-          name,
-          category: product.category || "",
-          uom: product.UOM || product.uom || "",
-          sellPriceCents,
-          searchText: productOptionSearchText(product),
-        };
-      }),
-    [products]
-  );
-  const productOptionsById = useMemo(
-    () => new Map(productOptions.map((option) => [option.value, option])),
-    [productOptions]
-  );
   const selectMenuPortalTarget = typeof document !== "undefined" ? document.body : null;
 
   const formatDatabaseItemOption = (option, meta) => {
@@ -955,29 +842,6 @@ const AlphaWaterReceiptImport = () => {
           ]
             .filter(Boolean)
             .join(" | ") || "No item details saved"}
-        </p>
-      </div>
-    );
-  };
-
-  const formatProductOption = (option, meta) => {
-    if (meta.context === "value") {
-      return option.name;
-    }
-
-    const isSelected = meta.selectValue?.some((selected) => selected.value === option.value);
-
-    return (
-      <div>
-        <p className={`font-semibold ${isSelected ? "text-white" : "text-slate-900"}`}>{option.name}</p>
-        <p className={`text-xs ${isSelected ? "text-blue-100" : "text-slate-500"}`}>
-          {[
-            option.sellPriceCents ? `Sell: ${moneyFromCents(option.sellPriceCents)}` : "",
-            option.category,
-            option.uom ? `UOM: ${option.uom}` : "",
-          ]
-            .filter(Boolean)
-            .join(" | ") || "No product details saved"}
         </p>
       </div>
     );
@@ -1036,6 +900,8 @@ const AlphaWaterReceiptImport = () => {
       const productLink = vendorItemProductLink(match || line, productsForMatching);
       return {
         ...line,
+        invoiceUnitPrice: line.unitPrice,
+        invoiceLotSerial: line.lotSerial,
         matchedItemId: match?.id || "",
         createDatabaseItem: !match,
         matchedProductId: productLink.productId,
@@ -1097,8 +963,7 @@ const AlphaWaterReceiptImport = () => {
     setTechnicianMatch(null);
     setRememberTechnician(false);
     setLines([]);
-    setCreateItemModalOpen(false);
-    setDatabaseItemForm(blankDatabaseItemForm);
+    setCreatingLineId("");
     setParsing(true);
     setReceiptLoading({
       fileName: file.name,
@@ -1169,7 +1034,7 @@ const AlphaWaterReceiptImport = () => {
           if (match) {
             const productLink = vendorItemProductLink(match, products);
             return {
-              ...hydrateLineFromDatabaseItem(nextLine, match),
+              ...hydrateLineFromDatabaseItem(nextLine, match, { creditReview }),
               matchedProductId: productLink.productId,
               createProduct: !productLink.productId,
               productName: productLink.productName || getProductDisplayName(match),
@@ -1230,165 +1095,18 @@ const AlphaWaterReceiptImport = () => {
     ]);
   };
 
-  const openCreateItemModal = (line) => {
-    const selectedProduct = productsById.get(line.matchedProductId) || null;
-    const defaultBillingRate = line.billingRate || line.unitPrice || "";
-    setDatabaseItemForm({
-      lineId: line.id,
-      name: line.name || line.sku || "Alpha Water Item",
-      description: line.description || line.name || "",
-      sku: line.sku || "",
-      uom: normalizedDatabaseUom(line.uom),
-      category: line.category || inferCategory(`${line.sku} ${line.name}`),
-      subCategory: "Misc",
-      size: "",
-      color: "",
-      rate: line.unitPrice || "",
-      billable: Boolean(line.billable),
-      billingRate: defaultBillingRate,
-      matchedProductId: selectedProduct?.id || "",
-      createProduct: !selectedProduct && line.createProduct !== false,
-      productName: getProductDisplayName(selectedProduct || line),
-      productAvailability: line.productAvailability,
-      productSellPrice: defaultBillingRate,
-      shareProductSellPrice: true,
-    });
-    setCreateItemModalOpen(true);
-  };
+  const creatingLine = lines.find(line => line.id === creatingLineId);
 
-  const closeCreateItemModal = () => {
-    if (creatingDatabaseItem) return;
-    setCreateItemModalOpen(false);
-    setDatabaseItemForm(blankDatabaseItemForm);
-  };
-
-  const resetCreateItemModal = () => {
-    setCreateItemModalOpen(false);
-    setDatabaseItemForm(blankDatabaseItemForm);
-  };
-
-  const updateDatabaseItemForm = (updates) => {
-    setDatabaseItemForm((prev) => {
-      const next = { ...prev, ...updates };
-      const shareProductSellPrice = updates.shareProductSellPrice ?? prev.shareProductSellPrice;
-
-      if (updates.billingRate !== undefined && shareProductSellPrice) {
-        next.productSellPrice = updates.billingRate;
-      }
-
-      if (updates.billingRate !== undefined) {
-        next.billable = true;
-      }
-
-      if (updates.shareProductSellPrice === true) {
-        next.productSellPrice = next.billingRate;
-      }
-
-      return next;
-    });
-  };
-
-  const createDatabaseItemFromModal = async () => {
-    if (creditReview) return toast.error(creditReviewMessage);
-    if (!databaseItemForm.name.trim()) {
-      toast.error("Item name is required.");
-      return;
-    }
-    if (!recentlySelectedCompany) {
-      toast.error("Select a company before creating an item.");
-      return;
-    }
-
-    setCreatingDatabaseItem(true);
-    try {
-      const catalogBatch = createReceiptBatch(db);
-      const itemId = "com_sett_db_" + uuidv4();
-      let linkedProduct = productsById.get(databaseItemForm.matchedProductId) || null;
-      const now = new Date();
-      let item = {
-        UOM: normalizedDatabaseUom(databaseItemForm.uom),
-        id: itemId,
-        billable: Boolean(databaseItemForm.billable),
-        category: databaseItemForm.category || "Misc",
-        color: databaseItemForm.color || "",
-        dateUpdated: now,
-        description: databaseItemForm.description || databaseItemForm.name,
-        name: databaseItemForm.name.trim(),
-        rate: centsFromDollars(databaseItemForm.rate),
-        size: databaseItemForm.size || "",
-        sku: databaseItemForm.sku || "",
-        storeName: selectedVendor?.name || "",
-        subCategory: databaseItemForm.subCategory || "Misc",
-        timesPurchased: 0,
-        venderId: selectedVendor?.id || "",
-        vendorId: selectedVendor?.id || "",
-        billingRate: centsFromDollars(databaseItemForm.billingRate || databaseItemForm.rate),
-        sellPrice: centsFromDollars(databaseItemForm.billingRate || databaseItemForm.rate),
-        tracking: "",
-      };
-
-      const productSellPrice = databaseItemForm.shareProductSellPrice
-        ? databaseItemForm.billingRate
-        : databaseItemForm.productSellPrice;
-
-      let createdProduct = false;
-      if (!linkedProduct && databaseItemForm.createProduct) {
-        const productId = "com_prod_" + uuidv4();
-        linkedProduct = buildProductFromVendorItem({
-          productId,
-          vendorItem: item,
-          overrides: {
-            ...databaseItemForm.productAvailability,
-            name: databaseItemForm.productName || databaseItemForm.name,
-            sellPrice: centsFromDollars(productSellPrice || databaseItemForm.billingRate),
-          },
-          source: "alphaWaterReceiptModal",
-          now,
-        });
-        catalogBatch.set(productCatalogDocRef(db, recentlySelectedCompany, productId), linkedProduct);
-        createdProduct = true;
-      } else if (linkedProduct) {
-        catalogBatch.update(productCatalogDocRef(db, recentlySelectedCompany, linkedProduct.id), {
-          storeItems: arrayUnion(item.name),
-          storeItemsIds: arrayUnion(itemId),
-          vendorItemIds: arrayUnion(itemId),
-          dateUpdated: now,
-          updatedAt: now,
-        });
-      }
-
-      if (linkedProduct) {
-        item = {
-          ...item,
-          ...buildVendorItemProductPatch(linkedProduct, now),
-        };
-      }
-
-      catalogBatch.set(doc(db, "companies", recentlySelectedCompany, "settings", "dataBase", "dataBase", itemId), item);
-      await catalogBatch.commit();
-      if (createdProduct) setProducts((prev) => [...prev, linkedProduct].sort((a, b) => getProductDisplayName(a).localeCompare(getProductDisplayName(b))));
-
-      setDatabaseItems((prev) => [...prev, item].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))));
-      setLines((prev) =>
-        prev.map((line) =>
-          line.id === databaseItemForm.lineId
-            ? {
-              ...hydrateLineFromDatabaseItem(line, item),
-              matchedProductId: linkedProduct?.id || "",
-              createProduct: false,
-              productName: linkedProduct ? getProductDisplayName(linkedProduct) : line.productName || item.name,
-            }
-            : line
-        )
-      );
-      toast.success("Vendor item created and row updated");
-      resetCreateItemModal();
-    } catch (error) {
-      console.error("Error creating vendor item from receipt import:", error);
-      toast.error(userFacingErrorMessage(error, "Could not create vendor item"));
-    } finally {
-      setCreatingDatabaseItem(false);
-    }
+  const addCreatedVendorItem = (item, product) => {
+    if (product) setProducts(previous => [...previous.filter(entry => entry.id !== product.id), product]);
+    setDatabaseItems(previous => [...previous, item].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))));
+    setLines(previous => previous.map(line => line.id === creatingLineId ? {
+      ...hydrateLineFromDatabaseItem(line, item, { created: true }),
+      matchedProductId: product?.id || "",
+      createProduct: false,
+      productName: product ? getProductDisplayName(product) : line.productName || item.name,
+    } : line));
+    setCreatingLineId("");
   };
 
   const setDatabaseItemCostUpdating = (lineId, isUpdating) => {
@@ -1423,6 +1141,7 @@ const AlphaWaterReceiptImport = () => {
       setDatabaseItems((prev) =>
         prev.map((item) => (item.id === databaseItem.id ? { ...item, ...updates } : item))
       );
+      updateLine(line.id, { unitPrice: (updates.rate / 100).toFixed(2) });
       toast.success("Vendor item cost updated");
     } catch (error) {
       console.error("Error updating vendor item cost from receipt import:", error);
@@ -1451,8 +1170,7 @@ const AlphaWaterReceiptImport = () => {
       title: "Upload a PDF, email file, or paste invoice text.",
       details: [],
     });
-    setCreateItemModalOpen(false);
-    setDatabaseItemForm(blankDatabaseItemForm);
+    setCreatingLineId("");
   };
 
   const parseQueuedSourceFile = async (
@@ -1484,8 +1202,7 @@ const AlphaWaterReceiptImport = () => {
 
     setSkipping(true);
     setPendingSaveOptions(null);
-    setCreateItemModalOpen(false);
-    setDatabaseItemForm(blankDatabaseItemForm);
+    setCreatingLineId("");
 
     try {
       if (isBulkImport) {
@@ -1696,11 +1413,14 @@ const AlphaWaterReceiptImport = () => {
           itemId,
           dbItemId: itemId,
           dataBaseItemId: itemId,
-          name: databaseItem?.name || line.name || line.sku || "Purchased Item",
+          name: line.name || databaseItem?.name || line.sku || "Purchased Item",
+          description: line.description || "",
           category: databaseItem?.category || line.category || inferCategory(`${line.sku} ${line.name}`),
           subCategory: databaseItem?.subCategory || "Misc",
           price: centsFromDollars(line.unitPrice),
+          lineAmountCents: centsFromDollars(line.amount),
           quantityString: String(line.quantity || "1"),
+          uom: line.uom || "",
           date: receiptDate,
           billable: Boolean(line.billable),
           productId: linkedProduct?.id || "",
@@ -2103,26 +1823,27 @@ const AlphaWaterReceiptImport = () => {
               tax={money(lineTotals.tax)} total={money(lineTotals.total)} onAdd={addLine} />
 
             <div className="mt-5 overflow-x-auto">
-              <table className={`min-w-[1360px] ${alphaReceiptTable}`} aria-label="Imported receipt line items">
+              <table className={`min-w-[91rem] ${alphaReceiptTable}`} aria-label="Imported receipt line items">
                 <thead>
-                  <tr className={alphaReceiptTableHeading}>
-                    <th className="px-2 py-1">SKU</th>
-                    <th className="px-2 py-1">Name</th>
-                    <th className="px-2 py-1">Vendor Item</th>
-                    <th className="px-2 py-1">Qty</th>
-                    <th className="px-2 py-1">UOM</th>
-                    <th className="px-2 py-1">Lot/Serial</th>
-                    <th className="px-2 py-1">Unit</th>
-                    <th className="px-2 py-1">Amount</th>
-                    <th className="px-2 py-1">Tax</th>
-                    <th className="px-2 py-1">Category</th>
-                    <th className="px-2 py-1">Billable</th>
-                    <th className="px-2 py-1">Billing Rate</th>
-                    <th className="px-2 py-1"></th>
+                  <tr className={`${alphaReceiptTableHeading} [&>th]:whitespace-nowrap [&>th]:px-1 [&>th]:py-1`}>
+                    <th scope="col" className="w-[10.5%]">SKU</th>
+                    <th scope="col">Name</th>
+                    <th scope="col" className="w-[17%]">Description</th>
+                    <th scope="col" className="w-[21%]">Vendor Item</th>
+                    <th scope="col" className="w-12">Qty</th>
+                    <th scope="col" className="w-10">UOM</th>
+                    <th scope="col" className="w-16">Lot</th>
+                    <th scope="col" className="w-[4.75rem]">Unit Price</th>
+                    <th scope="col" className="w-[4.5rem]">Amount</th>
+                    <th scope="col" className="w-8">Tax</th>
+                    <th scope="col" className="w-20">Category</th>
+                    <th scope="col" className="w-14">Billable</th>
+                    <th scope="col" className="w-20">Billing Rate</th>
+                    <th scope="col" className="w-16"><span className="sr-only">Actions</span></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {lines.map((line) => {
+                  {lines.map((line, index) => {
                     const matchedDatabaseItem = databaseItemsById.get(line.matchedItemId) || null;
                     const linkedProductId =
                       matchedDatabaseItem?.productId ||
@@ -2137,23 +1858,16 @@ const AlphaWaterReceiptImport = () => {
 
                     return (
                       <tr key={line.id} className={alphaReceiptTableRow}>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.sku}
-                            onChange={(event) => updateLine(line.id, { sku: event.target.value })}
-                            className="w-32 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.name}
-                            onChange={(event) => updateLine(line.id, { name: event.target.value, description: event.target.value })}
-                            className="w-64 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <div className="w-72">
+                        {[["sku", "SKU"], ["name", "Name"], ["description", "Description"]].map(([name, label]) => (
+                          <td key={name}>
+                            <input aria-label={`${label} for line ${index + 1}`} value={line[name] ?? ""} title={line[name]}
+                              onChange={event => updateLine(line.id, { [name]: event.target.value })} className={alphaReceiptLineInput} />
+                          </td>
+                        ))}
+                        <td>
+                          <div className="min-w-0">
                             <Select
+                              aria-label={`Search vendor items for line ${index + 1}`}
                               value={databaseItemOptionsById.get(line.matchedItemId) || null}
                               onChange={(option) => updateLine(line.id, { matchedItemId: option?.value || "" })}
                               options={databaseItemOptions}
@@ -2182,7 +1896,7 @@ const AlphaWaterReceiptImport = () => {
                           {line.createDatabaseItem ? (
                             <button
                               type="button"
-                              onClick={() => openCreateItemModal(line)}
+                              onClick={() => setCreatingLineId(line.id)}
                               className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                             >
                               Create Vendor Item
@@ -2220,59 +1934,33 @@ const AlphaWaterReceiptImport = () => {
                             </div>
                           ) : null}
                         </td>
-                        <td className="px-2 py-2">
+                        <td>
                           <input
+                            aria-label={`Quantity for line ${index + 1}`}
                             value={line.quantity}
                             onChange={(event) => updateLine(line.id, { quantity: event.target.value })}
-                            className="w-20 rounded-lg border border-gray-300 px-2 py-1"
+                            className={alphaReceiptLineInput}
                           />
                         </td>
-                        <td className="px-2 py-2">
-                          <select
-                            value={line.uom}
-                            onChange={(event) => updateLine(line.id, { uom: event.target.value })}
-                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
-                          >
-                            {uomOptions.map((uom) => (
-                              <option key={uom} value={uom}>
-                                {uom}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.lotSerial || ""}
-                            onChange={(event) => updateLine(line.id, { lotSerial: event.target.value })}
-                            className="w-28 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.unitPrice}
-                            onChange={(event) => updateLine(line.id, { unitPrice: event.target.value })}
-                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.amount}
-                            onChange={(event) => updateLine(line.id, { amount: event.target.value })}
-                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
+                        {[["uom", "Unit"], ["lotSerial", "Lot / serial"], ["unitPrice", "Unit price"], ["amount", "Line amount"]].map(([name, label]) => (
+                          <td key={name}>
+                            <input aria-label={`${label} for line ${index + 1}`} value={line[name] ?? ""}
+                              title={line[name]} className={alphaReceiptReadOnlyInput} readOnly />
+                          </td>
+                        ))}
+                        <td>
                           <input
                             type="checkbox"
+                            aria-label={`Taxable for line ${index + 1}`}
                             checked={Boolean(line.taxable)}
                             onChange={(event) => updateLine(line.id, { taxable: event.target.checked })}
                           />
                         </td>
-                        <td className="px-2 py-2">
+                        <td>
                           <select
                             value={line.category}
                             onChange={(event) => updateLine(line.id, { category: event.target.value })}
-                            className="w-32 rounded-lg border border-gray-300 px-2 py-1"
+                            className={alphaReceiptLineInput}
                           >
                             {categoryOptions.map((category) => (
                               <option key={category} value={category}>
@@ -2281,21 +1969,21 @@ const AlphaWaterReceiptImport = () => {
                             ))}
                           </select>
                         </td>
-                        <td className="px-2 py-2">
+                        <td>
                           <input
                             type="checkbox"
                             checked={line.billable}
                             onChange={(event) => updateLine(line.id, { billable: event.target.checked })}
                           />
                         </td>
-                        <td className="px-2 py-2">
+                        <td>
                           <input
                             value={line.billingRate}
                             onChange={(event) => updateLine(line.id, { billingRate: event.target.value })}
-                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
+                            className={alphaReceiptLineInput}
                           />
                         </td>
-                        <td className="px-2 py-2 text-right">
+                        <td className="text-right">
                           <button
                             type="button"
                             onClick={() => removeLine(line.id)}
@@ -2469,223 +2157,10 @@ const AlphaWaterReceiptImport = () => {
           </div>
         </div>
       ) : null}
-      {createItemModalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div role="dialog" aria-modal="true" aria-labelledby="alpha-water-create-item-title" className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white shadow-xl">
-            <div className="border-b border-gray-200 px-5 py-4">
-              <h2 id="alpha-water-create-item-title" className="text-lg font-bold text-gray-900">Create Vendor Item</h2>
-              <p className="mt-1 text-sm text-gray-500">Review the parsed line item and connect it to the Product Catalog.</p>
-            </div>
-
-            <div className="grid gap-4 p-5 sm:grid-cols-2">
-              <label className="text-sm font-semibold text-gray-700 sm:col-span-2">
-                Item Name
-                <input
-                  value={databaseItemForm.name}
-                  onChange={(event) => updateDatabaseItemForm({ name: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                />
-              </label>
-              <label className="text-sm font-semibold text-gray-700 sm:col-span-2">
-                Description
-                <textarea
-                  rows={3}
-                  value={databaseItemForm.description}
-                  onChange={(event) => updateDatabaseItemForm({ description: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                />
-              </label>
-              <label className="text-sm font-semibold text-gray-700">
-                SKU
-                <input
-                  value={databaseItemForm.sku}
-                  onChange={(event) => updateDatabaseItemForm({ sku: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                />
-              </label>
-              <label className="text-sm font-semibold text-gray-700">
-                Category
-                <select
-                  value={databaseItemForm.category}
-                  onChange={(event) => updateDatabaseItemForm({ category: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                >
-                  {categoryOptions.map((category) => (
-                    <option key={category} value={category}>
-                      {category}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm font-semibold text-gray-700">
-                UOM
-                <select
-                  value={databaseItemForm.uom}
-                  onChange={(event) => updateDatabaseItemForm({ uom: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                >
-                  {uomOptions.map((uom) => (
-                    <option key={uom} value={uom}>
-                      {uom}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm font-semibold text-gray-700">
-                Size
-                <input
-                  value={databaseItemForm.size}
-                  onChange={(event) => updateDatabaseItemForm({ size: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                />
-              </label>
-              <label className="text-sm font-semibold text-gray-700">
-                Subcategory
-                <input
-                  value={databaseItemForm.subCategory}
-                  onChange={(event) => updateDatabaseItemForm({ subCategory: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                />
-              </label>
-              <label className="text-sm font-semibold text-gray-700">
-                Cost
-                <input
-                  value={databaseItemForm.rate}
-                  onChange={(event) => updateDatabaseItemForm({ rate: event.target.value.replace(/[^\d.]/g, "") })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                />
-              </label>
-              <label className="text-sm font-semibold text-gray-700">
-                Billing Rate
-                <input
-                  value={databaseItemForm.billingRate}
-                  onChange={(event) => updateDatabaseItemForm({ billingRate: event.target.value.replace(/[^\d.]/g, "") })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                />
-              </label>
-              <label className="flex items-center gap-2 self-end rounded-lg border border-gray-200 px-3 py-2 text-sm font-semibold text-gray-700">
-                <input
-                  type="checkbox"
-                  checked={databaseItemForm.billable}
-                  onChange={(event) => updateDatabaseItemForm({ billable: event.target.checked })}
-                />
-                Billable
-              </label>
-              <div className="rounded-lg border border-blue-100 bg-blue-50 p-4 sm:col-span-2">
-                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                  <div>
-                    <p className="text-sm font-bold text-blue-950">Product Catalog</p>
-                    <p className="mt-1 text-xs leading-5 text-blue-800">
-                      Link this vendor-specific item to the product that will be used on jobs and invoices.
-                    </p>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs font-bold text-blue-900">
-                    <input
-                      type="checkbox"
-                      checked={databaseItemForm.createProduct}
-                      disabled={Boolean(databaseItemForm.matchedProductId)}
-                      onChange={(event) => updateDatabaseItemForm({ createProduct: event.target.checked })}
-                    />
-                    New product
-                  </label>
-                </div>
-                <div className="mt-3">
-                  <Select
-                    value={productOptionsById.get(databaseItemForm.matchedProductId) || null}
-                    onChange={(option) =>
-                      updateDatabaseItemForm({
-                        matchedProductId: option?.value || "",
-                        createProduct: option ? false : true,
-                        productName: option?.name || databaseItemForm.productName,
-                      })
-                    }
-                    options={productOptions}
-                    isClearable
-                    isSearchable
-                    placeholder="Connect to an existing product"
-                    noOptionsMessage={() => "No products found"}
-                    formatOptionLabel={formatProductOption}
-                    filterOption={(option, inputValue) =>
-                      option.data.searchText.toLowerCase().includes(inputValue.toLowerCase())
-                    }
-                    theme={selectTheme}
-                    styles={selectStyles}
-                    menuPortalTarget={selectMenuPortalTarget || undefined}
-                  />
-                </div>
-                {databaseItemForm.createProduct && !databaseItemForm.matchedProductId ? (
-                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                    <label className="text-sm font-semibold text-blue-950">
-                      Product Name
-                      <input
-                        value={databaseItemForm.productName}
-                        onChange={(event) => updateDatabaseItemForm({ productName: event.target.value })}
-                        className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 font-normal text-slate-900"
-                      />
-                    </label>
-                    <label className="flex items-center gap-2 rounded-lg border border-blue-100 bg-white px-3 py-2 text-sm font-semibold text-blue-950">
-                      <input
-                        type="checkbox"
-                        checked={databaseItemForm.shareProductSellPrice}
-                        onChange={(event) => updateDatabaseItemForm({ shareProductSellPrice: event.target.checked })}
-                      />
-                      Use billing rate as product sell price
-                    </label>
-                    <label className="text-sm font-semibold text-blue-950">
-                      Product Sell Price
-                      <input
-                        value={databaseItemForm.productSellPrice}
-                        onChange={(event) => updateDatabaseItemForm({ productSellPrice: event.target.value.replace(/[^\d.]/g, "") })}
-                        disabled={databaseItemForm.shareProductSellPrice}
-                        className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 font-normal text-slate-900"
-                        placeholder="0.00"
-                      />
-                      {databaseItemForm.shareProductSellPrice ? (
-                        <span className="mt-1 block text-xs font-semibold text-blue-700">
-                          Matches Billing Rate above.
-                        </span>
-                      ) : null}
-                    </label>
-                    <ProductAvailabilityFields
-                      className="sm:col-span-2"
-                      value={databaseItemForm.productAvailability}
-                      onChange={(patch) => updateDatabaseItemForm({ productAvailability: { ...databaseItemForm.productAvailability, ...patch } })}
-                      disabled={creatingDatabaseItem}
-                    />
-                  </div>
-                ) : null}
-              </div>
-              <label className="text-sm font-semibold text-gray-700">
-                Color
-                <input
-                  value={databaseItemForm.color}
-                  onChange={(event) => updateDatabaseItemForm({ color: event.target.value })}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 font-normal"
-                />
-              </label>
-            </div>
-
-            <div className="flex justify-end gap-3 border-t border-gray-200 px-5 py-4">
-              <button
-                type="button"
-                onClick={closeCreateItemModal}
-                disabled={creatingDatabaseItem}
-                className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={createDatabaseItemFromModal}
-                disabled={creatingDatabaseItem}
-                className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-              >
-                {creatingDatabaseItem ? "Creating..." : "Create Vendor Item"}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {creatingLine && selectedVendor && !creditReview && (
+        <AlphaReceiptVendorItemModal companyId={recentlySelectedCompany} vendor={selectedVendor}
+          line={creatingLine} products={products} onClose={() => setCreatingLineId("")} onCreated={addCreatedVendorItem} />
+      )}
     </AlphaReceiptWorkspace>
   );
 };

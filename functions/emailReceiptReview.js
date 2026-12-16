@@ -169,7 +169,8 @@ function shapeDraft(data, users, rules, vendorId, catalog) {
     creditReview: alphaNeedsCreditReview(data.draft),
     subtotal: dollars(data.draft.subtotalCents), tax: dollars(data.draft.taxCents), total: dollars(data.draft.totalCents),
     lines: data.draft.lines.map((line) => ({
-      sku: line.sku, name: line.name, quantity: line.quantity, uom: line.uom, lotSerial: line.lotSerial,
+      sku: line.sku, name: line.name, description: line.description ?? line.name,
+      quantity: line.quantity, uom: line.uom, lotSerial: line.lotSerial,
       price: dollars(line.priceCents), amount: dollars(line.amountCents), taxable: line.taxable,
       catalogItem: catalog?.bySku.get(line.sku.toUpperCase())?.name || '',
       vendorItemId: catalog?.bySku.get(line.sku.toUpperCase())?.id || '',
@@ -192,13 +193,14 @@ function validateDraft(input) {
   }
   const lines = input.lines.map((line) => {
     const name = clean(line?.name, 240);
+    const description = clean(line?.description ?? line?.name, 500);
     const quantity = clean(line?.quantity, 30);
     const price = cents(line?.price);
     const amount = cents(line?.amount);
     if (!name || !/^-?\d{1,8}(?:\.\d{1,6})?$/.test(quantity) || Number(quantity) === 0 || price === null || amount === null) {
-      fail('invalid-argument', 'Each line needs a description, quantity, unit price, and amount.');
+      fail('invalid-argument', 'Each line needs a name, quantity, unit price, and amount.');
     }
-    return { name, quantity, price, amount, sku: clean(line.sku, 100), uom: clean(line.uom, 20),
+    return { name, description, quantity, price, amount, sku: clean(line.sku, 100), uom: clean(line.uom, 20),
       vendorItemId: line.vendorItemId ? documentId(line.vendorItemId, 'Vendor item') : '',
       lotSerial: clean(line.lotSerial, 90), taxable: line.taxable === true };
   });
@@ -311,7 +313,9 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
 
       if (input.action === 'list') {
         const cursor = input.cursor ? documentId(input.cursor, 'Receipt queue page') : '';
-        let query = messages.where('reviewQueue', '==', true).orderBy(FieldPath.documentId()).limit(31);
+        const ignored = input.ignored === true;
+        const filtered = ignored ? messages.where('status', '==', 'ignored') : messages.where('reviewQueue', '==', true);
+        let query = filtered.orderBy(FieldPath.documentId()).limit(31);
         if (cursor) query = query.startAfter(cursor);
         const [queue, options] = await Promise.all([tx.get(query), selectors(tx, company)]);
         const catalog = await vendorItems(tx, company, options.vendorId);
@@ -329,7 +333,7 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
               id: doc.id, date: data.draft.date, number: data.draft.number, subject: data.subject,
               receivedAt: data.receivedAt, total: dollars(data.draft.totalCents),
               poValue: data.draft.poValue, technician: options.users.find((user) => user.id === technician.id)?.name || '',
-              reasons,
+              reasons, ignoredAt: data.ignoredAt || null,
             };
           }),
           cursor: queue.size > 30 ? docs.at(-1).id : '',
@@ -341,6 +345,21 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
       const source = await tx.get(mailRef(companyId, id));
       const data = source.data();
       if (!data || data.type !== 'alphaReceipts') fail('not-found', 'Emailed receipt not found.');
+      if (input.action === 'ignore' || input.action === 'restore') {
+        if (!mayManageAliases) fail('permission-denied', 'Receipt update permission is required to ignore or restore this receipt.');
+        const ignore = input.action === 'ignore';
+        if (data.receiptId || (data.status !== 'ignored' && data.reviewQueue !== true)) {
+          fail('failed-precondition', 'This receipt is no longer available for reconciliation.');
+        }
+        if ((data.status === 'ignored') !== ignore) {
+          tx.update(source.ref, ignore ? {
+            status: 'ignored', reviewQueue: false, ignoredBy: actor.uid, ignoredAt: FieldValue.serverTimestamp(),
+          } : {
+            status: 'pending', reviewQueue: true, ignoredBy: FieldValue.delete(), ignoredAt: FieldValue.delete(),
+          });
+        }
+        return { ignored: ignore };
+      }
       if (input.action === 'attachment') {
         const attachment = Number.isSafeInteger(input.index) ? data.attachments?.[input.index] : null;
         if (!attachment) fail('not-found', 'Receipt attachment not found.');
@@ -355,12 +374,15 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
         return {
           ...options, ...draft, from: data.from, subject: data.subject, body: data.body, receivedAt: data.receivedAt,
           status: data.status, receiptId: data.receiptId || '', attachments: data.attachments.map(({ name }) => name),
-          maySave: can(actor, '102'), mayManageAliases,
+          maySave: data.status !== 'ignored' && can(actor, '102'),
+          mayIgnore: mayManageAliases && !data.receiptId && (data.reviewQueue === true || data.status === 'ignored'),
+          mayManageAliases,
         };
       }
       if (input.action !== 'save') fail('invalid-argument', 'Choose a valid receipt review action.');
       if (!can(actor, '102')) fail('permission-denied', 'Receipt creation permission is required to save this receipt.');
       if (data.receiptId) return { receiptId: data.receiptId };
+      if (data.status === 'ignored') fail('failed-precondition', 'Restore this receipt to reconciliation before saving it.');
       if (alphaNeedsCreditReview(data.draft) || input.draft?.creditDocument === true) {
         fail('failed-precondition', 'This source includes a return or vendor credit. Keep it in Receipt Reconciliation for credit review.');
       }
@@ -427,7 +449,7 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
         tx.create(company.collection('purchasedItems').doc(purchaseId), {
           id: purchaseId, receiptId, invoiceNum: draft.number, date: draft.date, techId, techName,
           venderId: vendor.id, venderName: vendor.name, vendorId: vendor.id, vendorName: vendor.name,
-          itemId: catalogId, dbItemId: catalogId, dataBaseItemId: catalogId, name: line.name,
+          itemId: catalogId, dbItemId: catalogId, dataBaseItemId: catalogId, name: line.name, description: line.description,
           category: item?.category || 'Misc', subCategory: item?.subCategory || 'Misc',
           price: line.price, lineAmountCents: line.amount, quantity: Number(line.quantity), quantityString: line.quantity, uom: line.uom,
           productId, productName, genericItemId: productId, genericItemName: productName,

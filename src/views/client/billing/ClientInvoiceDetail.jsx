@@ -411,7 +411,9 @@ const ClientInvoiceDetail = () => {
           <p className="mt-1 text-sm text-slate-600">Invoice total {formatCurrency(invoiceTotalCents)}</p>
         )}
         {totalOnly && invoice.dueDate && <p className="mt-1 text-sm text-slate-600">Due {formatDate(invoice.dueDate)}</p>}
-        <ClientInvoicePayment invoice={invoice} balanceCents={balanceCents} accessToken={accessToken} user={user}/>
+        {invoice.scheduledAutopayDate && balanceCents > 0 && <p role="status" className="mt-3 font-semibold text-blue-900">Automatic payment of {formatCurrency(balanceCents)} scheduled for {invoice.scheduledAutopayDate}.</p>}
+        {invoice.chemicalPaymentOnHold ? (!invoice.scheduledAutopayDate && <p className="mt-3 text-sm text-slate-600">Your service company is reviewing payment for this invoice.</p>) :
+          <ClientInvoicePayment invoice={invoice} balanceCents={balanceCents} accessToken={accessToken} user={user}/>}
         {(queryParams.get('invoiceCheckout')==='returned' || invoice.paymentProcessing) && balanceCents>0 && <p role="status" className="mt-3 text-sm text-slate-600">Payment confirmation may take a moment. Your balance updates when the payment is recorded.</p>}
         <button type="button" onClick={()=>setRefreshTick(value=>value+1)} className="mt-2 min-h-[44px] text-sm font-semibold text-blue-700">Refresh payment status</button>
       </section>

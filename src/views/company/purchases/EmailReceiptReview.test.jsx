@@ -6,6 +6,7 @@ import EmailReceiptReview from "./EmailReceiptReview";
 import { emailReceiptRequest } from "./emailReceiptApi";
 
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext() }));
+jest.mock("../../../context/PurchaseActionCounts", () => ({ usePurchaseActionCounts: () => ({ refreshReceiptReviewCount: mockRefreshCount }) }));
 jest.mock("../../../hooks/useCompanyPermissions", () => () => ({ can: () => true, permissionsReady: true }));
 jest.mock("../../../utils/config", () => ({ db: {}, functions: {} }));
 jest.mock("react-hot-toast", () => ({ success: jest.fn() }));
@@ -14,25 +15,26 @@ jest.mock("firebase/firestore", () => ({
   collection: (_, ...path) => path.join("/"),
   onSnapshot: (ref, next) => {
     const rows = ref.endsWith("/dataBase") ? [
-      { id: "alpha-union", sku: "PVC-UNION-14", name: "Pool union", rate: 325, vendorId: "alpha", UOM: "Unit" },
+      { id: "alpha-union", sku: "PVC-UNION-14", name: "Pool union", rate: 325, vendorId: "alpha", UOM: "Gallon", lotNumber: "CAT-25" },
       { id: "other-union", sku: "PVC-UNION-14", name: "Different vendor union", rate: 700, vendorId: "other" },
     ] : [];
     next({ docs: rows.map(({ id, ...data }) => ({ id, data: () => data })) });
     return () => {};
   },
 }));
-jest.mock("../databaseItems/CreateVendorItemModal", () => ({ initialItem, onCreated }) => (
+jest.mock("./AlphaReceiptVendorItemModal", () => ({ vendor, onCreated }) => (
   <button type="button" onClick={() => onCreated({
-    id: "new-item", name: "New catalog brush", sku: "BRUSH-1", rate: 1000, vendorId: initialItem.vendor.id,
-  })}>Save new catalog item for {initialItem.vendor.name}</button>
+    id: "new-item", name: "New catalog brush", sku: "BRUSH-1", rate: 1000, vendorId: vendor.id,
+  })}>Save new catalog item for {vendor.name}</button>
 ));
 
+const mockRefreshCount = jest.fn();
 const detail = {
   number: "INV100", date: "2026-12-16", subtotal: "8.00", tax: "1.00", total: "9.00", vendorId: "alpha",
   vendors: [{ id: "alpha", name: "Alpha Water" }, { id: "other", name: "Other Vendor" }],
   technician: { id: "", suggestions: [] }, users: [], attachments: [],
   subject: "Alpha Water invoice INV100", from: "Alpha Water", body: "Invoice # INV100\nPool union · two units",
-  reasons: [], maySave: true, mayManageAliases: true,
+  reasons: [], maySave: true, mayManageAliases: true, mayIgnore: true,
   lines: [{ sku: "", name: "Original invoice description", quantity: "2", price: "4.00", amount: "8.00" }],
 };
 
@@ -42,12 +44,17 @@ function openDraft(saveResult = { receiptId: "saved-receipt" }) {
     save: saveResult,
     list: { drafts: [], cursor: "" },
   }[action]));
+  return openReview("/company/receipts/review/draft-1");
+}
+
+function openReview(path = "/company/receipts/review") {
   return render(
-    <MemoryRouter initialEntries={["/company/receipts/review/draft-1"]}
+    <MemoryRouter initialEntries={[path]}
       future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Context.Provider value={{ recentlySelectedCompany: "pool-co", emailWorkflowFlags: { alphaReceipts: true } }}>
         <Routes>
           <Route path="/company/receipts/review/:draftId?" element={<EmailReceiptReview />} />
+          <Route path="/company/receipts/review/ignored" element={<EmailReceiptReview ignored />} />
           <Route path="/company/receipts/detail/:id" element={<p>Saved receipt details</p>} />
         </Routes>
       </Context.Provider>
@@ -55,7 +62,7 @@ function openDraft(saveResult = { receiptId: "saved-receipt" }) {
   );
 }
 
-beforeEach(() => emailReceiptRequest.mockClear());
+beforeEach(() => jest.clearAllMocks());
 
 test("searches the invoice vendor's SKU, adds a catalog item, and returns to the review queue", async () => {
   openDraft();
@@ -70,8 +77,17 @@ test("searches the invoice vendor's SKU, adds a catalog item, and returns to the
   fireEvent.click(await screen.findByRole("option", { name: /PVC-UNION-14.*Pool union/ }));
   expect(screen.queryByText("Different vendor union")).not.toBeInTheDocument();
   expect(screen.getByLabelText("Description for line 1")).toHaveValue("Original invoice description");
+  expect(screen.getByLabelText("Name for line 1")).toHaveValue("Pool union");
+  fireEvent.change(screen.getByLabelText("Name for line 1"), { target: { value: "Pool union (corrected)" } });
+  expect(screen.getByLabelText("Unit for line 1")).toHaveValue("gal");
+  expect(screen.getByLabelText("Lot / serial for line 1")).toHaveValue("CAT-25");
+  expect(screen.getByLabelText("Unit price for line 1")).toHaveValue("3.25");
+  for (const label of ["Unit", "Lot / serial", "Unit price", "Line amount"]) {
+    expect(screen.getByLabelText(`${label} for line 1`)).toHaveAttribute("readonly");
+  }
+  expect(screen.getByText(/Vendor cost \$3.25 · Invoice cost \$4.00/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Quantity for line 1"), { target: { value: "3" } });
-  expect(screen.getByLabelText("Line amount for line 1")).toHaveValue("12.00");
+  expect(screen.getByLabelText("Line amount for line 1")).toHaveValue("9.75");
 
   fireEvent.click(screen.getByRole("button", { name: "Add Line Item" }));
   fireEvent.click(screen.getByRole("button", { name: "Create vendor item" }));
@@ -79,14 +95,15 @@ test("searches the invoice vendor's SKU, adds a catalog item, and returns to the
   expect(screen.getByLabelText("SKU for line 2")).toHaveValue("BRUSH-1");
   expect(screen.getByLabelText("Line amount for line 2")).toHaveValue("10.00");
   fireEvent.click(screen.getByRole("button", { name: "Recalculate totals from lines" }));
-  expect(screen.getByLabelText("Total")).toHaveValue("23.00");
+  expect(screen.getByLabelText("Total")).toHaveValue("20.75");
   fireEvent.click(screen.getByRole("button", { name: "Save Receipt" }));
 
   await screen.findByText("No emailed receipts to review.");
   expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "save", expect.objectContaining({
     id: "draft-1", vendorId: "alpha", draft: expect.objectContaining({
       lines: [
-        expect.objectContaining({ vendorItemId: "alpha-union", price: "4.00", amount: "12.00" }),
+        expect.objectContaining({ vendorItemId: "alpha-union", price: "3.25", amount: "9.75",
+          name: "Pool union (corrected)", description: "Original invoice description" }),
         expect.objectContaining({ vendorItemId: "new-item", name: "New catalog brush", price: "10.00" }),
       ],
     }),
@@ -98,4 +115,29 @@ test("an already-saved invoice also returns to receipt reconciliation", async ()
   openDraft({ receiptId: "previous-receipt", duplicate: true });
   fireEvent.click(await screen.findByRole("button", { name: "Save Receipt" }));
   await waitFor(() => expect(screen.getByText("No emailed receipts to review.")).toBeInTheDocument());
+});
+
+test("ignores a receipt from reconciliation, opens its source, and restores it", async () => {
+  let ignored = false;
+  emailReceiptRequest.mockImplementation(async (_, action, payload) => {
+    if (action === "ignore" || action === "restore") {
+      ignored = action === "ignore";
+      return { ignored };
+    }
+    if (action === "detail") return { ...detail, status: ignored ? "ignored" : "pending", maySave: !ignored };
+    return { drafts: Boolean(payload.ignored) === ignored ? [{ ...detail, id: "draft-1", technician: "" }] : [], cursor: "" };
+  });
+  openReview();
+  fireEvent.click(await screen.findByRole("button", { name: "Ignore receipt INV100" }));
+  await screen.findByText("No emailed receipts to review.");
+  expect(mockRefreshCount).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("link", { name: "Ignored Receipts" }));
+  fireEvent.click(await screen.findByRole("link", { name: "INV100" }));
+  expect(await screen.findByText(/Pool union · two units/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Save Receipt" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Restore to Review" }));
+  await screen.findByText("No ignored receipts.");
+  expect(mockRefreshCount).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("link", { name: "Receipt Reconciliation" }));
+  expect(await screen.findByRole("link", { name: "INV100" })).toBeInTheDocument();
 });

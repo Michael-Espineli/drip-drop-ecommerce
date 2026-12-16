@@ -118,6 +118,8 @@ function createStripeLifecycle(db,stripe,now=()=>new Date()){
    return async tx=>{
     const [subscriptionSnap,current,paymentSnap,receipts]=await Promise.all([tx.get(record.ref),tx.get(ref),tx.get(paymentRef),tx.get(db.collection('salesPayments').where('invoiceId','==',invoiceId))]);
     const chemicals=(await tx.get(db.collection('recurringChemicalInvoiceBatches').doc(hash([event.account,invoice.id])))).data();
+    const deliveryReviewPolicy=current.data()?.chemicalDeliveryChargeIds?.length
+      ? (await tx.get(db.collection('chemicalDeliveryStripeBatches').doc(hash([event.account,invoice.id])))).data()?.reviewPolicy : null;
     const subscription=subscriptionSnap.data() || {},saved=current.data() || {},oldPayment=paymentSnap.data() || {};
     if(subscription.stripeConnectedAccountId!==event.account||subscription.stripeSubscriptionId!==subId||subscription.stripeCustomerId&&subscription.stripeCustomerId!==id(invoice.customer))fail('permission-denied','Stripe invoice does not match its billing customer/account.');
     if(current.exists&&(saved.companyId!==subscription.companyId||saved.stripeConnectedAccountId&&saved.stripeConnectedAccountId!==event.account))fail('permission-denied','Invoice ownership changed.');
@@ -147,6 +149,14 @@ function createStripeLifecycle(db,stripe,now=()=>new Date()){
       ...(chemicals?.status==='complete'?{chemicalBillingIssues:chemicals.issues,chemicalCustomerPaymentRequired:chemicals.customerPaymentRequired===true,
        ...(chemicals.customerPaymentRequired?{billingCollectionMethod:'manualInvoices'}:{})}:{}),
       lastStripeEventId:event.id,lastStripeEventType:event.type,updatedAt:now(),createdAt:saved.createdAt || stamp(invoice.created) || now()};
+    const reviewPolicy=chemicals?.reviewPolicy||deliveryReviewPolicy;
+    if(!saved.chemicalInvoiceReview&&reviewPolicy&&invoice.status==='draft'&&invoice.auto_advance===false){
+     const workflow=require('./chemicalInvoiceReview');
+     const extraCents=fields.lineItems.filter(workflow.lineIsChemical).reduce((sum,line)=>sum+line.totalAmountCents,0);
+     const review=workflow.makeReview({policy:reviewPolicy,baseCents:Math.max(0,Number(subscription.amountCents ?? total-extraCents)),extraCents,totalCents:total,
+       issues:[...(chemicals?.issues||[]),...(saved.chemicalDeliveryHoldIds||[])]});
+     if(review){fields.chemicalInvoiceReview=review;workflow.reviewAlert(db,tx,invoiceId,subscription.companyId,review,now());}
+    }
     fields.paymentActionRequired=processorIntent?.status==='requires_action' && invoice.status!=='paid';
     fields.lastPaymentFailure=invoice.last_finalization_error?.message || processorIntent?.last_payment_error?.message || '';
     if(grossStripe>0){const row={...base,id:paymentRef.id,method:invoice.paid_out_of_band?(external?.method || 'other'):subscription.paymentMethodType==='ach'?'stripeAch':'stripeCard',source:invoice.paid_out_of_band?'stripeOutOfBand':'stripe',amountCents:grossStripe,grossPosted:true,
@@ -227,9 +237,12 @@ function createStripeLifecycle(db,stripe,now=()=>new Date()){
   if(type.startsWith('checkout.session.'))return checkout(event);
   if(type.startsWith('customer.subscription.'))return syncSubscription(event,event.data.object.id);
   if(type==='invoice.created'){
+   const deliveryBilling = require('./chemicalDeliveryBilling');
+   const deliveryContext = await deliveryBilling.applyStripeDeliveryCharges(db,stripe,event);
    const handled=await require('./recurringPartCharges').createRecurringPartCharges(db,stripe,now).applyStripeInvoice(event);
    if(!handled)return false;
    await require('./recurringChemicalCharges').createRecurringChemicalCharges(db,stripe).applyStripeInvoice(event);
+   await deliveryBilling.finishStripeDeliveryCharges(db,stripe,deliveryContext);
    return (await syncInvoice(event,event.data.object.id))!==false;
   }
   if(['invoice.paid','invoice.payment_succeeded','invoice.payment_failed','invoice.payment_action_required','invoice.finalization_failed','invoice.finalized','invoice.updated','invoice.voided','invoice.marked_uncollectible'].includes(type)){

@@ -179,14 +179,16 @@ test.each([
 });
 
 test.each([
-  [['feature_flag_009'], ['910'], false],
-  [['feature_flag_008'], ['910'], false],
-  [['feature_flag_008', 'feature_flag_009'], [], false],
-  [['feature_flag_008', 'feature_flag_009'], ['910'], true],
-])('Murdock Skimmer Upload requires both flags and the Data Uploads permission (%j, %j)', (enabledFlags, permissions, allowed) => {
-  const path = '/company/migration/skimmer-previous-dosages-upload';
+  ['skimmer-previous-dosages-upload', ['feature_flag_009'], ['910'], true],
+  ['skimmer-previous-dosages-upload', ['feature_flag_008'], ['910'], false],
+  ['skimmer-previous-dosages-upload', ['feature_flag_009'], [], false],
+  ['service-history-export', ['feature_flag_009'], ['910'], false],
+  ['service-history-export', ['feature_flag_008'], ['910'], true],
+  ['service-history-export', ['feature_flag_008'], [], false],
+])('Murdock %s follows its feature flag (%j) and Data Uploads permission (%j)', (page, enabledFlags, permissions, allowed) => {
+  const path = `/company/migration/${page}`;
   const routeConfig = sellerRoutes.find((route) => route.path === path);
   const companyId = 'com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e';
-  mount({ path, routeConfig, companyId, enabledFlags, permissions, content: 'Skimmer Service History Upload' });
-  expect(screen.getByText(allowed ? 'Skimmer Service History Upload' : 'Dashboard')).toBeInTheDocument();
+  mount({ path, routeConfig, companyId, enabledFlags, permissions, content: 'Service history tool' });
+  expect(screen.getByText(allowed ? 'Service history tool' : 'Dashboard')).toBeInTheDocument();
 });

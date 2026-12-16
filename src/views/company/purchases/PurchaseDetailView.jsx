@@ -12,6 +12,7 @@ import {
     getDoc,
     where,
     orderBy,
+    onSnapshot,
     deleteDoc,
     setDoc,
     arrayUnion,
@@ -25,6 +26,7 @@ import { format } from "date-fns";
 import { displayRecordReference, displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
 import { appAlert, appConfirm } from "../../../utils/appDialog";
 import { syncLinkedShoppingPurchase } from "../../../utils/shoppingPurchaseSync";
+import { purchaseInvoiceId } from "../../../utils/purchaseBillingStatus";
 import { addShoppingItemCustomerNames } from "./shoppingItemCustomerNames";
 import {
     SHOPPING_LIST_STATUS,
@@ -81,7 +83,21 @@ const PurchaseDetailView = () => {
     const { purchaseId } = useParams();
     const navigate = useNavigate();
 
-    const [purchase, setPurchase] = useState({});
+    const [loadedPurchase, setPurchase] = useState({});
+    const [liveBilling, setLiveBilling] = useState(null);
+    const purchasePath = recentlySelectedCompany && purchaseId ? `companies/${recentlySelectedCompany}/purchasedItems/${purchaseId}` : "";
+    const livePurchase = liveBilling?.path === purchasePath ? liveBilling.data : null;
+    const purchase = livePurchase ? {
+        ...loadedPurchase,
+        shoppingListItemId: livePurchase.shoppingListItemId || "",
+        invoiced: livePurchase.invoiced === true,
+        invoiceId: livePurchase.invoiceId || "",
+        salesInvoiceId: livePurchase.salesInvoiceId || "",
+        invoiceRef: livePurchase.invoiceRef || "",
+        invoiceStatus: livePurchase.invoiceStatus || "",
+        status: livePurchase.status || loadedPurchase.status,
+    } : loadedPurchase;
+    const linkedInvoiceId = purchaseInvoiceId(purchase);
     const [notes, setNotes] = useState("");
     const [updating, setUpdating] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
@@ -125,6 +141,13 @@ const PurchaseDetailView = () => {
         return format(date, "yyyy-MM-dd");
     });
     const [jobEndDate, setJobEndDate] = useState(() => format(new Date(), "yyyy-MM-dd"));
+
+    useEffect(() => {
+        if (!purchasePath) return undefined;
+        return onSnapshot(doc(db, purchasePath), (snapshot) => {
+            setLiveBilling({ path: purchasePath, data: snapshot.exists() ? snapshot.data() : null });
+        }, () => setLiveBilling(null));
+    }, [purchasePath]);
 
     const selectStyles = {
         control: (provided) => ({
@@ -333,6 +356,10 @@ const PurchaseDetailView = () => {
                         notes: purchaseData.notes || "",
                         description: purchaseData.description || "",
                         invoiced: !!purchaseData.invoiced,
+                        invoiceId: purchaseData.invoiceId || "",
+                        salesInvoiceId: purchaseData.salesInvoiceId || "",
+                        invoiceRef: purchaseData.invoiceRef || "",
+                        invoiceStatus: purchaseData.invoiceStatus || "",
                         returned: !!purchaseData.returned,
                         customerId: purchaseData.customerId || "",
                         customerName: purchaseData.customerName || "",
@@ -519,7 +546,7 @@ const PurchaseDetailView = () => {
                 subCategory: editForm.subCategory || "",
                 notes: editForm.notes || "",
                 returned: !!editForm.returned,
-                status: assignedToJob
+                status: linkedInvoiceId && !editForm.returned ? purchase.status : assignedToJob
                     ? purchaseConnectedStatus(purchase.invoiced)
                     : purchaseStandaloneStatus({
                         billable: !!editForm.billable,
@@ -533,11 +560,12 @@ const PurchaseDetailView = () => {
                     }
                     : {
                         billable: !!editForm.billable,
-                        invoiced: !!editForm.billable ? !!editForm.invoiced : false,
+                        ...(!linkedInvoiceId ? { invoiced: !!editForm.billable ? !!editForm.invoiced : false } : {}),
                         billingRate: !!editForm.billable ? billingRateInCents : 0,
-                        customerId: !!editForm.billable ? editForm.customerId || "" : "",
-                        customerName:
-                            !!editForm.billable ? editForm.customerName || "" : "",
+                        ...(!linkedInvoiceId ? {
+                            customerId: !!editForm.billable ? editForm.customerId || "" : "",
+                            customerName: !!editForm.billable ? editForm.customerName || "" : "",
+                        } : {}),
                     }),
             };
             const editHistoryChanges = [
@@ -556,12 +584,12 @@ const PurchaseDetailView = () => {
                 assignedToJob
                     ? historyMoneyChange("Job Billing Rate", purchase.jobBillingRate || purchase.billingRateRaw || 0, updatePayload.jobBillingRate || 0)
                     : historyMoneyChange("Billing Rate", purchase.billingRateRaw || 0, updatePayload.billingRate || 0),
-                !assignedToJob ? historyChange("Invoiced", !!purchase.invoiced, updatePayload.invoiced) : null,
-                !assignedToJob ? historyChange("Customer", purchase.customerName, updatePayload.customerName) : null,
+                !assignedToJob && !linkedInvoiceId ? historyChange("Invoiced", !!purchase.invoiced, updatePayload.invoiced) : null,
+                !assignedToJob && !linkedInvoiceId ? historyChange("Customer", purchase.customerName, updatePayload.customerName) : null,
             ].filter(Boolean);
 
             await updateDoc(docRef, updatePayload);
-            if (purchase.shoppingListItemId) {
+            if (purchase.shoppingListItemId && !linkedInvoiceId) {
                 await syncLinkedShoppingPurchase({
                     db,
                     companyId: recentlySelectedCompany,
@@ -764,6 +792,7 @@ const PurchaseDetailView = () => {
     };
 
     const updateInvoiced = async (value) => {
+        if (linkedInvoiceId) return;
         try {
             setUpdating(true);
 
@@ -892,25 +921,23 @@ const PurchaseDetailView = () => {
 
             const querySnapshot = await getDocs(q);
 
-            const list = querySnapshot.docs.map((docSnap) => {
+            const items = querySnapshot.docs.map((docSnap) => {
                 const data = docSnap.data();
-
-                return {
-                    id: data.id || docSnap.id,
-                    name: data.name || "",
-                    description: data.description || "",
-                    category: data.category || "",
-                    customerName: data.customerName || "",
-                    customerId: data.customerId || data.customerID || "",
-                    jobId: data.jobId || data.workOrderId || "",
-                    status: data.status || "",
-                    purchaserName: data.purchaserName || "",
-                    quantity: data.quantity || "",
-                    label: data.name || "Unnamed Item",
-                };
+                return { ...data, id: data.id || docSnap.id };
             });
+            const itemsWithCustomerNames = await addShoppingItemCustomerNames(db, recentlySelectedCompany, items);
 
-            setShoppingListItems(await addShoppingItemCustomerNames(db, recentlySelectedCompany, list));
+            setShoppingListItems(itemsWithCustomerNames.map((item) => ({
+                id: item.id,
+                name: item.name || "",
+                description: item.description || "",
+                category: item.category || "",
+                customerDisplayName: item.customerDisplayName,
+                status: item.status || "",
+                purchaserName: item.purchaserName || "",
+                quantity: item.quantity || "",
+                label: item.name || "Unnamed Item",
+            })));
         } catch (error) {
             console.log(error);
             console.log("Load Shopping List Items");
@@ -1397,7 +1424,7 @@ const PurchaseDetailView = () => {
                     )}
                 />
 
-                <InvoiceWorkflowStatus recordPath={recentlySelectedCompany && purchaseId ? `companies/${recentlySelectedCompany}/purchasedItems/${purchaseId}` : undefined} />
+                <InvoiceWorkflowStatus record={livePurchase || purchase} />
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
                     <div className="lg:col-span-2 space-y-6">
@@ -1865,6 +1892,7 @@ const PurchaseDetailView = () => {
                                             onChange={handleCustomerChange}
                                             isSearchable
                                             isClearable
+                                            isDisabled={Boolean(linkedInvoiceId)}
                                             placeholder="Select A Customer"
                                             styles={selectStyles}
                                         />
@@ -1875,7 +1903,9 @@ const PurchaseDetailView = () => {
                                             Invoice Status
                                         </p>
 
-                                        {edit ? (
+                                        {linkedInvoiceId ? (
+                                            <span>{purchase.invoiced ? "Invoiced" : purchase.invoiceStatus === "draft" ? "Invoice Draft" : "Invoice linked"}</span>
+                                        ) : edit ? (
                                             <label className="flex items-center gap-2">
                                                 <input
                                                     type="checkbox"

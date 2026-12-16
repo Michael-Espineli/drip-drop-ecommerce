@@ -3,12 +3,13 @@ const { onDocumentWritten } = require('firebase-functions/v2/firestore');
 const { hash, key, millis, id, invoiceSubscription } = require('./billingMath');
 const { customerBillingEnabled } = require('./partBillingSettings');
 const { fail } = require('./companyActor');
+const { agreementServiceHeld } = require('./agreementServiceState');
 
 const nextBill = row => ['nextbill', 'includeonnextbill'].includes(key(row.paymentPreference || row.paymentCollectionPreference));
 const approved = row => ['approved', 'resolved'].includes(key(row.approvalStatus || row.status));
 const delivered = row => ['delivered', 'installed'].includes(key(row.status || row.fulfillmentStatus));
 const jobMaterial = row => Boolean(row.jobId || row.workOrderId || row.assignedJobId);
-const usable = row => !['canceled', 'cancelled', 'superseded', 'inactive', 'expired', 'paused'].includes(key(row.status)) &&
+const usable = row => !agreementServiceHeld(row) && !['canceled', 'cancelled', 'superseded', 'inactive', 'expired', 'paused'].includes(key(row.status)) &&
   (row.stripeSubscriptionId ? Boolean(row.stripeCustomerId && row.stripeConnectedAccountId) && ['active', 'trialing', 'pastdue', 'unpaid'].includes(key(row.stripeStatus || row.status)) : row.manualBillingEnabled === true && row.autopayEnabled !== true && row.billingCollectionMethod !== 'automaticStripe' && !row.checkoutHold);
 
 async function partBillingEnabled(reader, db, companyId) {

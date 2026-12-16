@@ -127,18 +127,21 @@ test('flag 21 controls Performance History Upload independently of the migration
     expect(exportLink()).not.toBeInTheDocument();
 });
 
-test('Murdock needs both Migration and Skimmer flags to see Service History Upload', async () => {
+test('Murdock service history upload and export follow their own feature flags', async () => {
     const companyId = 'com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e';
-    const flags = ['feature_flag_008', 'feature_flag_009'];
     const uploadLink = () => screen.queryByRole('link', { name: /^Service History Upload/ });
+    const exportLink = () => screen.queryByRole('link', { name: /^Service History Export/ });
     const { rerender } = render(view({ companyId, flags: ['feature_flag_009'] }));
 
-    expect(uploadLink()).not.toBeInTheDocument();
-    rerender(view({ companyId, flags: ['feature_flag_008'] }));
-    expect(uploadLink()).not.toBeInTheDocument();
-    rerender(view({ companyId, flags, canUpload: false }));
-    expect(uploadLink()).not.toBeInTheDocument();
-    rerender(view({ companyId, flags }));
     expect(await screen.findByRole('link', { name: /^Service History Upload/ }))
         .toHaveAttribute('href', '/company/migration/skimmer-previous-dosages-upload');
+    expect(exportLink()).not.toBeInTheDocument();
+
+    rerender(view({ companyId, flags: ['feature_flag_008'] }));
+    expect(uploadLink()).not.toBeInTheDocument();
+    expect(exportLink()).toHaveAttribute('href', '/company/migration/service-history-export');
+
+    rerender(view({ companyId, flags: ['feature_flag_008', 'feature_flag_009'], canUpload: false }));
+    expect(uploadLink()).not.toBeInTheDocument();
+    expect(exportLink()).not.toBeInTheDocument();
 });

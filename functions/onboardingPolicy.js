@@ -51,23 +51,23 @@ function billingContactComplete(config = {}) {
     String(address.streetAddress || '').trim() && String(address.city || '').trim() && String(address.state || '').trim() && String(address.zip || address.zipCode || '').trim());
 }
 const routeAssigned = stop => Boolean(stop && (stop.techId || stop.tech) && (stop.day || stop.daysOfWeek?.length));
-function onboardingChecklist(agreement, subscription = {}, locations = [], recurringStops = [], surveyComplete = false, firstInvoicePaid = false) {
+function onboardingChecklist(agreement, subscription = {}, locations = [], recurringStops = [], surveyComplete = false, firstInvoicePaid = false, billingRequired = true) {
   const config = agreement.onboardingBilling || {}, accepted = key(agreement.status) === 'accepted';
   const invoiceApproved = config.collectionMethod === 'invoice' && config.approvedByUserId && billingContactComplete(config) &&
     subscription.onboardingCollectionMethod === 'invoice' && subscription.status === 'active';
   const paymentReady = config.collectionMethod !== 'invoice' && subscription.onboardingPaymentMethodId && subscription.onboardingPaymentAuthorizedAt &&
     subscription.onboardingPaymentProfileId && subscription.status === 'active' && !subscription.canceledAt;
-  const billingReady = Boolean(accepted && subscription.onboardingAgreementCurrent !== false && billingContactComplete(config) && (invoiceApproved || paymentReady));
+  const billingReady = Boolean(accepted && (!billingRequired || subscription.onboardingAgreementCurrent !== false && billingContactComplete(config) && (invoiceApproved || paymentReady)));
   const ids = (agreement.serviceLocationIds || []).filter(Boolean);
   const routingReady = ids.length > 0 && ids.every(id => recurringStops.some(stop => stop.serviceLocationId === id && routeAssigned(stop) && stop.active !== false && stop.isActive !== false));
   const locationReady = ids.length > 0 && ids.every(id => locations.some(location => location.id === id &&
     String(location.address?.streetAddress || '').trim() && String(location.address?.city || '').trim()));
   const surveyReady = Boolean(surveyComplete || (config.surveyWaived === true && config.approvedByUserId && String(config.reason || '').trim()));
-  const paymentRequiredBeforeRouting = agreement.onboardingRequirePaymentBeforeRouting === true;
+  const paymentRequiredBeforeRouting = billingRequired && agreement.onboardingRequirePaymentBeforeRouting === true;
   const routingPaymentBlocked = paymentRequiredBeforeRouting && !firstInvoicePaid;
   const checks = [{id: 'survey', label: 'Initial survey completed or office waiver recorded', complete: surveyReady},
     {id: 'agreement', label: 'Agreement accepted', complete: accepted},
-    {id: 'billing', label: config.collectionMethod === 'invoice' ? 'Office-approved invoice billing' : 'Billing contact and authorized payment method', complete: billingReady},
+    ...(billingRequired ? [{id: 'billing', label: config.collectionMethod === 'invoice' ? 'Office-approved invoice billing' : 'Billing contact and authorized payment method', complete: billingReady}] : []),
     ...(paymentRequiredBeforeRouting ? [{id: 'firstPayment', label: 'First service invoice paid', complete: firstInvoicePaid}] : []),
     {id: 'routing', label: 'Technician and service day assigned at every location', complete: routingReady},
     {id: 'location', label: 'Service location information saved', complete: locationReady}];

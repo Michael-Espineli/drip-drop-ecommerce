@@ -339,7 +339,7 @@ const RouteOverviewDashboard = () => {
         setRecurringStops(recurringStopsSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
         setDailyRoutes(dailyRoutesSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })).filter((route) => !route.duplicateOf));
         setServiceStopsToday(serviceStopsSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
-          .filter(stop => !stop.customerDeactivatedAt));
+          .filter(stop => !stop.customerDeactivatedAt && !stop.agreementServiceHold));
         setTechnicians(
           usersSnap.docs
             .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
@@ -535,7 +535,7 @@ const RouteOverviewDashboard = () => {
         <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <p className="text-xs font-bold uppercase tracking-wide text-blue-700">{recentlySelectedCompanyName || "Selected company"}</p>
-            <h1 className="mt-1 text-2xl font-bold text-slate-950">Route Planning Dashboard</h1>
+            <h1 className="mt-1 text-2xl font-bold text-slate-950">Route Dashboard</h1>
             <p className="mt-1 max-w-3xl text-sm text-slate-600">
               Plan recurring coverage, spot routing gaps, and keep an eye on today's route execution.
             </p>

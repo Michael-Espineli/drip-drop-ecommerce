@@ -1,4 +1,5 @@
 import { displayRecordReference, displayReferenceValue } from '../../../utils/displayReferences';
+import { ChemicalBillingLink } from './components/BillingReviewLinks';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import StripePaymentRefund from '../../../components/billing/StripePaymentRefund';
 import SavedInvoicePayment from '../../../components/billing/SavedInvoicePayment';
@@ -1198,6 +1199,7 @@ const SalesInvoiceDetail = () => {
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {!companyMismatch && <ChemicalBillingLink />}
               <ShareItemButton
                 type="invoice"
                 recordId={invoiceId}
@@ -1300,10 +1302,13 @@ const SalesInvoiceDetail = () => {
             <main className="space-y-6">
               {(invoice.chemicalCustomerPaymentRequired || invoice.chemicalBillingIssues?.length > 0) && (
                 <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                  {invoice.chemicalCustomerPaymentRequired && <p>This invoice includes chemical usage and requires customer payment.</p>}
+                  {invoice.chemicalCustomerPaymentRequired && <p>The customer pays the full balance of this invoice, including the service fee and chemical usage.</p>}
                   {invoice.chemicalBillingIssues?.map(issue => <p key={issue}>{issue}</p>)}
                 </div>
               )}
+              {invoice.chemicalInvoiceReview && <p className="rounded-md border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+                Review the itemized charges and delivery status in <Link className="font-semibold underline" to={`/company/sales/chemical-billing?invoice=${encodeURIComponent(invoiceId)}`}>Chemical Billing</Link>.
+              </p>}
               {editing ? (
                 <>
                   <form onSubmit={saveInvoice} className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">

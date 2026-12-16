@@ -17,9 +17,10 @@ import {
   MapIcon,
 } from "@heroicons/react/24/outline";
 import { collection, doc, getCountFromServer, getDoc, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
+import { httpsCallable } from 'firebase/functions';
 import toast from "react-hot-toast";
 import { Context } from "../../../context/AuthContext";
-import { db } from "../../../utils/config";
+import { db, functions } from "../../../utils/config";
 import { TESTER_STRIPS_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import {
   COMPANY_WIDE_SETTINGS_DOC_ID,
@@ -258,12 +259,12 @@ const settingSections = [
       {
         key: "customerBillingEnabled",
         label: "Customer billing enabled",
-        helper: "Allows recurring service agreements to create billing subscriptions and start customer payment setup.",
+        helper: "Links a billing subscription when a recurring service agreement is accepted.",
       },
       {
         key: "salesCreateBillingSubscriptionOnAcceptanceDefault",
-        label: "Create subscription by default",
-        helper: "Preselects billing subscription creation when a recurring service agreement is marked accepted.",
+        label: "Default to online autopay",
+        helper: "Preselects online autopay when accepting an agreement. Recurring invoices are also available.",
       },
     ],
   },
@@ -747,16 +748,78 @@ const ChemicalBillingSetting = ({ companyId }) => {
   return (
     <div className="space-y-2 px-5 py-4">
       <p className="text-sm font-semibold text-slate-900">Add chemical usage to recurring invoices</p>
-      <p className="text-xs text-slate-600">Bills separately charged dosages from stops completed after you enable this setting. Set the customer price per unit in Dosages. Bills with variable chemical charges require customer payment.</p>
+      <p className="text-xs text-slate-600">Bills separately charged dosages from stops completed after you enable this setting. Set the customer price per unit in Dosages.</p>
       {loadError ? <p role="alert" className="text-xs text-rose-700">Could not load the chemical billing setting.</p> : (
         <button type="button" onClick={change} disabled={saving || enabled === null}
           className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-800 disabled:opacity-50">
           {saving ? "Saving…" : enabled === null ? "Loading…" : enabled ? "Disable chemical billing" : "Enable chemical billing"}
         </button>
       )}
+      <ChemicalInvoicePolicy companyId={companyId} />
     </div>
   );
 };
+
+function ChemicalInvoicePolicy({ companyId }) {
+  const [policy, setPolicy] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    async function read() {
+      try {
+        const response = await httpsCallable(functions, 'manageChemicalInvoicePolicy')({ companyId, action: 'read' });
+        if (active) setPolicy({ mode: response.data.mode, variableAutopayEnabled: response.data.variableAutopayEnabled,
+          percent: response.data.alertPercent == null ? '' : String(response.data.alertPercent),
+          amount: response.data.alertAmountCents == null ? '' : String(response.data.alertAmountCents / 100) });
+      } catch (err) { if (active) setError(userFacingErrorMessage(err, 'Could not load chemical invoice settings.')); }
+    }
+    read();
+    return () => { active = false; };
+  }, [companyId]);
+
+  async function save() {
+    setSaving(true); setError('');
+    try {
+      await httpsCallable(functions, 'manageChemicalInvoicePolicy')({ companyId, action: 'save', mode: policy.mode,
+        variableAutopayEnabled: policy.variableAutopayEnabled, alertPercent: policy.percent === '' ? null : Number(policy.percent),
+        alertAmountCents: policy.amount === '' ? null : Math.round(Number(policy.amount) * 100) });
+      toast.success('Chemical invoice settings saved.');
+    } catch (err) { setError(userFacingErrorMessage(err, 'Could not save chemical invoice settings.')); }
+    finally { setSaving(false); }
+  }
+  const update = (field, value) => setPolicy(current => ({ ...current, [field]: value }));
+  const inputClass = 'mt-1 w-full rounded-md border border-slate-300 bg-white p-2 text-sm';
+  return (
+    <section className="mt-4 space-y-3 border-t border-slate-200 pt-4" aria-label="Chemical invoice review and autopay">
+      <h3 className="text-sm font-semibold text-slate-900">Chemical invoice review and autopay</h3>
+      {error && <p role="alert" className="text-sm text-rose-800">{error}</p>}
+      {policy && <>
+        <label className="block text-sm text-slate-800">Delivery for bills with extra chemicals
+          <select value={policy.mode} onChange={event => update('mode', event.target.value)} className={inputClass}>
+            <option value="review">Require office review before sending</option>
+            <option value="automatic">Send automatically</option>
+          </select>
+        </label>
+        <label className="flex items-start gap-2 text-sm text-slate-800">
+          <input type="checkbox" checked={policy.variableAutopayEnabled} onChange={event => update('variableAutopayEnabled', event.target.checked)} className="mt-1" />
+          Offer variable autopay at monthly service signup
+        </label>
+        <p className="text-xs text-slate-600">Customers set their own payment limit. Bills above it go to Chemical Billing for review. Scheduled charges require an itemized email at least 10 days in advance.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-sm text-slate-800">Alert above (% of service fee)
+            <input className={inputClass} type="number" min="0" max="10000" step="0.01" value={policy.percent} onChange={event => update('percent', event.target.value)} placeholder="Off" />
+          </label>
+          <label className="block text-sm text-slate-800">Alert above ($ in chemicals)
+            <input className={inputClass} type="number" min="0" max="1000000" step="0.01" value={policy.amount} onChange={event => update('amount', event.target.value)} placeholder="Off" />
+          </label>
+        </div>
+        <p className="text-xs text-slate-600">Either threshold can alert the office. The delivery setting controls whether the bill waits for approval.</p>
+        <button type="button" disabled={saving} onClick={save} className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold disabled:opacity-50">{saving ? 'Saving…' : 'Save chemical invoice settings'}</button>
+      </>}
+    </section>
+  );
+}
 
 const StatusPill = ({ enabled, children }) => (
   <span

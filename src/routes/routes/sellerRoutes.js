@@ -113,6 +113,7 @@ const BodiesOfWaterDetails = lazy(() => import("../../views/company/bodiesOfWate
 
 const EquipmentList = lazy(() => import("../../views/company/equipment/EquipmentList"))
 const EquipmentDetail = lazy(() => import("../../views/company/equipment/EquipmentDetail"))
+const ChemicalDeliveriesPage = lazy(() => import("../../components/ChemicalDeliveries"));
 const EquipmentMaintenanceHistory = lazy(() => import("../../views/company/equipment/EquipmentMaintenanceHistory"))
 const EquipmentRepairHistory = lazy(() => import("../../views/company/equipment/EquipmentRepairHistory"))
 const EquipmentServiceHistory = lazy(() => import("../../views/company/equipment/EquipmentServiceHistory"))
@@ -201,6 +202,7 @@ const SalesFinanceBoard = lazy(() => import('../../views/company/sales/SalesFina
 const SalesBillingSubscriptionDetail = lazy(() => import('../../views/company/sales/SalesBillingSubscriptionDetail'));
 const CreateSalesInvoice = lazy(() => import('../../views/company/sales/CreateSalesInvoice'));
 const SalesInvoiceDetail = lazy(() => import('../../views/company/sales/SalesInvoiceDetail'));
+const MonthlyBillingReview = lazy(() => import('../../views/company/sales/MonthlyBillingReview'));
 const Payroll = lazy(() => import("../../views/company/payroll/Payroll"));
 
 const Reviews = lazy(() => import('../../views/company/reviews/Reviews'));
@@ -380,6 +382,14 @@ export const sellerRoutes = [
         element: <EquipmentDetail />,
         ability: ['Admin', 'Seller'],
         role: 'Company'
+    }
+    ,
+    {
+        path: '/company/chemical-deliveries',
+        element: <ChemicalDeliveriesPage />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company',
+        featureFlagId: 'feature_flag_022',
     }
     ,
     {
@@ -768,6 +778,13 @@ export const sellerRoutes = [
     {
         path: '/company/receipts/review/:draftId?',
         element: <EmailReceiptReview />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company'
+    }
+    ,
+    {
+        path: '/company/receipts/review/ignored',
+        element: <EmailReceiptReview ignored />,
         ability: ['Admin', 'Seller'],
         role: 'Company'
     }
@@ -1311,7 +1328,7 @@ export const sellerRoutes = [
         ability: ['Admin', 'Seller'],
         role: 'Company',
         permissionId: '910',
-        featureFlagIds: ['feature_flag_008', 'feature_flag_009'],
+        featureFlagId: 'feature_flag_009',
     }
     ,
     {
@@ -1356,7 +1373,7 @@ export const sellerRoutes = [
         ability: ['Admin', 'Seller'],
         role: 'Company',
         permissionId: '910',
-        featureFlagIds: ['feature_flag_008', 'feature_flag_009'],
+        featureFlagId: 'feature_flag_008',
     }
     ,
     {
@@ -1589,6 +1606,18 @@ export const sellerRoutes = [
         path: '/company/sales/catalog-items/:catalogItemId',
         element: <SalesCatalogItems />,
         role: 'Company',
+        featureFlagId: 'feature_flag_004',
+    }, {
+        path: '/company/sales/billing-review',
+        element: <MonthlyBillingReview />,
+        role: 'Company',
+        permissionId: '404',
+        featureFlagId: 'feature_flag_004',
+    }, {
+        path: '/company/sales/chemical-billing',
+        element: <MonthlyBillingReview chemicalOnly />,
+        role: 'Company',
+        permissionId: '404',
         featureFlagId: 'feature_flag_004',
     }, {
         path: '/company/sales/invoices',

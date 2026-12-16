@@ -690,6 +690,10 @@ async function enqueueRecurringServiceStopTask({
 async function expandRecurringServiceStop({ companyId, rssData }) {
   if (rssData.customerDeactivatedAt) return makeRssOutcome('skipped', 'customer_deactivated_route');
   const db = getFirestore();
+  const { agreementServiceHeld, agreementServiceClosed, readRecurringAgreement } = require('../agreementServiceState');
+  if (agreementServiceHeld(rssData)) return makeRssOutcome('skipped', 'service_agreement_on_hold');
+  const agreement = await readRecurringAgreement({ get: ref => ref.get() }, db, companyId, rssData);
+  if (agreementServiceHeld(agreement) || agreementServiceClosed(agreement)) return makeRssOutcome('skipped', 'service_agreement_on_hold');
   const now = new Date();
   const horizon = new Date(now);
   horizon.setDate(horizon.getDate() + 28); // rolling 4-week lookahead
@@ -1091,6 +1095,9 @@ async function createServiceStopsForDates({
   const db = getFirestore();
   const company = db.collection("companies").doc(companyId);
   const rssRef = company.collection("recurringServiceStop").doc(rssData.id);
+  const { agreementServiceHeld, agreementServiceClosed, readRecurringAgreement } = require('../agreementServiceState');
+  const resumeAt = parseDate(rssData.agreementServiceResumeAt);
+  if (resumeAt) dates = dates.filter(serviceDate => serviceDate >= resumeAt);
   if (dates.length === 0) {
     return makeRssOutcome("skipped", noDatesReason, {
       frequency: rssData.frequency || "", lastCreated: dateToLog(lastCreated),
@@ -1111,9 +1118,11 @@ async function createServiceStopsForDates({
     const outcome = await db.runTransaction(async t => {
       const current = await t.get(rssRef);
       const data = current.data();
-      if (!data || data.customerDeactivatedAt || (data.routeScheduleRevision || 0) !== (rssData.routeScheduleRevision || 0)) {
+      if (!data || data.customerDeactivatedAt || agreementServiceHeld(data) || (data.routeScheduleRevision || 0) !== (rssData.routeScheduleRevision || 0)) {
         return "changed";
       }
+      const agreement = await readRecurringAgreement(t, db, companyId, data);
+      if (agreementServiceHeld(agreement) || agreementServiceClosed(agreement)) return "changed";
       const entry = await findRecurringOccurrence({ t, stops, companyId, rssId: rssData.id, occurrenceKey, serviceDate, zone });
       const counter = entry.exists ? null : await t.get(counterRef);
       const nextId = counter ? Number(counter.data()?.increment ?? 0) + 1 : null;
@@ -1129,7 +1138,7 @@ async function createServiceStopsForDates({
           plannedRouteId: rssData.recurringRouteId,
         } : {}),
       };
-      const maySeed = !entry.exists || (!existing.routeScheduleException && !existing.oneTimeRouteMove && !started(existing) && !finished(existing));
+      const maySeed = !entry.exists || (!existing.agreementServiceHold && !existing.routeScheduleException && !existing.oneTimeRouteMove && !started(existing) && !finished(existing));
       const pending = [];
       if (maySeed) {
         const savedTasks = entry.exists ? (await t.get(entry.ref.collection("tasks"))).docs : [];
@@ -1150,7 +1159,8 @@ async function createServiceStopsForDates({
       }
       if (pending.length > 400) throw new Error("This recurring visit has too many tasks to create atomically.");
       if (!entry.exists) {
-        t.set(entry.ref, stop);
+        t.set(entry.ref, { ...stop, ...(data.salesAgreementId ? { salesAgreementId: data.salesAgreementId } : {}),
+          ...(data.salesBillingSubscriptionId ? { salesBillingSubscriptionId: data.salesBillingSubscriptionId } : {}) });
         t.set(counterRef, { increment: nextId, category: "serviceStops" }, { merge: true });
       }
       for (const task of pending) t.set(task.ref, task.value);
@@ -1450,6 +1460,9 @@ exports.onRssUpdated = onDocumentUpdated(
 
     const before = event.data?.before?.data() || {};
     const after = event.data?.after?.data() || {};
+    if (before.agreementServiceStatus === 'paused' && after.agreementServiceStatus === 'active') {
+      return expandRecurringServiceStop({ companyId, rssData: { ...after, id: rssId } });
+    }
     if (before.routeScheduleRevision !== after.routeScheduleRevision || !didRouteRelevantRssChange(before, after)) {
       console.log("Skipping redundant recurring route reconciliation", rssId);
       return null;

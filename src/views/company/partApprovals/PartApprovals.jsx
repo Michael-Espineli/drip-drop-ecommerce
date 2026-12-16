@@ -39,6 +39,7 @@ import {
   FaTools,
 } from 'react-icons/fa';
 import { Context } from '../../../context/AuthContext';
+import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import { db, functions } from '../../../utils/config';
 import { getCallableAuthPayload } from '../../../utils/callableAuth';
 import { itemPhotoFieldsFromSource } from '../../../utils/itemPhotos';
@@ -418,6 +419,7 @@ const CompanyPartApprovals = () => {
     shoppingItemInstallInvoiceAutomationEnabled,
     user,
   } = useContext(Context);
+  const { can } = useCompanyPermissions();
   const [searchParams, setSearchParams] = useSearchParams();
   const [approvals, setApprovals] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -718,6 +720,24 @@ const CompanyPartApprovals = () => {
       }
     } catch (error) {
       toast.error(userFacingErrorMessage(error, 'Unable to record offline billing.'));
+    } finally {
+      setWorkflowActionId('');
+    }
+  };
+
+  const syncPurchaseInvoice = async (approval) => {
+    if (!recentlySelectedCompany || !approval?.id || workflowActionId) return;
+    setWorkflowActionId(`sync-invoice-${approval.id}`);
+    try {
+      const auth = await getCallableAuthPayload();
+      const { data } = await httpsCallable(functions, 'syncPartApprovalPurchaseInvoice')({
+        ...auth, companyId: recentlySelectedCompany, approvalId: approval.id,
+      });
+      if (data?.status === 'synced') toast.success('Purchase linked to the existing invoice.');
+      else if (data?.status === 'noPurchase') toast.error('Connect a purchased item to the shopping item first.');
+      else toast.error(data?.reason || 'Review the approval, shopping item, and invoice connections.');
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, 'Unable to sync the purchase invoice.'));
     } finally {
       setWorkflowActionId('');
     }
@@ -1349,6 +1369,7 @@ const CompanyPartApprovals = () => {
 	        onMarkInstalled={markApprovalInstalled}
 	        onMarkInvoiced={markApprovalManuallyInvoiced}
 	        onConvertToInvoice={convertApprovalToInvoice}
+	        onSyncPurchaseInvoice={can('404') ? syncPurchaseInvoice : undefined}
 	      />
       <PartApprovalStatusModal
         approval={statusApproval}
@@ -1409,6 +1430,7 @@ const PartApprovalDetailModal = ({
   onMarkInstalled,
   onMarkInvoiced,
   onConvertToInvoice,
+  onSyncPurchaseInvoice,
 }) => {
   if (!approval) return null;
 
@@ -1426,6 +1448,8 @@ const PartApprovalDetailModal = ({
   const isInstalled = approvalIsInstalled(approval);
   const isInvoiced = approvalIsInvoiced(approval);
   const canConvertToInvoice = !approval.jobId && !isInvoiced && !invoiceId && (approval.paymentPreference || approval.paymentCollectionPreference) !== 'nextBill' && approvalTotalCents(approval) > 0;
+  const canSyncPurchaseInvoice = onSyncPurchaseInvoice && invoiceId && shoppingListItemId && !approval.jobId &&
+    !approval.workOrderId && !approval.assignedJobId && !approval.recurringPartChargeId;
 
   return (
     <ModalShell title={partName} eyebrow="Part approval details" onClose={onClose} maxWidth="max-w-5xl">
@@ -1465,6 +1489,12 @@ const PartApprovalDetailModal = ({
 	              <button type="button" onClick={() => onConvertToInvoice(approval)} disabled={Boolean(working) || !canConvertToInvoice} className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60">
 	                <FaFileInvoiceDollar />
 	                {working === `invoice-${approval.id}` ? 'Creating...' : 'Convert To Invoice'}
+	              </button>
+	            )}
+	            {canSyncPurchaseInvoice && (
+	              <button type="button" onClick={() => onSyncPurchaseInvoice(approval)} disabled={Boolean(working)} className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60">
+	                <FaSyncAlt />
+	                {working === `sync-invoice-${approval.id}` ? 'Syncing…' : 'Sync Invoice to Purchase'}
 	              </button>
 	            )}
 	            <button type="button" onClick={() => onResend(approval)} disabled={Boolean(working)} className="inline-flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60">

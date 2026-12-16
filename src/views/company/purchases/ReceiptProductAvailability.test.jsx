@@ -118,13 +118,23 @@ test("Alpha Water's inline creator carries over line settings and saves them on 
   fireEvent.click(screen.getByRole("button", { name: "Create Vendor Item" }));
   const dialog = within(screen.getByRole("dialog", { name: "Create Vendor Item" }));
   const jobs = dialog.getByRole("checkbox", { name: "Jobs" });
+  fireEvent.change(dialog.getByLabelText("Cost"), { target: { value: "2.75" } });
+  fireEvent.change(dialog.getByLabelText("Vendor Sell Price"), { target: { value: "4.00" } });
+  expect(dialog.getByRole("checkbox", { name: "Billable" })).not.toBeChecked();
+  fireEvent.click(dialog.getByLabelText("Use vendor sell price for the product"));
+  fireEvent.change(dialog.getByLabelText("Product Sell Price"), { target: { value: "5.25" } });
+  expect(dialog.getByRole("checkbox", { name: "Billable" })).not.toBeChecked();
   expect(jobs).not.toBeChecked();
   fireEvent.click(jobs);
   fireEvent.click(dialog.getByRole("button", { name: "Create Vendor Item" }));
   await waitFor(() => expect(batch.commit).toHaveBeenCalledTimes(1));
   expect(savedProduct()).toMatchObject({
-    ...unavailable, availableForJobs: true, availableForJob: true, jobProductAvailable: true,
+    ...unavailable, availableForJobs: true, availableForJob: true, jobProductAvailable: true, sellPrice: 525,
   });
+  expect(batch.set).toHaveBeenCalledWith(expect.stringContaining("/dataBase/dataBase/"),
+    expect.objectContaining({ rate: 275, billingRate: 400, billable: false }));
+  await waitFor(() => expect(screen.getByLabelText("Unit price for line 1")).toHaveValue("2.75"));
+  expect(screen.getByLabelText("Line amount for line 1")).toHaveAttribute("readonly");
 });
 
 test("connecting to an existing product from Alpha Water preserves its availability", async () => {

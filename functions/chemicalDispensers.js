@@ -140,7 +140,7 @@ function createChemicalDispensers(db, now = Date.now) {
       if (['configure', 'adjust', 'closeRequest'].includes(action) && (!canEdit || stop)) {
         fail('permission-denied', 'Equipment editing access is required.');
       }
-      if (['observe', 'swap', 'request'].includes(action) && !stop) {
+      if (['observe', 'swap'].includes(action) && !stop) {
         fail('failed-precondition', 'Open the assigned service stop to record dispenser activity.');
       }
 
@@ -303,7 +303,7 @@ function createChemicalDispensers(db, now = Date.now) {
           const alertRef = company.collection('alerts').doc(`chemical_delivery_${deliveryId}`);
           const [requestSnap, alertSnap] = await Promise.all([tx.get(requestRef), tx.get(alertRef)]);
           const openRequest = requestSnap.data();
-          if (!openRequest || openRequest.stockId !== stock.id) fail('failed-precondition', 'The delivery request is unavailable.');
+          if (!openRequest || openRequest.stockId !== stock.id || openRequest.status !== 'requested') fail('failed-precondition', 'Review dispatched deliveries from the Deliveries queue.');
           const reason = shortText(data.reason, 'Close reason', 240, true);
           tx.set(requestRef, { status: 'closed', closedAtMs: atMs, closedBy: actor.uid, closeReason: reason }, { merge: true });
           tx.set(stockRef, { openRequestId: '', revision: stock.revision + 1 }, { merge: true });

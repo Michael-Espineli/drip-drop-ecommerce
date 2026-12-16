@@ -23,6 +23,58 @@ test('an old coverage offer cannot reclaim a stop after a shared one-time move',
  await assert.rejects(f.call('accept',{offerId:'offer'},'tech'),/assignment or date changed/);
  assert.equal(f.db.records.get(company+'/serviceStops/one').techId,'other');assert.equal(f.db.records.get(company+'/workOffers/offer').claims.length,0);
 });
+
+function dailyOrderFixture() {
+  const routePath = `${company}/activeRoutes/daily`;
+  const firstPath = `${company}/serviceStops/first`;
+  const secondPath = `${company}/serviceStops/second`;
+  const route = {
+    techId: 'tech', date: day, status: 'In Progress', startTime: day, startMileage: 40,
+    serviceStopsIds: ['first', 'second'], finishedStops: 1, totalStops: 2,
+    order: [{ id: 'original-first', serviceStopId: 'first', order: 1, recurringServiceStopId: 'rss' }],
+  };
+  const { db } = fixture({
+    [routePath]: route,
+    [firstPath]: { techId: 'tech', serviceDate: day, recurringServiceStopId: 'rss', operationStatus: 'Finished' },
+    [secondPath]: { techId: 'tech', serviceDate: day, operationStatus: 'Not Finished' },
+  });
+  const { command } = createRouteWork(db, () => day);
+  const save = (stopIds, uid = 'tech') => command({
+    auth: { uid }, data: { action: 'saveDailyOrder', companyId: 'company', routeId: 'daily', stopIds },
+  });
+  return { db, save, route, routePath, secondPath };
+}
+
+test('an assigned technician can save an exact daily order and retry without changing the stops', async () => {
+  const f = dailyOrderFixture();
+  const stops = ['second', 'first'];
+  const expected = [
+    { id: 'route_order_second', serviceStopId: 'second', order: 1, recurringServiceStopId: '' },
+    { id: 'original-first', serviceStopId: 'first', order: 2, recurringServiceStopId: 'rss' },
+  ];
+  const before = new Map(f.db.records);
+  assert.deepEqual((await f.save(stops)).order, expected);
+  assert.deepEqual((await f.save(stops)).order, expected);
+  before.set(f.routePath, { ...f.route, serviceStopsIds: stops, order: expected, dailyOrderOverride: true, updatedAt: day });
+  assert.deepEqual(f.db.records, before);
+});
+
+test('daily order rejects foreign actors, duplicate stops and membership changes', async () => {
+  const f = dailyOrderFixture();
+  const before = new Map(f.db.records);
+  await assert.rejects(f.save(['second', 'first'], 'other'), { code: 'permission-denied' });
+  await assert.rejects(f.save(['first', 'first']), { code: 'invalid-argument' });
+  await assert.rejects(f.save(['first', 'other']), { code: 'failed-precondition' });
+  await assert.rejects(f.save(['first']), { code: 'failed-precondition' });
+  assert.deepEqual(f.db.records, before);
+});
+
+test('a concurrently reassigned stop prevents the daily order transaction from committing', async () => {
+  const f = dailyOrderFixture();
+  f.db.beforeCommit = () => f.db.set(f.secondPath, { techId: 'other' }, { merge: true });
+  await assert.rejects(f.save(['second', 'first']), { code: 'failed-precondition' });
+  assert.deepEqual(f.db.records.get(f.routePath), f.route);
+});
 test('acceptance and review approval revalidate date, worker, revision and started work',async()=>{
  for(const phase of ['accept','approve'])for(const patch of [{techId:'other'},{serviceDate:new Date(day.getTime()+86400000)},{assignmentRevision:1},{operationStatus:'In Progress'},{startTime:day}]) {
   const f=fixture({[company+'/settings/companyWide']:{routeCoverageMode:phase==='approve'?'review':'automatic'},[company+'/serviceStops/one']:{id:'one',techId:'admin',serviceDate:day,operationStatus:'Not Finished'},[company+'/activeRoutes/source']:{id:'source',techId:'admin',date:day,serviceStopsIds:['one']}});

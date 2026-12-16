@@ -36,3 +36,15 @@ test('deactivation stops a queued recurring email and preserves the issued invoi
  assert.equal(db.records.get(`billingEmailQueue/${invoiceId}`).status,'canceled');
  assert.equal(db.records.get(`salesInvoices/${invoiceId}`).status,'open');
 });
+
+test('an agreement pause cancels queued invoice delivery and retains the issued balance', async () => {
+ const {db,worker}=setup({agreementId:'agreement',manualBillingAutoSendEnabled:true});
+ db.set('salesAgreements/agreement',{companyId:'company',customerId:'customer',status:'accepted'});
+ const {invoiceId}=await worker.generate({subscriptionId:'sub',scheduled:true});
+ db.set('salesAgreements/agreement',{serviceLifecycle:{status:'paused'}},{merge:true});
+ let sends=0;
+ await worker.runScheduled(async()=>{sends++;});
+ assert.equal(sends,0);
+ assert.equal(db.records.get(`billingEmailQueue/${invoiceId}`).status,'canceled');
+ assert.equal(db.records.get(`salesInvoices/${invoiceId}`).amountDueCents,8500);
+});

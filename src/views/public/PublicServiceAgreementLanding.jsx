@@ -149,6 +149,11 @@ const PublicServiceAgreementLanding = () => {
         if (!isActive) return;
         const nextAgreement = result.data?.agreement;
         setAgreement(nextAgreement && isCustomerVisibleAgreement(nextAgreement) ? nextAgreement : null);
+        if (nextAgreement && isCustomerVisibleAgreement(nextAgreement)) {
+          setAcceptance(current => current.signatureName ? current : {
+            ...current, signatureName: nextAgreement.customerName || nextAgreement.email || emailParam || '',
+          });
+        }
         if (!nextAgreement || !isCustomerVisibleAgreement(nextAgreement)) setError('Service agreement not found.');
       } catch (loadError) {
         console.error('Unable to load public service agreement', loadError);
@@ -199,11 +204,6 @@ const PublicServiceAgreementLanding = () => {
     inspectionReportUrl.includes('/customer/service-agreements/')
   );
 
-  useEffect(() => {
-    if (!agreement || signatureName) return;
-
-    setAcceptance(current => ({ ...current, signatureName: agreement.customerName || agreement.email || emailParam || '' }));
-  }, [agreement, emailParam, signatureName]);
 
   const acceptAgreement = async () => {
     if (!agreement || accepting || isAccepted || isClosed) return;

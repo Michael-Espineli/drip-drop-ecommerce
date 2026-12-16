@@ -10,6 +10,7 @@ const {getCompanyCustomerEmailBlock,resolveCompanyEmailHeaders,resolveEmailDeliv
 const day=86400000;
 const escape=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function eligible(invoice,policy,now){
+ if(require('./chemicalInvoiceReview').blocksCustomerPayment(invoice))return false;
  if(!policy?.enabled||!invoice||!['open','overdue','partiallypaid'].includes(key(invoice.status))||invoice.stripeInvoiceId||invoice.stripeSubscriptionId||!invoice.sentAt||!invoice.email||!millis(invoice.dueDate)||invoice.paymentProcessing||invoice.billingMutation||invoice.paymentReviewRequired||['pending','sending','reviewRequired'].includes(invoice.collectionReminderState?.status))return false;
  if(now.getTime()-millis(invoice.dueDate)<policy.minimumOverdueDays*day||Number(invoice.collectionReminderCount || 0)>=policy.maximumReminders||invoice.lastCollectionReminderAt&&now.getTime()-millis(invoice.lastCollectionReminderAt)<policy.repeatEveryDays*day)return false;
  try{return invoiceDue(invoice)>0;}catch(_){return false;}

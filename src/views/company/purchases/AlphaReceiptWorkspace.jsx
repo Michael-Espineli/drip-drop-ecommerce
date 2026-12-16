@@ -5,15 +5,17 @@ import { emailReceiptButton } from "./emailReceiptApi";
 export const alphaReceiptPanel = "min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5";
 export const alphaReceiptColumns = "grid items-start gap-6 lg:grid-cols-[minmax(15rem,1fr)_minmax(0,3fr)] 2xl:grid-cols-[21rem_minmax(0,1fr)]";
 export const alphaReceiptFields = "grid gap-3 md:grid-cols-2 xl:grid-cols-12";
-export const alphaReceiptTable = "w-full border-separate border-spacing-y-2";
+export const alphaReceiptTable = "w-full table-fixed border-separate border-spacing-y-2";
 export const alphaReceiptTableHeading = "text-left text-xs font-semibold uppercase tracking-wide text-slate-500";
-export const alphaReceiptTableRow = "bg-slate-50 text-sm [&>td]:align-top";
+export const alphaReceiptTableRow = "bg-slate-50 text-sm [&>td]:align-top [&>td]:px-1 [&>td]:py-2";
+export const alphaReceiptLineInput = "w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-1";
+export const alphaReceiptReadOnlyInput = "w-full min-w-0 truncate rounded-md bg-transparent px-1 py-1 tabular-nums text-slate-700";
 export const alphaReceiptSourceText = "w-full whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-700";
 
-export default function AlphaReceiptWorkspace({ title, description, backLink, children }) {
+export default function AlphaReceiptWorkspace({ title, description, backLink, actions, children }) {
   return (
     <div className="w-full min-w-0 space-y-6 bg-slate-50 p-4 text-slate-900 sm:p-6">
-      <WorkspaceHeader title={title} description={description} backLink={backLink} />
+      <WorkspaceHeader title={title} description={description} backLink={backLink} actions={actions} />
       {children}
     </div>
   );

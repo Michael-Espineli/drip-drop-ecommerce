@@ -29,8 +29,7 @@ export const addShoppingItemCustomerNames = async (db, companyId, items) => {
     const readCustomerName = async (id) => {
         if (!id) return "";
         const customer = await readRecord("customers", id);
-        const name = usableName(getCustomerDisplayName(customer));
-        return name === id ? "" : name;
+        return usableName(getCustomerDisplayName({ ...customer, email: "", id: "" }));
     };
 
     return Promise.all(items.map(async (item) => {

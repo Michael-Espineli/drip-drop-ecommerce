@@ -861,11 +861,11 @@ service cloud.firestore {
         let location = locationId != "" ? get(/databases/$(database)/documents/companies/$(companyId)/serviceLocations/$(locationId)) : null;
         let gate = location != null ? location.data.get("serviceOnboarding", {}) : {};
         let required = gate.get("required", false) == true || (customer != null && customer.data.get("onboardingRequired", false) == true);
-        return data.get("jobId", "") != "" || data.get("workOrderId", "") != ""
+        return data.get("agreementServiceHold", null) == null && (data.get("jobId", "") != "" || data.get("workOrderId", "") != ""
           || data.get("serviceStopTypeUseCaseRawValue", "") in ["estimate", "serviceEstimate", "serviceAgreementEstimate", "jobEstimate", "customerRelationship"]
           || data.get("type", "").lower().matches(".*(estimate|survey|inspection).*")
           || !required || gate.get("status", "") in ["ready", "active"]
-          || (customer != null && customer.data.get("firstServiceCompletedAt", null) != null);
+          || (customer != null && customer.data.get("firstServiceCompletedAt", null) != null));
       }
       function onboardingExecutionAllowed(before, after) {
         return !after.diff(before).affectedKeys().hasAny(["startTime", "endTime", "operationStatus", "completionWorkStatus"])
@@ -873,7 +873,7 @@ service cloud.firestore {
           || (onboardingStopReady(before) && onboardingStopReady(after));
       }
       function recurringRouteScheduleFields() {
-        return ["routeScheduleRevision", "routeScheduleEffectiveDateKey", "routeScheduleAnchorDateKey", "routeScheduleTimeZone"];
+        return ["routeScheduleRevision", "routeScheduleEffectiveDateKey", "routeScheduleAnchorDateKey", "routeScheduleTimeZone", "agreementServiceStatus", "agreementServiceResumeAt"];
       }
       function locationHasRoutingPaymentHold(locationId) {
         let location = /databases/$(database)/documents/companies/$(companyId)/serviceLocations/$(locationId);
@@ -886,7 +886,7 @@ service cloud.firestore {
           || !(locationId is string) || locationId == "" || !locationHasRoutingPaymentHold(locationId);
       }
       function routeOccurrenceFields() {
-        return ["routeScheduleException", "recurringServiceStopDateKey", "recurringServiceStopDedupKey"];
+        return ["routeScheduleException", "recurringServiceStopDateKey", "recurringServiceStopDedupKey", "agreementServiceHold"];
       }
       function preservesOnboardingRecord(name) {
         return !(name in ["customers", "serviceLocations"]) || (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["serviceOnboarding", "onboardingRequired", "firstServiceCompletedAt", "onboardingRoutingPaymentHolds"])
@@ -1336,6 +1336,7 @@ service cloud.firestore {
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(routeOccurrenceFields())
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["employeePayBasis"])
           && preservesCompletionResults() && onboardingExecutionAllowed(resource.data, request.resource.data)
+          && (resource.data.get("agreementServiceHold", null) == null || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["startTime", "endTime", "operationStatus", "status", "techId"]))
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(completionRequestFields()) || validCompletionRequest(stopId));
         allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(["serviceNotes"])
           && request.resource.data.serviceNotes is string && assignedStop(resource.data);
@@ -1345,9 +1346,12 @@ service cloud.firestore {
           allow write: if subcollection != "tasks" && (permitted("244") || assignedStop(get(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)).data));
         }
         match /tasks/{taskId} {
+          function stopAllowsTasks(stop) { return stop.data.get("agreementServiceHold", null) == null; }
           allow read: if permitted("240") || assignedStop(get(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)).data);
-          allow create: if (validInitialStopTask(stopId) || ((permitted("244") || assignedStop(getAfter(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)).data)) && validTaskPayCreate()));
-          allow update: if hasCompanyAccess(companyId) && ((assignedStop(get(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)).data) && executionUpdate()) || permitted("244")) && (preservesPayTerms() || canManagePay());
+          allow create: if stopAllowsTasks(getAfter(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)))
+            && (validInitialStopTask(stopId) || ((permitted("244") || assignedStop(getAfter(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)).data)) && validTaskPayCreate()));
+          allow update: if hasCompanyAccess(companyId) && stopAllowsTasks(get(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)))
+            && ((assignedStop(get(/databases/$(database)/documents/companies/$(companyId)/serviceStops/$(stopId)).data) && executionUpdate()) || permitted("244")) && (preservesPayTerms() || canManagePay());
           allow delete: if isCompanyAdmin(companyId) || hasCompanyRolePermission(companyId, "244");
         }
       }
@@ -1636,28 +1640,26 @@ service cloud.firestore {
     }
 
     match /salesAgreements/{agreementId} {
-      function attachesInitialBillingSubscription() {
-        let companyId = resource.data.companyId;
-        let subscriptionId = "sbs_" + agreementId;
-        let company = get(companyPath(companyId)).data;
-        let subscription = getAfter(/databases/$(database)/documents/salesBillingSubscriptions/$(subscriptionId)).data;
-        return canManageCompanyBilling(companyId)
-          && company.get("customerBillingEnabled", company.get("salesBillingEnabled", company.get("salesBillingAutomationEnabled", false))) == true
-          && resource.data.get("onboardingWorkflowVersion", 0) != 1
-          && request.resource.data.get("status", "") == "accepted"
-          && resource.data.get("billingSubscriptionId", "") in ["", null]
-          && request.resource.data.get("billingSubscriptionId", "") == subscriptionId
-          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(salesIdentityFields().removeAll(["billingSubscriptionId"]))
-          && subscription.companyId == companyId
-          && subscription.customerId == resource.data.customerId
-          && subscription.agreementId == agreementId;
+      function recurringAgreement(data) {
+        return !(data.get("sourceType", "") in ["oneOffJob", "workOffer"]
+          || data.get("rateType", "") == "oneTime" || data.get("serviceCadence", "") == "oneTime");
+      }
+      function requiresServerAcceptance(data) {
+        return data.get("status", "").lower() == "accepted" && recurringAgreement(data);
+      }
+      function changesAcceptedRecurringService() {
+        return recurringAgreement(resource.data)
+          && (resource.data.get("status", "").lower() == "accepted" || resource.data.get("acceptedAt", null) != null)
+          && request.resource.data.diff(resource.data).affectedKeys().hasAny(["status"])
+          && request.resource.data.get("status", "").lower() in ["canceled", "cancelled", "rejected", "expired", "superseded"];
       }
       allow read: if canReadSalesAgreementRecord(resource.data);
       allow get: if canReadAssignedSurveyAgreement(resource.data);
-      allow create: if canCreateSalesAgreementRecord(request.resource.data) && !request.resource.data.keys().hasAny(["onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]);
-      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(["onboardingWorkflowVersion", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]) && canUpdateSalesAgreementRecord(resource.data)
-        && (preservesSalesIdentity() || attachesInitialBillingSubscription());
-      allow delete: if canDeleteSalesAgreementRecord(resource.data);
+      allow create: if canCreateSalesAgreementRecord(request.resource.data) && !requiresServerAcceptance(request.resource.data) && !request.resource.data.keys().hasAny(["serviceLifecycle", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]);
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(["serviceLifecycle", "onboardingWorkflowVersion", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]) && canUpdateSalesAgreementRecord(resource.data)
+        && preservesSalesIdentity() && !changesAcceptedRecurringService()
+        && (resource.data.get("status", "").lower() == "accepted" || !requiresServerAcceptance(request.resource.data));
+      allow delete: if false;
     }
 
     match /salesBillingProfiles/{billingProfileId} {
@@ -1670,16 +1672,18 @@ service cloud.firestore {
     match /salesBillingSubscriptions/{billingSubscriptionId} {
       allow read: if canReadSalesRecord(resource.data);
       allow create: if canCompanyWriteSalesRecord(request.resource.data)
+        && request.resource.data.get("agreementId", "") in ["", null]
         && request.resource.data.get("onboardingWorkflowVersion", 0) != 1
         && request.resource.data.get("stripeSubscriptionId", "") in ["", null]
         && request.resource.data.get("stripeCustomerId", "") in ["", null]
-        && !request.resource.data.keys().hasAny(["checkoutAttemptId", "checkoutHold", "checkoutVersion", "checkoutSessionId", "checkoutCustomerData", "billingReviewRequired", "stripePricingSnapshotHash", "checkoutCancellationRequested", "checkoutCancellationId", "checkoutCancellationStatus", "billingEndAt", "stripeCancelAt"])
+        && !request.resource.data.keys().hasAny(["variableAutopayAuthorization", "serviceLifecycle", "checkoutAttemptId", "checkoutHold", "checkoutVersion", "checkoutSessionId", "checkoutCustomerData", "billingReviewRequired", "stripePricingSnapshotHash", "checkoutCancellationRequested", "checkoutCancellationId", "checkoutCancellationStatus", "billingEndAt", "stripeCancelAt"])
         && request.resource.data.get("autopayEnabled", false) != true;
       allow update: if canCompanyWriteSalesRecord(resource.data) && preservesSalesIdentity() && preservesStripeBillingFields()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["serviceLifecycle", "variableAutopayAuthorization"])
         && (resource.data.get("onboardingWorkflowVersion", 0) != 1 || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["onboardingWorkflowVersion", "onboardingAuthorizationHash", "onboardingBilling", "onboardingCollectionMethod", "onboardingPaymentProfileId", "onboardingPaymentMethodId", "onboardingPaymentAuthorizedAt", "onboardingProrationApplied", "onboardingInitialPeriodStart", "onboardingInitialPeriodEnd", "onboardingInitialAmountCents", "onboardingInitialLineItems", "onboardingInitialTaxAmountCents", "onboardingInitialDiscountAmountCents", "status", "manualBillingEnabled", "manualBillingAutoSendEnabled", "billingAnchorDay", "billingSendAnchorDay", "billingTimeZone", "manualBillingNextPeriodStart", "manualBillingNextPeriodEnd", "manualBillingNextInvoiceAt", "amountCents", "lineItems", "taxAmountCents", "discountAmountCents"]))
         && ((resource.data.get("stripeSubscriptionId", "") in ["", null] && resource.data.get("checkoutHold", false) != true)
           || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["status", "amountCents", "lineItems", "currency", "interval", "intervalCount", "currentPeriodStart", "currentPeriodEnd", "cancelAtPeriodEnd", "applicationFeePercent", "taxAmountCents", "discountAmountCents", "billingTimeZone", "billingAnchorDay", "billingSendAnchorDay", "manualBillingNextPeriodStart", "manualBillingNextPeriodEnd", "manualBillingNextInvoiceAt"]));
-      allow delete: if canCompanyWriteSalesRecord(resource.data) && resource.data.get("stripeSubscriptionId", "") in ["", null]
+      allow delete: if canCompanyWriteSalesRecord(resource.data) && resource.data.get("agreementId", "") in ["", null] && resource.data.get("stripeSubscriptionId", "") in ["", null]
         && resource.data.get("checkoutHold", false) != true
         && (resource.data.get("checkoutCancellationRequested", false) != true || resource.data.get("checkoutCancellationStatus", "") == "complete");
     }
@@ -1687,7 +1691,7 @@ service cloud.firestore {
     match /salesInvoices/{invoiceId} {
       allow read: if canReadCompanyBilling(resource.data.companyId);
       allow create: if canCompanyWriteSalesRecord(request.resource.data)
-        && !request.resource.data.keys().hasAny(["customerPresentation"])
+        && !request.resource.data.keys().hasAny(["customerPresentation", "chemicalInvoiceReview"])
         && validUnpaidSalesInvoice(request.resource.data, invoiceId);
       allow update, delete: if false;
     }
@@ -1892,7 +1896,7 @@ service cloud.firestore {
 
     match /{document=**} {
       allow read: if isSuperMaster() && !(request.path[3] in ["quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits", "iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries", "todoPrivacyMigrationBackups", "emailWorkflowConnections", "emailWorkflowRoutes"]);
-      allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets", "quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits"])
+      allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "chemicalInvoiceReviewPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets", "quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits"])
         && !(request.path[3] in ["iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries", "emailWorkflowConnections", "emailWorkflowRoutes"])
         && request.path[3] != "adminDashboardSettings"
         && request.path[3] != "todoPrivacyMigrationBackups"

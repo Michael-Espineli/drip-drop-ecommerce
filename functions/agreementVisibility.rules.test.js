@@ -2,7 +2,7 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
 const { initializeApp, deleteApp } = require('firebase/app');
-const { getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, collection, query, where, terminate } = require('firebase/firestore');
+const { getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, collection, query, where, updateDoc, deleteDoc, terminate } = require('firebase/firestore');
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw Error('Local Firestore emulator required.');
 const projectId = 'demo-agreement-visibility';
 admin.initializeApp({ projectId });
@@ -59,6 +59,40 @@ test('the company owner retains access to drafts and unrestricted company agreem
   assert.equal((await getDoc(doc(owner, 'salesAgreements/draft-linked'))).exists(), true);
   const result = await getDocs(query(collection(owner, 'salesAgreements'), where('companyId', '==', 'company')));
   assert.ok(result.docs.some(row => row.id === 'draft-linked'));
+});
+
+test('client writes cannot bypass agreement acceptance, pause, or permanent deletion safeguards', async () => {
+  await seeded;
+  const draft = doc(owner, 'salesAgreements/draft-linked');
+  const accepted = doc(owner, 'salesAgreements/accepted');
+  await denied(() => updateDoc(draft, { status: 'accepted' }));
+  await denied(() => updateDoc(accepted, { serviceLifecycle: { status: 'paused' } }));
+  await denied(() => updateDoc(accepted, { status: 'canceled' }));
+  await denied(() => deleteDoc(accepted));
+  assert.equal((await getDoc(accepted)).data().status, 'accepted');
+});
+
+test('a real lifecycle transaction holds tomorrow’s visit and prevents reopening it from a client', async () => {
+  await seeded;
+  const at = new Date('2026-12-16T19:00:00Z');
+  const rows = {
+    'salesAgreements/lifecycle': { companyId: 'company', customerId: 'lifecycle-customer', status: 'accepted', sourceType: 'recurringService', billingSubscriptionId: 'lifecycle-plan' },
+    'salesBillingSubscriptions/lifecycle-plan': { companyId: 'company', customerId: 'lifecycle-customer', agreementId: 'lifecycle', manualBillingEnabled: true },
+    'companies/company/recurringServiceStop/lifecycle-template': { customerId: 'lifecycle-customer', salesAgreementId: 'lifecycle' },
+    'companies/company/serviceStops/lifecycle-visit': { customerId: 'lifecycle-customer', recurringServiceStopId: 'lifecycle-template',
+      serviceDate: new Date('2026-12-17T20:00:00Z'), operationStatus: 'Scheduled' },
+  };
+  const batch = db.batch();
+  for (const [path, data] of Object.entries(rows)) batch.set(db.doc(path), data);
+  await batch.commit();
+  const manage = require('./agreementServiceLifecycle').createAgreementServiceLifecycle(db, {}, () => at);
+  const request = action => ({ auth: { uid: 'owner' }, data: { companyId: 'company', agreementId: 'lifecycle', action } });
+  await manage(request('pause'));
+  const stop = doc(owner, 'companies/company/serviceStops/lifecycle-visit');
+  await denied(() => updateDoc(stop, { operationStatus: 'In Progress' }));
+  assert.equal((await getDoc(stop)).data().operationStatus, 'Canceled');
+  await manage(request('resume'));
+  assert.equal((await getDoc(stop)).data().operationStatus, 'Scheduled');
 });
 after(async () => {
   for (const { app, store } of clients) { await terminate(store); await deleteApp(app); }

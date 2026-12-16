@@ -110,10 +110,13 @@ function createRecurringChemicalCharges(db, stripe = null) {
   async function readUsage(tx, plan, agreement, company, cutoff) {
     const empty = { charges: [], lines: [], issues: [] };
     const acceptedTerms = agreement.acceptedSnapshot?.chemicalTerms || chemicalTerms(agreement);
-    if (!plan.agreementId || agreement.customerId !== plan.customerId || key(agreement.status) !== 'accepted'
+    if (!plan.agreementId || require('./agreementServiceState').agreementServiceHeld(agreement) || agreement.customerId !== plan.customerId || key(agreement.status) !== 'accepted'
       || !isRecurringAgreement(agreement) || !hasSeparateBilling(acceptedTerms)) return empty;
     const policy = (await tx.get(policies.doc(plan.companyId))).data();
     if (policy?.enabled !== true || !millis(policy.enabledAt)) return empty;
+    const deliveryBilling = require('./chemicalDeliveryBilling');
+    const deliveryPolicy = await deliveryBilling.enabled(tx, db)
+      ? (await tx.get(deliveryBilling.policies(db).doc(plan.agreementId))).data() : null;
     const terms = agreementTerms(plan, agreement, company);
     const from = Math.max(millis(policy.enabledAt), millis(agreement.acceptedAt) || 0, millis(agreement.startDate) || 0);
     const until = Math.min(cutoff, terms.endAt ? terms.endAt - 1 : cutoff);
@@ -185,6 +188,10 @@ function createRecurringChemicalCharges(db, stripe = null) {
           if (!Number.isFinite(quantity) || quantity <= 0) continue;
           const universal = dosage.universalTemplateId || dosage.dosageTemplateId;
           const template = templateById.get(dosage.templateId) || templateById.get(universal) || templatesByUniversalId.get(universal);
+          const deliveryRule = deliveryPolicy?.companyId === plan.companyId && deliveryPolicy.customerId === plan.customerId &&
+            completedAt(stop) >= deliveryPolicy.effectiveAtMs && deliveryBilling.coveredSite(agreement, stop.serviceLocationId) &&
+            deliveryPolicy.rules.find(rule => rule.dosageIds.some(value => refs(dosage, template || {}).has(value)) && rule.mode !== 'usage');
+          if (deliveryRule) continue;
           if (!billSeparately(acceptedTerms, dosage, template || {})) continue;
           const name = String(template?.name || dosage.name || 'Chemical dosage').trim().slice(0, 150);
           const unit = String(dosage.UOM || dosage.uom || dosage.unit || '').trim().slice(0, 30);
@@ -256,12 +263,13 @@ function createRecurringChemicalCharges(db, stripe = null) {
         const agreement = await readAgreement(tx, db, plan);
         const usage = await readUsage(tx, plan, agreement, company, Number(invoice.created) * 1000);
         if (!usage.lines.length && !usage.issues.length) return null;
+        const reviewPolicy = usage.lines.length ? (await tx.get(require('./chemicalInvoiceReview').policies(db).doc(plan.companyId))).data() : null;
         const invoiceId = 'sinv_' + invoice.id;
         const status = usage.lines.length ? 'attaching' : 'complete';
         const grouped = { companyId: plan.companyId, customerId: plan.customerId, stripeCustomerId: plan.stripeCustomerId,
           stripeInvoiceId: invoice.id, stripeSubscriptionId: subId, billingSubscriptionId: plan.id, lines: usage.lines,
           claimsByLine: usage.claimsByLine || {}, issues: usage.issues, status,
-          paymentTermDays: { net7: 7, net15: 15, net30: 30 }[plan.paymentTerms] || 0 };
+          paymentTermDays: { net7: 7, net15: 15, net30: 30 }[plan.paymentTerms] || 0, ...(reviewPolicy ? { reviewPolicy } : {}) };
         claimUsage(tx, usage, invoiceId, new Date(), 'attaching');
         tx.set(batchRef, grouped);
         return grouped;
@@ -290,16 +298,17 @@ function createRecurringChemicalCharges(db, stripe = null) {
 
     let items = await existingItems();
     if (invoice.status === 'draft' && !recoverOnly) {
-      if (invoice.collection_method !== 'send_invoice') {
+      if (invoice.collection_method !== 'send_invoice' || batch.reviewPolicy && invoice.auto_advance !== false) {
         try {
-          invoice = await stripe.invoices.update(invoice.id, { collection_method: 'send_invoice', days_until_due: batch.paymentTermDays },
+          invoice = await stripe.invoices.update(invoice.id, { collection_method: 'send_invoice', days_until_due: batch.paymentTermDays,
+            ...(batch.reviewPolicy ? { auto_advance: false } : {}) },
             { ...options, idempotencyKey: 'chem_collection_' + batchRef.id });
         } catch (error) {
           invoice = await stripe.invoices.retrieve(invoice.id, {}, options);
           if (invoice.status === 'draft') throw error;
         }
       }
-      if (invoice.status === 'draft' && invoice.collection_method !== 'send_invoice') fail('failed-precondition', 'Stripe did not confirm customer-paid collection for this invoice.');
+      if (invoice.status === 'draft' && (invoice.collection_method !== 'send_invoice' || batch.reviewPolicy && invoice.auto_advance !== false)) fail('failed-precondition', 'Stripe did not confirm customer-paid collection or the review hold.');
       for (const line of batch.lines) {
         if (invoice.status !== 'draft') break;
         if (items.has(line.id)) continue;
@@ -345,4 +354,4 @@ function createRecurringChemicalCharges(db, stripe = null) {
   return { readUsage, claimUsage, applyStripeInvoice };
 }
 
-module.exports = { createRecurringChemicalCharges, chemicalTerms, billSeparately };
+module.exports = { createRecurringChemicalCharges, chemicalTerms, billSeparately, hasSeparateBilling, sellPriceCents };

@@ -7,6 +7,7 @@ const {key, millis, hash} = require('./billingMath');
 const policy = require('./onboardingPolicy');
 const {recurringInvoiceId} = require('./billingCalendar');
 const {assertCustomerBillingResetIdle, customerBillingResetActive} = require('./companyBillingResetState');
+const { agreementServiceHeld, assertAgreementServiceActive, customerBillingEnabled, readRecurringAgreement } = require('./agreementServiceState');
 const canonical = value => value instanceof Date || typeof value?.toMillis === 'function' ? millis(value) :
   Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
     ? Object.fromEntries(Object.keys(value).sort().map(field => [field, canonical(value[field])])) : value;
@@ -36,6 +37,8 @@ const firstInvoicePaid = invoice => key(invoice?.status) === 'paid' && Number(in
 
 async function assertRoutingPaymentReady(db, reader, companyId, stop) {
   if (!policy.routeAssigned(stop)) return;
+  if (agreementServiceHeld(stop)) fail('failed-precondition', 'Resume the service agreement before scheduling recurring visits.');
+  assertAgreementServiceActive(await readRecurringAgreement(reader, db, companyId, stop));
   const locationId = typeof stop.serviceLocationId === 'string' && !stop.serviceLocationId.includes('/') ? stop.serviceLocationId : '';
   const location = locationId && (await reader.get(db.collection('companies').doc(companyId)
     .collection('serviceLocations').doc(locationId))).data();
@@ -142,10 +145,11 @@ function createServiceOnboarding(db, now = () => new Date()) {
   }
   async function sources(reader, agreement) {
     const subscriptionId = subscriptionIdFor(agreement);
-    const [sub, locations, stops] = await Promise.all([
+    const [sub, locations, stops, company] = await Promise.all([
       reader.get(db.collection('salesBillingSubscriptions').doc(subscriptionId)),
       Promise.all((agreement.serviceLocationIds || []).map(id => reader.get(db.collection('companies').doc(agreement.companyId).collection('serviceLocations').doc(documentId(id, 'Service location'))))),
       reader.get(db.collection('companies').doc(agreement.companyId).collection('recurringServiceStop').where('customerId', '==', agreement.customerId)),
+      reader.get(db.collection('companies').doc(agreement.companyId)),
     ]);
     const subscription = sub.data() || {};
     if (sub.exists && (subscription.companyId !== agreement.companyId || subscription.customerId !== agreement.customerId || subscription.agreementId !== agreement.id)) fail('permission-denied', 'Billing setup does not match this agreement.');
@@ -156,10 +160,11 @@ function createServiceOnboarding(db, now = () => new Date()) {
     const survey = surveyId ? await reader.get(db.collection('companies').doc(agreement.companyId).collection('serviceStops').doc(documentId(surveyId, 'Survey'))) : null;
     const surveyData = survey?.data();
     const surveyComplete = surveyData?.customerId === agreement.customerId && (Boolean(surveyData.endTime) || ['finished', 'completed', 'complete'].includes(key(surveyData.operationStatus)));
-    return {subscription, locations: ownedLocations, recurringStops: stops.docs.map(s => ({...s.data(), id: s.id})), surveyComplete, initialInvoice};
+    return {subscription, locations: ownedLocations, recurringStops: stops.docs.map(s => ({...s.data(), id: s.id})), surveyComplete, initialInvoice,
+      billingRequired: customerBillingEnabled(company.data())};
   }
   const checklistFor = (agreement, source) => policy.onboardingChecklist(agreement, source.subscription, source.locations,
-    source.recurringStops, source.surveyComplete, source.subscription.onboardingAgreementCurrent && firstInvoicePaid(source.initialInvoice));
+    source.recurringStops, source.surveyComplete, source.subscription.onboardingAgreementCurrent && firstInvoicePaid(source.initialInvoice), source.billingRequired);
   async function status(request) {
     const {agreement, company, actor} = await context(request);
     const source = await sources({get: ref => ref.get()}, agreement);
@@ -175,6 +180,10 @@ function createServiceOnboarding(db, now = () => new Date()) {
     return {agreementId: agreement.id, config: actor.permissions ? config : {collectionMethod: config.collectionMethod || 'autopay',
       invoiceSendDay: config.invoiceSendDay || null, paymentTerms: config.paymentTerms || 'dueOnReceipt'},
       ...checklistFor(agreement, source), firstInvoicePath,
+      variableAutopayAvailable: !actor.permissions && customerBillingEnabled(company) && !!connected &&
+        await require('./chemicalInvoiceReview').signupAvailable(db, { get: ref => ref.get() }, agreement),
+      variableAutopayLimitCents: source.subscription.variableAutopayAuthorization?.revokedAt ? null : source.subscription.variableAutopayAuthorization?.limitCents ?? null,
+      variableAutopayConsentText: source.subscription.variableAutopayAuthorization?.consentText || '',
       released: Boolean(agreement.onboardingReleasedAt),
       paymentSetupPending: !source.subscription.onboardingPaymentMethodId && agreement.onboardingBilling?.collectionMethod !== 'invoice',
       prorationReviewRequired: !source.subscription.onboardingCollectionMethod && prorationReviewExpired(agreement, company, now()),
@@ -198,6 +207,7 @@ function createServiceOnboarding(db, now = () => new Date()) {
     return db.runTransaction(async tx => {
       const {agreement, ref, actor, company} = await context(request, tx, true);
       await assertCustomerBillingResetIdle(db, tx, agreement.companyId);
+      assertAgreementServiceActive(agreement);
       const subRef = db.collection('salesBillingSubscriptions').doc(agreement.billingSubscriptionId || `sbs_${agreement.id}`);
       const sub = await tx.get(subRef), saved = sub.data() || {};
       if ((agreement.onboardingReleasedAt && !agreement.customerBillingResetAt) || saved.checkoutHold || saved.stripeSubscriptionId || saved.onboardingPaymentMethodId || saved.manualBillingLastInvoiceId) fail('failed-precondition', 'Billing has started or payment setup is open. Use a reviewed billing change instead.');
@@ -218,7 +228,7 @@ function createServiceOnboarding(db, now = () => new Date()) {
       if (config.prorationEnabled && request.data.confirmedInitialAmountCents !== preview.initialAmountCents) fail('failed-precondition', 'Review the current initial charge and confirm its amount before enabling proration.');
       config.reviewedStartAt = preview.start;
       tx.set(ref, {onboardingBilling: config, ...(agreement.customerBillingResetAt ? {customerBillingResetAt: admin.firestore.FieldValue.delete()} : {}), updatedAt: now()}, {merge: true});
-      if (key(agreement.status) === 'accepted' && invoice) {
+      if (customerBillingEnabled(company) && key(agreement.status) === 'accepted' && invoice) {
         const subscription = subscriptionFromAgreement(next, company, now());
         tx.set(subRef, subscription, {merge: true});
         tx.set(ref, {billingSubscriptionId: subRef.id, billingFlowStatus: 'active', billingFlowNextAction: 'sendScheduledInvoice', billingCollectionMethod: 'manualInvoices'}, {merge: true});
@@ -231,16 +241,19 @@ function createServiceOnboarding(db, now = () => new Date()) {
     if (!snap.exists || !policy.isNewOnboarding(snap.data())) return null;
     let agreement = {...snap.data(), id: snap.id};
     const company = (await db.collection('companies').doc(agreement.companyId).get()).data() || {};
-    if (key(agreement.status) === 'accepted' && agreement.onboardingBilling?.collectionMethod === 'invoice' && agreement.onboardingBilling.approvedByUserId) {
+    if (customerBillingEnabled(company) && !agreementServiceHeld(agreement) && key(agreement.status) === 'accepted' && agreement.onboardingBilling?.collectionMethod === 'invoice' && agreement.onboardingBilling.approvedByUserId) {
       await db.runTransaction(async tx => {
         const fresh = await tx.get(ref), value = {...fresh.data(), id: fresh.id};
-        if (!fresh.exists || await customerBillingResetActive(db, tx, value.companyId)) return;
+        if (!fresh.exists || agreementServiceHeld(value) || await customerBillingResetActive(db, tx, value.companyId)) return;
+        const currentCompany = (await tx.get(db.collection('companies').doc(value.companyId))).data() || {};
+        if (!customerBillingEnabled(currentCompany)) return;
         const subRef = db.collection('salesBillingSubscriptions').doc(value.billingSubscriptionId || `sbs_${value.id}`), sub = await tx.get(subRef);
         if (key(value.status) !== 'accepted' || value.onboardingBilling?.collectionMethod !== 'invoice' || !value.onboardingBilling.approvedByUserId || sub.data()?.manualBillingLastInvoiceId) return;
         if (prorationReviewExpired(value, company, now())) return;
         if (!sub.data()?.onboardingCollectionMethod) {
-          tx.set(subRef, subscriptionFromAgreement(value, company, now()), {merge: true});
-          tx.set(ref, {billingSubscriptionId: subRef.id}, {merge: true});
+          tx.set(subRef, subscriptionFromAgreement(value, currentCompany, now()), {merge: true});
+          tx.set(ref, {billingSubscriptionId: subRef.id, billingFlowStatus: 'active',
+            billingFlowNextAction: 'sendScheduledInvoice', billingCollectionMethod: 'manualInvoices'}, {merge: true});
         }
       });
       agreement = {...(await ref.get()).data(), id: snap.id};
@@ -270,6 +283,7 @@ function createServiceOnboarding(db, now = () => new Date()) {
   async function release(request) {
     const result = await db.runTransaction(async tx => {
       const {agreement, ref, actor} = await context(request, tx, true);
+      assertAgreementServiceActive(agreement);
       const source = await sources(tx, agreement), checklist = checklistFor(agreement, source);
       if (!checklist.ready) fail('failed-precondition', checklist.checks.filter(check => !check.complete).map(check => check.label).join('; '));
       const customerRef = db.collection('companies').doc(agreement.companyId).collection('customers').doc(agreement.customerId);
@@ -287,13 +301,15 @@ function createServiceOnboarding(db, now = () => new Date()) {
     });
     return result;
   }
-  async function activatePayment({agreementId, profileId, methodId, authorizedAt, contact, authorizationHash: expectedAuthorizationHash}) {
+  async function activatePayment({agreementId, profileId, methodId, authorizedAt, contact, authorizationHash: expectedAuthorizationHash, variableAutopayAuthorization}) {
     await db.runTransaction(async tx => {
       const ref = db.collection('salesAgreements').doc(agreementId), snap = await tx.get(ref);
       if (!snap.exists) fail('not-found', 'Agreement was not found.');
       const agreement = {...snap.data(), id: snap.id};
       await assertCustomerBillingResetIdle(db, tx, agreement.companyId);
       const company = (await tx.get(db.collection('companies').doc(agreement.companyId))).data() || {};
+      assertAgreementServiceActive(agreement);
+      if (!customerBillingEnabled(company)) fail('failed-precondition', 'Enable customer billing before accepting a payment authorization.');
       const profileRef = db.collection('salesPaymentProfiles').doc(profileId), profile = await tx.get(profileRef), method = await tx.get(profileRef.collection('methods').doc(methodId));
       const subRef = db.collection('salesBillingSubscriptions').doc(agreement.billingSubscriptionId || `sbs_${agreement.id}`), sub = await tx.get(subRef);
       if (!policy.isNewOnboarding(agreement) || key(agreement.status) !== 'accepted' || agreement.onboardingBilling?.collectionMethod === 'invoice') fail('failed-precondition', 'This agreement is not awaiting online payment setup.');
@@ -304,11 +320,21 @@ function createServiceOnboarding(db, now = () => new Date()) {
       }
       if (expectedAuthorizationHash !== authorizationHash(agreement)) fail('failed-precondition', 'The agreement or billing arrangement changed. Review the current agreement before authorizing payment.');
       if (sub.data()?.stripeSubscriptionId || sub.data()?.manualBillingLastInvoiceId) fail('failed-precondition', 'Review existing billing before starting a new schedule.');
+      if (variableAutopayAuthorization) {
+        const variable = require('./chemicalInvoiceReview');
+        if (!await variable.signupAvailable(db, tx, agreement) || variableAutopayAuthorization.chemicalTermsHash !== variable.variableTermsHash(agreement)) {
+          fail('failed-precondition', 'The chemical billing terms changed. Review the current agreement before authorizing variable autopay.');
+        }
+        variable.authorizationLimit(agreement, variableAutopayAuthorization.limitCents);
+      }
       const billing = {...agreement.onboardingBilling, collectionMethod: 'autopay', scheduleMode: agreement.onboardingBilling?.scheduleMode || 'signup', contact};
       if (!policy.billingContactComplete(billing)) fail('failed-precondition', 'Complete the billing address in secure payment setup.');
       if (billing.prorationEnabled && millis(billing.reviewedStartAt) !== require('./billingCalendar').dayStart(now(), billing.timeZone || company.billingTimeZone || company.timeZone || 'UTC').getTime()) fail('failed-precondition', 'The office needs to refresh the prorated first-period preview for today.');
       const value = {...agreement, onboardingBilling: billing};
-      tx.set(subRef, subscriptionFromAgreement(value, company, now(), {id: methodId, profileId, authorizedAt, stripeCustomerId: profile.data().stripeCustomerId}), {merge: true});
+      tx.set(subRef, {
+        ...subscriptionFromAgreement(value, company, now(), {id: methodId, profileId, authorizedAt, stripeCustomerId: profile.data().stripeCustomerId}),
+        ...(variableAutopayAuthorization ? { variableAutopayAuthorization: { ...variableAutopayAuthorization, email: billing.contact.email } } : {}),
+      }, {merge: true});
       tx.set(ref, {onboardingBilling: billing, billingSubscriptionId: subRef.id, billingFlowStatus: 'active', billingFlowNextAction: 'collectScheduledInvoice',
         billingCollectionMethod: 'authorizedSavedMethod', autopayStatus: 'active', updatedAt: now()}, {merge: true});
     });

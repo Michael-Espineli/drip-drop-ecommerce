@@ -1,4 +1,5 @@
 import { displayReferenceValue } from '../../../utils/displayReferences';
+import { ChemicalBillingLink } from './components/BillingReviewLinks';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import {parts as billingDateParts,zonedDate} from '../../../utils/sales/billingCalendar';
 import { canManageCustomerBilling } from '../../../utils/companyPermissionAccess';
@@ -51,7 +52,7 @@ const currencyFormatter = new Intl.NumberFormat('en-US', {
 const normalizeStatus = (value) => String(value || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 
 const canDeleteBillingSubscriptionRecord = (subscription = {}) => (
-  !subscription.checkoutHold && (!subscription.checkoutCancellationRequested || subscription.checkoutCancellationStatus==='complete') &&
+  !subscription.agreementId && !subscription.checkoutHold && (!subscription.checkoutCancellationRequested || subscription.checkoutCancellationStatus==='complete') &&
   (!subscription?.stripeSubscriptionId || normalizeStatus(subscription.stripeStatus || subscription.status) === 'canceled')
 );
 
@@ -133,6 +134,27 @@ const dueDateTimestampForTerms = (paymentTerms, baseTimestamp) => {
 };
 
 const formatCurrency = (amountCents = 0) => currencyFormatter.format((Number(amountCents) || 0) / 100);
+
+function VariableAutopayAuthorization({ authorization, subscriptionId, companyId }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [revoked, setRevoked] = useState(false);
+  async function stop() {
+    setBusy(true); setError('');
+    try {
+      await httpsCallable(functions, 'revokeVariableChemicalAutopay')({ subscriptionId, companyId });
+      setRevoked(true);
+    } catch (err) { setError(userFacingErrorMessage(err, 'Could not turn off variable autopay.')); }
+    finally { setBusy(false); }
+  }
+  if (revoked || authorization.revokedAt) return <p className="rounded-md bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-700">Variable autopay turned off</p>;
+  return <details className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm">
+    <summary className="cursor-pointer font-semibold">Variable autopay · {formatCurrency(authorization.limitCents)} limit</summary>
+    <p className="my-2 text-slate-600">Turn off future automatic charges when the customer revokes authorization.</p>
+    <button type="button" disabled={busy} onClick={stop} className="rounded-md border border-slate-300 px-3 py-2 font-semibold">{busy ? 'Updating…' : 'Turn off variable autopay'}</button>
+    {error && <p role="alert" className="mt-2 text-rose-800">{error}</p>}
+  </details>;
+}
 
 const centsToInput = (amountCents = 0) => ((Number(amountCents) || 0) / 100).toFixed(2);
 
@@ -289,7 +311,8 @@ const SalesBillingSubscriptionDetail = () => {
   const hasActiveStripeSubscription = ['active', 'trialing'].includes(statusKey);
   const billingCollectionMethod = subscription?.billingCollectionMethod || SalesBillingCollectionMethod.manualUntilAutopay;
   const isStripeManagedBilling = billingCollectionMethod === SalesBillingCollectionMethod.automaticStripe || hasActiveStripeSubscription;
-  const manualBillingAllowed = Boolean(subscription?.manualBillingEnabled !== false && !isStripeManagedBilling && !subscription?.checkoutHold && !subscription?.stripeSubscriptionId);
+  const agreementOnHold = Boolean(subscription?.serviceLifecycle?.status && subscription.serviceLifecycle.status !== 'active');
+  const manualBillingAllowed = Boolean(!agreementOnHold && subscription?.manualBillingEnabled !== false && !isStripeManagedBilling && !subscription?.checkoutHold && !subscription?.stripeSubscriptionId);
   const billingWorkflowLabel = isStripeManagedBilling ? 'Automatic Stripe billing' : 'Manual invoices until autopay';
   const receiptWorkflowLabel = subscription?.receiptsEnabled === false
     ? 'Receipts disabled'
@@ -298,7 +321,7 @@ const SalesBillingSubscriptionDetail = () => {
     canManageBilling &&
     subscription &&
     !companyMismatch &&
-    !isStripeManagedBilling &&
+    !isStripeManagedBilling && !agreementOnHold && subscription.onboardingWorkflowVersion !== 1 &&
     !hasActiveStripeSubscription &&
     !subscription.checkoutCancellationRequested && !['canceled','expired','superseded','cancellationpending'].includes(statusKey) &&
     Number(subscription.amountCents || 0) > 0 &&
@@ -306,6 +329,10 @@ const SalesBillingSubscriptionDetail = () => {
     !startingCheckout &&
     !stripeAction
   );
+  const canEnableInvoices = Boolean(canManageBilling && !companyMismatch && !agreementOnHold && subscription?.agreementId &&
+    subscription?.manualBillingEnabled === false && subscription.onboardingWorkflowVersion !== 1 && !isStripeManagedBilling &&
+    !subscription.stripeSubscriptionId && !subscription.checkoutHold && !subscription.checkoutCancellationRequested &&
+    !['canceled', 'expired', 'superseded', 'paused'].includes(statusKey));
   const canCreateManualInvoice = Boolean(
     canManageBilling &&
     subscription &&
@@ -327,7 +354,7 @@ const SalesBillingSubscriptionDetail = () => {
   const canSyncStripe = Boolean(canManageBilling && hasStripeSubscription && !companyMismatch && !stripeAction);
   const canApplyStripePricing = Boolean(canManageBilling && hasStripeSubscription && !subscription?.checkoutCancellationRequested && !['canceled','expired','superseded'].includes(statusKey) && !companyMismatch && !editing && !stripeAction && lineItems.length > 0);
   const canCancelStripe = Boolean(
-    canManageBilling &&
+    canManageBilling && !agreementOnHold &&
     Boolean(subscription) &&
     !companyMismatch &&
     (!subscription?.cancelAtPeriodEnd || subscription?.checkoutCancellationRequested) &&
@@ -335,7 +362,7 @@ const SalesBillingSubscriptionDetail = () => {
     !stripeAction
   );
   const canResumeStripe = Boolean(
-    canManageBilling &&
+    canManageBilling && !agreementOnHold &&
     hasStripeSubscription &&
     !companyMismatch &&
     subscription?.cancelAtPeriodEnd &&
@@ -567,6 +594,20 @@ const SalesBillingSubscriptionDetail = () => {
     successMessage: 'Stripe subscription resumed.',
   });
 
+  const enableRecurringInvoices = async () => {
+    setStripeAction('enableInvoices');
+    try {
+      const command = httpsCallable(functions, 'manageAcceptedAgreementBilling');
+      await command({ ...(await getCallableAuthPayload()), action: 'enableInvoices',
+        companyId: subscription.companyId, agreementId: subscription.agreementId });
+      toast.success('Recurring invoices enabled.');
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, 'Unable to enable recurring invoices.'));
+    } finally {
+      setStripeAction('');
+    }
+  };
+
   const applyPricingToStripe = () => runStripeAction({
     callableName: 'updateSalesBillingSubscriptionStripeItems',
     payload: { prorationBehavior: 'none' },
@@ -648,6 +689,9 @@ const SalesBillingSubscriptionDetail = () => {
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {!companyMismatch && <ChemicalBillingLink />}
+              {!companyMismatch && canManageBilling && subscription?.variableAutopayAuthorization?.id &&
+                <VariableAutopayAuthorization authorization={subscription.variableAutopayAuthorization} subscriptionId={billingSubscriptionId} companyId={subscriptionCompanyId} />}
               {subscription?.agreementId && (
                 <Link
                   to={`/company/sales/agreements/${subscription.agreementId}`}
@@ -922,13 +966,19 @@ const SalesBillingSubscriptionDetail = () => {
                   <FaFileInvoiceDollar className="text-xs" />
                   {creatingManualInvoice ? 'Creating...' : 'Create Invoice For Period'}
                 </button>
+                {canEnableInvoices && (
+                  <button type="button" onClick={enableRecurringInvoices} disabled={Boolean(stripeAction)}
+                    className="mt-3 w-full rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">
+                    Enable Recurring Invoices
+                  </button>
+                )}
                 {manualBillingAllowed ? (
                   <p className="mt-3 text-xs leading-5 text-slate-500">
                     Use manual invoices for each recurring period until the customer completes automatic payment setup.
                   </p>
                 ) : (
                   <p className="mt-3 text-xs leading-5 text-slate-500">
-                    Manual recurring invoices are disabled while Stripe is managing this billing subscription.
+                    {agreementOnHold ? 'Recurring billing is held by the service agreement.' : 'Recurring invoices are unavailable for the current billing setup.'}
                   </p>
                 )}
               </section>

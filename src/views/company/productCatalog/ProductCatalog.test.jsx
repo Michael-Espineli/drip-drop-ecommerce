@@ -107,6 +107,31 @@ test("edit uses the standard pickers and keeps saved custom values available", a
   );
 });
 
+test("edit places Active above Availability and saves each setting independently", async () => {
+  const update = jest.fn();
+  writeBatch.mockReturnValueOnce({ update, set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) });
+
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const active = screen.getByRole("checkbox", { name: "Active", exact: true });
+  const availability = screen.getByRole("group", { name: "Availability" });
+  expect(availability).not.toContainElement(active);
+  expect(active.compareDocumentPosition(availability) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  const jobs = within(availability).getByRole("checkbox", { name: "Jobs", exact: true });
+  const purchasing = within(availability).getByRole("checkbox", { name: "Part Purchase" });
+  fireEvent.click(active);
+  expect(jobs).toBeChecked();
+  fireEvent.click(purchasing);
+  fireEvent.click(screen.getByRole("button", { name: "Save Product" }));
+
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Save Product" })).not.toBeInTheDocument());
+  expect(update).toHaveBeenCalledWith(
+    "companies/company/settings/genericItems/genericItems/product",
+    expect.objectContaining({ active: false, availableForJobs: true, availableForPartPurchase: false })
+  );
+});
+
 test("reconciliation uses the selected availability defaults with per-product overrides", async () => {
   catalogProducts = [];
   vendors = [{ id: "seal", name: "Seal" }, { id: "gasket", name: "Gasket" }];

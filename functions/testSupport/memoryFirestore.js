@@ -30,7 +30,7 @@ class MemoryFirestore {
     const compare = (a, b) => a === b ? 0 : a < b ? -1 : 1;
     const valueOf = (path, data, field, expected) => field === '__name__'
       ? (ref.group && expected === undefined || expected?.path || typeof expected === 'string' && expected.includes('/') ? path : path.split('/').pop())
-      : comparable(data[field]);
+      : comparable(field.split('.').reduce((value, part) => value?.[part], data));
     const expectedOf = v => v?.path || comparable(v);
     let recordsInQuery = [...records].filter(([path, data]) =>
       (ref.group ? path.split('/').at(-2) === ref.path : path.startsWith(`${ref.path}/`) && !path.slice(ref.path.length + 1).includes('/')) &&

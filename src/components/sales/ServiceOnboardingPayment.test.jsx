@@ -42,3 +42,19 @@ test('pending bank authorization exposes verification and does not claim billing
   mount(); expect(await screen.findByRole('link', {name: 'Complete Bank Verification'})).toHaveAttribute('href', 'https://verify.stripe.com/test');
   expect(screen.queryByText('Billing information and payment authorization are complete.')).not.toBeInTheDocument();
 });
+
+test('variable signup is opt-in and sends the explicitly authorized per-invoice limit to Checkout', async () => {
+  commands.manageServiceOnboarding.mockResolvedValue({ data: { billingReady: false, config: {}, variableAutopayAvailable: true } });
+  mount();
+  const option = await screen.findByLabelText('Include separately billed chemicals in autopay');
+  expect(option).not.toBeChecked();
+  fireEvent.click(option);
+  const button = screen.getByRole('button', { name: 'Continue to Secure Payment Setup' });
+  expect(button).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/Maximum automatic payment per bill/), { target: { value: '175.25' } });
+  fireEvent.click(screen.getByLabelText(/I authorize variable automatic payments/));
+  fireEvent.click(button);
+  await waitFor(() => expect(commands.createServiceOnboardingCheckout).toHaveBeenCalledWith(expect.objectContaining({
+    variableAutopayOptIn: true, variableAutopayLimitCents: 17525,
+  })));
+});

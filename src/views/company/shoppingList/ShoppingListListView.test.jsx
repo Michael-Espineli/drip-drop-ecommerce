@@ -1,5 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { startOfDay, subDays } from 'date-fns';
 import { getDocs, runTransaction, Timestamp } from 'firebase/firestore';
 import { MemoryRouter } from 'react-router-dom';
 import toast from 'react-hot-toast';
@@ -43,8 +44,7 @@ beforeEach(() => {
     }));
 });
 
-const openList = async (mayEdit = true, preset) => {
-    render(
+const renderList = (mayEdit = true) => render(
         <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
             <Context.Provider value={{
                 recentlySelectedCompany: 'company',
@@ -55,11 +55,61 @@ const openList = async (mayEdit = true, preset) => {
                 <ShoppingListListView />
             </Context.Provider>
         </MemoryRouter>
-    );
+);
+
+const openList = async (mayEdit = true, preset) => {
+    renderList(mayEdit);
     if (preset) fireEvent.change(screen.getByLabelText('View'), { target: { value: preset } });
     await screen.findByText(itemName);
     openMenu();
 };
+
+test('Purchased and Installed default to the last 30 calendar days and offer all dates', async () => {
+    const today = startOfDay(new Date());
+    const date = (daysAgo) => Timestamp.fromDate(subDays(today, daysAgo));
+    const items = [
+        { name: 'Older open request', status: 'Need to Purchase', createdAt: date(60) },
+        { name: 'Purchased on first day', status: 'Purchased', datePurchased: date(29) },
+        { name: 'Older purchase edited today', status: 'Purchased', datePurchased: date(30), updatedAt: date(0) },
+        { name: 'Legacy purchase timestamp', status: 'Purchased', purchasedAt: date(5) },
+        { name: 'Future purchase', status: 'Purchased', datePurchased: date(-1) },
+        { name: 'Recently installed older part', status: 'Installed', datePurchased: date(60), installedAt: date(3) },
+        { name: 'Older installation edited today', status: 'Installed', installedAt: date(40), updatedAt: date(0) },
+        { name: 'Legacy resolved item', status: 'Resolved', actionDate: date(4) },
+        { name: 'Undated installation', status: 'Installed' },
+    ];
+    getDocs.mockImplementation(async (path) => ({
+        docs: path === 'companies/company/shoppingList'
+            ? items.map((item) => ({ id: item.name, data: () => item }))
+            : [],
+    }));
+
+    renderList();
+    expect(await screen.findByText('Older open request')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Date range')).not.toBeInTheDocument();
+
+    const view = screen.getByLabelText('View');
+    fireEvent.change(view, { target: { value: 'purchased' } });
+    expect(screen.getByLabelText('Date range')).toHaveDisplayValue('Last 30 days');
+    expect(screen.getByText('Purchased on first day')).toBeInTheDocument();
+    expect(screen.getByText('Legacy purchase timestamp')).toBeInTheDocument();
+    expect(screen.queryByText('Older purchase edited today')).not.toBeInTheDocument();
+    expect(screen.queryByText('Future purchase')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Date range'), { target: { value: 'all' } });
+    expect(screen.getByText('Older purchase edited today')).toBeInTheDocument();
+
+    fireEvent.change(view, { target: { value: 'installed' } });
+    expect(screen.getByLabelText('Date range')).toHaveDisplayValue('Last 30 days');
+    expect(screen.getByText('Recently installed older part')).toBeInTheDocument();
+    expect(screen.getByText('Legacy resolved item')).toBeInTheDocument();
+    expect(screen.queryByText('Older installation edited today')).not.toBeInTheDocument();
+    expect(screen.queryByText('Undated installation')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Date range'), { target: { value: 'all' } });
+    expect(screen.getByText('Older installation edited today')).toBeInTheDocument();
+    expect(screen.getByText('Undated installation')).toBeInTheDocument();
+});
 
 test('marks a ready item purchased in place and makes it visible in the Purchased view', async () => {
     await openList();

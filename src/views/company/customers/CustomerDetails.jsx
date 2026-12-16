@@ -5,7 +5,7 @@ import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecord
 
 import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { getFirestore, doc, updateDoc, collection, query, where, getDocs, orderBy, limit, deleteDoc, serverTimestamp, setDoc, onSnapshot, arrayUnion, writeBatch } from 'firebase/firestore';
+import { getFirestore, doc, updateDoc, collection, query, where, getDocs, orderBy, limit, deleteDoc, serverTimestamp, setDoc, onSnapshot, arrayUnion } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -38,6 +38,8 @@ import { functions, storage } from '../../../utils/config';
 import { getCallableAuthPayload } from '../../../utils/callableAuth';
 import { RepairRequest, displayRepairRequestStatus, isOpenRepairRequestStatus } from '../../../utils/models/RepairRequest';
 import { loadCustomerTimeline } from '../../../utils/customerTimeline';
+import { TODO_LIST_PERMISSION_ID } from '../../../utils/companyPermissions';
+import { TODO_LIST_FEATURE_FLAG_ID } from '../../../utils/models/TodoItem';
 import { createCustomerNote } from '../../../utils/customerNotes';
 import { SERVICE_STOP_TYPE_USE_CASES, serviceStopTypeMatchesUseCase } from '../../../utils/serviceStopTypes/serviceStopTypeResolver';
 import { deleteCustomerCascade } from '../../../utils/customerCascadeDelete';
@@ -94,7 +96,7 @@ import {
     validateServiceLocationPhotoFile,
 } from '../../../utils/serviceLocationPhotos';
 import { deleteEquipmentWithSubcollections } from '../../../utils/equipmentDelete';
-import { endCustomerPipelineRowsForInactiveCustomer } from '../../../utils/customerPipeline';
+import { deactivateCustomerOption, loadCustomerRelations, notifyCustomerStatusChange } from '../../../utils/customerDeactivation';
 import ShareItemButton from '../../components/share/ShareItemButton';
 import CreateJobFlowLauncher from '../jobs/CreateJobFlowLauncher';
 import PoolHistoryShareDialog from './PoolHistoryShareDialog';
@@ -5013,7 +5015,12 @@ const HistoryTab = ({ customer }) => {
     const [timelineExpanded, setTimelineExpanded] = useState(false);
     const [timelineRange, setTimelineRange] = useState(defaultHistoryDateRange);
     const [loading, setLoading] = useState(true);
-    const { recentlySelectedCompany } = useContext(Context);
+    const { recentlySelectedCompany, user, companyUserAccess, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
+    const { can } = useCompanyPermissions();
+    const canReadTodos = featureFlagsLoaded && isFeatureEnabled?.(TODO_LIST_FEATURE_FLAG_ID) && can(TODO_LIST_PERMISSION_ID);
+    const todoUserId = canReadTodos ? user?.uid : undefined;
+    const companyUserId = canReadTodos ? companyUserAccess?.companyUserId : undefined;
+    const companyUserDocId = canReadTodos ? companyUserAccess?.companyUserDocId : undefined;
     const db = getFirestore();
     const selectedFilter = timelineFilters.find((filter) => filter.id === activeTimelineFilter) || timelineFilters[0];
     const selectedBodyOfWater = bodyOfWaterOptions.find((body) => body.id === activeBodyOfWaterId);
@@ -5034,6 +5041,7 @@ const HistoryTab = ({ customer }) => {
     ));
 
     useEffect(() => {
+        let cancelled = false;
         const fetchTimeline = async () => {
             setLoading(true);
             try {
@@ -5042,6 +5050,7 @@ const HistoryTab = ({ customer }) => {
                         db,
                         companyId: recentlySelectedCompany,
                         customerId: customer.id,
+                        todoIdentity: { userId: todoUserId, companyUserId, companyUserDocId },
                     }),
                     getDocs(query(
                         collection(db, 'companies', recentlySelectedCompany, 'bodiesOfWater'),
@@ -5049,6 +5058,7 @@ const HistoryTab = ({ customer }) => {
                     )),
                     getDocs(collection(db, 'companies', recentlySelectedCompany, 'customers', customer.id, 'expiredJobs')),
                 ]);
+                if (cancelled) return;
                 const profileNoteEvent = buildCustomerProfileNoteEvent(customer);
                 setTimeline(
                     [...events, profileNoteEvent]
@@ -5062,16 +5072,21 @@ const HistoryTab = ({ customer }) => {
                         .sort((a, b) => toMillis(b.expiredAt || b.updatedAt || b.expiredAtMillis) - toMillis(a.expiredAt || a.updatedAt || a.expiredAtMillis))
                 );
             } catch (error) {
+                if (cancelled) return;
+                setTimeline([]);
+                setBodyOfWaterOptions([]);
+                setExpiredJobs([]);
                 console.error(error);
                 toast.error(userFacingErrorMessage(error, "Failed to fetch customer timeline."));
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
         if (customer && recentlySelectedCompany) {
             fetchTimeline();
         }
-    }, [customer, recentlySelectedCompany, db]);
+        return () => { cancelled = true; };
+    }, [customer, recentlySelectedCompany, db, todoUserId, companyUserId, companyUserDocId]);
 
     useEffect(() => {
         setShowAllTimelineEvents(false);
@@ -5699,31 +5714,10 @@ export default function CustomerDetails() {
         }
     };
 
-    const loadCustomerRelations = async (includeEquipment = true) => {
-        const recordsBy = async (name, field, value) => (await getDocs(query(
-            collection(db, 'companies', recentlySelectedCompany, name), where(field, '==', value)
-        ))).docs;
-        const forCustomer = (records) => Array.from(new Map(records
-            .filter(record => !record.data().customerId || record.data().customerId === customerId)
-            .map(record => [record.ref.path, record])).values());
-
-        const serviceLocationDocs = await recordsBy('serviceLocations', 'customerId', customerId);
-        const bodiesByOwner = await Promise.all([
-            recordsBy('bodiesOfWater', 'customerId', customerId),
-            ...serviceLocationDocs.map(location => recordsBy('bodiesOfWater', 'serviceLocationId', location.id)),
-        ]);
-        const bodyOfWaterDocs = forCustomer(bodiesByOwner.flat());
-        const equipmentByOwner = includeEquipment ? await Promise.all([
-            recordsBy('equipment', 'customerId', customerId),
-            ...serviceLocationDocs.map(location => recordsBy('equipment', 'serviceLocationId', location.id)),
-            ...bodyOfWaterDocs.map(body => recordsBy('equipment', 'bodyOfWaterId', body.id)),
-        ]) : [];
-
-        return { serviceLocationDocs, bodyOfWaterDocs, equipmentDocs: forCustomer(equipmentByOwner.flat()) };
-    };
-
     const reactivateCustomerRelations = async () => {
-        const { serviceLocationDocs, bodyOfWaterDocs, equipmentDocs } = await loadCustomerRelations();
+        const { serviceLocationDocs, bodyOfWaterDocs, equipmentDocs } = await loadCustomerRelations({
+            db, companyId: recentlySelectedCompany, customerId,
+        });
         const inactiveServiceLocationDocs = serviceLocationDocs.filter((locationDoc) => (
             (locationDoc.data()?.isActive ?? locationDoc.data()?.active ?? true) === false
         ));
@@ -5770,41 +5764,6 @@ export default function CustomerDetails() {
         }
     };
 
-    const deactivateCustomerOption = async (option) => {
-        const companyId = recentlySelectedCompany;
-        if (option === 'locations' || option === 'equipment') {
-            const { serviceLocationDocs, bodyOfWaterDocs, equipmentDocs } = await loadCustomerRelations(option === 'equipment');
-            const records = option === 'equipment' ? equipmentDocs : [...serviceLocationDocs, ...bodyOfWaterDocs];
-            const activeRecords = records.filter(record => {
-                const { active, isActive } = record.data();
-                return active !== false || isActive !== false;
-            });
-            for (let offset = 0; offset < activeRecords.length; offset += 450) {
-                const batch = writeBatch(db);
-                activeRecords.slice(offset, offset + 450).forEach(record => {
-                    batch.update(record.ref, { active: false, isActive: false });
-                });
-                await batch.commit();
-            }
-            return { updated: activeRecords.length };
-        }
-        if (option === 'pipeline') {
-            const ended = await endCustomerPipelineRowsForInactiveCustomer({
-                companyId,
-                customerId,
-                actorId: user?.uid || '',
-                actorName: `${dataBaseUser?.firstName || ''} ${dataBaseUser?.lastName || ''}`.trim() || user?.displayName || user?.email || '',
-            });
-            return { ended };
-        }
-        const callable = httpsCallable(functions, 'deactivateCustomerServices', { timeout: 130000 });
-        const result = await callable({
-            companyId, customerId, action: option,
-            ...(option === 'routes' ? { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
-        });
-        return result.data;
-    };
-
     const handleUpdateCustomerStatus = async (results) => {
         if (!requirePermission("14", "update customers")) throw new Error('Update Customers permission is required.');
         const { nextActive, saveProfile } = statusDialog;
@@ -5818,16 +5777,7 @@ export default function CustomerDetails() {
             setCustomer(prev => prev?.id === customerId ? { ...prev, active: nextActive, isActive: nextActive } : prev);
         }
 
-        toast.success(nextActive ? 'Customer marked active.' : 'Customer marked inactive.');
-        if (results.routes?.visitsForReview) {
-            toast(`${results.routes.visitsForReview} upcoming visit(s) tied to jobs, coverage, or started tasks need individual review.`, { duration: 8000 });
-        }
-        if (results.billing?.paymentsForReview) {
-            toast(`${results.billing.paymentsForReview} completed payment(s) need review in Billing.`, { duration: 8000 });
-        }
-        if (results.billing?.legacySubscriptionsForReview) {
-            toast(`${results.billing.legacySubscriptionsForReview} older subscription(s) need individual review in the company’s Stripe account.`, { duration: 10000 });
-        }
+        notifyCustomerStatusChange(nextActive, results);
         setStatusDialog(current => current === statusDialog ? null : current);
     };
 
@@ -6183,7 +6133,9 @@ export default function CustomerDetails() {
                     nextActive={statusDialog.nextActive}
                     customerName={customerName}
                     can={can}
-                    onStep={deactivateCustomerOption}
+                    onStep={(option) => deactivateCustomerOption({
+                        db, companyId: statusDialog.companyId, customerId: statusDialog.customerId, option, user, dataBaseUser,
+                    })}
                     onSave={handleUpdateCustomerStatus}
                     onClose={() => setStatusDialog(null)}
                 />

@@ -666,7 +666,7 @@ test('signed forwarding updates jobs and reconciles receipts behind independent 
     const save = call({ action: 'save', id, techId: 'gabe', vendorId: 'alpha', remember: true, draft: {
       ...draft, subtotal: '83.86', total: '90.61', confirmTotals: true,
       lines: [
-        { ...draft.lines[0], name: 'Corrected invoice description', vendorItemId: 'bleach' },
+        { ...draft.lines[0], name: 'Corrected item name', description: 'Corrected invoice description', vendorItemId: 'bleach' },
         { vendorItemId: 'fitting', sku: 'FITTING', name: 'Added fitting', quantity: '2', price: '2.50', amount: '4.50', uom: 'ea' },
       ],
     } });
@@ -680,18 +680,38 @@ test('signed forwarding updates jobs and reconciles receipts behind independent 
     assert.deepEqual(await receiptCount(), { count: 0 });
     assert.equal((await company.collection('receipts').get()).size, 1);
     const purchases = (await company.collection('purchasedItems').get()).docs.map(doc => doc.data());
-    assert.deepEqual(purchases.map(({ itemId, productId, billingRate, name, price, lineAmountCents }) => (
-      { itemId, productId, billingRate, name, price, lineAmountCents }
+    assert.deepEqual(purchases.map(({ itemId, productId, billingRate, name, description, price, lineAmountCents }) => (
+      { itemId, productId, billingRate, name, description, price, lineAmountCents }
     )), [
-      { itemId: 'bleach', productId: 'bleach-product', billingRate: 600, name: 'Corrected invoice description', price: 496, lineAmountCents: 7936 },
-      { itemId: 'fitting', productId: 'fitting-product', billingRate: 975, name: 'Added fitting', price: 250, lineAmountCents: 450 },
+      { itemId: 'bleach', productId: 'bleach-product', billingRate: 600, name: 'Corrected item name', description: 'Corrected invoice description', price: 496, lineAmountCents: 7936 },
+      { itemId: 'fitting', productId: 'fitting-product', billingRate: 975, name: 'Added fitting', description: 'Added fitting', price: 250, lineAmountCents: 450 },
     ]);
+    await assert.rejects(() => workflows.receipt(call({ action: 'ignore', id })), { code: 'failed-precondition' });
 
     const usage = await workflows.receipt(call({ action: 'aliasUsage', spelling: 'GBAE' }));
     assert.equal(usage.receipts[0].id, concurrent[0].receiptId);
     assert.equal(await deliver(workflows, receipts, invoice('INV4430700'), 'next-alpha'), 204);
     const next = (await workflows.receipt(call({ action: 'list' }))).drafts[0];
     assert.equal(next.technician, 'Gabe Martin');
+
+    const queueAction = (action) => workflows.receipt(call({ action, id: next.id }));
+    const ignoredReceipts = () => workflows.receipt(call({ action: 'list', ignored: true }));
+    const pendingReceipt = await queueAction('detail');
+    assert.deepEqual(await queueAction('ignore'), { ignored: true });
+    assert.deepEqual(await queueAction('ignore'), { ignored: true });
+    assert.deepEqual(await receiptCount(), { count: 0 });
+    assert.equal((await workflows.receipt(call({ action: 'list' }))).drafts.length, 0);
+    assert.deepEqual((await ignoredReceipts()).drafts.map(row => row.id), [next.id]);
+    const ignoredReceipt = await queueAction('detail');
+    assert.equal(ignoredReceipt.body, pendingReceipt.body);
+    assert.equal(ignoredReceipt.maySave, false);
+    await assert.rejects(() => workflows.receipt(call({ ...save.data, id: next.id })), { code: 'failed-precondition' });
+    assert.equal(await deliver(workflows, receipts, invoice('INV4430700'), 'next-alpha'), 204);
+    assert.deepEqual(await receiptCount(), { count: 0 });
+    assert.deepEqual(await queueAction('restore'), { ignored: false });
+    assert.deepEqual(await queueAction('restore'), { ignored: false });
+    assert.deepEqual(await receiptCount(), { count: 1 });
+    assert.equal((await ignoredReceipts()).drafts.length, 0);
 
     await workflows.receipt(call({ action: 'setAlias', spelling: 'GBAE', userId: 'other' }));
     assert.equal((await workflows.receipt(call({ action: 'list' }))).drafts[0].technician, 'Other User');

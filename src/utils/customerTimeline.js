@@ -7,11 +7,13 @@ import {
   orderBy,
   limit,
 } from "firebase/firestore";
+import { readCompanyTodos } from "./companyTodoAccess";
 import { salesCollectionNames } from "./models/Sales";
 import {
   getSuggestedWorkTierLabel,
   normalizeSuggestedWorkTier,
 } from "./models/SuggestedWork";
+import { TODO_STATUS, TODO_STATUS_LABELS } from "./models/TodoItem";
 
 const toDate = (value) => {
   if (!value) return new Date();
@@ -258,16 +260,43 @@ const buildSuggestedWorkEvent = (work) => {
   };
 };
 
-const buildToDoEvent = (toDo) => ({
-  id: `todo-${toDo.id}`,
-  type: "toDo",
-  label: toDo.status === "Finished" ? "Finished Follow-Up" : "Follow-Up",
-  title: toDo.title || "Follow-up",
-  subtitle: compact([toDo.assignedTechName, toDo.status]).join(" • "),
-  detail: toDo.description || "",
-  date: validDate(toDo.dateCreated),
-  target: toDo.linkedJobId ? `/company/jobs/detail/${toDo.linkedJobId}` : "",
-});
+const buildToDoEvent = (toDo) => {
+  const status = String(toDo.status || "").trim();
+  const finished = [TODO_STATUS.done, "finished", "complete", "completed"].includes(status.toLowerCase());
+  const relatedJobId = toDo.relatedEntity?.type === "job" ? toDo.relatedEntity.id : "";
+  const jobId = relatedJobId || toDo.linkedJobId || toDo.jobId;
+
+  return {
+    id: `todo-${toDo.id}`,
+    type: "toDo",
+    label: finished ? "Finished Follow-Up" : "Follow-Up",
+    title: toDo.title || "Follow-up",
+    subtitle: compact([
+      toDo.assignedToName || toDo.assignedTechName,
+      finished ? TODO_STATUS_LABELS[TODO_STATUS.done] : TODO_STATUS_LABELS[status] || status,
+    ]).join(" • "),
+    detail: toDo.description || "",
+    date: validDate(toDo.createdAt || toDo.dateCreated),
+    target: jobId ? `/company/jobs/detail/${jobId}` : "",
+  };
+};
+
+const loadCustomerToDos = async ({ db, companyId, customerId, todoIdentity }) => {
+  if (!todoIdentity?.userId) return [];
+
+  try {
+    const documents = await readCompanyTodos({ db, companyId, ...todoIdentity });
+    return documents
+      .map((item) => ({ ...item.data(), id: item.id }))
+      .filter((toDo) => {
+        const relatedCustomerId = toDo.relatedEntity?.type === "customer" ? toDo.relatedEntity.id : "";
+        return (relatedCustomerId || toDo.linkedCustomerId || toDo.customerId) === customerId;
+      });
+  } catch (error) {
+    console.warn("Unable to load customer timeline to-dos.", error);
+    return [];
+  }
+};
 
 const buildRepairRequestEvent = (request) => ({
   id: `repair-request-${request.id}`,
@@ -354,7 +383,7 @@ const buildSalesPaymentEvent = (payment) => ({
   target: "/company/sales/payments",
 });
 
-export const loadCustomerTimeline = async ({ db, companyId, customerId }) => {
+export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIdentity }) => {
   if (!db || !companyId || !customerId) return [];
 
   const [
@@ -367,7 +396,7 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId }) => {
     outstandingWorkSnap,
     suggestedWorkSnap,
     customerNotesSnap,
-    toDosSnap,
+    toDos,
     repairRequestsSnap,
     homeownerRepairRequestsSnap,
     purchasesSnap,
@@ -385,7 +414,7 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId }) => {
     safeGetDocs(collection(db, "companies", companyId, "customers", customerId, "outstandingWork"), "outstanding work"),
     safeGetDocs(query(collection(db, "companies", companyId, "suggestedWork"), where("customerId", "==", customerId)), "suggested work"),
     safeGetDocs(collection(db, "companies", companyId, "customers", customerId, "notes"), "customer notes"),
-    safeGetDocs(query(collection(db, "companies", companyId, "toDos"), where("linkedCustomerId", "==", customerId)), "to-dos"),
+    loadCustomerToDos({ db, companyId, customerId, todoIdentity }),
     safeGetDocs(query(collection(db, "companies", companyId, "repairRequests"), where("customerId", "==", customerId)), "repair requests"),
     safeGetDocs(query(collection(db, "homeownerRepairRequests"), where("companyId", "==", companyId), where("customerId", "==", customerId)), "homeowner repair requests"),
     safeGetDocs(query(collection(db, "companies", companyId, "purchasedItems"), where("customerId", "==", customerId)), "purchases"),
@@ -408,7 +437,6 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId }) => {
     .filter((item) => item.billingStatus !== "Expired");
   const suggestedWork = suggestedWorkSnap.docs.map((item) => ({ id: item.id, ...item.data() }));
   const customerNotes = customerNotesSnap.docs.map((item) => ({ id: item.id, ...item.data() }));
-  const toDos = toDosSnap.docs.map((item) => ({ id: item.id, ...item.data() }));
   const repairRequestsById = new Map();
   [...repairRequestsSnap.docs, ...homeownerRepairRequestsSnap.docs].forEach((item) => {
     repairRequestsById.set(item.id, { id: item.id, ...item.data() });

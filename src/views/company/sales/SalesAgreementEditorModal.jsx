@@ -1830,7 +1830,7 @@ const SalesAgreementEditorModal = ({
                   setConfirmingDelete(true);
                   setDeleteConfirmation('');
                 }}
-                disabled={!agreement || companyMismatch || deleting || savingEdit || !canDeleteServiceAgreements}
+                disabled={!agreement || String(agreement.status || '').toLowerCase() !== 'draft' || companyMismatch || deleting || savingEdit || !canDeleteServiceAgreements}
                 className="inline-flex items-center justify-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50 sm:mr-auto"
               >
                 <FaTrash className="text-xs" />
@@ -2033,7 +2033,7 @@ const SalesAgreementEditorModal = ({
               <div>
                 <h2 className="text-xl font-bold text-slate-950">Delete Service Agreement</h2>
                 <p className="mt-2 text-sm text-slate-600">
-                  This permanently removes the agreement and any linked billing subscription records.
+                  This permanently removes the unused draft.
                 </p>
               </div>
             </div>

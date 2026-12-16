@@ -2,7 +2,8 @@ import { displayRecordReference } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { collection, doc, getDocs, query, updateDoc, where } from "firebase/firestore";
+import { collection, doc, getDocs, onSnapshot, query, updateDoc, where } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
 import {
   FaArrowLeft,
@@ -12,19 +13,29 @@ import {
   FaPlus,
   FaRoute,
   FaSearch,
+  FaTrash,
   FaUserSlash,
   FaUsers,
 } from "react-icons/fa";
 import toast from "react-hot-toast";
 
 import { Context } from "../../../context/AuthContext";
-import { db } from "../../../utils/config";
+import { db, functions } from "../../../utils/config";
 import { CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { SalesAgreementStatus, salesCollectionNames } from "../../../utils/models/Sales";
 import { filterCustomersByRegionalAccess } from "../../../utils/customerTags";
-import { appConfirm } from "../../../utils/appDialog";
-import { endCustomerPipelineRowsForInactiveCustomer } from "../../../utils/customerPipeline";
+import { appPrompt } from "../../../utils/appDialog";
+import { getCallableAuthPayload } from "../../../utils/callableAuth";
+import {
+  DELETE_SERVICE_AGREEMENTS_PERMISSION_ID,
+  FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
+  MANAGE_CUSTOMER_BILLING_PERMISSION_ID,
+  SERVICE_AGREEMENTS_PERMISSION_ID,
+} from "../../../utils/companyPermissions";
+import { deactivateCustomerOption, notifyCustomerStatusChange } from "../../../utils/customerDeactivation";
+import { AgreementBillingType, getAgreementBillingType } from "../../../utils/sales/agreementRouting";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
+import CustomerStatusDialog from "./CustomerStatusDialog";
 
 const agreementTerminalStatuses = new Set([
   SalesAgreementStatus.canceled,
@@ -116,6 +127,15 @@ const isLiveAgreement = (agreement = {}) => {
   return !agreementTerminalStatuses.has(normalizeStatus(agreement.status));
 };
 
+const agreementLabel = (agreement) => {
+  const createdMillis = toMillis(agreement.createdAt);
+  return [
+    displayRecordReference(agreement, "Service Agreement"),
+    normalizeStatus(agreement.status),
+    createdMillis ? new Date(createdMillis).toLocaleString() : "",
+  ].filter(Boolean).join(" · ");
+};
+
 const isLiveRecurringStop = (stop = {}) => {
   if (!stop.customerId) return false;
   if ((stop.active ?? stop.isActive ?? true) === false) return false;
@@ -134,72 +154,6 @@ const searchableCustomerText = (customer = {}) => [
   customer.id,
 ].filter(Boolean).join(" ").toLowerCase();
 
-const uniqueDocsByPath = (docs) => Array.from(
-  new Map(docs.map((documentSnapshot) => [documentSnapshot.ref.path, documentSnapshot])).values()
-);
-
-const deactivateCustomerRelations = async ({ companyId, customerId }) => {
-  if (!companyId || !customerId) {
-    return { serviceLocations: 0, bodiesOfWater: 0, equipment: 0 };
-  }
-
-  const serviceLocationsSnapshot = await getDocs(query(
-    collection(db, "companies", companyId, "serviceLocations"),
-    where("customerId", "==", customerId)
-  ));
-  const serviceLocationDocs = serviceLocationsSnapshot.docs;
-  const serviceLocationIds = serviceLocationDocs.map((locationDoc) => locationDoc.id);
-
-  const [bodiesByCustomerSnapshot, equipmentByCustomerSnapshot] = await Promise.all([
-    getDocs(query(
-      collection(db, "companies", companyId, "bodiesOfWater"),
-      where("customerId", "==", customerId)
-    )),
-    getDocs(query(
-      collection(db, "companies", companyId, "equipment"),
-      where("customerId", "==", customerId)
-    )),
-  ]);
-
-  const [bodiesByLocationSnapshots, equipmentByLocationSnapshots] = await Promise.all([
-    Promise.all(serviceLocationIds.map((locationId) => getDocs(query(
-      collection(db, "companies", companyId, "bodiesOfWater"),
-      where("serviceLocationId", "==", locationId)
-    )))),
-    Promise.all(serviceLocationIds.map((locationId) => getDocs(query(
-      collection(db, "companies", companyId, "equipment"),
-      where("serviceLocationId", "==", locationId)
-    )))),
-  ]);
-
-  const bodyOfWaterDocs = uniqueDocsByPath([
-    ...bodiesByCustomerSnapshot.docs,
-    ...bodiesByLocationSnapshots.flatMap((snapshot) => snapshot.docs),
-  ]);
-  const bodyOfWaterIds = bodyOfWaterDocs.map((bodyDoc) => bodyDoc.id);
-  const equipmentByBodyOfWaterSnapshots = await Promise.all(bodyOfWaterIds.map((bodyOfWaterId) => getDocs(query(
-    collection(db, "companies", companyId, "equipment"),
-    where("bodyOfWaterId", "==", bodyOfWaterId)
-  ))));
-  const equipmentDocs = uniqueDocsByPath([
-    ...equipmentByCustomerSnapshot.docs,
-    ...equipmentByLocationSnapshots.flatMap((snapshot) => snapshot.docs),
-    ...equipmentByBodyOfWaterSnapshots.flatMap((snapshot) => snapshot.docs),
-  ]);
-
-  await Promise.all([
-    ...serviceLocationDocs.map((locationDoc) => updateDoc(locationDoc.ref, { isActive: false, active: false })),
-    ...bodyOfWaterDocs.map((bodyDoc) => updateDoc(bodyDoc.ref, { isActive: false, active: false })),
-    ...equipmentDocs.map((equipmentDoc) => updateDoc(equipmentDoc.ref, { isActive: false, active: false })),
-  ]);
-
-  return {
-    serviceLocations: serviceLocationDocs.length,
-    bodiesOfWater: bodyOfWaterDocs.length,
-    equipment: equipmentDocs.length,
-  };
-};
-
 const ActiveCustomersWithoutCoverage = ({ mode = "serviceAgreements" }) => {
   const {
     recentlySelectedCompany,
@@ -215,6 +169,14 @@ const ActiveCustomersWithoutCoverage = ({ mode = "serviceAgreements" }) => {
   const { can, requirePermission } = useCompanyPermissions();
   const config = pageConfig[mode] || pageConfig.serviceAgreements;
   const CoverageIcon = config.icon;
+  const useCustomerActionsMenu = mode === "recurringServiceStops";
+  const canManageBilling = can(MANAGE_CUSTOMER_BILLING_PERMISSION_ID);
+  const canDeleteServiceAgreements = canManageBilling || can(DELETE_SERVICE_AGREEMENTS_PERMISSION_ID);
+  const canReadServiceAgreements = canManageBilling
+    || can(SERVICE_AGREEMENTS_PERMISSION_ID)
+    || can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID)
+    || can("400");
+  const showAgreementActions = useCustomerActionsMenu && canDeleteServiceAgreements && canReadServiceAgreements;
   const customerAreaFilteringEnabled = featureFlagsLoaded && isFeatureEnabled(CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID);
 
   const [customers, setCustomers] = useState([]);
@@ -223,7 +185,10 @@ const ActiveCustomersWithoutCoverage = ({ mode = "serviceAgreements" }) => {
   const [searchTerm, setSearchTerm] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [deactivatingCustomerId, setDeactivatingCustomerId] = useState("");
+  const [statusDialog, setStatusDialog] = useState(null);
+  const [coverageRevision, setCoverageRevision] = useState(0);
+  const [agreementActions, setAgreementActions] = useState(null);
+  const [deletingAgreementFor, setDeletingAgreementFor] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -286,7 +251,32 @@ const ActiveCustomersWithoutCoverage = ({ mode = "serviceAgreements" }) => {
     return () => {
       cancelled = true;
     };
-  }, [config.title, mode, recentlySelectedCompany]);
+  }, [config.title, coverageRevision, mode, recentlySelectedCompany]);
+
+  useEffect(() => {
+    if (!showAgreementActions || !recentlySelectedCompany) return undefined;
+
+    const agreementQuery = query(
+      collection(db, salesCollectionNames.agreements),
+      where("companyId", "==", recentlySelectedCompany)
+    );
+    return onSnapshot(agreementQuery, (snapshot) => {
+      const byCustomer = new Map();
+      snapshot.docs.forEach((agreementDoc) => {
+        const agreement = { ...agreementDoc.data(), id: agreementDoc.id };
+        if (!agreement.customerId || getAgreementBillingType(agreement) !== AgreementBillingType.recurring) return;
+
+        const agreements = byCustomer.get(agreement.customerId) || [];
+        agreements.push(agreement);
+        byCustomer.set(agreement.customerId, agreements);
+      });
+      setAgreementActions({ companyId: recentlySelectedCompany, byCustomer });
+    }, (loadError) => {
+      console.error("Unable to load agreements for customer actions", loadError);
+      setAgreementActions(null);
+      toast.error(userFacingErrorMessage(loadError, "Unable to load service agreement actions."));
+    });
+  }, [recentlySelectedCompany, showAgreementActions]);
 
   const visibleCustomers = useMemo(
     () => filterCustomersByRegionalAccess(customers, {
@@ -311,48 +301,61 @@ const ActiveCustomersWithoutCoverage = ({ mode = "serviceAgreements" }) => {
   }, [missingCustomers, searchTerm]);
 
   const coveredVisibleCount = visibleCustomers.length - missingCustomers.length;
-  const useCustomerActionsMenu = mode === "recurringServiceStops";
+  const agreementsByCustomer = showAgreementActions && agreementActions && agreementActions.companyId === recentlySelectedCompany
+    ? agreementActions.byCustomer
+    : null;
 
-  const handleMakeInactive = async (customer) => {
+  const handleDeleteAgreement = async (customer, agreement) => {
+    if (!showAgreementActions || deletingAgreementFor || agreement.companyId !== recentlySelectedCompany || normalizeStatus(agreement.status) !== "draft") return;
+
+    setDeletingAgreementFor(customer.id);
+    try {
+      const confirmation = await appPrompt({
+        title: "Delete Service Agreement",
+        message: `Permanently delete ${agreementLabel(agreement)} for ${customerDisplayName(customer)}?`,
+        confirmLabel: "Delete Agreement",
+        requireText: "DELETE",
+        variant: "danger",
+      });
+      if (confirmation?.trim() !== "DELETE") return;
+
+      const deleteAgreement = httpsCallable(functions, "deleteSalesAgreement");
+      const authPayload = await getCallableAuthPayload();
+      const { data } = await deleteAgreement({
+        ...authPayload,
+        agreementId: agreement.id,
+        companyId: recentlySelectedCompany,
+      });
+      toast.success(data?.deletedBillingSubscriptionIds?.length
+        ? "Service agreement and billing subscription deleted."
+        : "Service agreement deleted.");
+    } catch (deleteError) {
+      console.error("Unable to delete service agreement", deleteError);
+      toast.error(userFacingErrorMessage(deleteError, deleteError.message || "Failed to delete service agreement."));
+    } finally {
+      setDeletingAgreementFor("");
+    }
+  };
+
+  const openStatusDialog = (customer) => {
     if (!requirePermission("14", "update customers")) return;
     if (!recentlySelectedCompany || !customer?.id) return;
 
-    const confirmed = await appConfirm({
-      title: "Make Customer Inactive",
-      message: `Are you sure you want to mark ${customerDisplayName(customer)} as inactive? This will not delete their data. Linked service locations, bodies of water, and equipment will also be marked inactive.`,
-      confirmLabel: "Make Inactive",
-      cancelLabel: "Cancel",
-      tone: "warning",
+    setStatusDialog({
+      companyId: recentlySelectedCompany,
+      customerId: customer.id,
+      customerName: customerDisplayName(customer),
     });
+  };
 
-    if (!confirmed) return;
+  const saveInactiveCustomer = async (results) => {
+    if (!requirePermission("14", "update customers")) throw new Error("Update Customers permission is required.");
 
-    setDeactivatingCustomerId(customer.id);
-
-    try {
-      const customerRef = doc(db, "companies", recentlySelectedCompany, "customers", customer.id);
-      await updateDoc(customerRef, { active: false, isActive: false });
-
-      const inactiveCascadeCounts = await deactivateCustomerRelations({
-        companyId: recentlySelectedCompany,
-        customerId: customer.id,
-      });
-      const pipelineRowsEnded = await endCustomerPipelineRowsForInactiveCustomer({
-        companyId: recentlySelectedCompany,
-        customerId: customer.id,
-        reason: "Customer marked inactive",
-        actorId: user?.uid || "",
-        actorName: `${dataBaseUser?.firstName || ""} ${dataBaseUser?.lastName || ""}`.trim() || user?.displayName || user?.email || "",
-      });
-
-      setCustomers((currentCustomers) => currentCustomers.filter((row) => row.id !== customer.id));
-      toast.success(`Customer marked inactive. ${inactiveCascadeCounts.serviceLocations} service locations, ${inactiveCascadeCounts.bodiesOfWater} bodies of water, ${inactiveCascadeCounts.equipment} equipment records, and ${pipelineRowsEnded} pipeline row(s) were ended.`);
-    } catch (statusError) {
-      console.error("Failed to update customer status.", statusError);
-      toast.error(userFacingErrorMessage(statusError, "Failed to update customer status."));
-    } finally {
-      setDeactivatingCustomerId("");
-    }
+    const { companyId, customerId } = statusDialog;
+    await updateDoc(doc(db, "companies", companyId, "customers", customerId), { active: false, isActive: false });
+    notifyCustomerStatusChange(false, results);
+    setStatusDialog((current) => current === statusDialog ? null : current);
+    setCoverageRevision((revision) => revision + 1);
   };
 
   return (
@@ -454,8 +457,11 @@ const ActiveCustomersWithoutCoverage = ({ mode = "serviceAgreements" }) => {
                             actionLabel={config.actionLabel}
                             actionTo={config.actionTo(customer.id)}
                             canMakeInactive={can("14")}
-                            deactivating={deactivatingCustomerId === customer.id}
-                            onMakeInactive={() => handleMakeInactive(customer)}
+                            onMakeInactive={() => openStatusDialog(customer)}
+                            agreements={agreementsByCustomer?.get(customer.id) || []}
+                            deletingAgreement={deletingAgreementFor === customer.id}
+                            deleteDisabled={Boolean(deletingAgreementFor)}
+                            onDeleteAgreement={(agreement) => handleDeleteAgreement(customer, agreement)}
                           />
                         ) : (
                           <div className="flex flex-wrap justify-end gap-2">
@@ -484,6 +490,19 @@ const ActiveCustomersWithoutCoverage = ({ mode = "serviceAgreements" }) => {
           </div>
         </section>
       </div>
+      {useCustomerActionsMenu && statusDialog && statusDialog.companyId === recentlySelectedCompany && (
+        <CustomerStatusDialog
+          key={`${statusDialog.companyId}/${statusDialog.customerId}`}
+          nextActive={false}
+          customerName={statusDialog.customerName}
+          can={can}
+          onStep={(option) => deactivateCustomerOption({
+            db, companyId: statusDialog.companyId, customerId: statusDialog.customerId, option, user, dataBaseUser,
+          })}
+          onSave={saveInactiveCustomer}
+          onClose={() => setStatusDialog(null)}
+        />
+      )}
     </div>
   );
 };
@@ -495,20 +514,26 @@ const CustomerActionsMenu = ({
   actionLabel,
   actionTo,
   canMakeInactive,
-  deactivating,
   onMakeInactive,
+  agreements,
+  deletingAgreement,
+  deleteDisabled,
+  onDeleteAgreement,
 }) => (
   <div className="flex justify-end">
     <Menu as="div" className="relative inline-block text-left">
       <MenuButton
         className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
-        disabled={deactivating}
+        disabled={deletingAgreement}
         title={`Actions for ${customerDisplayName(customer)}`}
       >
         Actions
         <FaChevronDown className="text-[10px]" aria-hidden="true" />
       </MenuButton>
-      <MenuItems className="absolute right-0 z-30 mt-2 w-56 origin-top-right overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg focus:outline-none">
+      <MenuItems
+        anchor={{ to: "bottom end", gap: 8, padding: 8 }}
+        className="z-30 w-56 origin-top-right overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg focus:outline-none"
+      >
         <MenuItem>
           <Link
             to={`/company/customers/details/${customer.id}`}
@@ -528,18 +553,42 @@ const CustomerActionsMenu = ({
           </Link>
         </MenuItem>
         {canMakeInactive && (
-          <MenuItem disabled={deactivating}>
+          <MenuItem>
             <button
               type="button"
               onClick={onMakeInactive}
-              disabled={deactivating}
-              className={`${menuItemClassName} text-amber-700 hover:bg-amber-50 data-[focus]:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60`}
+              className={`${menuItemClassName} text-amber-700 hover:bg-amber-50 data-[focus]:bg-amber-50`}
             >
               <FaUserSlash className="text-[10px]" aria-hidden="true" />
-              {deactivating ? "Making inactive..." : "Make Inactive"}
+              Make Inactive
             </button>
           </MenuItem>
         )}
+        {agreements.map((agreement) => normalizeStatus(agreement.status) !== "draft" ? (
+          <MenuItem key={agreement.id}>
+            <Link to={`/company/sales/agreements/${encodeURIComponent(agreement.id)}`} className={`${menuItemClassName} text-slate-700 hover:bg-slate-50`}>
+              <FaExternalLinkAlt className="shrink-0 text-[10px]" aria-hidden="true" />
+              <span>Manage {agreementLabel(agreement)}</span>
+            </Link>
+          </MenuItem>
+        ) : (
+          <MenuItem key={agreement.id} disabled={deleteDisabled}>
+            <button
+              type="button"
+              onClick={() => onDeleteAgreement(agreement)}
+              disabled={deleteDisabled}
+              className={`${menuItemClassName} text-rose-700 hover:bg-rose-50 data-[focus]:bg-rose-50 disabled:opacity-60`}
+            >
+              <FaTrash className="shrink-0 text-[10px]" aria-hidden="true" />
+              <span>
+                Delete Service Agreement
+                {agreements.length > 1 && (
+                  <span className="block font-normal text-slate-600">{agreementLabel(agreement)}</span>
+                )}
+              </span>
+            </button>
+          </MenuItem>
+        ))}
       </MenuItems>
     </Menu>
   </div>
