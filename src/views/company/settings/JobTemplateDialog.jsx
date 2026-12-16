@@ -5,7 +5,8 @@ import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import Select from "react-select";
 import { ISSUE_PRIORITY_OPTIONS } from "../../../utils/models/JobPlan";
 import { JOB_TASK_TYPE_NAMES } from "../../../utils/jobTaskTypes";
-import { jobLaborTotals } from "../../../utils/jobScopePricing";
+import { jobTemplateSubtotalCents, templateDiscountDraft, templateDiscountPreviewCents } from "../../../utils/jobTemplateDiscount";
+import JobTemplateDiscountFields from "./JobTemplateDiscountFields";
 import {
   addServiceToTemplateDraft, emptyJobTemplateScope, newTemplateTask, newTemplateVisit,
   removeTemplateDraftItem, templateDraftProduct,
@@ -38,9 +39,9 @@ export default function JobTemplateDialog({ mode, form, setForm, services, produ
   const taskChoices = (selected, onChange) => scope.tasks.length ? <div className="mt-2 flex flex-wrap gap-2">{scope.tasks.map((task) => <label key={task.id} className="flex items-center gap-2 rounded-md bg-slate-50 px-2 py-1 text-xs text-slate-700">
     <input type="checkbox" checked={selected.includes(task.id)} onChange={(event) => onChange(event.target.checked ? [...selected, task.id] : selected.filter((value) => value !== task.id))} />{task.name || "Unnamed task"}
   </label>)}</div> : <p className="text-xs text-slate-500">Add tasks above to include them in this visit.</p>;
-  const labor = jobLaborTotals(scope);
-  const price = labor.priceCents + scope.shoppingItems.reduce((total, item) => total + Number(item.quantity || 0) * item.plannedUnitPriceCents, 0);
-  const hasScopePrice = scope.laborLineItems.length || price !== 0;
+  const subtotalCents = jobTemplateSubtotalCents(scope, amount(form.defaultRate));
+  const discount = form.discount || templateDiscountDraft();
+  const discountCents = templateDiscountPreviewCents(discount, subtotalCents);
 
   return <Dialog open onClose={() => !busy && onClose()} className="job-template-theme relative z-50">
     <div className="fixed inset-0 bg-slate-950/60" aria-hidden="true" />
@@ -109,6 +110,10 @@ export default function JobTemplateDialog({ mode, form, setForm, services, produ
                   onChange={(product) => setScope((current) => ({ ...current, shoppingItems: [...current.shoppingItems, templateDraftProduct(product)] }))} menuPosition="fixed" styles={{ menuPortal: (base) => ({ ...base, zIndex: 70 }) }} />
                 {scope.shoppingItems.map((product, index) => <div key={product.id} className="flex flex-wrap items-center gap-3 rounded-lg bg-slate-50 p-3"><div className="min-w-32 flex-1"><p className="text-sm font-semibold">{product.name}</p><p className="text-xs text-slate-500">{money(product.plannedUnitPriceCents)} each</p></div><div className="w-24"><Field label={`Product ${index + 1} quantity`}><input type="number" min="0.01" step="any" value={product.quantity} onChange={(event) => updateItem("shoppingItems", product.id, { quantity: event.target.value })} className={input} /></Field></div>{removeButton("shoppingItems", product)}</div>)}
               </ScopeSection>
+              <ScopeSection title="Discount" helper={`Apply to the ${money(subtotalCents)} subtotal.`}>
+                <JobTemplateDiscountFields draft={discount} onChange={(value) => updateForm("discount", value)} subtotalCents={subtotalCents} />
+                {discountCents > 0 && <p className="text-sm font-semibold text-slate-700">Discount {money(-discountCents)}</p>}
+              </ScopeSection>
             </>}
 
             <section className="space-y-3 rounded-xl border border-slate-200 p-4">
@@ -121,7 +126,7 @@ export default function JobTemplateDialog({ mode, form, setForm, services, produ
           </fieldset>
           {(draftError || error) && <p role="alert" className="shrink-0 border-t border-red-200 bg-red-50 px-5 py-3 text-sm text-red-700">{draftError || error}</p>}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:px-6">
-            {isCreate ? <div className="text-sm"><p className="font-semibold text-slate-900">Template price: {money(hasScopePrice ? price : amount(form.defaultRate))}</p><p className="text-xs text-slate-500">{scope.laborLineItems.length} services · {scope.tasks.length} tasks · {scope.plannedServiceStops.length} visits · {scope.shoppingItems.length} products</p></div> : <button type="button" disabled={busy} onClick={onDelete} className="text-sm font-semibold text-red-700">Delete Template</button>}
+            {isCreate ? <div className="text-sm"><p className="font-semibold text-slate-900">Template price: {money(subtotalCents - discountCents)}</p><p className="text-xs text-slate-500">{scope.laborLineItems.length} services · {scope.tasks.length} tasks · {scope.plannedServiceStops.length} visits · {scope.shoppingItems.length} products</p></div> : <button type="button" disabled={busy} onClick={onDelete} className="text-sm font-semibold text-red-700">Delete Template</button>}
             <div className="flex gap-2"><button type="button" disabled={busy} onClick={onClose} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">Cancel</button><button type="submit" disabled={busy} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">{saving ? "Saving…" : isCreate ? "Create Template" : "Save Template"}</button></div>
           </div>
         </form>

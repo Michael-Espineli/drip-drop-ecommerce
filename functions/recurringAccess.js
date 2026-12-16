@@ -47,7 +47,10 @@ function recurringChecklist(value) {
     if (!name || !type || !Number.isSafeInteger(estimatedTime) || estimatedTime < 0) {
       fail('invalid-argument', 'Each custom task needs a name, type and valid estimated minutes.');
     }
-    return { name, description, type, estimatedTime };
+    const rawBodyId = task.bodyOfWaterId ?? '';
+    if (typeof rawBodyId !== 'string') fail('invalid-argument', 'Select a valid body of water.');
+    const bodyOfWaterId = identifier(rawBodyId, 'Body of water', false);
+    return { name, description, type, estimatedTime, bodyOfWaterId };
   });
   return { taskGroupId, customTasks };
 }
@@ -202,6 +205,15 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
         if (action === 'create' && payload.checklist !== undefined) clean.checklist = recurringChecklist(payload.checklist);
         const explicitSeed = action === 'create' && (clean.destinationRouteId || payload.syncRoute === false || clean.checklist);
         const stop = await template(companyId, record(payload.recurringServiceStop), action === 'create', actor, explicitSeed);
+        if (clean.checklist) {
+          const bodyIds = new Set(clean.checklist.customTasks.map(task => task.bodyOfWaterId).filter(Boolean));
+          await Promise.all([...bodyIds].map(async id => {
+            const body = await owned(companyId, 'bodiesOfWater', id);
+            if (body.serviceLocationId !== stop.data.serviceLocationId) {
+              fail('failed-precondition', 'Select a body of water at this service location.');
+            }
+          }));
+        }
         clean.recurringServiceStop = stop.data;
         if (clean.destinationRouteId) clean.technicianDocumentId = stop.technicianDocumentId;
         Object.assign(clean, pick(payload, ['syncRoute', 'futureServiceStopsStartAt']));

@@ -4,7 +4,7 @@ export const MESSAGES_PERMISSION_ID = "302";
 export const TODO_LIST_PERMISSION_ID = "312";
 export const PUBLIC_PAGE_PERMISSION_ID = "640";
 export const COMPANY_WIDE_MESSAGES_PERMISSION_ID = "300";
-export const TODO_ALL_BOARDS_PERMISSION_ID = "310";
+export const MANAGE_TODO_BOARDS_PERMISSION_ID = "310";
 export const FINISHED_JOBS_PERMISSION_ID = "410";
 export const ESTIMATES_PERMISSION_ID = "620";
 export const MANAGE_CUSTOMER_BILLING_PERMISSION_ID = "404";
@@ -48,7 +48,7 @@ const webImplementedPermissionIds = new Set([
   MANAGE_CUSTOMER_BILLING_PERMISSION_ID,
   "0", "10", "12", "14", "16", JOBS_PERMISSION_ID, CREATE_JOBS_PERMISSION_ID, SCHEDULE_TEMPLATE_WORK_ORDERS_PERMISSION_ID, UPDATE_JOBS_PERMISSION_ID, "26", CREATE_CUSTOM_WORK_ORDERS_FOR_SELF_PERMISSION_ID, EDIT_TEMPLATE_WORK_ORDERS_PERMISSION_ID, CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID, "30", CREATE_CUSTOM_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID, "32", "34", "36",
   "40", "42", "44", "50", "52", "54", "60", "62", "64", "66", FIELD_JOB_ESTIMATE_PLAN_PERMISSION_ID, FIELD_JOB_ESTIMATE_SEND_PERMISSION_ID,
-  "210", "230", "232", "234", "236", "240", "242", "244", "246", "260", "262", "264", "280", "290", "292", "294", "296", COMPANY_WIDE_MESSAGES_PERMISSION_ID, TODO_ALL_BOARDS_PERMISSION_ID, OFFERED_WORK_PERMISSION_ID, CREATE_OFFERED_WORK_PERMISSION_ID, UPDATE_OFFERED_WORK_PERMISSION_ID, SPLIT_OFFERED_WORK_PERMISSION_ID, INCENTIVIZE_OFFERED_WORK_PERMISSION_ID, APPROVE_OFFERED_WORK_PERMISSION_ID, VIEW_ALL_OFFERED_WORK_PERMISSION_ID, ACCEPT_OFFERED_WORK_PERMISSION_ID, "400", FINISHED_JOBS_PERMISSION_ID, "420", "424",
+  "210", "230", "232", "234", "236", "240", "242", "244", "246", "260", "262", "264", "280", "290", "292", "294", "296", COMPANY_WIDE_MESSAGES_PERMISSION_ID, MANAGE_TODO_BOARDS_PERMISSION_ID, OFFERED_WORK_PERMISSION_ID, CREATE_OFFERED_WORK_PERMISSION_ID, UPDATE_OFFERED_WORK_PERMISSION_ID, SPLIT_OFFERED_WORK_PERMISSION_ID, INCENTIVIZE_OFFERED_WORK_PERMISSION_ID, APPROVE_OFFERED_WORK_PERMISSION_ID, VIEW_ALL_OFFERED_WORK_PERMISSION_ID, ACCEPT_OFFERED_WORK_PERMISSION_ID, "400", FINISHED_JOBS_PERMISSION_ID, "420", "424",
   SERVICE_AGREEMENTS_PERMISSION_ID, CREATE_SERVICE_AGREEMENTS_PERMISSION_ID, UPDATE_SERVICE_AGREEMENTS_PERMISSION_ID, DELETE_SERVICE_AGREEMENTS_PERMISSION_ID, SEND_SERVICE_AGREEMENTS_PERMISSION_ID,
   "600", "610", "612", "614", "620", "622", FIELD_INITIAL_SURVEY_PRICE_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID, "630", "632", "634", "800", "810", "820", "822", "824", "826", "830",
   "840", "850", "852", "854", "856", "860", "864", "870", "880", "882", "884", "886", "890", "900", "910"
@@ -127,7 +127,7 @@ const permissionCatalog = [
   { id: MESSAGES_PERMISSION_ID, name: "View Messages", description: "Open company conversations you participate in.", category: "Management", ios: true, web: true },
   { id: TODO_LIST_PERMISSION_ID, name: "View Todo List", description: "Open your assigned tasks and shared todo boards.", category: "Management", ios: true, web: true },
   { id: COMPANY_WIDE_MESSAGES_PERMISSION_ID, name: "View Other Messages", description: "Can view company and customer conversations they are not directly included in.", category: "Management", ios: true, web: false },
-  { id: TODO_ALL_BOARDS_PERMISSION_ID, name: "View All Todo Boards", description: "Can view every todo board and todo task, even when not assigned or listed as a board member.", category: "Management", ios: false, web: false },
+  { id: MANAGE_TODO_BOARDS_PERMISSION_ID, name: "Manage Todo Boards", description: "Can manage membership and settings for todo boards they belong to.", category: "Management", ios: false, web: true },
   { id: OFFERED_WORK_PERMISSION_ID, name: "Offered Work", description: "Can open the offered work board.", category: "Management", ios: false, web: false },
   { id: CREATE_OFFERED_WORK_PERMISSION_ID, name: "Create Offered Work", description: "Can offer their own routes, route stops, or one-off work to a board or direct technician.", category: "Management", ios: false, web: false },
   { id: UPDATE_OFFERED_WORK_PERMISSION_ID, name: "Update Offered Work", description: "Can post work on behalf of another technician and manage work offer details.", category: "Management", ios: false, web: false },

@@ -1,5 +1,5 @@
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
-import { fetchRecurringTaskGroupOptions, fetchTaskGroupTasks } from './recurringServiceStopTasks';
+import { fetchRecurringTaskGroupOptions, fetchTaskGroupTasks, loadRecurringServiceStopTasks } from './recurringServiceStopTasks';
 
 jest.mock('firebase/firestore', () => ({
   collection: jest.fn((...args) => args.filter(arg => typeof arg === 'string').join('/')),
@@ -50,4 +50,15 @@ test('missing company or group does not read Firebase', async () => {
   expect(await fetchRecurringTaskGroupOptions({ db, companyId: '' })).toEqual([]);
   expect(await fetchTaskGroupTasks({ db, companyId: 'company', taskGroup: null })).toEqual([]);
   expect(getDocs).not.toHaveBeenCalled(); expect(getDoc).not.toHaveBeenCalled();
+});
+
+test('a scoped recurring checklist keeps legacy location tasks visible and uses canonical identity', async () => {
+  getDocs.mockResolvedValue({ docs: [snapshot('spa-skim', { id: 'old-id', name: 'Skim', bodyOfWaterId: 'spa' })] });
+  expect(await loadRecurringServiceStopTasks({
+    db, companyId: 'company', recurringServiceStopId: 'recurring',
+    recurringServiceStop: { tasks: [{ id: 'gate', name: 'Lock gate' }, { id: 'spa-skim', name: 'Old duplicate' }] },
+  })).toEqual([
+    { id: 'spa-skim', name: 'Skim', bodyOfWaterId: 'spa' },
+    { id: 'gate', name: 'Lock gate' },
+  ]);
 });

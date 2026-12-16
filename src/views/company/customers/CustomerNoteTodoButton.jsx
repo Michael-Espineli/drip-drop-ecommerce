@@ -5,11 +5,10 @@ import toast from 'react-hot-toast';
 import { v4 as uuidv4 } from 'uuid';
 import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 import { Context } from '../../../context/AuthContext';
-import { TODO_ALL_BOARDS_PERMISSION_ID } from '../../../utils/companyPermissions';
 import { companyTodoBoardSources } from '../../../utils/companyTodoAccess';
 import { isActiveCompanyUser, sortCompanyUsersByName } from '../../../utils/companyUsers';
 import { buildCustomerNote, customerNoteId } from '../../../utils/customerNotes';
-import { TODO_LIST_FEATURE_FLAG_ID, TODO_SCOPE, todoBoardVisibleToUser, todoIsMine } from '../../../utils/models/TodoItem';
+import { TODO_LIST_FEATURE_FLAG_ID, TODO_SCOPE } from '../../../utils/models/TodoItem';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import TodoCreateFields from '../todo/TodoCreateFields';
 import {
@@ -20,9 +19,9 @@ import {
   todoCompanyUserOption,
 } from '../todo/todoCreation';
 
-function CustomerNoteTodoDialog({ db, draft, companyUserId, companyUserDocId, canViewAllBoards, canViewTeam, onClose, onSaved }) {
+function CustomerNoteTodoDialog({ db, draft, companyUserId, companyUserDocId, canViewTeam, onClose, onSaved }) {
   const { companyId, customerId, customerName, bodyOfWaterName, text, userId, authorName } = draft;
-  const [ids] = useState(() => ({ note: customerNoteId(), todo: `todo_${uuidv4()}`, alert: `alert_${uuidv4()}` }));
+  const [ids] = useState(() => ({ note: customerNoteId(), todo: `todo_${uuidv4()}` }));
   const [form, setForm] = useState(() => ({
     ...emptyTodoFields(),
     title: `Follow up with ${customerName || 'customer'}`,
@@ -37,7 +36,7 @@ function CustomerNoteTodoDialog({ db, draft, companyUserId, companyUserDocId, ca
     let active = true;
 
     const loadOptions = async () => {
-      const boardSources = companyTodoBoardSources({ db, companyId, userId, companyUserId, companyUserDocId, includeAll: canViewAllBoards });
+      const boardSources = companyTodoBoardSources({ db, companyId, userId, companyUserId, companyUserDocId });
       const [usersResult, ...boardResults] = await Promise.allSettled([
         canViewTeam ? getDocs(collection(db, 'companies', companyId, 'companyUsers')) : { docs: [] },
         ...boardSources.map(([, source]) => getDocs(source)),
@@ -62,7 +61,7 @@ function CustomerNoteTodoDialog({ db, draft, companyUserId, companyUserDocId, ca
 
     loadOptions();
     return () => { active = false; };
-  }, [canViewAllBoards, canViewTeam, companyId, companyUserId, companyUserDocId, db, userId]);
+  }, [canViewTeam, companyId, companyUserId, companyUserDocId, db, userId]);
 
   const updateForm = (field, value) => {
     setError('');
@@ -93,9 +92,8 @@ function CustomerNoteTodoDialog({ db, draft, companyUserId, companyUserDocId, ca
       return;
     }
 
-    const { todo, alert } = buildTodoCreation({
+    const todo = buildTodoCreation({
       todoId: ids.todo,
-      alertId: ids.alert,
       companyId,
       form,
       details,
@@ -103,11 +101,6 @@ function CustomerNoteTodoDialog({ db, draft, companyUserId, companyUserDocId, ca
       createdByUserId: userId,
       createdByName: authorName,
     });
-    const memberIds = [userId, companyUserId, companyUserDocId];
-    if (!canViewAllBoards && !todoIsMine(todo, memberIds) && !(selectedBoard && todoBoardVisibleToUser(selectedBoard, memberIds))) {
-      setError('Assign the to-do to yourself or choose a board you belong to.');
-      return;
-    }
 
     savingRef.current = true;
     setSaving(true);
@@ -117,7 +110,6 @@ function CustomerNoteTodoDialog({ db, draft, companyUserId, companyUserDocId, ca
       const note = buildCustomerNote({ ...draft, audience: 'office' }, ids.note);
       batch.set(doc(db, 'companies', companyId, 'customers', customerId, 'notes', note.id), note.payload);
       batch.set(doc(db, 'companies', companyId, 'todoItems', todo.id), todo);
-      if (alert) batch.set(doc(db, 'companies', companyId, 'alerts', alert.id), alert);
       await batch.commit();
     } catch (saveError) {
       console.error('Failed to save office note and to-do:', saveError);
@@ -206,7 +198,6 @@ export default function CustomerNoteTodoButton({ db, draft, disabled, onSaved })
           draft={confirmedDraft}
           companyUserId={companyUserAccess?.companyUserId}
           companyUserDocId={companyUserAccess?.companyUserDocId}
-          canViewAllBoards={hasCompanyPermission(TODO_ALL_BOARDS_PERMISSION_ID)}
           canViewTeam={hasCompanyPermission('260')}
           onClose={() => setConfirmedDraft(null)}
           onSaved={onSaved}

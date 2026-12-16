@@ -13,6 +13,8 @@ function client(uid, token = {}) {
   clients.push({ app, store }); return store;
 }
 const empty = client('empty'), tech = client('tech'), crud = client('crud'), creator = client('creator'), editor = client('editor'), owner = client('owner'), platform = client('platform', { admin: true }), revoked = client('revoked'), outsider = client('outsider'), reader = client('reader'), author = client('author');
+const stopEditor = client('stop-editor');
+const superMaster = client('yRV5Ie18rrUSxT6UkWctPc99lMJ2');
 const p = 'companies/company/';
 const seeded = (async () => {
   const records = {
@@ -25,6 +27,7 @@ const seeded = (async () => {
     [p + 'serviceStops/own']: { techId: 'tech', operationStatus: 'Not Finished' },
     [p + 'serviceStops/other']: { techId: 'other', operationStatus: 'Not Finished' },
     [p + 'serviceStops/own/tasks/task']: { workerId: 'tech', status: 'Scheduled' },
+    [p + 'recurringServiceStop/checklist']: { serviceLocationId: 'site' },
     [p + 'technicianRates/other']: { technicianId: 'other', amountCents: 1000 },
     [p + 'technicianPayLineItems/own']: { technicianId: 'tech', totalAmountCents: 5000 },
     [p + 'technicianPayLineItems/other']: { technicianId: 'other', totalAmountCents: 1000 },
@@ -34,17 +37,16 @@ const seeded = (async () => {
     [p + 'roles/1']: { name: 'Owner', permissionIdList: [] },
     [p + 'todoItems/own']: { assignedToUserId: 'tech', name: 'Own task' },
     [p + 'todoItems/other']: { assignedToUserId: 'other', name: 'Other task' },
-    [p + 'todoBoards/dispatch']: { memberCompanyUserDocIds: ['tech-doc'], name: 'Dispatch' },
+    [p + 'todoBoards/dispatch']: { memberCompanyUserDocIds: ['tech-doc'], memberUserIds: ['owner', 'author'], name: 'Dispatch' },
     [p + 'todoBoards/private']: { memberUserIds: ['other'], name: 'Private board' },
-    [p + 'todoItems/dispatch']: { boardId: 'dispatch', assignedToUserId: 'other' },
+    [p + 'todoItems/dispatch']: { boardId: 'dispatch', boardShared: true, scope: 'team', assignedToUserId: '', assignedByUserId: '', createdByUserId: 'owner' },
     [p + 'todoItems/private']: { boardId: 'private', boardMemberUserIds: ['tech'], assignedToUserId: 'other' },
-    [p + 'todoItems/private-assigned']: { boardId: 'private', assignedToCompanyUserDocId: 'tech-doc' },
-    [p + 'todoItems/legacy-assigned']: { assignedTechId: 'tech-company', boardId: 'deleted-board' },
-    [p + 'todoItems/legacy-personal']: { scope: 'me', createdByUserId: 'tech' },
+    [p + 'todoItems/private-assigned']: { boardId: 'private', assignedToUserId: 'tech-doc', assignedByUserId: 'author', boardShared: false },
+    [p + 'todoItems/private-on-dispatch']: { boardId: 'dispatch', assignedToUserId: 'other', assignedByUserId: 'author', boardShared: false },
     'chats/private': { companyId: 'company', senderCompanyId: 'company', receiverCompanyId: 'foreign', participantIds: ['author', 'tech'] },
     'messages/private': { chatId: 'private', senderId: 'author', senderCompanyId: 'company', receiverId: 'tech', text: 'Original' },
   };
-  const roles = { empty: [], tech: require('./companyRoleSeeds').seedPermissions('Tech'), crud: ['10','12','14','16','40','44','260','264','830','834'], creator: ['860','862'], editor: ['860','864'], reader: ['300'], author: [], 'todo-manager': ['310'] };
+  const roles = { empty: [], tech: require('./companyRoleSeeds').seedPermissions('Tech'), crud: ['10','12','14','16','40','44','260','264','830','834'], creator: ['860','862'], editor: ['860','864'], reader: ['300'], author: [], 'todo-manager': ['310'], 'stop-editor': ['240', '244'] };
   for (const [uid, ids] of Object.entries(roles)) {
     records[`users/${uid}/userAccess/company`] = { roleId: uid, roleName: 'Custom', status: 'Active' };
     records[p + 'roles/' + uid] = { name: 'Custom', permissionIdList: ids };
@@ -54,6 +56,20 @@ const seeded = (async () => {
   const batch = db.batch(); Object.entries(records).forEach(([key, value]) => batch.set(db.doc(key), value)); await batch.commit();
 })();
 const denied = fn => assert.rejects(fn, error => error.code === 'permission-denied');
+
+test('a stop editor can add a scoped task to an existing recurring checklist', async () => {
+  await seeded;
+  const task = { name: 'Skim', status: 'Not Finished', bodyOfWaterId: 'spa' };
+  const path = p + 'recurringServiceStop/checklist/tasks/';
+  await setDoc(doc(stopEditor, path + 'spa'), task);
+  assert.equal((await getDoc(doc(stopEditor, path + 'spa'))).data().bodyOfWaterId, 'spa');
+  await denied(setDoc(doc(tech, path + 'tech'), task));
+  await denied(setDoc(doc(stopEditor, p + 'recurringServiceStop/missing/tasks/spa'), task));
+  await denied(setDoc(doc(stopEditor, path + 'pay'), { ...task, contractedRate: 900 }));
+  await setDoc(doc(tech, p + 'serviceStops/own/tasks/spa'), { ...task, workerId: '' });
+  assert.equal((await getDoc(doc(tech, p + 'serviceStops/own/tasks/spa'))).data().bodyOfWaterId, 'spa');
+  await denied(setDoc(doc(tech, p + 'serviceStops/other/tasks/spa'), task));
+});
 
 test('configured workspace grants revoke assigned Todos and separate approvals from billing', async () => {
   await seeded;
@@ -137,6 +153,16 @@ test('only platform admins can read and save a valid dashboard cost estimate', a
   await denied(() => updateDoc(estimate, { otherCostsCents: 2.5, updatedAt: serverTimestamp() }));
   await updateDoc(estimate, { otherCostsCents: 0, updatedAt: serverTimestamp() });
   assert.equal((await getDoc(estimate)).data().otherCostsCents, 0);
+});
+test('platform admins can list company history without company membership', async () => {
+  await seeded;
+  const history = p + 'companyHistory';
+  const entry = { description: 'Billing reset completed.', date: new Date('2026-10-01') };
+  await db.doc(history + '/billing-reset').set(entry);
+  assert.equal((await getDocs(collection(platform, history))).size, 1);
+  assert.equal((await getDocs(collection(owner, history))).size, 1);
+  await denied(() => getDocs(collection(outsider, history)));
+  await denied(() => setDoc(doc(platform, history + '/new-entry'), entry));
 });
 test('profile create/update cannot grant platform authority; trusted claims can administer flags', async () => {
   await seeded;
@@ -263,43 +289,108 @@ test('todo and own-pay access do not grant company-wide data', async () => {
   await getDocs(query(collection(tech, p + 'technicianPayLineItems'), where('technicianId', '==', 'tech')));
   await denied(() => getDoc(doc(tech, p + 'technicianPayLineItems/other')));
 });
-test('todo reads use direct assignment and current board membership', async () => {
+test('todo access separates private assignments from shared board tasks', async () => {
   await seeded;
   const tasks = collection(tech, p + 'todoItems');
   const boards = collection(tech, p + 'todoBoards');
   const ids = ['tech', 'tech-company', 'tech-doc'];
   const resultIds = async source => (await getDocs(source)).docs.map(document => document.id).sort();
-  assert.deepEqual(await resultIds(query(tasks, where('assignedToUserId', 'in', ids))), ['own']);
-  assert.deepEqual(await resultIds(query(tasks, where('assignedToCompanyUserDocId', 'in', ids))), ['private-assigned']);
-  assert.deepEqual(await resultIds(query(tasks, where('assignedTechId', 'in', ids))), ['legacy-assigned']);
-  assert.deepEqual(await resultIds(query(tasks, where('scope', '==', 'me'), where('createdByUserId', '==', 'tech'))), ['legacy-personal']);
+  const sharedTasks = query(tasks, where('boardId', '==', 'dispatch'), where('boardShared', '==', true));
+  const byAuthor = query(collection(author, p + 'todoItems'), where('assignedByUserId', '==', 'author'));
+  assert.deepEqual(await resultIds(query(tasks, where('assignedToUserId', 'in', ids))), ['own', 'private-assigned']);
+  assert.deepEqual(await resultIds(byAuthor), ['private-assigned', 'private-on-dispatch']);
   assert.deepEqual(await resultIds(query(boards, where('memberCompanyUserDocIds', 'array-contains-any', ids))), ['dispatch']);
-  assert.deepEqual(await resultIds(query(tasks, where('boardId', '==', 'dispatch'))), ['dispatch']);
+  assert.deepEqual(await resultIds(sharedTasks), ['dispatch']);
   await denied(() => getDocs(tasks));
-  await denied(() => getDocs(query(tasks, where('boardMemberUserIds', 'array-contains', 'tech'))));
-  await denied(() => getDocs(query(tasks, where('boardId', '==', 'private'))));
+  await denied(() => getDocs(query(tasks, where('boardId', '==', 'dispatch'))));
+  await denied(() => getDocs(query(tasks, where('assignedByUserId', '==', 'author'))));
+  await denied(() => getDoc(doc(tech, p + 'todoItems/private-on-dispatch')));
   await denied(() => getDoc(doc(tech, p + 'todoItems/private')));
   await denied(() => getDoc(doc(tech, p + 'todoBoards/private')));
   await denied(() => getDoc(doc(revoked, p + 'todoItems/dispatch')));
+  await denied(() => getDoc(doc(owner, p + 'todoItems/private-on-dispatch')));
+  const todoManager = client('todo-manager');
+  await denied(() => getDocs(collection(todoManager, p + 'todoItems')));
+  await denied(() => getDocs(collection(todoManager, p + 'todoBoards')));
+  await denied(() => getDoc(doc(todoManager, p + 'todoItems/private-on-dispatch')));
+
   await updateDoc(doc(tech, p + 'todoItems/private-assigned'), { status: 'done' });
   await updateDoc(doc(tech, p + 'todoItems/dispatch'), { status: 'inProgress' });
-  await updateDoc(doc(tech, p + 'todoItems/dispatch'), { assignedToUserId: 'another-member' });
+  await denied(() => updateDoc(doc(tech, p + 'todoItems/private-assigned'), { assignedToUserId: 'other' }));
+  await denied(() => updateDoc(doc(tech, p + 'todoItems/dispatch'), { assignedToUserId: 'other' }));
   await denied(() => updateDoc(doc(tech, p + 'todoItems/dispatch'), { boardId: 'private' }));
+  await denied(() => setDoc(doc(tech, p + 'todoItems/forged-assigner'), {
+    createdByUserId: 'tech', assignedByUserId: 'author', assignedToUserId: 'other', boardShared: false, scope: 'specific',
+  }));
+  const claimable = doc(tech, p + 'todoItems/claimable');
+  await setDoc(claimable, { boardId: 'dispatch', boardShared: true, scope: 'team', createdByUserId: 'tech' });
+  assert.ok((await getDoc(doc(owner, p + 'todoItems/claimable'))).exists());
+  await updateDoc(claimable, { boardShared: false, scope: 'me', assignedToUserId: 'tech', assignedByUserId: 'tech' });
+  await denied(() => getDoc(doc(owner, p + 'todoItems/claimable')));
+  await deleteDoc(claimable);
+  const created = doc(tech, p + 'todoItems/assigned-out');
+  await setDoc(created, {
+    createdByUserId: 'tech', assignedByUserId: 'tech', assignedToUserId: 'author', boardShared: false, scope: 'specific', boardId: 'dispatch',
+  });
+  await denied(() => setDoc(doc(tech, p + 'todoItems/forged-me'), {
+    createdByUserId: 'tech', assignedByUserId: 'tech', assignedToUserId: 'author', boardShared: false, scope: 'me',
+  }));
+  assert.ok((await getDoc(doc(author, p + 'todoItems/assigned-out'))).exists());
+  assert.deepEqual(await resultIds(query(tasks, where('assignedByUserId', '==', 'tech'))), ['assigned-out']);
+  assert.deepEqual(await resultIds(sharedTasks), ['dispatch']);
+  await updateDoc(created, { assignedToUserId: 'tech' });
+  await denied(() => getDoc(doc(author, p + 'todoItems/assigned-out')));
+  await denied(() => setDoc(doc(tech, p + 'alerts/public-todo'), {
+    source: 'todoList', type: 'todo_reminder', title: 'Private todo title',
+  }));
 
   const dispatch = doc(owner, p + 'todoBoards/dispatch');
-  const todoManager = client('todo-manager');
   try {
     await updateDoc(dispatch, { memberCompanyUserDocIds: [] });
-    await denied(() => getDocs(query(tasks, where('boardId', '==', 'dispatch'))));
+    await denied(() => getDocs(sharedTasks));
     await denied(() => getDoc(doc(tech, p + 'todoItems/dispatch')));
     assert.ok((await getDoc(doc(tech, p + 'todoItems/private-assigned'))).exists());
-    assert.ok((await resultIds(collection(todoManager, p + 'todoItems'))).includes('private'));
-    assert.ok((await resultIds(collection(todoManager, p + 'todoBoards'))).includes('private'));
-    await updateDoc(dispatch, { memberUserIds: ['tech'] });
-    assert.deepEqual(await resultIds(query(tasks, where('boardId', '==', 'dispatch'))), ['dispatch']);
+    assert.ok((await getDoc(created)).exists());
+    await updateDoc(dispatch, { memberUserIds: ['owner', 'author', 'tech'] });
+    assert.deepEqual(await resultIds(sharedTasks), ['dispatch']);
   } finally {
-    await updateDoc(dispatch, { memberUserIds: [], memberCompanyUserDocIds: ['tech-doc'] });
+    await updateDoc(dispatch, { memberUserIds: ['owner', 'author'], memberCompanyUserDocIds: ['tech-doc'] });
   }
+});
+
+test('todo privacy migration keeps legacy assignments and redacts public reminder copies', async () => {
+  const { migrateCompany } = require('../scripts/migrate-todo-privacy.cjs');
+  const company = db.doc('companies/todo-privacy-migration');
+  await company.set({ ownerId: 'owner' });
+  const [shared, assigned, personal, alert] = ['todoItems/shared', 'todoItems/assigned', 'todoItems/personal', 'alerts/reminder'].map(path => db.doc(company.path + '/' + path));
+  const setup = db.batch();
+  setup.set(company.collection('todoBoards').doc('dispatch'), { memberUserIds: ['owner'] });
+  setup.set(company.collection('companyUsers').doc('tech-doc'), { userId: 'tech' });
+  setup.set(shared, { scope: 'team', boardId: 'dispatch' });
+  setup.set(assigned, { scope: 'team', boardId: 'dispatch', assignedTechId: 'tech-doc', creatorId: 'author' });
+  setup.set(personal, { scope: 'me', createdByUserId: 'owner' });
+  setup.set(alert, { source: 'todoList', type: 'todo_reminder', title: 'Private task', description: 'Private notes' });
+  await setup.commit();
+
+  assert.deepEqual(await migrateCompany(company, { apply: false }), { private: 2, shared: 1, missingAssignee: 0, publicReminders: 1 });
+  assert.equal((await assigned.get()).data().assignedToUserId, undefined);
+  await migrateCompany(company, { apply: true });
+  assert.equal((await shared.get()).data().boardShared, true);
+  assert.equal((await personal.get()).data().assignedToUserId, 'owner');
+  const task = (await assigned.get()).data();
+  assert.equal(task.assignedToUserId, 'tech');
+  assert.equal(task.assignedByUserId, 'author');
+  assert.equal(task.boardShared, false);
+  assert.equal((await alert.get()).data().description, undefined);
+  const backupRoot = `todoPrivacyMigrationBackups/${company.id}`;
+  const alertBackup = `${backupRoot}/alerts/${alert.id}`;
+  assert.equal((await db.doc(`${backupRoot}/todoItems/${assigned.id}`).get()).data().original.assignedTechId, 'tech-doc');
+  assert.equal((await db.doc(alertBackup).get()).data().original.description, 'Private notes');
+  for (const user of [owner, tech, platform, superMaster]) {
+    await denied(() => getDoc(doc(user, alertBackup)));
+    await denied(() => deleteDoc(doc(user, alertBackup)));
+  }
+  assert.deepEqual(await migrateCompany(company, { apply: true }), { private: 0, shared: 0, missingAssignee: 0, publicReminders: 0 });
 });
 test('only a server-verified reply inbox lets an authorized editor turn on company email', async () => {
   await seeded;
@@ -322,7 +413,7 @@ test('only a server-verified reply inbox lets an authorized editor turn on compa
   const request = data => ({ auth: { uid: 'crud' }, data: { companyId: 'company', ...data } });
   const { challengeId } = await verify(request({ action: 'request', email: inbox }));
   await denied(() => getDoc(doc(owner, 'companyEmailVerifications/company')));
-  await denied(() => getDoc(doc(client('yRV5Ie18rrUSxT6UkWctPc99lMJ2'), 'companyEmailVerifications/company')));
+  await denied(() => getDoc(doc(superMaster, 'companyEmailVerifications/company')));
   assert.deepEqual(await verify(request({ action: 'confirm', challengeId, code })), { verifiedReplyToEmail: inbox, emailIsOn: false });
   await denied(() => updateDoc(doc(empty, settingsPath), { emailIsOn: true }));
   await updateDoc(doc(crud, settingsPath), { emailIsOn: true });

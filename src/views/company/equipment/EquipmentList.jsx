@@ -964,6 +964,7 @@ export default function EquipmentList() {
     currentUser,
     user,
     companyUserAccess,
+    defaultJobAdminId,
   } = useContext(Context);
   const { can } = useCompanyPermissions();
 
@@ -1809,7 +1810,7 @@ export default function EquipmentList() {
   ), [jobTemplates]);
 
   const scheduleAdminOptions = useMemo(() => (
-    filterCompanyUserAdminOptions(companyUserOptions)
+    sortCompanyUsersByName(filterCompanyUserAdminOptions(companyUserOptions))
   ), [companyUserOptions]);
 
   const scheduleTechnicianOptions = useMemo(() => {
@@ -1827,9 +1828,19 @@ export default function EquipmentList() {
       : getTemplateDefaultIssuePriority(selectedScheduleTemplate || {})
   );
 
-  const selectedScheduleAdmin = useMemo(() => (
-    scheduleAdminOptions.find((admin) => admin.userId === scheduleAdminId || admin.id === scheduleAdminId) || null
-  ), [scheduleAdminId, scheduleAdminOptions]);
+  const selectedScheduleAdmin = useMemo(() => {
+    const chosenAdmin = scheduleAdminOptions.find((admin) => admin.userId === scheduleAdminId || admin.id === scheduleAdminId);
+    if (chosenAdmin) return chosenAdmin;
+
+    if (scheduleJobIntent === "maintenance") {
+      if (scheduleAdminOptions.includes(currentCompanyUser)) return currentCompanyUser;
+
+      const defaultAdmin = scheduleAdminOptions.find((admin) => admin.userId === defaultJobAdminId || admin.id === defaultJobAdminId);
+      if (defaultAdmin) return defaultAdmin;
+    }
+
+    return scheduleAdminOptions[0] || null;
+  }, [currentCompanyUser, defaultJobAdminId, scheduleAdminId, scheduleAdminOptions, scheduleJobIntent]);
 
   const selectedScheduleTechnician = useMemo(() => (
     scheduleTechnicianOptions.find((technician) => (
@@ -2042,17 +2053,11 @@ export default function EquipmentList() {
   useEffect(() => {
     if (activeQuickModal !== SCHEDULE_JOB_MODAL) return;
 
-    if (!scheduleAdminId && scheduleAdminOptions.length) {
-      setScheduleAdminId(scheduleAdminOptions[0].userId || scheduleAdminOptions[0].id || "");
-    }
-
     if (!scheduleTechnicianId && scheduleTechnicianOptions.length) {
       setScheduleTechnicianId(scheduleTechnicianOptions[0].userId || scheduleTechnicianOptions[0].id || "");
     }
   }, [
     activeQuickModal,
-    scheduleAdminId,
-    scheduleAdminOptions,
     scheduleTechnicianId,
     scheduleTechnicianOptions,
   ]);
@@ -2486,14 +2491,13 @@ export default function EquipmentList() {
     if (modalName === SCHEDULE_JOB_MODAL) {
       const normalizedIntent = SCHEDULE_JOB_INTENTS[jobIntent] ? jobIntent : "maintenance";
       const intentConfig = SCHEDULE_JOB_INTENTS[normalizedIntent];
-      const defaultAdmin = scheduleAdminOptions[0];
       const defaultTechnician = canScheduleTemplateForOthers
         ? scheduleTechnicianOptions[0]
         : currentCompanyUser || scheduleTechnicianOptions[0];
 
       setScheduleJobIntent(normalizedIntent);
       setScheduleTemplateId("");
-      setScheduleAdminId(defaultAdmin?.userId || defaultAdmin?.id || "");
+      setScheduleAdminId("");
       setScheduleTechnicianId(defaultTechnician?.userId || defaultTechnician?.id || "");
       setScheduleDateTime(defaultScheduledAt());
       setSchedulePriorityOverride(null);

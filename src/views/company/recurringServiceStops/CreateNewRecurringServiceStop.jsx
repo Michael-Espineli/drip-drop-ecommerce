@@ -1,3 +1,4 @@
+import { taskWaterScopeLabel } from "../../../utils/serviceStops/taskWaterScope";
 import CreateTaskGroupAction from '../../../components/tasks/CreateTaskGroupAction';
 import TaskDraftEditor, { taskActionClass } from '../../../components/tasks/TaskDraftEditor';
 import { fetchRecurringTaskGroupOptions } from '../../../utils/recurringServiceStopTasks';
@@ -343,6 +344,28 @@ const CreateNewRecurringServiceStop = () => {
     // Form State
     const [customer, setCustomer] = useState(null);
     const [serviceLocation, setServiceLocation] = useState(null);
+    const [taskWaterOptions, setTaskWaterOptions] = useState({ locationId: "", bodies: [] });
+    const taskLocationId = serviceLocation?.id || "";
+    const bodiesOfWater = taskWaterOptions.locationId === taskLocationId ? taskWaterOptions.bodies : [];
+    useEffect(() => {
+        if (!recentlySelectedCompany || !taskLocationId) return;
+        let active = true;
+        getDocs(query(
+            collection(db, "companies", recentlySelectedCompany, "bodiesOfWater"),
+            where("serviceLocationId", "==", taskLocationId)
+        )).then((snapshot) => {
+            if (active) {
+                setTaskWaterOptions({
+                    locationId: taskLocationId,
+                    bodies: snapshot.docs.map((body) => ({ ...body.data(), id: body.id })),
+                });
+            }
+        }).catch((error) => {
+            if (active) toast.error(userFacingErrorMessage(error, "Could not load bodies of water for tasks."));
+        });
+        return () => { active = false; };
+    }, [recentlySelectedCompany, taskLocationId]);
+
     const [tech, setTech] = useState(null);
     const [dayOfWeek, setDayOfWeek] = useState({ value: "Monday", label: "Monday" });
     const [frequency, setFrequency] = useState({ value: "Weekly", label: "Weekly" });
@@ -841,6 +864,10 @@ const CreateNewRecurringServiceStop = () => {
             toast.error("Please complete all required fields.");
             return;
         }
+        if (customTasks.some((task) => task.bodyOfWaterId && task.serviceLocationId !== taskLocationId)) {
+            toast.error("Remove or recreate tasks assigned to bodies of water at the previous location.");
+            return;
+        }
         const checklist = selectedTaskGroup || customTasks.length
             ? { taskGroupId: selectedTaskGroup?.id || "", customTasks }
             : null;
@@ -1188,7 +1215,7 @@ const CreateNewRecurringServiceStop = () => {
                             <ul className="divide-y divide-slate-200 rounded-md border border-slate-200">
                                 {customTasks.map((task) => (
                                     <li key={task.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-                                        <span>{task.name} · {task.estimatedTime} min</span>
+                                        <span>{task.name} · {taskWaterScopeLabel(task.bodyOfWaterId, bodiesOfWater)} · {task.estimatedTime} min</span>
                                         <button
                                             type="button"
                                             disabled={savingStop}
@@ -1204,10 +1231,12 @@ const CreateNewRecurringServiceStop = () => {
                         )}
                         {addingCustomTask ? (
                             <TaskDraftEditor
+                                key={taskLocationId}
+                                bodiesOfWater={bodiesOfWater}
                                 disabled={savingStop}
                                 onCancel={() => setAddingCustomTask(false)}
                                 onAdd={(task) => {
-                                    setCustomTasks((current) => [...current, task]);
+                                    setCustomTasks((current) => [...current, { ...task, serviceLocationId: taskLocationId }]);
                                     setAddingCustomTask(false);
                                 }}
                             />

@@ -181,6 +181,21 @@ const installPlanEstimate = (patch = {}) => {
 };
 const reviewPaths = [['guest', privatePath, null, 'acceptPublicSalesServiceAgreement'], ['profile', profilePath, homeowner, 'acceptSalesServiceAgreement']];
 
+test.each(reviewPaths)('the %s review displays only the selected plan discount', async (_, path, user) => {
+  installPlanEstimate({ planOptions: [
+    { ...estimatePlans[0], totalAmountCents: 12500, discountAmountCents: 2500 },
+    { ...estimatePlans[1], discountAmountCents: 0 },
+  ], discountAmountCents: 2500, totalAmountCents: 12500 });
+  mount(path, user);
+  const picker = await screen.findByRole('region', { name: 'Choose a Plan' });
+  const acceptance = within(await screen.findByRole('region', { name: 'Acceptance' }));
+  expect(screen.getByText('Discount -$25.00')).toBeInTheDocument();
+  expect(acceptance.getByText('$125.00')).toBeInTheDocument();
+  fireEvent.click(within(picker).getByRole('radio', { name: 'Replace the pump' }));
+  expect(screen.queryByText('Discount -$25.00')).not.toBeInTheDocument();
+  expect(acceptance.getByText('$900.00')).toBeInTheDocument();
+});
+
 test.each(reviewPaths)('the %s review compares plans before the document and accepts the chosen scope', async (_, path, user, callable) => {
   installPlanEstimate();
   mount(path, user);

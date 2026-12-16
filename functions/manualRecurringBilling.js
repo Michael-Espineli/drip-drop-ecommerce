@@ -149,7 +149,22 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
     const queue=await db.collection('billingEmailQueue').where('status','==','pending').limit(200).get();
     for(const item of queue.docs){
       if(item.data().source === 'partApproval')continue;
-      const claimed=await db.runTransaction(async tx=>{const current=await tx.get(item.ref);if(current.data()?.status!=='pending')return false;tx.set(item.ref,{status:'sending',startedAt:now()},{merge:true});return true;});
+      const claimed = await db.runTransaction(async tx => {
+        const current = await tx.get(item.ref);
+        if (current.data()?.status !== 'pending') return false;
+        const invoice = (await tx.get(db.collection('salesInvoices').doc(item.id))).data();
+        const subId = invoice?.billingSubscriptionId;
+        if (subId && invoice.recurringManualInvoice && invoice.companyId === current.data().companyId) {
+          const subscription = (await tx.get(db.collection('salesBillingSubscriptions').doc(subId))).data();
+          if (subscription?.customerDeactivatedAt && subscription.companyId === invoice.companyId &&
+              subscription.customerId === invoice.customerId) {
+            tx.set(item.ref, { status: 'canceled', cancelReason: 'Recurring billing stopped during customer deactivation', updatedAt: now() }, { merge: true });
+            return false;
+          }
+        }
+        tx.set(item.ref, { status: 'sending', startedAt: now() }, { merge: true });
+        return true;
+      });
       if(!claimed)continue;
       try{const invoice=await db.collection('salesInvoices').doc(item.id).get();if(!invoice.data()?.sentAt)await sendEmail(item.data());await item.ref.set({status:'sent',completedAt:now()},{merge:true});}
       catch(error){failed++;await item.ref.set({status:'reviewRequired',error:String(error.message).slice(0,1000),updatedAt:now()},{merge:true});}

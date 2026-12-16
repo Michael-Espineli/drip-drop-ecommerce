@@ -23,9 +23,10 @@ import { appConfirm } from "../../../utils/appDialog";
 import { compareCompanyUsersByName } from "../../../utils/companyUsers";
 import ShareItemButton from "../../components/share/ShareItemButton";
 import { FaCheckCircle, FaEdit, FaSave, FaTimes, FaTrash, FaUndo } from "react-icons/fa";
+import { emailReceiptButton, receiptReviewPath } from "./emailReceiptApi";
 
 const ReceiptDetailView = () => {
-    const { recentlySelectedCompany } = useContext(Context);
+    const { recentlySelectedCompany, emailWorkflowFlags } = useContext(Context);
     const { receiptId } = useParams();
     const navigate = useNavigate();
     const fileInputRef = useRef(null);
@@ -211,6 +212,7 @@ const ReceiptDetailView = () => {
                     storeName: data.storeName || "",
                     techId: data.techId || "",
                     techName: data.techName || data.tech || "",
+                    emailReceiptSourceId: data.emailReceiptSourceId || "",
                 };
 
                 setReceipt(receiptData);
@@ -241,7 +243,7 @@ const ReceiptDetailView = () => {
 
                     const price = (purchaseData.price || 0) / 100;
                     const quantity = parseFloat(purchaseData.quantityString || 0);
-                    const total = price * quantity;
+                    const total = Number.isSafeInteger(purchaseData.lineAmountCents) ? purchaseData.lineAmountCents / 100 : price * quantity;
 
                     return {
                         id: purchaseData.id || docSnap.id,
@@ -600,6 +602,9 @@ const ReceiptDetailView = () => {
                     backLink={{ to: "/company/receipts", label: "Back to Receipts" }}
                     actions={!edit ? (
                         <div className="flex flex-wrap items-center gap-2">
+                            {emailWorkflowFlags?.alphaReceipts === true && receipt.emailReceiptSourceId && (
+                                <Link to={receiptReviewPath + "/" + receipt.emailReceiptSourceId} className={emailReceiptButton}>View source email</Link>
+                            )}
                             <ShareItemButton
                                 type="receipt"
                                 recordId={receiptId}

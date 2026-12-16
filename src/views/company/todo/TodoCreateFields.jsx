@@ -67,7 +67,7 @@ export default function TodoCreateFields({
             aria-pressed={form.scope === TODO_SCOPE.team}
             className={`rounded-md px-3 py-2 text-sm font-semibold transition ${form.scope === TODO_SCOPE.team ? "bg-white text-slate-950 shadow-sm" : "text-slate-600 hover:text-slate-950"}`}
           >
-            Team
+            Board members
           </button>
           <button
             type="button"
@@ -76,9 +76,12 @@ export default function TodoCreateFields({
             disabled={!canAssignOthers}
             className={`rounded-md px-3 py-2 text-sm font-semibold transition disabled:opacity-50 ${form.scope === TODO_SCOPE.specific ? "bg-white text-slate-950 shadow-sm" : "text-slate-600 hover:text-slate-950"}`}
           >
-            Specific
+            Specific person
           </button>
         </div>
+        <p className="mt-2 text-xs text-slate-500">
+          {form.scope === TODO_SCOPE.team ? "Everyone on the selected board can see this task." : "Only the assignee and the person assigning it can see this task."}
+        </p>
       </div>
 
       {form.scope === TODO_SCOPE.specific && (
@@ -135,14 +138,14 @@ export default function TodoCreateFields({
           className="mt-1"
         />
         <span>
-          <span className="block text-sm font-semibold text-slate-800">Create alert notification</span>
-          <span className="block text-sm text-slate-500">Adds a dashboard/iOS-ready notification record.</span>
+          <span className="block text-sm font-semibold text-slate-800">Set reminder</span>
+          <span className="block text-sm text-slate-500">Flags this task for attention at the reminder time.</span>
         </span>
       </label>
 
       {form.reminderEnabled && (
         <div>
-          <label className="text-sm font-semibold text-slate-700" htmlFor={`${idPrefix}-reminder`}>Alert time</label>
+          <label className="text-sm font-semibold text-slate-700" htmlFor={`${idPrefix}-reminder`}>Reminder time</label>
           <input
             id={`${idPrefix}-reminder`}
             type="datetime-local"

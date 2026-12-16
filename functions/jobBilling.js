@@ -12,7 +12,8 @@ const {parseCustomerPresentation}=require('./invoicePresentation');
 function createJobBilling(db,now=()=>new Date()){
   async function create(request){
     const data=request.data||{},companyId=documentId(data.companyId,'Company'),jobId=documentId(data.jobId,'Job');
-    const customerPresentation = parseCustomerPresentation(data.customerPresentation);
+    // Earlier web clients sent an unset format as null through Firebase's callable encoder.
+    const customerPresentation = parseCustomerPresentation(data.customerPresentation ?? undefined);
     const draft=data.invoiceDraft||{},agreementId=data.agreementId?documentId(data.agreementId,'Agreement'):'',contractId=data.contractId?documentId(data.contractId,'Contract'):'';
     return db.runTransaction(async tx=>{
       const actor=await billingActor(db,tx,companyId,request.auth?.uid);
@@ -42,11 +43,15 @@ function createJobBilling(db,now=()=>new Date()){
       }
       const savedSource=agreement?.data()||contract?.data()||job;
       const acceptedPlan=(savedSource.planOptions||savedSource.solutionOptions||[]).find(plan=>(plan.planId||plan.id||plan.solutionId)===(savedSource.acceptedPlanId||savedSource.acceptedSolutionId));
-      const source={...savedSource,...(acceptedPlan?{lineItems:acceptedPlan.lineItems,totalAmountCents:acceptedPlan.totalAmountCents}:{} )};
+      const source={...savedSource,...(acceptedPlan?{
+        lineItems:acceptedPlan.lineItems,totalAmountCents:acceptedPlan.totalAmountCents,
+        discountAmountCents:acceptedPlan.discountAmountCents??savedSource.discountAmountCents,
+      }:{} )};
       if(agreement&&!['accepted','active'].includes(key(source.status)))fail('failed-precondition','Accept the estimate before creating its invoice.');
       const savedLines=Array.isArray(source.lineItems)&&source.lineItems.length?source.lineItems:source.acceptedEstimateLineItems??source.estimateLineItems;
       const sourceLines=Array.isArray(savedLines)&&savedLines.length?savedLines:draft.lineItems||[];
       const savedAmount=Number(source.totalAmountCents??source.acceptedEstimateTotalCents??source.estimateTotalCents??source.rateAmountCents??source.rate??job.rate??0);
+      const discountAmountCents=Number(source.discountAmountCents??(!agreement&&!contract?(job.acceptedEstimateDiscountCents??job.estimateDiscountCents):0)??0);
       if(!savedLines?.length && !agreement && !contract && savedAmount>0){
         const tasks=await tx.get(jobRef.collection('tasks'));
         if(tasks.docs.some(doc=>{
@@ -57,7 +62,7 @@ function createJobBilling(db,now=()=>new Date()){
       }
       const hasTaskCharges=sourceLines.some(isTaskChargeLine);
       if(hasTaskCharges && (agreement || contract || Array.isArray(job.acceptedEstimateLineItems) && job.acceptedEstimateLineItems.length ||
-          Number(source.taxAmountCents || 0) || Number(source.discountAmountCents || 0)))
+          Number(source.taxAmountCents || 0) || discountAmountCents))
         fail('failed-precondition','This estimate includes legacy task charges. Save and accept a revised estimate before invoicing.');
       const lines=sourceLines.filter(line=>!isTaskChargeLine(line)).map((line,index)=>{
         const quantity=Number(line.quantity??1),total=Number(line.totalAmountCents??line.amount??line.price??line.unitAmountCents??0);
@@ -65,7 +70,7 @@ function createJobBilling(db,now=()=>new Date()){
       });
       const amount=hasTaskCharges ? lines.reduce((sum,line)=>sum+line.totalAmountCents,0) : savedAmount;
       if(hasTaskCharges && !amount)fail('failed-precondition','Add a priced service, visit, or product before invoicing this job.');
-      const price=pricing({...source,lineItems:lines,amountCents:money(amount,'Saved job price'),currency:source.currency||'usd'});
+      const price=pricing({...source,lineItems:lines,discountAmountCents,amountCents:money(amount,'Saved job price'),currency:source.currency||'usd'}, {allowZero:discountAmountCents>0});
       await assertApprovedJobPartsCovered(tx,db,{companyId,jobId,lines:price.lines});
       const snapshotHash=hash({agreementId,contractId,revision:source.revisionNumber||0,price});
       if(revision&&current?.data().replacesInvoiceId===data.replaceClosedInvoiceId&&current.data().acceptedPricingSnapshotHash===snapshotHash){

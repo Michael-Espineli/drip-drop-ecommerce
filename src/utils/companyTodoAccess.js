@@ -1,10 +1,9 @@
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, getDocsFromServer, onSnapshot, query, where } from 'firebase/firestore';
 
 const boardMemberFields = [
   'memberUserIds', 'memberCompanyUserDocIds', 'boardMemberUserIds',
   'boardMemberCompanyUserDocIds', 'boardMemberCompanyUserIds',
 ];
-const assigneeFields = ['assignedToUserId', 'assignedToCompanyUserDocId', 'assignedTechId', 'techId'];
 
 const todoIdentityIds = ({ userId, companyUserId, companyUserDocId }) => (
   [...new Set([userId, companyUserId, companyUserDocId].filter(Boolean))]
@@ -19,16 +18,34 @@ const listenServerSnapshot = (source, onChange, onError) => onSnapshot(
   onError,
 );
 
-export function companyTodoBoardSources({ db, companyId, userId, companyUserId, companyUserDocId, includeAll }) {
+export function companyTodoBoardSources({ db, companyId, userId, companyUserId, companyUserDocId }) {
   const boards = collection(db, 'companies', companyId, 'todoBoards');
-  if (includeAll) return [['all', boards]];
 
   const ids = todoIdentityIds({ userId, companyUserId, companyUserDocId });
   return boardMemberFields.map(field => [field, query(boards, where(field, 'array-contains-any', ids))]);
 }
 
+const privateTodoSources = (todos, identity) => [
+  ['assignedTo', query(todos, where('assignedToUserId', 'in', todoIdentityIds(identity)))],
+  ['assignedBy', query(todos, where('assignedByUserId', '==', identity.userId))],
+];
+const sharedTodoSource = (todos, boardId) => query(todos, where('boardId', '==', boardId), where('boardShared', '==', true));
+const uniqueDocs = docs => [...new Map(docs.map(doc => [doc.id, doc])).values()];
+
+export async function readCompanyTodos({ db, companyId, sharedOnly = false, ...identity }) {
+  if (!companyId || !identity.userId) return [];
+  const todos = collection(db, 'companies', companyId, 'todoItems');
+  const readSources = async sources => uniqueDocs((await Promise.all(sources.map(source => getDocsFromServer(source)))).flatMap(snapshot => snapshot.docs));
+  const [boards, privateTodos] = await Promise.all([
+    readSources(companyTodoBoardSources({ db, companyId, ...identity }).map(([, source]) => source)),
+    sharedOnly ? [] : readSources(privateTodoSources(todos, identity).map(([, source]) => source)),
+  ]);
+  const shared = await readSources(boards.map(board => sharedTodoSource(todos, board.id)));
+  return uniqueDocs([...privateTodos, ...shared]);
+}
+
 export function listenCompanyTodos({
-  db, companyId, userId, companyUserId, companyUserDocId, includeAll = false,
+  db, companyId, userId, companyUserId, companyUserDocId,
   onTodos, onBoards = () => {}, onError = () => {},
 }) {
   if (!companyId || !userId) {
@@ -37,16 +54,16 @@ export function listenCompanyTodos({
     return () => {};
   }
 
-  const ids = todoIdentityIds({ userId, companyUserId, companyUserDocId });
   const todos = collection(db, 'companies', companyId, 'todoItems');
-  const boardSources = companyTodoBoardSources({ db, companyId, userId, companyUserId, companyUserDocId, includeAll });
+  const identity = { userId, companyUserId, companyUserDocId };
+  const boardSources = companyTodoBoardSources({ db, companyId, ...identity });
   const stops = [];
   const boardStops = new Map();
   const todoBuckets = new Map();
   const boardBuckets = new Map();
   let active = true;
 
-  const merge = buckets => [...new Map([...buckets.values()].flat().map(doc => [doc.id, doc])).values()];
+  const merge = buckets => uniqueDocs([...buckets.values()].flat());
   const emitTodos = () => onTodos(merge(todoBuckets));
 
   const listenTodos = (key, source) => {
@@ -69,34 +86,24 @@ export function listenCompanyTodos({
 
   const updateBoards = () => {
     const boards = merge(boardBuckets);
-    if (!includeAll) {
-      const visibleIds = new Set(boards.map(board => board.id));
-      for (const [id, stop] of boardStops) {
-        if (visibleIds.has(id)) continue;
-        stop();
-        boardStops.delete(id);
-        todoBuckets.delete(`board:${id}`);
-      }
-      for (const board of boards) {
-        if (boardStops.has(board.id)) continue;
-        const source = query(todos, where('boardId', '==', board.id));
-        boardStops.set(board.id, listenTodos(`board:${board.id}`, source));
-      }
+    const visibleIds = new Set(boards.map(board => board.id));
+    for (const [id, stop] of boardStops) {
+      if (visibleIds.has(id)) continue;
+      stop();
+      boardStops.delete(id);
+      todoBuckets.delete(`board:${id}`);
+    }
+    for (const board of boards) {
+      if (boardStops.has(board.id)) continue;
+      boardStops.set(board.id, listenTodos(`board:${board.id}`, sharedTodoSource(todos, board.id)));
     }
     onBoards(boards);
     emitTodos();
   };
 
-  if (includeAll) {
-    stops.push(listenTodos('all', todos));
-  } else {
-    for (const field of assigneeFields) {
-      stops.push(listenTodos(field, query(todos, where(field, 'in', ids))));
-    }
-    stops.push(listenTodos('personal', query(todos, where('scope', '==', 'me'), where('createdByUserId', '==', userId))));
-  }
+  for (const [key, source] of privateTodoSources(todos, identity)) stops.push(listenTodos(key, source));
 
-  for (const [key, source] of boardSources) {
+  boardSources.forEach(([key, source]) => {
     stops.push(listenServerSnapshot(source, snapshot => {
       if (!active) return;
       boardBuckets.set(key, snapshot.docs);
@@ -107,7 +114,7 @@ export function listenCompanyTodos({
       updateBoards();
       onError(error);
     }));
-  }
+  });
 
   return () => {
     active = false;

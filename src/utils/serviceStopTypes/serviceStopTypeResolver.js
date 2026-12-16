@@ -213,6 +213,7 @@ export const resolveServiceStopTypeFields = ({
     fallbackImage = "",
     useCase = SERVICE_STOP_TYPE_USE_CASES.unknown,
     context = "unknown",
+    logWarnings = true,
 } = {}) => {
     const normalizedUseCase = FALLBACKS[useCase] ? useCase : SERVICE_STOP_TYPE_USE_CASES.unknown;
     const fallback = FALLBACKS[normalizedUseCase];
@@ -238,7 +239,7 @@ export const resolveServiceStopTypeFields = ({
             source: "companyPayType",
         };
 
-        if (!fields.defaultWorkTypeIds.length) {
+        if (logWarnings && !fields.defaultWorkTypeIds.length) {
             console.warn("[ServiceStopTypeResolver][noDefaultWorkTypes]", {
                 context,
                 useCase: normalizedUseCase,
@@ -265,12 +266,14 @@ export const resolveServiceStopTypeFields = ({
         source: "systemFallback",
     };
 
-    console.warn("[ServiceStopTypeResolver][fallback]", {
-        context,
-        useCase: normalizedUseCase,
-        typeId: fields.typeId,
-        type: fields.type,
-    });
+    if (logWarnings) {
+        console.warn("[ServiceStopTypeResolver][fallback]", {
+            context,
+            useCase: normalizedUseCase,
+            typeId: fields.typeId,
+            type: fields.type,
+        });
+    }
 
     return fields;
 };

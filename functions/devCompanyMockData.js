@@ -205,7 +205,8 @@ function makeMockRecords(companyId, company, days, now, technicianRole) {
   });
   nested('todoItems', `${prefix}_todo`, {
     title: 'Review the demo chemical invoice', description: 'Compare the chlorine dosage with the invoice line.',
-    status: 'open', scope: 'team', assignmentType: 'team', priority: 'normal', createdAt: day(-1),
+    status: 'open', scope: 'me', assignmentType: 'me', boardShared: false, priority: 'normal', createdAt: day(-1),
+    assignedToUserId: company.ownerId, assignedByUserId: company.ownerId,
     createdByUserId: company.ownerId, updatedAt: day(-1), dueAt: day(), reminderEnabled: false,
   });
 

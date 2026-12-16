@@ -27,7 +27,7 @@ const options = {
 const newRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 const disabledStyles = "disabled:cursor-not-allowed disabled:opacity-50";
 
-export default function CompanyBillingReset({ companyId, companyName }) {
+export default function CompanyBillingReset({ companyId, companyName, onComplete }) {
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState("");
   const [period, setPeriod] = useState("all");
@@ -101,6 +101,7 @@ export default function CompanyBillingReset({ companyId, companyName }) {
           toast.success("Billing reset complete.");
           setPending(null);
           setOpen(false);
+          onComplete?.();
           break;
         }
         if (data.message) {

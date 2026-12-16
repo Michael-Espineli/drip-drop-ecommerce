@@ -18,6 +18,7 @@ import { resolveJobCreator } from "../../../utils/jobHistory";
 import { jobPayFields } from "../../../utils/payroll/payCalculation";
 import { isMergedCatalogRecord, loadJobProductCatalog } from "../../../utils/productCatalog";
 import { completeJobLaborLines, jobLaborTotals, visitCustomerPriceCents } from "../../../utils/jobScopePricing";
+import { templateDiscountCents } from "../../../utils/jobTemplateDiscount";
 import { createJobAtomically } from "../../../utils/createJobAtomically";
 import { isActiveJobTemplate } from "../../../utils/jobTemplateAvailability";
 import React, { useState, useEffect, useContext, useMemo } from "react";
@@ -409,7 +410,8 @@ const CreateNewJob = () => {
     const calculatedPlanPriceCents = useMemo(() => {
         const laborPrice = jobLaborTotals({ laborLineItems, tasks: taskList, plannedServiceStops }).priceCents;
         const calculated = laborPrice + plannedMaterialPriceCents;
-        return laborLineItems.length || calculated !== 0 ? calculated : rateCents;
+        const subtotal = laborLineItems.length || calculated !== 0 ? calculated : rateCents;
+        return subtotal - templateDiscountCents(selectedTemplate?.discount, subtotal);
     }, [
         laborLineItems,
         taskList,
@@ -418,6 +420,7 @@ const CreateNewJob = () => {
         plannedStopLaborCents,
         plannedMaterialPriceCents,
         rateCents,
+        selectedTemplate?.discount,
     ]);
 
     const calculatedPlanInternalCostCents = useMemo(() => {
@@ -902,8 +905,11 @@ const CreateNewJob = () => {
             normalizedShoppingItems,
             normalizedLaborLineItems,
         });
-        const subtotalAmountCents = lineItems.reduce((total, item) => total + Number(item.totalAmountCents || 0), 0);
-        const totalAmountCents = lineItems.length ? subtotalAmountCents : rateCents;
+        const subtotalAmountCents = lineItems.length
+            ? lineItems.reduce((total, item) => total + Number(item.totalAmountCents || 0), 0)
+            : rateCents;
+        const discountAmountCents = templateDiscountCents(selectedTemplate?.discount, subtotalAmountCents);
+        const totalAmountCents = subtotalAmountCents - discountAmountCents;
         const planLaborCostCents = normalizedLaborLineItems.length
             ? normalizedLaborLineItems.reduce((total, line) => total + Number(line.internalCostCents || 0), 0)
             : normalizedPlannedStops.reduce((total, stop) => total + Number(stop.plannedLaborCostCents || 0), 0);
@@ -961,6 +967,7 @@ const CreateNewJob = () => {
             rateAmountCents: totalAmountCents,
             totalAmountCents,
             subtotalAmountCents,
+            discountAmountCents,
             laborCostCents: planLaborCostCents || laborCostCents,
             plannedLaborCostCents: planLaborCostCents,
             plannedLaborPriceCents: planLaborPriceCents,
@@ -1044,6 +1051,7 @@ const CreateNewJob = () => {
                 pricingSource: lineItems.length ? "plannedScopeLineItems" : "jobFallbackRate",
                 lineItemCount: lineItems.length,
                 subtotalAmountCents,
+                discountAmountCents,
                 totalAmountCents,
                 plannedLaborPriceCents: planLaborPriceCents,
                 projectedProfitCents,
@@ -2127,13 +2135,14 @@ const CreateNewJob = () => {
 
                     purchasedItemsIds: [],
 
-                    rate: starterPlanRecord.totalAmountCents || rateCents,
+                    rate: starterPlanRecord.totalAmountCents,
                     laborCost: starterPlanRecord.plannedLaborCostCents || laborCostCents,
                     plannedLaborPriceCents: starterPlanRecord.plannedLaborPriceCents || 0,
                     plannedMaterialCostCents: starterPlanRecord.materialCostCents || 0,
                     plannedMaterialPriceCents: starterPlanRecord.materialPriceCents || 0,
                     estimateSubtotalCents: starterPlanRecord.subtotalAmountCents || 0,
-                    estimateTotalCents: starterPlanRecord.totalAmountCents || rateCents,
+                    estimateDiscountCents: starterPlanRecord.discountAmountCents,
+                    estimateTotalCents: starterPlanRecord.totalAmountCents,
                     estimateLineItems: starterPlanRecord.estimateLineItems || [],
                     laborLineItems: normalizedLaborLineItems,
                     estimateLaborLineItems: normalizedLaborLineItems,

@@ -60,7 +60,7 @@ const centsFromDollarInput = (value) => {
   return Number.isFinite(parsed) ? Math.round(parsed * 100) : 0;
 };
 
-const CreateNewDataBaseItem = ({ compact = false, onCreated, onCancel, onSavingChange }) => {
+const CreateNewDataBaseItem = ({ compact = false, onCreated, onCancel, onSavingChange, initialItem }) => {
   const { recentlySelectedCompany } = useContext(Context);
   const { requirePermission } = useCompanyPermissions();
 
@@ -82,19 +82,24 @@ const CreateNewDataBaseItem = ({ compact = false, onCreated, onCancel, onSavingC
 
   const [billable, setBillable] = useState(false);
 
-  const [rate, setRate] = useState("0");
-  const [rateUSD, setRateUSD] = useState("0");
+  const initialRate = initialItem?.price ? (centsFromDollarInput(initialItem.price) / 100).toFixed(2) : "0";
+  const [rate, setRate] = useState(initialRate);
+  const [rateUSD, setRateUSD] = useState(initialRate);
 
   const [sellPrice, setSellPrice] = useState("0");
   const [sellPriceUSD, setSellPriceUSD] = useState("0");
 
-  const [sku, setSku] = useState("");
-  const [uom, setUom] = useState(DEFAULT_UOM);
+  const [sku, setSku] = useState(initialItem?.sku || "");
+  const [uom, setUom] = useState(() => {
+    const unit = initialItem?.uom?.trim().toLowerCase();
+    const catalogUnit = { ea: "unit", gal: "gallon", lb: "pounds", lbs: "pounds", oz: "ounce", ft: "feet" }[unit] || unit;
+    return UOM_OPTIONS.find(({ label }) => label.toLowerCase() === catalogUnit) || DEFAULT_UOM;
+  });
   const [category, setCategory] = useState(DEFAULT_CATEGORY);
   const [subcategory, setSubcategory] = useState(DEFAULT_SUBCATEGORY);
   const [color, setColor] = useState("");
   const [description, setDescription] = useState("");
-  const [itemName, setItemName] = useState("");
+  const [itemName, setItemName] = useState(initialItem?.name || "");
   const [photoUrl, setPhotoUrl] = useState("");
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState("");
@@ -103,9 +108,10 @@ const CreateNewDataBaseItem = ({ compact = false, onCreated, onCancel, onSavingC
   const [tracking, setTracking] = useState("");
 
   const [venderList, setVenderList] = useState([]);
-  const [vender, setVender] = useState("");
-  const [venderName, setVenderName] = useState("");
-  const [venderId, setVenderId] = useState("");
+  const [vender, setVender] = useState(() => initialItem?.vendor
+    ? { ...initialItem.vendor, value: initialItem.vendor.id, label: initialItem.vendor.name } : "");
+  const [venderName, setVenderName] = useState(initialItem?.vendor?.name || "");
+  const [venderId, setVenderId] = useState(initialItem?.vendor?.id || "");
   const [dosages, setDosages] = useState([]);
   const [linkedDosageIds, setLinkedDosageIds] = useState([]);
   const [dosageSearchTerm, setDosageSearchTerm] = useState("");
@@ -528,7 +534,7 @@ const CreateNewDataBaseItem = ({ compact = false, onCreated, onCancel, onSavingC
                     isSearchable
                     placeholder="Select a Vendor"
                     styles={selectStyles}
-                    isDisabled={saving}
+                    isDisabled={saving || Boolean(initialItem?.vendor)}
                     menuPosition={compact ? "fixed" : "absolute"}
                     theme={databaseItemSelectTheme}
                   />

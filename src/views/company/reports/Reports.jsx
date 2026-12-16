@@ -6,6 +6,7 @@ import { generateReport, loadReportSources, validateReportOptions } from "../../
 import { dateRangePresets, defaultDateRange, sanitizeDateRange, readingOperatorOptions, dateFromValue, formatDecimal, readingTemplateKey, readingTemplateLabel, sortReadingTemplates, defaultReadingHealthFilterFor, withReadingPerformanceStandardId, defaultReadingPerformanceStandardsFor, parseReadingNumber, activeReadingPerformanceStandards } from "../../../utils/reports/reportEngine";
 import { reportCategories, reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, readingPerformanceViewOptions, groupOptions, regionalManagerReportType, companyWideDepartmentTypes } from "../../../utils/reports/reportCatalog";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
+import { readCompanyTodos } from '../../../utils/companyTodoAccess';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, where } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
@@ -1329,6 +1330,14 @@ const Reports = () => {
       };
       validateReportOptions(options);
       const sources = await loadReportSources(options, async (source) => {
+        if (source.path === `companies/${options.companyId}/todoItems`) {
+          return (await readCompanyTodos({
+            db, companyId: options.companyId, userId: authUser?.uid,
+            companyUserId: companyUserAccess?.companyUserId,
+            companyUserDocId: companyUserAccess?.companyUserDocId,
+            sharedOnly: true,
+          })).map(item => ({ ...item.data(), id: item.id }));
+        }
         if (source.kind === "document") {
           const snapshot = await getDoc(doc(db, source.path));
           return snapshot.exists() ? snapshot.data() : null;

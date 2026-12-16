@@ -99,6 +99,8 @@ const ProductCatalogImport = lazy(() => import("../../views/company/productCatal
 const CatalogDuplicates = lazy(() => import("../../views/company/productCatalog/CatalogDuplicates"))
 
 const ReceiptListView = lazy(() => import("../../views/company/purchases/ReceiptListView"))
+const EmailReceiptReview = lazy(() => import("../../views/company/purchases/EmailReceiptReview"))
+const ReceiptTechnicianAliases = lazy(() => import("../../views/company/purchases/ReceiptTechnicianAliases"))
 const ReceiptDetailView = lazy(() => import("../../views/company/purchases/ReceiptDetailView"))
 
 const ServiceLocations = lazy(() => import("../../views/company/serviceLocations/ServiceLocations"))
@@ -759,6 +761,20 @@ export const sellerRoutes = [
     {
         path: '/company/receipts',
         element: <ReceiptListView />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company'
+    }
+    ,
+    {
+        path: '/company/receipts/review/:draftId?',
+        element: <EmailReceiptReview />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company'
+    }
+    ,
+    {
+        path: '/company/receipts/review/technician-aliases',
+        element: <ReceiptTechnicianAliases />,
         ability: ['Admin', 'Seller'],
         role: 'Company'
     }

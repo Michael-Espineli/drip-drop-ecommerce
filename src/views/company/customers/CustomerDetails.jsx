@@ -5,7 +5,7 @@ import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecord
 
 import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { getFirestore, doc, updateDoc, collection, query, where, getDocs, orderBy, limit, deleteDoc, serverTimestamp, setDoc, onSnapshot, arrayUnion } from 'firebase/firestore';
+import { getFirestore, doc, updateDoc, collection, query, where, getDocs, orderBy, limit, deleteDoc, serverTimestamp, setDoc, onSnapshot, arrayUnion, writeBatch } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -47,6 +47,7 @@ import CustomerTimelineGraph from './CustomerTimelineGraph';
 import ProfileAttachments from '../../../components/workspace/ProfileAttachments';
 import { salesCollectionNames } from '../../../utils/models/Sales';
 import PartApprovalCreateModal from '../partApprovals/PartApprovalCreateModal';
+import RouteStopPaySettings from '../serviceLocations/RouteStopPaySettings';
 import AddressAutocomplete from '../../components/AddressAutocomplete';
 import EquipmentCatalogPicker from '../../components/equipment/EquipmentCatalogPicker';
 import {
@@ -98,6 +99,7 @@ import ShareItemButton from '../../components/share/ShareItemButton';
 import CreateJobFlowLauncher from '../jobs/CreateJobFlowLauncher';
 import PoolHistoryShareDialog from './PoolHistoryShareDialog';
 import CustomerNoteTodoButton from './CustomerNoteTodoButton';
+import CustomerStatusDialog from './CustomerStatusDialog';
 import {
     CREATE_JOBS_PERMISSION_ID,
     CREATE_TEMPLATE_WORK_ORDERS_FOR_OTHERS_PERMISSION_ID,
@@ -2182,6 +2184,8 @@ const ServiceLocationsTab = ({ customer }) => {
 
                     </InfoCard>
                 }
+                {selectedLocation && (can('420') || can('424')) && <RouteStopPaySettings
+                    key={`${recentlySelectedCompany}/${selectedLocation.id}`} companyId={recentlySelectedCompany} locationId={selectedLocation.id} />}
                 {selectedLocation && can('240') && (
                     <InitialSurveyCard
                         key={`${recentlySelectedCompany}/${customer.id}/${selectedLocation.id}`}
@@ -5423,7 +5427,7 @@ export default function CustomerDetails() {
     const [loading, setLoading] = useState(true);
     const [activeTab, setActiveTab] = useState(getInitialTab(tab));
     const [showDeleteModal, setShowDeleteModal] = useState(false);
-    const [showInactiveModal, setShowInactiveModal] = useState(false);
+    const [statusDialog, setStatusDialog] = useState(null);
     const [showPartApprovalModal, setShowPartApprovalModal] = useState(false);
     const [accessDenied, setAccessDenied] = useState(false);
     const [customerInviteLink, setCustomerInviteLink] = useState('');
@@ -5609,8 +5613,15 @@ export default function CustomerDetails() {
         setIsProfileEditing(false);
     };
 
-    const handleSaveProfile = async () => {
-        if (!requirePermission("14", "update customer details")) return;
+    const openStatusDialog = (nextActive, saveProfile = false) => {
+        setStatusDialog({ nextActive, saveProfile, companyId: recentlySelectedCompany, customerId });
+    };
+
+    const handleSaveProfile = async (confirmedInactive = false) => {
+        if (!requirePermission("14", "update customer details")) {
+            if (confirmedInactive) throw new Error('Update Customers permission is required.');
+            return;
+        }
         if (!recentlySelectedCompany || !customer?.id) return;
 
         const editableProfile = profileFormData || customer;
@@ -5630,28 +5641,20 @@ export default function CustomerDetails() {
         payload.name = customerDisplayName;
         const wasActive = (customer.active ?? customer.isActive ?? true) !== false;
         const nextActive = (payload.active ?? payload.isActive ?? true) !== false;
-        const shouldCascadeInactive = wasActive && !nextActive;
         const shouldCascadeActive = !wasActive && nextActive;
         const shouldSyncCustomerName = !customerDisplayNamesMatch(getCustomerDisplayName(customer), customerDisplayName);
+
+        if (wasActive && !nextActive && !confirmedInactive) {
+            openStatusDialog(false, true);
+            return;
+        }
 
         setSavingProfile(true);
         try {
             await updateDoc(customerRef, payload);
-            const inactiveCascadeCounts = shouldCascadeInactive
-                ? await deactivateCustomerRelations()
-                : null;
             const activeCascadeCounts = shouldCascadeActive
                 ? await reactivateCustomerRelations()
                 : null;
-            const pipelineRowsEnded = shouldCascadeInactive
-                ? await endCustomerPipelineRowsForInactiveCustomer({
-                    companyId: recentlySelectedCompany,
-                    customerId: customer.id,
-                    reason: 'Customer marked inactive from customer profile',
-                    actorId: user?.uid || '',
-                    actorName: `${dataBaseUser?.firstName || ''} ${dataBaseUser?.lastName || ''}`.trim() || user?.displayName || user?.email || '',
-                })
-                : 0;
 
             let nameCascadeResult = null;
             let nameCascadeFailed = false;
@@ -5674,14 +5677,12 @@ export default function CustomerDetails() {
 
             if (nameCascadeFailed) {
                 toast.error('Customer saved, but linked record name sync failed. Background sync may still update those records shortly.');
-            } else {
-                const successMessage = inactiveCascadeCounts
-                    ? `Customer details updated. ${inactiveCascadeCounts.serviceLocations} service locations, ${inactiveCascadeCounts.bodiesOfWater} bodies of water, ${inactiveCascadeCounts.equipment} equipment records, and ${pipelineRowsEnded} pipeline row(s) were ended.`
-                    : activeCascadeCounts
-                        ? `Customer details updated. ${activeCascadeCounts.serviceLocations} service locations, ${activeCascadeCounts.bodiesOfWater} bodies of water, and ${activeCascadeCounts.equipment} equipment records were restored. ${activeCascadeCounts.skippedEquipment} uninstalled equipment record(s) were left inactive.`
-                        : nameCascadeResult?.writeCount > 0
-                            ? `Customer details updated. ${nameCascadeResult.writeCount} linked record(s) were synced to the new name.`
-                            : 'Customer details updated!';
+            } else if (!confirmedInactive) {
+                const successMessage = activeCascadeCounts
+                    ? `Customer details updated. ${activeCascadeCounts.serviceLocations} service locations, ${activeCascadeCounts.bodiesOfWater} bodies of water, and ${activeCascadeCounts.equipment} equipment records were restored. ${activeCascadeCounts.skippedEquipment} uninstalled equipment record(s) were left inactive.`
+                    : nameCascadeResult?.writeCount > 0
+                        ? `Customer details updated. ${nameCascadeResult.writeCount} linked record(s) were synced to the new name.`
+                        : 'Customer details updated!';
 
                 toast.success(successMessage);
             }
@@ -5691,127 +5692,38 @@ export default function CustomerDetails() {
             setIsProfileEditing(false);
         } catch (error) {
             console.error('Failed to update customer.', error);
+            if (confirmedInactive) throw error;
             toast.error(userFacingErrorMessage(error, 'Failed to update customer.'));
         } finally {
             setSavingProfile(false);
         }
     };
 
-    const uniqueDocsByPath = (docs) => Array.from(
-        new Map(docs.map((documentSnapshot) => [documentSnapshot.ref.path, documentSnapshot])).values()
-    );
+    const loadCustomerRelations = async (includeEquipment = true) => {
+        const recordsBy = async (name, field, value) => (await getDocs(query(
+            collection(db, 'companies', recentlySelectedCompany, name), where(field, '==', value)
+        ))).docs;
+        const forCustomer = (records) => Array.from(new Map(records
+            .filter(record => !record.data().customerId || record.data().customerId === customerId)
+            .map(record => [record.ref.path, record])).values());
 
-    const deactivateCustomerRelations = async () => {
-        if (!recentlySelectedCompany || !customerId) {
-            return { serviceLocations: 0, bodiesOfWater: 0, equipment: 0 };
-        }
-
-        const serviceLocationsSnapshot = await getDocs(query(
-            collection(db, 'companies', recentlySelectedCompany, 'serviceLocations'),
-            where('customerId', '==', customerId)
-        ));
-        const serviceLocationDocs = serviceLocationsSnapshot.docs;
-        const serviceLocationIds = serviceLocationDocs.map((locationDoc) => locationDoc.id);
-
-        const [bodiesByCustomerSnapshot, equipmentByCustomerSnapshot] = await Promise.all([
-            getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'bodiesOfWater'),
-                where('customerId', '==', customerId)
-            )),
-            getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'equipment'),
-                where('customerId', '==', customerId)
-            )),
+        const serviceLocationDocs = await recordsBy('serviceLocations', 'customerId', customerId);
+        const bodiesByOwner = await Promise.all([
+            recordsBy('bodiesOfWater', 'customerId', customerId),
+            ...serviceLocationDocs.map(location => recordsBy('bodiesOfWater', 'serviceLocationId', location.id)),
         ]);
+        const bodyOfWaterDocs = forCustomer(bodiesByOwner.flat());
+        const equipmentByOwner = includeEquipment ? await Promise.all([
+            recordsBy('equipment', 'customerId', customerId),
+            ...serviceLocationDocs.map(location => recordsBy('equipment', 'serviceLocationId', location.id)),
+            ...bodyOfWaterDocs.map(body => recordsBy('equipment', 'bodyOfWaterId', body.id)),
+        ]) : [];
 
-        const [bodiesByLocationSnapshots, equipmentByLocationSnapshots] = await Promise.all([
-            Promise.all(serviceLocationIds.map((locationId) => getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'bodiesOfWater'),
-                where('serviceLocationId', '==', locationId)
-            )))),
-            Promise.all(serviceLocationIds.map((locationId) => getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'equipment'),
-                where('serviceLocationId', '==', locationId)
-            )))),
-        ]);
-
-        const bodyOfWaterDocs = uniqueDocsByPath([
-            ...bodiesByCustomerSnapshot.docs,
-            ...bodiesByLocationSnapshots.flatMap((snapshot) => snapshot.docs),
-        ]);
-        const bodyOfWaterIds = bodyOfWaterDocs.map((bodyDoc) => bodyDoc.id);
-        const equipmentByBodyOfWaterSnapshots = await Promise.all(bodyOfWaterIds.map((bodyOfWaterId) => getDocs(query(
-            collection(db, 'companies', recentlySelectedCompany, 'equipment'),
-            where('bodyOfWaterId', '==', bodyOfWaterId)
-        ))));
-        const equipmentDocs = uniqueDocsByPath([
-            ...equipmentByCustomerSnapshot.docs,
-            ...equipmentByLocationSnapshots.flatMap((snapshot) => snapshot.docs),
-            ...equipmentByBodyOfWaterSnapshots.flatMap((snapshot) => snapshot.docs),
-        ]);
-
-        await Promise.all([
-            ...serviceLocationDocs.map((locationDoc) => updateDoc(locationDoc.ref, { isActive: false, active: false })),
-            ...bodyOfWaterDocs.map((bodyDoc) => updateDoc(bodyDoc.ref, { isActive: false, active: false })),
-            ...equipmentDocs.map((equipmentDoc) => updateDoc(equipmentDoc.ref, { isActive: false, active: false })),
-        ]);
-
-        return {
-            serviceLocations: serviceLocationDocs.length,
-            bodiesOfWater: bodyOfWaterDocs.length,
-            equipment: equipmentDocs.length,
-        };
+        return { serviceLocationDocs, bodyOfWaterDocs, equipmentDocs: forCustomer(equipmentByOwner.flat()) };
     };
 
     const reactivateCustomerRelations = async () => {
-        if (!recentlySelectedCompany || !customerId) {
-            return { serviceLocations: 0, bodiesOfWater: 0, equipment: 0, skippedEquipment: 0 };
-        }
-
-        const serviceLocationsSnapshot = await getDocs(query(
-            collection(db, 'companies', recentlySelectedCompany, 'serviceLocations'),
-            where('customerId', '==', customerId)
-        ));
-        const serviceLocationDocs = serviceLocationsSnapshot.docs;
-        const serviceLocationIds = serviceLocationDocs.map((locationDoc) => locationDoc.id);
-
-        const [bodiesByCustomerSnapshot, equipmentByCustomerSnapshot] = await Promise.all([
-            getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'bodiesOfWater'),
-                where('customerId', '==', customerId)
-            )),
-            getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'equipment'),
-                where('customerId', '==', customerId)
-            )),
-        ]);
-
-        const [bodiesByLocationSnapshots, equipmentByLocationSnapshots] = await Promise.all([
-            Promise.all(serviceLocationIds.map((locationId) => getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'bodiesOfWater'),
-                where('serviceLocationId', '==', locationId)
-            )))),
-            Promise.all(serviceLocationIds.map((locationId) => getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'equipment'),
-                where('serviceLocationId', '==', locationId)
-            )))),
-        ]);
-
-        const bodyOfWaterDocs = uniqueDocsByPath([
-            ...bodiesByCustomerSnapshot.docs,
-            ...bodiesByLocationSnapshots.flatMap((snapshot) => snapshot.docs),
-        ]);
-        const bodyOfWaterIds = bodyOfWaterDocs.map((bodyDoc) => bodyDoc.id);
-        const equipmentByBodyOfWaterSnapshots = await Promise.all(bodyOfWaterIds.map((bodyOfWaterId) => getDocs(query(
-            collection(db, 'companies', recentlySelectedCompany, 'equipment'),
-            where('bodyOfWaterId', '==', bodyOfWaterId)
-        ))));
-        const equipmentDocs = uniqueDocsByPath([
-            ...equipmentByCustomerSnapshot.docs,
-            ...equipmentByLocationSnapshots.flatMap((snapshot) => snapshot.docs),
-            ...equipmentByBodyOfWaterSnapshots.flatMap((snapshot) => snapshot.docs),
-        ]);
-
+        const { serviceLocationDocs, bodyOfWaterDocs, equipmentDocs } = await loadCustomerRelations();
         const inactiveServiceLocationDocs = serviceLocationDocs.filter((locationDoc) => (
             (locationDoc.data()?.isActive ?? locationDoc.data()?.active ?? true) === false
         ));
@@ -5858,40 +5770,65 @@ export default function CustomerDetails() {
         }
     };
 
-    const handleUpdateCustomerStatus = async (nextActive) => {
-        if (!requirePermission("14", "update customers")) return;
-        if (!recentlySelectedCompany || !customerId) return;
+    const deactivateCustomerOption = async (option) => {
+        const companyId = recentlySelectedCompany;
+        if (option === 'locations' || option === 'equipment') {
+            const { serviceLocationDocs, bodyOfWaterDocs, equipmentDocs } = await loadCustomerRelations(option === 'equipment');
+            const records = option === 'equipment' ? equipmentDocs : [...serviceLocationDocs, ...bodyOfWaterDocs];
+            const activeRecords = records.filter(record => {
+                const { active, isActive } = record.data();
+                return active !== false || isActive !== false;
+            });
+            for (let offset = 0; offset < activeRecords.length; offset += 450) {
+                const batch = writeBatch(db);
+                activeRecords.slice(offset, offset + 450).forEach(record => {
+                    batch.update(record.ref, { active: false, isActive: false });
+                });
+                await batch.commit();
+            }
+            return { updated: activeRecords.length };
+        }
+        if (option === 'pipeline') {
+            const ended = await endCustomerPipelineRowsForInactiveCustomer({
+                companyId,
+                customerId,
+                actorId: user?.uid || '',
+                actorName: `${dataBaseUser?.firstName || ''} ${dataBaseUser?.lastName || ''}`.trim() || user?.displayName || user?.email || '',
+            });
+            return { ended };
+        }
+        const callable = httpsCallable(functions, 'deactivateCustomerServices', { timeout: 130000 });
+        const result = await callable({
+            companyId, customerId, action: option,
+            ...(option === 'routes' ? { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
+        });
+        return result.data;
+    };
 
-        try {
+    const handleUpdateCustomerStatus = async (results) => {
+        if (!requirePermission("14", "update customers")) throw new Error('Update Customers permission is required.');
+        const { nextActive, saveProfile } = statusDialog;
+
+        if (saveProfile) {
+            await handleSaveProfile(true);
+        } else {
             const customerRef = doc(db, 'companies', recentlySelectedCompany, 'customers', customerId);
             await updateDoc(customerRef, { active: nextActive, isActive: nextActive });
-
-            const inactiveCascadeCounts = !nextActive ? await deactivateCustomerRelations() : null;
-            const activeCascadeCounts = nextActive ? await reactivateCustomerRelations() : null;
-            const pipelineRowsEnded = !nextActive
-                ? await endCustomerPipelineRowsForInactiveCustomer({
-                    companyId: recentlySelectedCompany,
-                    customerId,
-                    reason: 'Customer marked inactive',
-                    actorId: user?.uid || '',
-                    actorName: `${dataBaseUser?.firstName || ''} ${dataBaseUser?.lastName || ''}`.trim() || user?.displayName || user?.email || '',
-                })
-                : 0;
-
-            toast.success(
-                inactiveCascadeCounts
-                    ? `Customer marked inactive. ${inactiveCascadeCounts.serviceLocations} service locations, ${inactiveCascadeCounts.bodiesOfWater} bodies of water, ${inactiveCascadeCounts.equipment} equipment records, and ${pipelineRowsEnded} pipeline row(s) were ended.`
-                    : activeCascadeCounts
-                        ? `Customer marked active. ${activeCascadeCounts.serviceLocations} service locations, ${activeCascadeCounts.bodiesOfWater} bodies of water, and ${activeCascadeCounts.equipment} equipment records were restored. ${activeCascadeCounts.skippedEquipment} uninstalled equipment record(s) were left inactive.`
-                    : `Customer has been marked as ${nextActive ? 'active' : 'inactive'}.`
-            );
-            setCustomer(prev => ({ ...prev, active: nextActive, isActive: nextActive })); // Update local state
-        } catch (error) {
-            console.error('Failed to update customer status.', error);
-            toast.error(userFacingErrorMessage(error, 'Failed to update customer status.'));
-        } finally {
-            setShowInactiveModal(false);
+            if (nextActive) await reactivateCustomerRelations();
+            setCustomer(prev => prev?.id === customerId ? { ...prev, active: nextActive, isActive: nextActive } : prev);
         }
+
+        toast.success(nextActive ? 'Customer marked active.' : 'Customer marked inactive.');
+        if (results.routes?.visitsForReview) {
+            toast(`${results.routes.visitsForReview} upcoming visit(s) tied to jobs, coverage, or started tasks need individual review.`, { duration: 8000 });
+        }
+        if (results.billing?.paymentsForReview) {
+            toast(`${results.billing.paymentsForReview} completed payment(s) need review in Billing.`, { duration: 8000 });
+        }
+        if (results.billing?.legacySubscriptionsForReview) {
+            toast(`${results.billing.legacySubscriptionsForReview} older subscription(s) need individual review in the company’s Stripe account.`, { duration: 10000 });
+        }
+        setStatusDialog(current => current === statusDialog ? null : current);
     };
 
     const handleCreateCustomerInviteLink = async () => {
@@ -6002,7 +5939,7 @@ export default function CustomerDetails() {
                     Cancel
                 </button>
                 <button
-                    onClick={handleSaveProfile}
+                    onClick={() => handleSaveProfile()}
                     disabled={savingProfile}
                     className="inline-flex items-center gap-2 rounded-md border border-transparent bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                     type="button"
@@ -6139,7 +6076,8 @@ export default function CustomerDetails() {
                             )}
                             {can("14") && (
                                 <button
-                                    onClick={() => setShowInactiveModal(true)}
+                                    onClick={() => openStatusDialog(!customer.active)}
+                                    disabled={savingProfile || isProfileEditing}
                                     type="button"
                                     className={`rounded-md border px-4 py-2 text-sm font-semibold transition ${customer.active
                                         ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
@@ -6239,33 +6177,16 @@ export default function CustomerDetails() {
                 </ModalShell>
             )}
 
-            {showInactiveModal && (
-                <ModalShell
-                    title={customer.active ? 'Make Customer Inactive' : 'Make Customer Active'}
-                    onClose={() => setShowInactiveModal(false)}
-                    footer={
-                        <div className="flex justify-end gap-3">
-                            <button onClick={() => setShowInactiveModal(false)} className="py-2 px-5 bg-gray-200 text-gray-800 font-semibold rounded-lg hover:bg-gray-300 transition" type="button">
-                                Cancel
-                            </button>
-                            <button
-                                onClick={() => handleUpdateCustomerStatus(!customer.active)}
-                                className={`py-2 px-5 text-white font-semibold rounded-lg transition ${customer.active
-                                    ? 'bg-amber-600 hover:bg-amber-700'
-                                    : 'bg-emerald-600 hover:bg-emerald-700'
-                                    }`}
-                                type="button"
-                            >
-                                Confirm
-                            </button>
-                        </div>
-                    }
-                >
-                    <p>
-                        Are you sure you want to mark this customer as {customer.active ? 'inactive' : 'active'}?
-                        {customer.active ? ' This will not delete their data. Linked service locations, bodies of water, and equipment will also be marked inactive.' : ' Linked service locations, bodies of water, and equipment that has not been uninstalled will also be marked active.'}
-                    </p>
-                </ModalShell>
+            {statusDialog && statusDialog.customerId === customerId && statusDialog.companyId === recentlySelectedCompany && (
+                <CustomerStatusDialog
+                    key={`${recentlySelectedCompany}/${customerId}`}
+                    nextActive={statusDialog.nextActive}
+                    customerName={customerName}
+                    can={can}
+                    onStep={deactivateCustomerOption}
+                    onSave={handleUpdateCustomerStatus}
+                    onClose={() => setStatusDialog(null)}
+                />
             )}
         </div>
     );

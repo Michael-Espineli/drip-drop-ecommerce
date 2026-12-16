@@ -50,6 +50,39 @@ test("statement edits update cents and totals, preserve work, and return approve
   assert.equal(db.records.get(pay + "one").calculationStatus, "approved");
 });
 
+test("statement line date and customer are saved as statement details without changing the original work", async () => {
+  const { db, manage } = fixture({ [statementPath]: savedStatement(), [pay + "one"]: row({ customerId: "old", customerName: "Original customer", serviceStopId: "stop" }),
+    [`${company}/customers/new`]: { displayAsCompany: true, company: "New Pool Co", firstName: "Taylor" },
+    "companies/other/customers/outside": { firstName: "Other company" } });
+  const edit = { lineItemId: "one", amountCents: 5000, description: "Visit", requestId: "edit-attribution", dateKey: "2026-10-03", customerId: "new" };
+  await assert.rejects(manage(management("editLineItem", { ...edit, dateKey: "2026-02-30" })), { code: "invalid-argument" });
+  await assert.rejects(manage(management("editLineItem", { ...edit, customerId: "outside" })), { code: "failed-precondition" });
+  const first = await manage(management("editLineItem", edit));
+  assert.deepEqual(await manage(management("editLineItem", edit)), first);
+  await assert.rejects(manage(management("editLineItem", { ...edit, dateKey: "2026-10-04" })), { code: "already-exists" });
+  assert.equal(first.statement.totalCents, 5250);
+  assert.equal(first.changedLine.statementLineDateKey, "2026-10-03");
+  assert.deepEqual(first.changedLine.statementLineCustomer, { id: "new", name: "New Pool Co" });
+  const saved = db.records.get(pay + "one");
+  assert.equal(saved.completedDate.getTime(), start);
+  assert.equal(saved.customerId, "old");
+  assert.equal(saved.serviceStopId, "stop");
+  const cleared = await manage(management("editLineItem", { ...edit, requestId: "clear-attribution", expectedRevision: 1, dateKey: null, customerId: null }));
+  assert.equal(cleared.changedLine.statementLineDateKey, null);
+  assert.equal(cleared.changedLine.statementLineCustomer, null);
+});
+
+test("only payroll managers can load the company customer choices, with directory fields limited to the picker", async () => {
+  const { manage } = fixture({ [`${company}/customers/one`]: { firstName: "Taylor", lastName: "Smith", billingAddress: { city: "Carlsbad" },
+    email: "taylor@example.test", billingNotes: "private record" }, "companies/other/customers/two": { firstName: "Other company" },
+    "users/staff/userAccess/company": { roleId: "reader" }, [`${company}/roles/reader`]: { permissionIdList: [420] },
+    "users/payroll/userAccess/company": { roleId: "payroll" }, [`${company}/roles/payroll`]: { permissionIdList: [424] } });
+  await assert.rejects(manage(management("listCustomers", {}, "staff")), { code: "permission-denied" });
+  assert.deepEqual(await manage(management("listCustomers", {}, "payroll")), {
+    customers: [{ id: "one", name: "Taylor Smith", company: "", city: "Carlsbad" }],
+  });
+});
+
 test("custom deductions are linked to the worker and period, retry safely, and are voided on removal", async () => {
   const { db, manage } = fixture({ [statementPath]: savedStatement(), [pay + "one"]: row({ payStatementId: "statement" }) });
   const add = management("addLineItem", { amountCents: -255, description: "Equipment deduction", requestId: "deduction" });

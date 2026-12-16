@@ -267,6 +267,39 @@ beforeEach(() => {
   appPrompt.mockResolvedValue(null);
 });
 
+test("Billing saves and opens emailed estimates for the selected plan rows", async () => {
+  mockPermissions.push("20", "404");
+  mockJob.emailQuickBooksPlanEstimates = {
+    "filter-doc": { number: "1772", approval: { sourceId: "filter-mail", approvedOn: "2026-12-15" } },
+  };
+  const normalSnapshot = onSnapshot.getMockImplementation();
+  onSnapshot.mockImplementation((ref, callback, ...rest) => {
+    const path = ref.path || ref;
+    const docs = path.endsWith("/plans") ? [snapshot("pump-doc", { title: "Pump replacement" })]
+      : path.endsWith("/solutions") ? [snapshot("filter-doc", { id: "filter-plan", title: "Filter replacement" })] : null;
+    if (!docs) return normalSnapshot(ref, callback, ...rest);
+    callback({ docs, empty: false, size: docs.length });
+    return () => {};
+  });
+  mockWorkspaceCall.mockImplementation(async ({ action, number }) => ({
+    data: action === "source" ? { subject: "Estimate #1772 approved" } : { number, approval: null },
+  }));
+  await openJob("/company/jobs/detail/job-1/billing", { emailWorkflowFlags: { quickBooksEstimates: true } });
+
+  const pump = await screen.findByRole("region", { name: "Estimate number for Pump replacement" });
+  const filter = screen.getByRole("region", { name: "Estimate number for Filter replacement" });
+  expect(within(filter).getByRole("textbox")).toHaveValue("1772");
+  fireEvent.change(within(pump).getByRole("textbox"), { target: { value: "1773" } });
+  fireEvent.click(within(pump).getByRole("button", { name: "Save number" }));
+  expect(await within(pump).findByRole("status")).toHaveTextContent("Email estimate number saved.");
+  expect(mockWorkspaceCall).toHaveBeenCalledWith(expect.objectContaining({ action: "saveNumber", planId: "pump-doc", number: "1773" }));
+
+  fireEvent.click(within(filter).getByRole("button", { name: "View source email" }));
+  expect(await within(filter).findByText("Estimate #1772 approved")).toBeInTheDocument();
+  expect(mockWorkspaceCall).toHaveBeenCalledWith(expect.objectContaining({ action: "source", planId: "filter-doc" }));
+  expect(within(pump).queryByText("Estimate #1772 approved")).not.toBeInTheDocument();
+});
+
 test("the job header shows record details above the billing, operations, and priority pickers", async () => {
   mockJob.dateCreated = { toDate: () => new Date(2026, 10, 18, 9) };
   mockJob.updatedAt = { toDate: () => new Date(2026, 10, 20, 10, 30) };
@@ -333,6 +366,132 @@ const mockPlannedVisit = ({ status, linkedStopId, includeFollowUp = false, estim
   return visit;
 };
 
+test("the Schedule & Work popup predicts labor cost using the selected pay item and saves the same estimate", async () => {
+  mockPermissions.push("242", "424");
+  const repair = snapshot("repair", { name: "Repair pump", status: "Draft" });
+  const originalGetDoc = getDoc.getMockImplementation();
+  getDoc.mockImplementation((path) => path.endsWith("/tasks/repair") ? Promise.resolve(repair) : originalGetDoc(path));
+  const originalGetDocs = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async (ref) => {
+    const path = ref.path || ref;
+    if (path.endsWith("/companyUsers")) return { docs: [snapshot("tech", { userId: "tech", userName: "Alex Technician" })] };
+    if (path.endsWith("/workOrders/job-1/tasks")) return { docs: [repair] };
+    if (path.endsWith("/companyPayTypes")) return { docs: [
+      snapshot("flat-visit", { name: "Flat visit", useCase: "jobVisit", defaultRateType: "flatPerStop" }),
+      snapshot("hourly-visit", { name: "Hourly visit", useCase: "jobVisit", defaultRateType: "hourly" }),
+    ] };
+    if (path.endsWith("/technicianRates")) return { docs: [
+      snapshot("flat-rate", { technicianId: "tech", payTypeId: "flat-visit", payBasis: "serviceStop", rateType: "flatPerStop", amountCents: 7500 }),
+      snapshot("hourly-rate", { technicianId: "tech", payTypeId: "hourly-visit", payBasis: "technicianHourly", rateType: "hourly", amountCents: 4800, effectiveStartDate: "2026-11-01" }),
+    ] };
+    return originalGetDocs(ref);
+  });
+
+  await openJob("/company/jobs/detail/job-1/actual");
+  fireEvent.click(await screen.findByRole("button", { name: "Schedule Service Stop" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Schedule Service Stop" })).getByRole("button", { name: /^Service Stop\b/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Schedule Service Stop" });
+  const controls = within(dialog);
+  const estimate = controls.getByRole("status", { name: "Predicted labor cost" });
+  const date = controls.getByLabelText("Service Date");
+  expect(estimate).toHaveTextContent("Select a technician to calculate pay.");
+
+  fireEvent.change(date, { target: { value: "2026-11-20" } });
+  fireEvent.keyDown(controls.getByRole("combobox", { name: "Assign Technician" }), { key: "ArrowDown" });
+  fireEvent.click(await controls.findByText("Alex Technician"));
+  expect(estimate).toHaveTextContent("$75.00");
+
+  fireEvent.keyDown(controls.getByRole("combobox", { name: "Pay Type" }), { key: "ArrowDown" });
+  fireEvent.click(await controls.findByText("Hourly visit"));
+  expect(estimate).toHaveTextContent("$48.00/hr");
+  fireEvent.change(controls.getByLabelText("Estimated Duration (Min)"), { target: { value: "90" } });
+  expect(estimate).toHaveTextContent("$72.00");
+
+  fireEvent.change(date, { target: { value: "2026-10-20" } });
+  expect(estimate).toHaveTextContent("Unavailable");
+  expect(estimate).toHaveTextContent("No active technician rate matches this pay item");
+  expect(estimate).not.toHaveTextContent("$0.00");
+
+  fireEvent.change(date, { target: { value: "2026-11-20" } });
+  fireEvent.click(controls.getByRole("button", { name: "Schedule Service Stop" }));
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  const scheduled = mockBatchWrites.find(({ ref }) => /\/serviceStops\/[^/]+$/.test(ref));
+  expect(scheduled.data).toMatchObject({ payTypeId: "hourly-visit", estimatedPayCents: 7200, estimatedDuration: 90 });
+});
+
+test.each([
+  ["create-plans", "Add Actual Stop"],
+  ["actual", "Schedule Service Stop"],
+])("the %s scheduler suggests unscheduled visits and links a selected visit to the real stop", async (section, action) => {
+  mockPlannedVisit();
+  const previousGetDocs = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async (ref) => {
+    if ((ref.path || ref).endsWith("/plannedServiceStops")) {
+      const { docs } = await previousGetDocs(ref);
+      return { docs: [...docs, snapshot("cancelled", { name: "Old visit", status: "Cancelled" })] };
+    }
+    return previousGetDocs(ref);
+  });
+  await openJob(`/company/jobs/detail/job-1/${section}`);
+  if (section === "create-plans") expect(screen.getByRole("button", { name: "Add Planned Stop", exact: true })).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: action, exact: true }));
+  const chooser = await screen.findByRole("dialog", { name: "Schedule Service Stop" });
+  const suggested = within(chooser).getByRole("region", { name: "Suggested planned visits" });
+  expect(within(suggested).queryByText(/Old visit/)).not.toBeInTheDocument();
+  fireEvent.click(within(suggested).getByRole("button", { name: /Schedule Install/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Schedule Install" });
+  const fields = within(dialog);
+  expect(fields.getByLabelText("Estimated Duration (Min)")).toHaveValue(45);
+  expect(fields.getByDisplayValue("Prime the pump")).toBeInTheDocument();
+  fireEvent.keyDown(fields.getByRole("combobox", { name: "Assign Technician" }), { key: "ArrowDown" });
+  fireEvent.click(await fields.findByText("Alex Technician"));
+  fireEvent.click(fields.getByRole("button", { name: "Schedule Visit" }));
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  const scheduled = mockBatchWrites.find(({ ref }) => /\/serviceStops\/[^/]+$/.test(ref));
+  expect(scheduled.data).toMatchObject({ plannedServiceStopId: "planned-visit", estimatedDuration: 45, techId: "tech" });
+  expect(mockBatchWrites).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ref: expect.stringMatching(/plannedServiceStops\/planned-visit$/), data: expect.objectContaining({ scheduledServiceStopId: scheduled.data.id }) }),
+  ]));
+});
+
+test("Add Actual Stop borrows a recent stop type and records a standalone appointment in Schedule & Work", async () => {
+  mockPlannedVisit();
+  const priorStop = (id, typeId, operationStatus, serviceDate) => snapshot(id, {
+    typeId, type: typeId, operationStatus, billingStatus: "Not Invoiced", category: "Job", serviceDate,
+    serviceStopTypeUseCaseRawValue: "jobVisit",
+  });
+  const originalGetDocs = getDocs.getMockImplementation();
+  getDocs.mockImplementation((ref) => {
+    const path = ref.path || ref;
+    if (path.endsWith("/companyPayTypes")) return Promise.resolve({ docs: [
+      snapshot("job-visit", { name: "Job Visit", useCase: "jobVisit" }),
+      snapshot("pump-service", { name: "Pump Service", useCase: "jobVisit" }),
+    ] });
+    if (path.endsWith("/serviceStops") && ref.constraints?.some(([field]) => field === "jobId")) return Promise.resolve({ docs: [
+      priorStop("cancelled-stop", "job-visit", "Skipped", new Date(2026, 10, 20)),
+      priorStop("completed-stop", "pump-service", "Finished", new Date(2026, 10, 19)),
+    ] });
+    return originalGetDocs(ref);
+  });
+
+  await openJob("/company/jobs/detail/job-1/create-plans");
+  fireEvent.click(await screen.findByRole("button", { name: "Add Actual Stop" }));
+  const chooser = await screen.findByRole("dialog", { name: "Schedule Service Stop" });
+  fireEvent.click(within(chooser).getByRole("button", { name: /^Service Stop\b/ }));
+  const fields = within(chooser);
+  expect(fields.getByText("Pump Service")).toBeInTheDocument();
+  expect(fields.getByText("Suggested from a recent service stop on this job.")).toBeInTheDocument();
+  expect(fields.getByLabelText("Planned Operations Stop")).toHaveValue("");
+  fireEvent.keyDown(fields.getByRole("combobox", { name: "Assign Technician" }), { key: "ArrowDown" });
+  fireEvent.click(await fields.findByText("Alex Technician"));
+  fireEvent.click(fields.getByRole("button", { name: "Schedule Service Stop" }));
+
+  await screen.findByRole("button", { name: "Schedule Service Stop" });
+  const scheduled = mockBatchWrites.find(({ ref }) => /\/serviceStops\/[^/]+$/.test(ref));
+  expect(scheduled.data).toMatchObject({ plannedServiceStopId: "", typeId: "pump-service", jobId: "job-1", techId: "tech" });
+  expect(mockBatchWrites.some(({ ref }) => ref.includes("/plannedServiceStops/"))).toBe(false);
+});
+
 test.each([
   { estimatedMinutes: 45, scheduledMinutes: 45 },
   { estimatedMinutes: 0, scheduledMinutes: 15 },
@@ -359,6 +518,7 @@ test.each([
   expect(controls.getByDisplayValue("Prime the pump")).toBeInTheDocument();
   fireEvent.keyDown(controls.getByRole("combobox", { name: "Assign Technician" }), { key: "ArrowDown" });
   fireEvent.click(await controls.findByText("Alex Technician"));
+  expect(controls.getByRole("status", { name: "Predicted labor cost" })).toHaveTextContent("$35.00");
   fireEvent.change(controls.getByLabelText("Service Date"), { target: { value: "2026-11-23" } });
   fireEvent.click(controls.getByRole("button", { name: "Schedule Visit" }));
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
@@ -650,6 +810,71 @@ test("delete-only roles can open the popup while finished jobs stay protected", 
   expect(within(dialog).getByRole("button", { name: /^Delete Job/ })).toBeDisabled();
 });
 
+const openFinishedJobForInvoicing = async (createInvoice, section = "overview") => {
+  Object.assign(mockJob, { operationStatus: "Finished", billingStatus: "Accepted", rate: 10000 });
+  const originalGetDoc = getDoc.getMockImplementation();
+  getDoc.mockImplementation(async (path) => path === "salesInvoices/job-invoice"
+    ? snapshot("job-invoice", { companyId: "company-1", jobId: "job-1", status: "open" })
+    : originalGetDoc(path));
+  const originalCallable = httpsCallable.getMockImplementation();
+  httpsCallable.mockImplementation((target, name) => name === "createJobSalesInvoice"
+    ? createInvoice
+    : originalCallable(target, name));
+  await openJob(`/company/jobs/detail/job-1/${section}`, { isFeatureEnabled: flag => flag === "feature_flag_004" });
+};
+
+test("finished job conversion omits the email format and shows progress until the job is saved", async () => {
+  let completeInvoiceRequest;
+  const createInvoice = jest.fn(() => new Promise(resolve => { completeInvoiceRequest = resolve; }));
+  await openFinishedJobForInvoicing(createInvoice);
+  let completeJobSave;
+  const originalUpdateDoc = updateDoc.getMockImplementation();
+  updateDoc.mockImplementation(async (path, data) => {
+    if (path.endsWith("workOrders/job-1") && data.billingStatus === "Invoiced") {
+      await new Promise(resolve => { completeJobSave = resolve; });
+    }
+    return originalUpdateDoc(path, data);
+  });
+
+  openActions();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Convert to Invoice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Converting job to invoice…" });
+  await waitFor(() => expect(createInvoice).toHaveBeenCalledTimes(1));
+  const [request] = createInvoice.mock.calls[0];
+  expect(request).toEqual(expect.objectContaining({ jobId: "job-1", requireEmail: false }));
+  expect(request).not.toHaveProperty("customerPresentation");
+
+  await act(async () => completeInvoiceRequest({ data: { id: "job-invoice" } }));
+  expect(dialog).toBeInTheDocument();
+  await waitFor(() => expect(updateDoc).toHaveBeenCalledWith("companies/company-1/workOrders/job-1",
+    expect.objectContaining({ billingStatus: "Invoiced", salesInvoiceId: "job-invoice" })));
+  await act(async () => completeJobSave());
+  expect(dialog).not.toBeInTheDocument();
+  expect(toast.success).toHaveBeenCalledWith("Job converted to invoice.");
+});
+
+test("failed invoice conversion closes the popup and lets the user retry", async () => {
+  const createInvoice = jest.fn()
+    .mockRejectedValueOnce(new Error("Invoice service unavailable."))
+    .mockResolvedValueOnce({ data: { id: "job-invoice" } });
+  const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await openFinishedJobForInvoicing(createInvoice, "actual");
+    const convert = await screen.findByRole("button", { name: "Convert to Invoice" });
+    fireEvent.click(convert);
+    expect(screen.getByRole("dialog", { name: "Converting job to invoice…" })).toBeInTheDocument();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Invoice service unavailable."));
+    expect(screen.queryByRole("dialog", { name: "Converting job to invoice…" })).not.toBeInTheDocument();
+    expect(mockJob.billingStatus).toBe("Accepted");
+    expect(convert).toBeEnabled();
+    fireEvent.click(convert);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Job converted to invoice."));
+    expect(createInvoice).toHaveBeenCalledTimes(2);
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
 test("Jobs emails a total-only invoice from its accepted estimate without rewriting the estimate", async () => {
   Object.assign(mockJob, { salesAgreementId: "accepted", customerEmail: "customer@example.test" });
   const lineItems = [{ id: "service", name: "Filter cleaning", quantity: 1, unitAmountCents: 10000, totalAmountCents: 10000 }];
@@ -697,10 +922,10 @@ test("a site that no longer belongs to the customer cannot be saved", async () =
   expect(mockJob.serviceLocationId).toBe("site-1");
 });
 
-const installTemplateFixtures = () => {
+const installTemplateFixtures = (discount) => {
   const previousGetDoc = getDoc.getMockImplementation();
   const previousGetDocs = getDocs.getMockImplementation();
-  const template = { id: 'template-1', name: 'Pump repair', description: 'Repair using the standard kit', isActive: true, taskCount: 1, laborLineCount: 1 };
+  const template = { id: 'template-1', name: 'Pump repair', description: 'Repair using the standard kit', isActive: true, taskCount: 1, laborLineCount: 1, discount };
   const oldTask = { id: 'existing-task', name: 'Existing inspection', status: 'Draft', type: 'General' };
   mockJob.laborLineItems = [{ id: 'existing-line', name: 'Existing inspection service', quantity: 1, totalPriceCents: 5000, unitPriceCents: 5000, internalCostCents: 1000, taskIds: ['existing-task'] }];
   getDoc.mockImplementation(async (path) => path.endsWith('jobTemplates/template-1') ? snapshot('template-1', template) : previousGetDoc(path));
@@ -753,6 +978,17 @@ test.each([
   expect(mockJob).toEqual(expect.objectContaining({ customerId: 'customer-1', serviceLocationId: 'site-1', billingStatus: 'Draft', operationStatus: 'Estimate Pending' }));
   expect(screen.queryByText('Unsaved Changes')).not.toBeInTheDocument();
   expect(setDoc).toHaveBeenCalledWith(expect.stringContaining('/history/'), expect.objectContaining({ eventType: 'Template', metadata: expect.objectContaining({ mode, templateId: 'template-1' }) }));
+});
+
+test('adding a template discounts its combined services and products without discounting the existing work', async () => {
+  installTemplateFixtures({ type: 'percentage', basisPoints: 1250 });
+  await openJob();
+  const dialog = await chooseJobTemplate();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Add to Job', exact: true }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  const plan = mockBatchWrites.find((write) => write.type === 'set' && write.ref.includes('/plans/')).data;
+  expect(plan).toEqual(expect.objectContaining({ subtotalAmountCents: 16000, discountAmountCents: 1375, totalAmountCents: 14625 }));
+  expect(mockJob).toEqual(expect.objectContaining({ estimateSubtotalCents: 16000, estimateDiscountCents: 1375, estimateTotalCents: 14625 }));
 });
 
 test('failed template writes leave the picker open and the original workspace displayed', async () => {
@@ -1266,6 +1502,61 @@ test('switching plans flushes pending edits without a discard confirmation', asy
   expect(mockJob.activePlanId).toBe('plan-B');
 });
 
+test('creating and editing a blank plan keeps its labor and products separate from the previous plan', async () => {
+  const { plans } = installEditablePlan();
+  const originalPlan = plans[0];
+  originalPlan.shoppingItems = [{ id: 'pump-seal', name: 'Pump seal', quantity: 1, plannedTotalPriceCents: 1200 }];
+  originalPlan.isActivePlan = true;
+  Object.assign(mockJob, { acceptedPlanId: originalPlan.id, acceptedEstimateTotalCents: 6200, billingStatus: 'Accepted' });
+  const recordsFor = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async (ref) => {
+    const path = ref.path || ref;
+    const isOriginal = mockJob.activePlanId === originalPlan.id;
+    if (path.endsWith('/shoppingList')) {
+      return { docs: isOriginal ? originalPlan.shoppingItems.map((item) => snapshot(item.id, item)) : [] };
+    }
+    if (path.endsWith('/workOrders/job-1/tasks') && !isOriginal) return { docs: [] };
+    return recordsFor(ref);
+  });
+  mockWorkspaceCall.mockImplementation(async ({ planId }) => {
+    const plan = planId === originalPlan.id ? originalPlan
+      : setDoc.mock.calls.find(([path]) => path.endsWith(`/plans/${planId}`))[1];
+    Object.assign(mockJob, { activePlanId: planId, laborLineItems: plan.laborLineItems });
+    return { data: { planId } };
+  });
+
+  await openJob();
+  fireEvent.click(screen.getByRole('button', { name: 'Add New', exact: true }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Plan Name' }), { target: { value: 'Replace pump' } });
+  const create = screen.getByRole('button', { name: 'Create Plan', exact: true });
+  await waitFor(() => expect(create).toBeEnabled());
+  fireEvent.click(create);
+
+  const selector = await screen.findByRole('combobox', { name: 'Editing plan' });
+  const name = screen.getByRole('textbox', { name: 'Plan Name' });
+  await waitFor(() => expect(name).toHaveValue('Replace pump'));
+  const newPlanId = mockJob.activePlanId;
+  expect(newPlanId).not.toBe(originalPlan.id);
+  expect(setDoc).toHaveBeenCalledWith(expect.stringMatching(`/plans/${newPlanId}$`), expect.objectContaining({
+    isActivePlan: false, laborCostCents: 0, totalAmountCents: 0, tasks: [], laborLineItems: [], shoppingItems: [],
+  }), { merge: true });
+  expect(screen.queryByText('Inspection service')).not.toBeInTheDocument();
+  expect(screen.queryByText('Pump seal')).not.toBeInTheDocument();
+  expect(screen.getByText('No plan line items yet')).toBeInTheDocument();
+
+  fireEvent.change(name, { target: { value: 'Replace pump and motor' } });
+  await waitFor(() => expect(mockBatchWrites.find((write) => write.ref.endsWith(`/plans/${newPlanId}`) && write.data.title === 'Replace pump and motor'))
+    .toEqual(expect.objectContaining({ data: expect.objectContaining({ laborCostCents: 0, totalAmountCents: 0 }) })));
+  expect(mockJob.acceptedEstimateTotalCents).toBe(6200);
+  expect(mockJob.laborCost).toBe(1500);
+
+  await waitFor(() => expect(selector).toBeEnabled());
+  fireEvent.change(selector, { target: { value: originalPlan.id } });
+  await waitFor(() => expect(name).toHaveValue('Saved plan A'));
+  expect(screen.getByText('Inspection service')).toBeInTheDocument();
+  expect(screen.getByText('Pump seal')).toBeInTheDocument();
+});
+
 test('autosave failures keep the latest draft visible and expose a retry', async () => {
   installEditablePlan();
   const name = await openPlanEditor();
@@ -1280,6 +1571,17 @@ test('autosave failures keep the latest draft visible and expose a retry', async
   expect(savedPlanWrites().at(-1).data.title).toBe('Keep this draft');
 });
 
+
+test('an autosave cannot replace the workspace after another editor switches to a different plan', async () => {
+  installEditablePlan();
+  const name = await openPlanEditor();
+  mockJob.activePlanId = 'plan-B';
+  fireEvent.change(name, { target: { value: 'Unsaved edits for plan A' } });
+  await screen.findByRole('button', { name: 'Retry save' });
+  expect(name).toHaveValue('Unsaved edits for plan A');
+  expect(savedPlanWrites()).toHaveLength(0);
+  expect(mockJob.activePlanId).toBe('plan-B');
+});
 
 test('an earlier autosave response cannot replace a newer plan name, including a reversion', async () => {
   installEditablePlan();
@@ -1296,6 +1598,20 @@ test('an earlier autosave response cannot replace a newer plan name, including a
   await screen.findByText('All changes saved');
   expect(name).toHaveValue('Saved plan A');
   expect(savedPlanWrites().at(-1).data.title).toBe('Saved plan A');
+});
+
+test("Attach Purchased Items keeps the dialog surface inside a transparent overlay", async () => {
+  await openJob("/company/jobs/detail/job-1/actual");
+  fireEvent.click(await screen.findByRole("button", { name: /Attach Purchased Item/ }));
+
+  const dialog = await screen.findByRole("dialog", { name: "Attach Purchased Items" });
+  expect(dialog).toHaveClass("bg-white");
+  expect(dialog.parentElement).toHaveClass("fixed", "bg-transparent");
+  expect(dialog.parentElement).not.toHaveAttribute("role");
+  await within(dialog).findByText("No unassigned purchased items found.");
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(dialog).not.toBeInTheDocument();
 });
 
 test("Actual job view lists linked offers and opens their shared editor with list refresh after saving", async () => {

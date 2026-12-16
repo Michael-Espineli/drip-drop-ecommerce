@@ -21,6 +21,7 @@ function Probe(){const value=useContext(Context);return <div>
   <span data-testid="todo-access">{String(value.hasCompanyPermission('312'))}</span>
   <span data-testid="account">{value.accountType||'none'}</span>
   <span data-testid="ready">{String(value.companyRoleLoaded)}</span>
+  <span data-testid="default-job-admin">{value.defaultJobAdminId}</span>
   <span data-testid="sales-enabled">{String(value.isFeatureEnabled('feature_flag_004'))}</span>
   <span data-testid="pnl-enabled">{String(value.isFeatureEnabled('feature_flag_016'))}</span>
   <span data-testid="tester-strips-enabled">{String(value.isFeatureEnabled('feature_flag_018'))}</span>
@@ -29,6 +30,16 @@ function Probe(){const value=useContext(Context);return <div>
   <span data-testid="chemical-dispensers-enabled">{String(value.isFeatureEnabled('feature_flag_022'))}</span>
 </div>;}
 const emit=async(path,data)=>{await act(async()=>{await mockListeners.get(path).next(snapshot(path.split('/').pop(),data));});};
+
+test('exposes the saved company job admin and clears it when the setting is removed', async () => {
+  render(<AuthContext><Probe /></AuthContext>);
+  await act(async () => { await mockAuthCallback(mockUser); });
+  await emit('companies/company', { ownerId: 'owner', defaultAdminId: 'office-1' });
+  expect(screen.getByTestId('default-job-admin')).toHaveTextContent('office-1');
+  await emit('companies/company', { ownerId: 'owner' });
+  expect(screen.getByTestId('default-job-admin')).toBeEmptyDOMElement();
+});
+
 test('role changes apply live and revoked access clears authority, including late role callbacks',async()=>{
   render(<AuthContext><Probe/></AuthContext>);
   await act(async()=>{await mockAuthCallback(mockUser);});

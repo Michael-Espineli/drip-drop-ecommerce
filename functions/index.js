@@ -1,5 +1,5 @@
 require('dotenv').config({ path: process.env.GCLOUD_PROJECT ? `.env.${process.env.GCLOUD_PROJECT}` : '.env' });
-const { onCall } = require('firebase-functions/v2/https');
+const { onCall, onRequest } = require('firebase-functions/v2/https');
 const { HttpsError } = require('./appErrors');
 const functions1 = require('firebase-functions/v1');
 const { getFirestore } = require("firebase-admin/firestore");
@@ -14,10 +14,40 @@ const sgMail = require("@sendgrid/mail");
 
 admin.initializeApp();
 const db = admin.firestore();
+const { onSchedule } = require('firebase-functions/v2/scheduler');
+const firebaseProject = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
+const gmailPilot = require('./gmailWorkflowApi').gmailPilotConfig(process.env, firebaseProject);
+
+const emailWorkflows = require('./emailWorkflows').createEmailWorkflows(db, {
+  bucket: () => admin.storage().bucket(),
+  inboundDomain: () => (process.env.EMAIL_WORKFLOW_INBOUND_DOMAIN || '').trim().toLowerCase(),
+  publicKey: () => process.env.EMAIL_WORKFLOW_SENDGRID_PUBLIC_KEY || '',
+  gmailMailbox: companyId => Object.hasOwn(gmailPilot.mailboxes, companyId) ? gmailPilot.mailboxes[companyId] : '',
+});
+exports.manageCompanyEmailConnections = onCall(emailWorkflows.admin);
+exports.manageEmailQuickBooksEstimate = onCall(emailWorkflows.job);
+exports.manageEmailAlphaReceipt = onCall(emailWorkflows.receipt);
+exports.receiveCompanyWorkflowEmail = onRequest({ invoker: 'public', timeoutSeconds: 90 }, emailWorkflows.receive);
+
+const gmailWorkflowOAuth = defineSecret('EMAIL_WORKFLOW_GMAIL_OAUTH');
+const gmailWorkflows = require('./gmailWorkflowConnection').createGmailWorkflowConnection(db, {
+  config: gmailPilot,
+  secret: () => gmailWorkflowOAuth.value(),
+  ingest: emailWorkflows.ingest,
+  adminAllowed: async uid => {
+    const user = await admin.auth().getUser(uid);
+    return !user.disabled && require('./platformAccess').isPlatformAdmin(uid, user.customClaims);
+  },
+});
+const gmailSecrets = [gmailWorkflowOAuth];
+exports.beginCompanyGmailConnection = onCall({ secrets: gmailSecrets }, gmailWorkflows.begin);
+exports.companyGmailOAuthCallback = onRequest({ invoker: 'public', secrets: gmailSecrets }, gmailWorkflows.callback);
+exports.syncCompanyGmailWorkflows = onSchedule({
+  schedule: 'every 5 minutes', secrets: gmailSecrets, timeoutSeconds: 240, maxInstances: 1, concurrency: 1,
+}, gmailWorkflows.sync);
 
 const iosAlertPush = require('./iosAlertPush').createIosAlertPush(db, admin.messaging());
 const { onDocumentCreated } = require('firebase-functions/v2/firestore');
-const { onSchedule } = require('firebase-functions/v2/scheduler');
 exports.syncIosAlertDevice = onCall(iosAlertPush.syncDevice);
 exports.onPersonalAlertCreatedForIos = onDocumentCreated(
   { document: 'users/{userId}/alerts/{alertId}', retry: true },
@@ -33,8 +63,9 @@ const poolHistory = require('./publicPoolHistory').createPublicPoolHistory(db);
 exports.managePoolHistoryShare = onCall(poolHistory.manage);
 exports.getPublicPoolHistory = onCall(poolHistory.read);
 exports.manageFieldServiceAgreement = onCall(require('./fieldServiceAgreement').createFieldServiceAgreement(db));
+exports.deactivateCustomerServices = onCall({ timeoutSeconds: 120 },
+  require('./customerDeactivation').createCustomerDeactivation(db, require('./stripe/stripeClient').createStripeProxy()));
 
-const firebaseProject = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
 if (firebaseProject === 'the-pool-app-dev') {
   Object.assign(exports, require('./quickBooksSandbox').createQuickBooksSandboxFunctions(db, firebaseProject));
   exports.generateDevCompanyMockData = onCall({ timeoutSeconds: 540 },
@@ -375,6 +406,7 @@ exports.reconcileTechnicianRatePayroll = serviceStopCompletion.reconcileTechnici
 exports.reconcileCompanyPaySettings = serviceStopCompletion.reconcileCompanyPaySettings;
 exports.reconcileCompanyPayrollSwitch = serviceStopCompletion.reconcileCompanyPayrollSwitch;
 exports.reconcileCompanyPayType = serviceStopCompletion.reconcileCompanyPayType;
+exports.reconcileRouteStopPaySettings = serviceStopCompletion.reconcileRouteStopPaySettings;
 exports.processPayrollReconcileWork = serviceStopCompletion.processPayrollReconcileWork;
 exports.refreshServiceStopPayroll = serviceStopCompletion.refreshServiceStopPayroll;
 exports.clearZeroDollarPayrollTasks = serviceStopCompletion.clearZeroDollarPayrollTasks;
@@ -577,6 +609,8 @@ exports.manageChemicalDispensers = onCall(require("./chemicalDispensers").create
 
 // Personal, read-only paysheet; identity comes from Firebase Auth.
 exports.getTechnicianPaysheet = onCall({ timeoutSeconds: 120 }, require("./technicianPaysheet").createTechnicianPaysheet(admin.firestore()));
+exports.manageRouteStopPay = onCall(require("./routeStopPay").createRouteStopPaySettings(admin.firestore()));
+exports.manageCustomerMerge = onCall({ timeoutSeconds: 120 }, require("./customerMerge").createCustomerMerge(db));
 exports.mergeCatalogDuplicates = onCall(require("./catalogMerge").createCatalogMerge(admin.firestore()));
 exports.deleteCatalogProductAndVendorItems = onCall(require("./catalogMerge").createCatalogProductDeletion(admin.firestore()));
 

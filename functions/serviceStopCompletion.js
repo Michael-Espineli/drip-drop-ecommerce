@@ -140,6 +140,7 @@ function resolvedServiceStopCategory(serviceStop = {}) {
 }
 
 const { createPayrollWorkflow } = require("./payrollWorkflow");
+const { ROUTE_STOP_PAY_COLLECTION } = require("./routeStopPay");
 const payroll = createPayrollWorkflow(db);
 const workOfferProgress = require("./workOfferProgress").createWorkOfferProgress(db);
 const requirePhoto = (config, stop) => {
@@ -375,6 +376,7 @@ exports.reconcileTechnicianRatePayroll = onDocumentWritten({ document: "companie
 exports.reconcileCompanyPaySettings = onDocumentWritten({ document: "companies/{companyId}/paySettings/main", timeoutSeconds: 540, retry: true }, payroll.onSettingsWrite);
 exports.reconcileCompanyPayrollSwitch = onDocumentWritten({ document: "companies/{companyId}/settings/companyWide", timeoutSeconds: 540, retry: true }, payroll.onSettingsWrite);
 exports.reconcileCompanyPayType = onDocumentWritten({ document: "companies/{companyId}/companyPayTypes/{payTypeId}", timeoutSeconds: 540, retry: true }, payroll.onSettingsWrite);
+exports.reconcileRouteStopPaySettings = onDocumentWritten({ document: `companies/{companyId}/${ROUTE_STOP_PAY_COLLECTION}/{locationId}`, timeoutSeconds: 540, retry: true }, payroll.onRouteStopPayWrite);
 exports.processPayrollReconcileWork = onDocumentWritten({ document: "companies/{companyId}/payrollReconcileWork/{workId}", timeoutSeconds: 540, retry: true }, payroll.processRefresh);
 
 // Both apps can await the same authoritative result during explicit payroll actions.

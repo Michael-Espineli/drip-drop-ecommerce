@@ -3,6 +3,7 @@ import React, { useEffect, useState, useContext } from 'react';
 import { getCompanyPermissionIds } from "../utils/companyPermissionAccess";
 import { Link, useLocation } from 'react-router-dom';
 import { Context } from '../context/AuthContext';
+import { usePurchaseActionCounts } from '../context/PurchaseActionCounts';
 import { COMPANY_PINNED_CATEGORY, getNav } from '../navigation/index';
 import { canShowCompanyNavigationItem, splitSidebarNavigation } from '../navigation/companyNavigationPreferences';
 import NavigationOrderDialog from '../components/navigation/NavigationOrderDialog';
@@ -10,7 +11,7 @@ import { ArrowLeftOnRectangleIcon, ChevronDownIcon, ChevronDoubleLeftIcon, Chevr
 import { getAuth, signOut } from "firebase/auth";
 import { collection, getDocs, onSnapshot, query, where } from "firebase/firestore";
 import { db } from '../utils/config';
-import { COMPANY_WIDE_MESSAGES_PERMISSION_ID, DASHBOARD_PERMISSION_ID, MESSAGES_PERMISSION_ID, PART_APPROVALS_PERMISSION_ID, TODO_ALL_BOARDS_PERMISSION_ID, TODO_LIST_PERMISSION_ID } from '../utils/companyPermissions';
+import { COMPANY_WIDE_MESSAGES_PERMISSION_ID, DASHBOARD_PERMISSION_ID, MESSAGES_PERMISSION_ID, PART_APPROVALS_PERMISSION_ID, TODO_LIST_PERMISSION_ID } from '../utils/companyPermissions';
 import { isOpenRepairRequestStatus } from '../utils/models/RepairRequest';
 import { isChatUnreadFor, listenVisibleChats } from '../utils/chatMessaging';
 import { getFilteredDocsCount, getServerCount, listenForForegroundRefresh } from '../utils/firestoreCounts';
@@ -100,6 +101,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
     const auth = getAuth();
     const { role, recentlySelectedCompany, user, dataBaseUser, companyUserAccess, companyRoleLoading, companyRoleLoaded, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
     const { pathname } = useLocation();
+    const { receiptReviewCount, standaloneInvoiceCount } = usePurchaseActionCounts();
     const [navItemsByCategory, setNavItemsByCategory] = useState({});
     const [counts, setCounts] = useState({ leads: 0, messages: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
     const [isNavigationEditorOpen, setIsNavigationEditorOpen] = useState(false);
@@ -410,9 +412,6 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
         }
 
         const todoListEnabled = featureFlagsLoaded && isFeatureEnabled(TODO_LIST_FEATURE_FLAG_ID);
-        const canViewAllTodoItems = companyRoleLoaded &&
-            !companyRoleLoading &&
-            hasCompanyPermission(TODO_ALL_BOARDS_PERMISSION_ID);
         let unsubscribeTodos = () => {};
 
         if (todoListEnabled && hasCompanyPermission(TODO_LIST_PERMISSION_ID)) {
@@ -420,7 +419,6 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
                 db, companyId: recentlySelectedCompany, userId: user.uid,
                 companyUserId: companyUserAccess?.companyUserId,
                 companyUserDocId: companyUserAccess?.companyUserDocId,
-                includeAll: canViewAllTodoItems,
                 onTodos: docs => setCounts(prev => ({ ...prev, todoItems: docs.map(normalizeTodo).filter(todoIsOpen).length })),
                 onError: error => console.error("Error loading todo count", error),
             });
@@ -469,9 +467,14 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
         getCompanyPermissionIds({ path: settingsFooterPath }).some(hasCompanyPermission);
 
     const renderNavigationItem = (item, sectionKey) => {
-        const isActive = pathname.toLowerCase() === item.path.toLowerCase();
+        const path = item.path.toLowerCase();
+        const isActive = normalizedPathname === path;
+        const isReceipts = path === '/company/receipts';
+        const isPurchases = path === '/company/purchased-items';
         const count =
-            item.title === 'Leads'
+            isReceipts ? receiptReviewCount
+            : isPurchases ? standaloneInvoiceCount
+            : item.title === 'Leads'
                 ? counts.leads
                 : item.title === 'Messages'
                     ? counts.messages
@@ -502,7 +505,9 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
                     <span className={`app-sidebar-icon flex h-6 w-6 shrink-0 items-center justify-center ${isActive ? 'app-sidebar-icon-active' : ''} [&>svg]:h-5 [&>svg]:w-5`}>{item.icon}</span>
                     <span className={isCollapsed ? 'lg:hidden' : ''}>{item.title}</span>
                     {count > 0 && (
-                        <span className={`app-sidebar-count ml-auto rounded-full px-2.5 py-0.5 text-xs font-semibold ${['Repair Requests', 'Equipment', 'Part Approvals'].includes(item.title) ? 'app-sidebar-count-attention' : item.title === 'Messages' ? 'app-sidebar-count-unread' : ''} ${isCollapsed ? 'lg:absolute lg:-right-1 lg:-top-1 lg:ml-0 lg:flex lg:h-[1.125rem] lg:min-w-[1.125rem] lg:items-center lg:justify-center lg:px-1 lg:text-[0.625rem]' : ''}`}>
+                        <span
+                            aria-label={isReceipts ? `${count} to reconcile` : isPurchases ? `${count} awaiting invoice` : undefined}
+                            className={`app-sidebar-count ml-auto rounded-full px-2.5 py-0.5 text-xs font-semibold ${isReceipts || isPurchases || ['Repair Requests', 'Equipment', 'Part Approvals'].includes(item.title) ? 'app-sidebar-count-attention' : item.title === 'Messages' ? 'app-sidebar-count-unread' : ''} ${isCollapsed ? 'lg:absolute lg:-right-1 lg:-top-1 lg:ml-0 lg:flex lg:h-[1.125rem] lg:min-w-[1.125rem] lg:items-center lg:justify-center lg:px-1 lg:text-[0.625rem]' : ''}`}>
                             {count > 99 ? '99+' : count}
                         </span>
                     )}

@@ -6,6 +6,9 @@ import { collection, getDocs, orderBy, query, where } from "firebase/firestore";
 import { format } from "date-fns";
 import { Context } from "../../../context/AuthContext";
 import { db } from "../../../utils/config";
+import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
+import { customAlphaCompanyId, emailReceiptButton, technicianAliasesPath } from "./emailReceiptApi";
+import { usePurchaseActionCounts } from "../../../context/PurchaseActionCounts";
 
 const receiptFilters = [
   { value: "all", label: "All" },
@@ -108,7 +111,9 @@ const normalizeReceipt = (docSnap) => {
 
 const ReceiptListView = () => {
   const navigate = useNavigate();
-  const { recentlySelectedCompany } = useContext(Context);
+  const { recentlySelectedCompany, emailWorkflowFlags } = useContext(Context);
+  const { receiptReviewCount } = usePurchaseActionCounts();
+  const { can } = useCompanyPermissions();
   const [receipts, setReceipts] = useState([]);
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [startViewingDate, setStartViewingDate] = useState(() => startOfDay(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)));
@@ -379,6 +384,20 @@ const ReceiptListView = () => {
           eyebrow="Company receipts"
           description={`Receipt headers, totals, files, and linked purchased items from ${format(startViewingDate, "MM/dd/yy")} to ${format(endViewingDate, "MM/dd/yy")}.`}
           actions={<>
+            {recentlySelectedCompany === customAlphaCompanyId && emailWorkflowFlags?.alphaReceipts !== true && can("100") && can("104") && (
+              <Link to={technicianAliasesPath} className={emailReceiptButton}>Manage Technician Aliases</Link>
+            )}
+            {emailWorkflowFlags?.alphaReceipts === true && can("100") && (
+              <Link to="/company/receipts/review"
+                className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50">
+                Review Emailed Receipts
+                {receiptReviewCount > 0 && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900" aria-label={`${receiptReviewCount} to reconcile`}>
+                    {receiptReviewCount}
+                  </span>
+                )}
+              </Link>
+            )}
             <Link
               to="/company/purchased-items/createNew"
               className="inline-flex items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700"

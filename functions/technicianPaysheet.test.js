@@ -73,6 +73,23 @@ test('paid statement links and legacy line lists carry payment reference without
   assert.equal(result.summary.earnedCents, 9500); assert.equal(result.summary.recordedPaidCents, 5000); assert.equal(result.summary.remainingCents, 4500);
   assert.equal(result.lineItems.find(l => l.id === 'legacy').paymentReference, 'ACH-123');
 });
+test('saved statements return the location calculation note and a separate premium line', async () => {
+  const { read } = fixture({
+    [p + 'fixed']: line({ calculationStatus: 'paid', totalAmountCents: 2000, locationPayAdjustment: { mode: 'fixed' },
+      notes: 'Location fixed pay applied. Normal pay $21.00. Stop pay $20.00.' }),
+    [p + 'ordinary']: line({ calculationStatus: 'paid', serviceStopId: 'two', totalAmountCents: 1300 }),
+    [p + 'extra']: line({ calculationStatus: 'paid', serviceStopId: 'two', totalAmountCents: 500, payrollSource: 'locationPremium',
+      payTypeName: 'Location premium', locationPayAdjustment: { mode: 'extra' }, notes: 'Location premium added $5.00 per stop. Heavy cleanup.' }),
+    [c + '/technicianPayStatements/location-pay']: { technicianId: 'tech', status: 'paid', lineItemIds: ['fixed', 'ordinary', 'extra'],
+      subtotalCents: 3800, totalCents: 3800, startDate: at, endDate: at, paidAt: at },
+  });
+  const result = await read(req({ statementId: 'location-pay' }));
+  assert.equal(result.statement.totalCents, 3800);
+  assert.equal(result.lineItems.length, 3);
+  assert.match(result.lineItems.find(line => line.id === 'fixed').rateDescription, /Normal pay \$21\.00\. Stop pay \$20\.00/);
+  assert.deepEqual(result.lineItems.filter(line => line.title === 'Location premium').map(line => [line.totalAmountCents, line.rateDescription]),
+    [[500, 'Location premium added $5.00 per stop. Heavy cleanup.']]);
+});
 test('saved statements keep authoritative totals and load older legacy items, reporting missing and foreign IDs', async () => {
   const { read } = fixture({ [p + 'old']: line({ completedDate: new Date('2020-01-01'), totalAmountCents: 3000 }), [p + 'other']: line({ technicianId: 'someone' }),
     [c + '/technicianPayStatements/s']: { technicianId: 'tech', status: 'paid', lineItemIds: ['old', 'missing', 'other'], subtotalCents: 7000, adjustmentCents: -1000, totalCents: 6000, startDate: new Date('2020-01-01'), endDate: new Date('2020-01-31'), paidAt: at },

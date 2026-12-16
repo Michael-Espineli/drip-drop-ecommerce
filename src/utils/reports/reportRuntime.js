@@ -1,7 +1,7 @@
 // The hosts supply authenticated Firestore reads. This module never writes data.
 import * as engine from './reportEngine';
 import { canRunReport, reportCatalog, payrollOnlyReportTypes, managementReportTypes, regionalManagerReportType, companyWideDepartmentTypes } from './reportCatalog';
-import { managementReportFollowUp, managementReportSourcePlan } from './managementReportSources';
+import { customerReference, managementReportFollowUp, managementReportSourcePlan, recordId } from './managementReportSources';
 import { buildRouteCompletionReport, buildEquipmentMaintenanceReport, buildLeadConversionReport } from './managementOperationsReports';
 import { buildUnbilledWorkReport, buildJobBudgetReport, buildCashCollectionsReport } from './managementFinancialReports';
 import { buildRegionalManagerReport, regionalExpenseCents, regionalReportFollowUp } from './regionalManagerReport';
@@ -88,6 +88,16 @@ export const prepareReportContext = (options, sources = {}) => {
   const customersById = new Map(customers.map((customer) => [customer.id, customer]));
   const filter = (records = []) => emptyGrant ? [] : filterRecordsByCustomerTags({ ...options, customersById, selectedTags: options.selectedCustomerTags, records });
   const range = (records, fields) => (records || []).filter((record) => engine.inRange(record, startDate, endDate, fields));
+  let stopData = range(sources.stopData, ['date']);
+  if (options.reportType === 'chemicals') {
+    const linkedStops = new Map(Object.entries(sources.chemicalServiceStopsById || {}));
+    stopData = stopData.map((record) => {
+      const serviceStop = linkedStops.get(recordId(record.serviceStopId)) || {};
+      const customerId = customerReference(record) || customerReference(serviceStop);
+      const customerName = engine.customerDisplayName(customersById.get(customerId)) || record.customerName || serviceStop.customerName;
+      return { ...record, customerId, customerName };
+    });
+  }
   const allInvoices = filter(sources.salesInvoices);
   const jobs = filter(range(sources.jobs, ['invoiceDate', 'dateCreated', 'createdAt', 'completedAt'])).map((job) => {
     const invoices = allInvoices.filter((invoice) => jobId(invoice) === job.id || invoice.id === job.salesInvoiceId);
@@ -98,7 +108,7 @@ export const prepareReportContext = (options, sources = {}) => {
   const pipelineRows = filter([...pipeline.values()].map((record) => ({ ...record, customerId: record.customerId || record.companyCustomerId || '' })));
   const context = {
     ...options, dateRangeStart: startDate, dateRangeEnd: endDate, customersById,
-    stopData: filter(range(sources.stopData, ['date'])), readingTemplates: sources.readingTemplates || [], dosageTemplates: sources.dosageTemplates || [],
+    stopData: filter(stopData), readingTemplates: sources.readingTemplates || [], dosageTemplates: sources.dosageTemplates || [],
     purchases: filter(range(sources.purchases, ['date', 'createdAt', 'dateCreated'])).filter((item) => !isReturned(item)),
     databaseItemById: new Map((sources.databaseItems || []).map((item) => [item.id, item])), jobs,
     allPayrollLines: options.canViewPayrollInformation ? filter(sources.payrollLines).filter((line) => !engine.isPayrollLineVoided(line)) : [],
@@ -168,8 +178,21 @@ export const reportTaskStops = (options, sources) => {
   });
 };
 
-export const reportFollowUpSources = (options, sources) => options.reportType === regionalManagerReportType
-  ? regionalReportFollowUp(options, sources) : managementReportFollowUp(options, sources);
+export const reportFollowUpSources = (options, sources) => {
+  if (options.reportType === regionalManagerReportType) return regionalReportFollowUp(options, sources);
+  if (options.reportType === 'chemicals') {
+    // Older dosage records only kept a service-stop reference.
+    const stopIds = new Set((sources.stopData || [])
+      .filter((record) => !customerReference(record))
+      .map((record) => recordId(record.serviceStopId))
+      .filter((id) => id && !id.includes('/')));
+    return [...stopIds].map((id) => ({
+      key: 'chemicalServiceStopsById', parentId: id,
+      path: `companies/${options.companyId}/serviceStops/${id}`, kind: 'document',
+    }));
+  }
+  return managementReportFollowUp(options, sources);
+};
 
 export const loadReportSources = async (options, readSource) => {
   const entries = await Promise.all(reportSourcePlan(options).map(async (source) => {

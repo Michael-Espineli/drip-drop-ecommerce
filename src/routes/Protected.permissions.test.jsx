@@ -10,9 +10,9 @@ import { companyPermissionCategoryGroups, setPermissionCategorySelection } from 
 jest.mock('../utils/config',()=>({db:{}}));
 jest.mock('firebase/auth',()=>({getAuth:()=>({currentUser:{uid:'tech',emailVerified:true}})}));
 
-function mount({permissions=[],audience='company',subscription=null,loading=false,path='/company/payroll',routeConfig,enabledFlags=['feature_flag_006'],content='Authorized payroll'}={}) {
+function mount({permissions=[],audience='company',subscription=null,loading=false,path='/company/payroll',routeConfig,enabledFlags=['feature_flag_006'],content='Authorized payroll',companyId='company'}={}) {
   const route=routeConfig || {path,role:audience};
-  const context={user:{uid:'tech',emailVerified:true},accountType:'Company',recentlySelectedCompany:'company',companySubscription:subscription,
+  const context={user:{uid:'tech',emailVerified:true},accountType:'Company',recentlySelectedCompany:companyId,companySubscription:subscription,
     companyRoleLoading:loading,companyRoleLoaded:!loading,featureFlagsLoaded:true,isFeatureEnabled:id=>enabledFlags.includes(id),
     hasCompanyPermission:id=>roleHasCompanyPermission({permissionIdList:permissions, workspacePermissionsConfigured:true},id)};
   return render(<Context.Provider value={context}><MemoryRouter initialEntries={[path]}><Routes>
@@ -176,4 +176,17 @@ test.each([
   const routeConfig = sellerRoutes.find(route => route.path === path);
   mount({ path, routeConfig, enabledFlags, permissions, content: 'Performance History Upload' });
   expect(screen.getByText(allowed ? 'Performance History Upload' : 'Dashboard')).toBeInTheDocument();
+});
+
+test.each([
+  [['feature_flag_009'], ['910'], false],
+  [['feature_flag_008'], ['910'], false],
+  [['feature_flag_008', 'feature_flag_009'], [], false],
+  [['feature_flag_008', 'feature_flag_009'], ['910'], true],
+])('Murdock Skimmer Upload requires both flags and the Data Uploads permission (%j, %j)', (enabledFlags, permissions, allowed) => {
+  const path = '/company/migration/skimmer-previous-dosages-upload';
+  const routeConfig = sellerRoutes.find((route) => route.path === path);
+  const companyId = 'com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e';
+  mount({ path, routeConfig, companyId, enabledFlags, permissions, content: 'Skimmer Service History Upload' });
+  expect(screen.getByText(allowed ? 'Skimmer Service History Upload' : 'Dashboard')).toBeInTheDocument();
 });

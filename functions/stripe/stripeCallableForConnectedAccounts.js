@@ -538,6 +538,7 @@ const agreementWithSelectedSolution = (agreement = {}, requestedSolutionId = '')
       acceptedSolutionTierLabel: selectedOption.solutionTierLabel || selectedOption.planTierLabel || '',
       lineItems,
       subtotalAmountCents: lineItems.reduce((total, item) => total + Number(item.totalAmountCents || 0), 0),
+      discountAmountCents: Number(selectedOption.discountAmountCents ?? agreement.discountAmountCents ?? 0),
       totalAmountCents,
       rateAmountCents: totalAmountCents,
     },
@@ -631,6 +632,7 @@ exports.applyJobPlanWorkspace = legacyCallable(async (data, context) => {
         defaultPlanId: planId, defaultSolutionId: planId,
         lineItems: prepared.jobUpdates.estimateLineItems, totalAmountCents: prepared.jobUpdates.rate,
         rateAmountCents: prepared.jobUpdates.rate, subtotalAmountCents: prepared.jobUpdates.estimateSubtotalCents,
+        discountAmountCents: prepared.jobUpdates.estimateDiscountCents,
       };
       transaction.set(agreementRef, {
         ...updates, acceptedSnapshot: {
@@ -642,6 +644,13 @@ exports.applyJobPlanWorkspace = legacyCallable(async (data, context) => {
     if (contractRef) transaction.set(contractRef, {
       status: 'Accepted', receiverAcceptance: true, dateAccepted: timestamp, updatedAt: timestamp,
       ...(agreementRef ? { salesAgreementId: request.agreementId } : {}),
+      ...((prepared.jobUpdates.estimateDiscountCents || contractSnap.data().discountAmountCents) ? {
+        lineItems: prepared.jobUpdates.estimateLineItems,
+        subtotalAmountCents: prepared.jobUpdates.estimateSubtotalCents,
+        discountAmountCents: prepared.jobUpdates.estimateDiscountCents,
+        totalAmountCents: prepared.jobUpdates.estimateTotalCents,
+        rate: prepared.jobUpdates.estimateTotalCents,
+      } : {}),
     }, { merge: true });
     return { planId, taskCount: prepared.scope.tasks.length, materialCount: prepared.scope.shoppingItems.length };
   });
@@ -1814,6 +1823,7 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
       totalAmountCents: Number(freshAgreement.totalAmountCents ?? freshAgreement.rateAmountCents ?? 0),
       rateAmountCents: Number(freshAgreement.totalAmountCents ?? freshAgreement.rateAmountCents ?? 0),
       subtotalAmountCents: Number(freshAgreement.subtotalAmountCents ?? freshAgreement.totalAmountCents ?? 0),
+      discountAmountCents: Number(freshAgreement.discountAmountCents ?? 0),
       status: 'accepted',
       acceptedAt,
       acceptedByUserId: callableAuth.uid,
@@ -1835,6 +1845,7 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
         agreementId: freshAgreement.id,
         title: freshAgreement.title || 'Service Agreement',
         totalAmountCents: Number(freshAgreement.totalAmountCents || freshAgreement.rateAmountCents || 0),
+        discountAmountCents: Number(freshAgreement.discountAmountCents ?? 0),
         lineItems: Array.isArray(freshAgreement.lineItems) ? freshAgreement.lineItems : [],
         planOptions: Array.isArray(freshAgreement.planOptions) ? freshAgreement.planOptions : [],
         solutionOptions: Array.isArray(freshAgreement.solutionOptions) ? freshAgreement.solutionOptions : [],
@@ -2463,6 +2474,7 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
       totalAmountCents: Number(freshAgreement.totalAmountCents ?? freshAgreement.rateAmountCents ?? 0),
       rateAmountCents: Number(freshAgreement.totalAmountCents ?? freshAgreement.rateAmountCents ?? 0),
       subtotalAmountCents: Number(freshAgreement.subtotalAmountCents ?? freshAgreement.totalAmountCents ?? 0),
+      discountAmountCents: Number(freshAgreement.discountAmountCents ?? 0),
       status: 'accepted',
       acceptedAt,
       acceptedByUserId,
@@ -2484,6 +2496,7 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
         agreementId: freshAgreement.id,
         title: freshAgreement.title || 'Service Agreement',
         totalAmountCents: Number(freshAgreement.totalAmountCents || freshAgreement.rateAmountCents || 0),
+        discountAmountCents: Number(freshAgreement.discountAmountCents ?? 0),
         lineItems: Array.isArray(freshAgreement.lineItems) ? freshAgreement.lineItems : [],
         planOptions: Array.isArray(freshAgreement.planOptions) ? freshAgreement.planOptions : [],
         solutionOptions: Array.isArray(freshAgreement.solutionOptions) ? freshAgreement.solutionOptions : [],

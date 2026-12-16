@@ -5,6 +5,7 @@ import { getDocs, writeBatch } from "firebase/firestore";
 import { Context } from "../../../context/AuthContext";
 import DataBaseItems from "./DataBaseItems";
 import CreateNewDataBaseItem from "./CreateNewDataBaseItem";
+import CreateVendorItemModal from "./CreateVendorItemModal";
 
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext({}) }));
 jest.mock("../../../utils/config", () => ({ db: {}, storage: {} }));
@@ -138,4 +139,28 @@ test('the direct create page retains its details navigation after saving', async
   fireEvent.click(screen.getByRole('button', { name: 'Skip', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: 'Create Vendor Item', exact: true }));
   await waitFor(() => expect(screen.getByTestId('pathname').textContent).toMatch(/^\/company\/items\/detail\/com_sett_db_/));
+});
+
+test('receipt rows prefill the catalog form and save without submitting the receipt', async () => {
+  const saveReceipt = jest.fn(event => event.preventDefault());
+  const onCreated = jest.fn();
+  render(<Context.Provider value={context()}>
+    <MemoryRouter>
+      <form onSubmit={saveReceipt}>
+        <CreateVendorItemModal initialItem={{
+          name: 'Invoice seal', sku: 'SEAL-1', price: '3.25', uom: 'gal', vendor: { id: 'supplier', name: 'Supply West' },
+        }} onCreated={onCreated} onClose={jest.fn()} />
+      </form>
+    </MemoryRouter>
+  </Context.Provider>);
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByLabelText('Vendor')).toBeDisabled();
+  expect(dialog.getByLabelText('Vendor Item Name')).toHaveValue('Invoice seal');
+  expect(dialog.getByLabelText('SKU')).toHaveValue('SEAL-1');
+  expect(dialog.getByLabelText('Rate')).toHaveValue('3.25');
+  fireEvent.click(dialog.getByRole('button', { name: 'Create Vendor Item', exact: true }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'Invoice seal', sku: 'SEAL-1', rate: 325, UOM: 'Gallon', vendorId: 'supplier',
+  })));
+  expect(saveReceipt).not.toHaveBeenCalled();
 });

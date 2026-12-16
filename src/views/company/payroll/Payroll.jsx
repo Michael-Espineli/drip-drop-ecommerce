@@ -8,11 +8,13 @@ import PayRequestsPanel from './PayRequestsPanel';
 import PayStatementDailySummary from "./PayStatementDailySummary";
 import PayStatementPayTypeSummary from "./PayStatementPayTypeSummary";
 import StatementLineItemForm from "./StatementLineItemForm";
+import StatementLineRemovalDialog from "./StatementLineRemovalDialog";
 import StatementNotes from "./StatementNotes";
 import PayrollStopCompletion from "./PayrollStopCompletion";
 import CompanyPayrollRuns from "./CompanyPayrollRuns";
 import { EMPLOYEE_PAYROLL_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { buildStatementCandidateGroups, statementPreviewSummary, statementPreviewSummaryState } from "../../../utils/payroll/statementCandidates";
+import { statementLineCustomerLabel, statementLineDate } from "../../../utils/payroll/payStatementSummary";
 import { canClearZeroTask, isTaskPayLine, normalizePaySources, suggestedBasis } from "../../../utils/payroll/payCalculation";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
 import usePayrollNotifications from "../../../hooks/usePayrollNotifications";
@@ -137,6 +139,9 @@ const isoDate = (value) => {
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 };
+
+const sortStatementLinesByDate = (left, right) =>
+  (dateFromValue(statementLineDate(left))?.getTime() || 0) - (dateFromValue(statementLineDate(right))?.getTime() || 0);
 
 const currentWeekDateRange = (now = new Date()) => {
   const start = new Date(now);
@@ -394,9 +399,10 @@ const statementStatusFilterOptions = [
 ];
 
 const statementSortOptions = [
+  { value: "statementReference-asc", key: "statementReference", direction: "asc", label: "Statement A-Z" },
+  { value: "statementReference-desc", key: "statementReference", direction: "desc", label: "Statement Z-A" },
   { value: "startDate-desc", key: "startDate", direction: "desc", label: "Period Start Newest" },
   { value: "startDate-asc", key: "startDate", direction: "asc", label: "Period Start Oldest" },
-  { value: "statementReference-asc", key: "statementReference", direction: "asc", label: "Statement A-Z" },
   { value: "technicianName-asc", key: "technicianName", direction: "asc", label: "Technician A-Z" },
   { value: "status-asc", key: "status", direction: "asc", label: "Status" },
   { value: "totalCents-desc", key: "totalCents", direction: "desc", label: "Total High-Low" },
@@ -418,16 +424,15 @@ const defaultStatementFilters = () => ({
   search: "",
 });
 
-const defaultStatementSort = () => ({
-  key: "startDate",
-  direction: "desc",
-});
+const defaultStatementSort = { key: "statementReference", direction: "asc" };
+const defaultStatementHistorySort = { key: "startDate", direction: "desc" };
+const statementReferenceCollator = new Intl.Collator(undefined, { numeric: true });
 
-const statementSortOptionValue = (sort = defaultStatementSort()) => `${sort.key}-${sort.direction}`;
+const statementSortOptionValue = (sort) => `${sort.key}-${sort.direction}`;
 
-const parseStatementSortOption = (value) => {
+const parseStatementSortOption = (value, fallbackSort) => {
   const option = statementSortOptions.find((item) => item.value === value);
-  return option ? { key: option.key, direction: option.direction } : defaultStatementSort();
+  return option ? { key: option.key, direction: option.direction } : fallbackSort;
 };
 
 
@@ -657,6 +662,7 @@ const rateStartMillis = (rate) => dateFromValue(rate.effectiveStartDate)?.getTim
 
 const displayWorkTitle = (item) => {
   if (item?.statementLineDescription) return item.statementLineDescription;
+  if (item?.payrollSource === "locationPremium") return item.displayTitle || "Location premium";
   if (item?.source === "workOfferIncentive") {
     return item.displayTitle || "Work Offer Incentive";
   }
@@ -779,12 +785,13 @@ const compareStatementSortValues = (left, right) => {
   return String(left || "").localeCompare(String(right || ""));
 };
 
-const compareStatements = (left = {}, right = {}, sort = defaultStatementSort(), lineItems = []) => {
+const compareStatements = (left = {}, right = {}, sort = defaultStatementSort, lineItems = []) => {
   const direction = sort.direction === "asc" ? 1 : -1;
-  const primaryCompare = compareStatementSortValues(
-    statementSortValue(left, sort.key, lineItems),
-    statementSortValue(right, sort.key, lineItems)
-  );
+  const leftValue = statementSortValue(left, sort.key, lineItems);
+  const rightValue = statementSortValue(right, sort.key, lineItems);
+  const primaryCompare = sort.key === "statementReference"
+    ? statementReferenceCollator.compare(leftValue, rightValue)
+    : compareStatementSortValues(leftValue, rightValue);
 
   if (primaryCompare !== 0) return primaryCompare * direction;
 
@@ -1097,7 +1104,6 @@ const Payroll = ({ mode = "payroll" }) => {
   const payrollCatalogCache = useRef(new Map());
   const appliedCatalogKey = useRef(null);
   const [statementFilters, setStatementFilters] = useState(defaultStatementFilters);
-  const [statementSort, setStatementSort] = useState(defaultStatementSort);
   const statementListHeadingId = useId();
   const [settingsForm, setSettingsForm] = useState(() => defaultPaySettings(""));
   const [companyStopPayBuckets, setCompanyStopPayBuckets] = useState([]);
@@ -1127,6 +1133,8 @@ const Payroll = ({ mode = "payroll" }) => {
       : PAYROLL_TABS.includes(requestedTab) ? requestedTab : "statements";
   });
   const isStatementHistory = !isSetupMode && activeTab === "statementHistory";
+  const initialStatementSort = isStatementHistory ? defaultStatementHistorySort : defaultStatementSort;
+  const [statementSort, setStatementSort] = useState(initialStatementSort);
   const historyStartDate = isStatementHistory ? historyDates.startDate : "";
   const historyEndDate = isStatementHistory ? historyDates.endDate : "";
   const historyRangeValid = Boolean(historyStartDate && historyEndDate && historyStartDate <= historyEndDate);
@@ -1239,9 +1247,9 @@ const Payroll = ({ mode = "payroll" }) => {
 
   useEffect(() => {
     setStatementFilters(defaultStatementFilters());
-    setStatementSort(defaultStatementSort());
+    setStatementSort(initialStatementSort);
     setDetailStatement(null);
-  }, [recentlySelectedCompany, isStatementHistory]);
+  }, [recentlySelectedCompany, initialStatementSort]);
 
   useEffect(() => {
     setPaymentModal(null);
@@ -1618,7 +1626,7 @@ const Payroll = ({ mode = "payroll" }) => {
 
   const clearStatementFilters = () => {
     setStatementFilters(defaultStatementFilters());
-    setStatementSort(defaultStatementSort());
+    setStatementSort(initialStatementSort);
   };
 
   const handleStatementSort = (key) => {
@@ -1663,6 +1671,17 @@ const Payroll = ({ mode = "payroll" }) => {
     if (Array.isArray(detail.lineItems)) return detail.lineItems;
     return lineItemsForStatement(detail.statement || {});
   };
+
+  const loadStatementCustomers = useCallback(() => {
+    const cache = payrollCatalogCache.current;
+    const key = `statement-customers:${recentlySelectedCompany}`;
+    if (!cache.has(key)) {
+      cache.set(key, technicianWorkflow("managePayrollStatement", { action: "listCustomers", companyId: recentlySelectedCompany })
+        .then(({ customers }) => customers.sort((left, right) => left.name.localeCompare(right.name)))
+        .catch(err => { cache.delete(key); throw err; }));
+    }
+    return cache.get(key);
+  }, [recentlySelectedCompany]);
 
   const statementDetailSummary = (detail) => {
     if (!detail) return null;
@@ -2849,9 +2868,7 @@ const Payroll = ({ mode = "payroll" }) => {
       if (result.changedLine) changedLines.set(result.changedLine.id, result.changedLine);
       setStatements(items => items.map(item => item.id === statement.id ? result.statement : item));
       setDetailStatement(current => current?.type === "statement" && current.statement.id === statement.id
-        ? { type: "statement", statement: result.statement, lineItems: [...result.lineItems].sort(
-            (a, b) => (dateFromValue(a.completedDate)?.getTime() || 0) - (dateFromValue(b.completedDate)?.getTime() || 0)
-          ) } : current);
+        ? { type: "statement", statement: result.statement, lineItems: [...result.lineItems].sort(sortStatementLinesByDate) } : current);
       setLineItems(items => items.map(item => changedLines.get(item.id) || item));
       setDetailLineItem(item => changedLines.get(item?.id) || item);
       if (result.changedLine) {
@@ -3097,9 +3114,7 @@ const Payroll = ({ mode = "payroll" }) => {
       const fetchedLines = await fetchLineItemsByIds(missingLineIds);
       if (!currentLoad()) return;
       fetchedLines.forEach(item => linesById.set(item.id, item));
-      const nextLines = [...linesById.values()].sort(
-        (a, b) => (dateFromValue(a.completedDate)?.getTime() || 0) - (dateFromValue(b.completedDate)?.getTime() || 0)
-      );
+      const nextLines = [...linesById.values()].sort(sortStatementLinesByDate);
       setStatements(items => items.map(item => item.id === statement.id ? fresh : item));
       setDetailStatement(current => current?.type === "statement" && current.statement.id === statement.id
         ? { type: "statement", statement: fresh, lineItems: nextLines, lineLoadFailed: missingLineIds.some(id => !linesById.has(id)) }
@@ -3142,13 +3157,14 @@ const Payroll = ({ mode = "payroll" }) => {
             </tr>
           ) : items.map((item) => (
             <tr key={item.id} className="even:bg-slate-50/70">
-              <td className="whitespace-nowrap px-4 py-3 text-slate-600">{shortDate(item.completedDate)}</td>
+              <td className="whitespace-nowrap px-4 py-3 text-slate-600">{shortDate(statementLineDate(item))}</td>
               <td className="px-4 py-3 text-slate-700">
                 <div className="font-medium text-slate-900">{displayWorkTitle(item)}</div>
                 <div className="text-xs text-slate-500">{item.payrollSource === "statementCustom" ? "Custom item"
                   : item.statementLineDescription ? "Manually edited" : `${rateTypeLabel(item)} · ${Number(item.quantity || 0)} ${item.quantityUnit || "each"}`}</div>
+                {item.locationPayAdjustment && item.notes && <div className="mt-1 text-xs text-slate-600">{item.notes}</div>}
               </td>
-              <td className="px-4 py-3 text-slate-600">{item.customerName || item.serviceLocationAddress || "-"}</td>
+              <td className="px-4 py-3 text-slate-600">{statementLineCustomerLabel(item) || "-"}</td>
               <td className="whitespace-nowrap px-4 py-3"><StatusPill status={isLineItemPaid(item) ? "paid" : item.calculationStatus} /></td>
               <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-slate-900">{moneyFromCents(item.totalAmountCents)}</td>
               {onEdit && <td className="px-4 py-3">
@@ -3288,6 +3304,7 @@ const Payroll = ({ mode = "payroll" }) => {
                       <td className="px-4 py-3 text-slate-700">
                         <div className="font-medium">{displayWorkTitle(item)}</div>
                         <div className="text-xs text-slate-500">{rateTypeLabel(item)} · {Number(item.quantity || 0)} {item.quantityUnit || "each"}</div>
+                        {item.locationPayAdjustment && item.notes && <div className="mt-1 text-xs text-slate-600">{item.notes}</div>}
                         {item.paymentReference ? <div className="mt-1 text-xs text-slate-500">Ref: {item.paymentReference}</div> : null}
                       </td>
                       <td className="px-4 py-3 text-slate-600">{item.customerName || item.serviceLocationAddress || "-"}</td>
@@ -3530,7 +3547,7 @@ const Payroll = ({ mode = "payroll" }) => {
             Sort
             <select
               value={statementSortOptionValue(statementSort)}
-              onChange={(event) => setStatementSort(parseStatementSortOption(event.target.value))}
+              onChange={(event) => setStatementSort(parseStatementSortOption(event.target.value, initialStatementSort))}
               className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm"
             >
               {statementSortOptions.map((option) => (
@@ -3539,7 +3556,7 @@ const Payroll = ({ mode = "payroll" }) => {
             </select>
           </label>
         </div>
-        {activeStatementFilterCount > 0 || statementSortOptionValue(statementSort) !== statementSortOptionValue(defaultStatementSort()) ? (
+        {activeStatementFilterCount > 0 || statementSortOptionValue(statementSort) !== statementSortOptionValue(initialStatementSort) ? (
           <div className="mt-3 flex justify-end">
             <button type="button" onClick={clearStatementFilters}
               className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100">
@@ -3648,8 +3665,24 @@ const Payroll = ({ mode = "payroll" }) => {
     const canEditItems = !isCandidate && canManagePayroll && canReviseStatement(statement) && !detail.loadingLineItems &&
       !detail.lineLoadFailed && !summary.lines.some(item => isLineItemPaid(item) || item.exportBatchId);
     const statementActionsDisabled = !canManagePayroll || Boolean(savingAction || detail.editor || detail.loadingLineItems || detail.lineLoadFailed) || isEmptyRevisedStatement(statement);
-    const openLineEditor = (action, item) => setDetailStatement(current => ({ ...current,
-      editor: { action, item, title: item ? displayWorkTitle(item) : "" } }));
+    const openLineEditor = (action, item, position = "top") => setDetailStatement(current => ({ ...current,
+      editor: { action, item, position, title: item ? displayWorkTitle(item) : "" } }));
+    const closeLineEditor = () => setDetailStatement(current => ({ ...current, editor: null }));
+    const saveLineEditor = change => saveStatementAction(statement, change, "save-statement-item");
+    const removingLine = detail.editor?.action === "removeLineItem";
+    const editorAtBottom = detail.editor?.position === "bottom";
+    const lineItemForm = detail.editor && !removingLine && (
+      <StatementLineItemForm editor={detail.editor} saving={Boolean(savingAction)} resetsApproval={isApproved}
+        defaultDate={isoDate(detail.editor.item ? statementLineDate(detail.editor.item) : statement.endDate)}
+        loadCustomers={loadStatementCustomers} onCancel={closeLineEditor} onSave={saveLineEditor} />
+    );
+    const addCustomItemButton = position => canEditItems && (
+      <button type="button" onClick={() => openLineEditor("addLineItem", undefined, position)}
+        disabled={Boolean(detail.editor || savingAction)}
+        className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50">
+        Add Custom Item
+      </button>
+    );
     const createActionKey = `create-statement-${group.key}`;
 
     return (
@@ -3757,11 +3790,7 @@ const Payroll = ({ mode = "payroll" }) => {
                         {showZeroAmountStatementLines ? "Hide 0 Amount Line Items" : "Show 0 Amount Line Items"}
                       </button>
                     )}
-                    {canEditItems && <button type="button" onClick={() => openLineEditor("addLineItem")}
-                      disabled={Boolean(detail.editor || savingAction)}
-                      className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50">
-                      Add Custom Item
-                    </button>}
+                    {addCustomItemButton("top")}
                   </div>
                 </div>
                 {detail.lineLoadFailed && <p role="alert" className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
@@ -3772,10 +3801,11 @@ const Payroll = ({ mode = "payroll" }) => {
                     Loading statement line items...
                   </div>
                 ) : null}
-                {detail.editor && <StatementLineItemForm editor={detail.editor} saving={Boolean(savingAction)} resetsApproval={isApproved}
-                  onCancel={() => setDetailStatement(current => ({ ...current, editor: null }))}
-                  onSave={change => saveStatementAction(statement, change, "save-statement-item")} />}
+                {!editorAtBottom && lineItemForm}
                 {renderStatementLineItemsTable(visibleStatementLines, lineItemsEmptyMessage, canEditItems ? openLineEditor : null, detail.editor)}
+                {editorAtBottom ? <div className="mt-3">{lineItemForm}</div> : (
+                  canEditItems && <div className="mt-3 flex justify-end">{addCustomItemButton("bottom")}</div>
+                )}
               </div>
             </div>
 
@@ -3800,6 +3830,8 @@ const Payroll = ({ mode = "payroll" }) => {
             ) : null}
           </div>
         </DialogPanel>
+        {removingLine && <StatementLineRemovalDialog editor={detail.editor} saving={Boolean(savingAction)} resetsApproval={isApproved}
+          onCancel={closeLineEditor} onSave={saveLineEditor} />}
       </Dialog>
     );
   };

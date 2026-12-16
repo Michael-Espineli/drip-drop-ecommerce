@@ -18,7 +18,7 @@ import CatalogConnections from "../productCatalog/CatalogConnections";
 import CatalogPurchaseHistory from "../productCatalog/CatalogPurchaseHistory";
 import CatalogMergeDialog from "../productCatalog/CatalogMergeDialog";
 import { DetailRow, SummaryRow, AvailabilityRow } from "../productCatalog/CatalogDetailRows";
-import WorkspaceHeader from "../../../components/workspace/WorkspaceHeader";
+import WorkspaceRecordHeader from "../../../components/workspace/WorkspaceRecordHeader";
 import { workspaceButtonClass } from "../../../components/workspace/workspaceStyles";
 import { isProductAvailableForPartPurchase } from "../../../utils/productCatalog";
 import {
@@ -418,20 +418,20 @@ const DataBaseItemDetailView = () => {
   return (
     <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
       <div className="w-full space-y-6">
-        <WorkspaceHeader
+        <WorkspaceRecordHeader
           title={edit ? `Edit ${purchase.name || "Vendor Item"}` : purchase.name || "Vendor Item"}
           eyebrow="Vendor Item"
-          description={purchase.description || "Supplier-specific pricing, product connections, and purchasing history."}
-          meta={<>
-            <span className="workspace-header-badge">{purchase.storeName || "Vendor"}</span>
-            <span className="workspace-header-badge">{[purchase.category, purchase.subCategory].filter(Boolean).join(" / ") || "Uncategorized"}</span>
-            <span className="workspace-header-badge">Unit Cost {purchase.rateFormatted || formatCurrency(0)}</span>
-            <span className="workspace-header-badge">{purchase.UOM || "Unit"}</span>
-            <span className="workspace-header-badge">Updated {purchase.dateUpdated || "--"}</span>
-          </>}
-          actions={<div className="flex w-full flex-wrap items-center justify-between gap-3">
-            <Link to={vendorItemsBasePath} className={workspaceButtonClass({ tone: "slate" })}>← Back to Vendor Items</Link>
-            <div className="flex flex-wrap gap-2">
+          backLink={{ to: vendorItemsBasePath, label: "Back to Vendor Items" }}
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="min-w-0 break-words text-slate-600">
+              <span className="font-semibold text-slate-800">{purchase.storeName || "Vendor"}</span>
+              <span aria-hidden="true"> • </span>
+              {[purchase.category, purchase.subCategory].filter(Boolean).join(" / ") || "Uncategorized"}
+              <span aria-hidden="true"> • </span>
+              Unit Cost {purchase.rateFormatted || formatCurrency(0)} / {purchase.UOM || "Unit"}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 sm:justify-end">
               <Link to="/company/product-catalog" className={workspaceButtonClass({ tone: "slate" })}>Products</Link>
               {edit ? <>
                 {can("856") && !purchase.mergedSourceIds?.length && <button type="button" onClick={deleteItem} className={workspaceButtonClass({ tone: "rose" })}>Delete</button>}
@@ -442,8 +442,8 @@ const DataBaseItemDetailView = () => {
                 <button type="button" onClick={editItem} className={workspaceButtonClass({ tone: "blue" })}>Edit</button>
               </>}
             </div>
-          </div>}
-        />
+          </div>
+        </WorkspaceRecordHeader>
         {purchase.mergedIntoVendorItemId && <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4">
           <p>This vendor item was archived as a duplicate.</p>
           <Link to={`${vendorItemsBasePath}/detail/${purchase.mergedIntoVendorItemId}`} className={workspaceButtonClass({ tone: "blue" })}>View kept vendor item</Link>

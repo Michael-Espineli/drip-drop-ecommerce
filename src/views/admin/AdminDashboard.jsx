@@ -315,6 +315,10 @@ export default function AdminDashboard() {
   } = useAdminDashboardData();
   const companyCount = (key) => countValue({ value: companyStats?.[key], unavailable: companyStatsUnavailable });
   const enabledFlagCount = flags.value?.filter((flag) => flag.enabled === true).length;
+  const contactPreviews = {
+    ...recentContacts,
+    value: recentContacts.value?.filter((message) => message.status !== 'Closed'),
+  };
 
   return (
     <div className="min-h-screen bg-slate-900 px-2 py-5 md:px-7">
@@ -364,7 +368,7 @@ export default function AdminDashboard() {
           </MetricCard>
           <MetricCard title="Reach Out Messages" value={countValue(counts.newContacts)} label="new messages"
             hint={countHint(counts.contacts, 'total contact messages')} to="/admin/reach-out-messages" icon={MdMarkEmailUnread} accent="#93c5fd" actionLabel="Review messages">
-            <RecentItems items={recentContacts} emptyLabel="No recent reach out messages." summarize={summarizeContact} />
+            <RecentItems items={contactPreviews} emptyLabel="No recent messages to preview." summarize={summarizeContact} />
           </MetricCard>
           <MetricCard title="Complaints" value={countValue(counts.complaints)} label="unresolved cases"
             to="/admin/dashboard/payment-request" icon={FaExclamationTriangle} accent="#fed7aa" actionLabel="Open complaints">

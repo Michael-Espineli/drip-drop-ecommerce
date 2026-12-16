@@ -10,6 +10,7 @@ import NoCompanySidebar from '../components/NoCompanySidebar';
 import Footer from './Footer';
 import ClientLayout from './ClientLayout';
 import { Context } from '../context/AuthContext';
+import { PurchaseActionCountsProvider } from '../context/PurchaseActionCounts';
 
 const MainLayout = () => {
     const [showSidebar, setShowSidebar] = useState(false);
@@ -73,7 +74,7 @@ const MainLayout = () => {
         );
     }
     
-    return (
+    const workspace = (
         <div className={`theme-shell w-full ${accountType === 'Admin' ? 'admin-theme' : ''} ${accountType === 'Company' ? 'company-theme' : ''} ${accountType === 'Client' ? 'client-theme' : ''}`}>
             <Header
                 showSidebar={showSidebar}
@@ -113,6 +114,7 @@ const MainLayout = () => {
             }
         </div>
     );
+    return accountType === 'Company' ? <PurchaseActionCountsProvider>{workspace}</PurchaseActionCountsProvider> : workspace;
 };
 
 export default MainLayout;

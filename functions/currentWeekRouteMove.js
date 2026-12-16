@@ -53,14 +53,18 @@ async function activeWorker(t, db, company, companyId, value) {
     t.get(db.collection('users').doc(id).collection('userAccess').doc(companyId)),
   ]);
   const directMember = direct.data();
-  const worker = [
-    ...(directMember && (!directMember.userId || directMember.userId === id) ? [directMember] : []),
+  const matchingMembers = [
+    ...(directMember && (!directMember.userId || directMember.userId === id) ? [{ ...directMember, id: direct.id }] : []),
     ...records(members),
-  ].find(member => active(member) && (!member.companyId || member.companyId === companyId));
+  ].filter(member => active(member) && (!member.companyId || member.companyId === companyId));
+  const [worker] = matchingMembers;
   if (!worker || access.exists && !active(access.data())) {
     fail('failed-precondition', 'Select an active technician in this company.');
   }
-  return { ...worker, id, name: worker.userName || [worker.firstName, worker.lastName].filter(Boolean).join(' ') || worker.name || id };
+  return {
+    ...worker, id, routeTechIds: [id, ...matchingMembers.map(member => member.id)],
+    name: worker.userName || [worker.firstName, worker.lastName].filter(Boolean).join(' ') || worker.name || id,
+  };
 }
 
 function choicesFor(review) {
@@ -132,7 +136,9 @@ async function reviewCurrentWeekRouteMove({
       if (template.companyId && template.companyId !== companyId) fail('permission-denied', 'The stop belongs to another company.');
       const changesSchedule = template.day !== targetDay || template.techId !== target.id;
       if (action === 'update' && !changesSchedule && previewOnly) return { reviewRequired: false };
-      const oldSchedule = scheduleFor(template, zone);
+      const routeMembershipOnly = action === 'routeAssignment' && template.day === targetDay &&
+        target.routeTechIds.includes(template.techId);
+      const oldSchedule = routeMembershipOnly ? null : scheduleFor(template, zone);
       if (recurringPatch && (
         recurringPatch.frequency !== template.frequency ||
         dateKey(recurringPatch.startDate, zone) !== dateKey(template.startDate, zone) ||
@@ -141,7 +147,6 @@ async function reviewCurrentWeekRouteMove({
       )) {
         fail('failed-precondition', 'Save the route day or technician change separately from changes to the service cadence or start and end dates.');
       }
-      const newSchedule = { ...oldSchedule, anchor: nextAnchor(oldSchedule, targetDay, nextWeek) };
       const candidates = await t.get(stopsRef.where('recurringServiceStopId', '==', snap.id)
         .where('serviceDate', '>=', calendarDate(addCalendarDays(weekStart, -14), zone, 0)).limit(stopLimit + 1));
       if (candidates.size > stopLimit) fail('resource-exhausted', 'This schedule has too many visits to review in one change.');
@@ -155,9 +160,17 @@ async function reviewCurrentWeekRouteMove({
         if (tasks.length > 100) fail('resource-exhausted', 'A visit has too many tasks to move safely.');
         const state = visitState(stop, tasks);
         const inWeek = day < nextWeek || original < nextWeek;
-        const newDay = original < nextWeek ? day : shiftDay(weekOf(original), targetDay);
+        const newDay = routeMembershipOnly || original < nextWeek ? day : shiftDay(weekOf(original), targetDay);
         visits.push({ stop, tasks, day, original, inWeek, newDay, state });
       }
+      if (routeMembershipOnly) {
+        const linkableVisits = visits.filter(({ stop, state, inWeek }) =>
+          !inWeek && state === 'open' && !stop.routeScheduleException && target.routeTechIds.includes(stop.techId)
+        ).map(({ stop }) => stop.id);
+        plans.push({ snap, template, routeMembershipOnly, linkableVisits, visits, nextDates: [], conflict: '' });
+        continue;
+      }
+      const newSchedule = { ...oldSchedule, anchor: nextAnchor(oldSchedule, targetDay, nextWeek) };
       const expectedThisWeek = shiftDay(weekStart, template.day);
       const expected = eligibleDate(expectedThisWeek, oldSchedule);
       const fulfilled = visits.filter(visit => visit.original === expectedThisWeek);
@@ -174,13 +187,15 @@ async function reviewCurrentWeekRouteMove({
       plans.push({ snap, template, newSchedule, visits, future, futureDates, conflict, nextDates });
     }
 
-    const summaries = plans.map(({ snap, template, visits, conflict, nextDates }) => ({
+    const summaries = plans.map(({ snap, template, visits, conflict, nextDates, routeMembershipOnly }) => ({
       id: snap.id, customer: template.customerName || 'Customer', location: template.address?.streetAddress || '',
       previousDay: template.day, previousTech: template.tech || template.techId || 'Unassigned',
       nextDay: targetDay, nextTech: target.name, nextDates, conflict,
+      ...(routeMembershipOnly && { routeMembershipOnly }),
       visits: visits.filter(visit => visit.inWeek).map(({ stop, day, state }) => ({
         id: stop.id, dateKey: day, technician: stop.tech || stop.techId || 'Unassigned', techId: stop.techId || '',
-        status: stop.operationStatus || stop.status || 'Not Finished', state,
+        status: stop.operationStatus || stop.status || 'Not Finished',
+        state: routeMembershipOnly && state === 'open' ? 'routeMembershipOnly' : state,
       })),
     }));
     const previewId = stable(JSON.stringify([companyId, actor.uid, today, destinationRouteId, summaries,
@@ -206,7 +221,8 @@ async function reviewCurrentWeekRouteMove({
     }
 
     const byId = new Map(choices.map(choice => [choice.stopId, choice]));
-    const required = plans.flatMap(plan => plan.visits.filter(visit => visit.inWeek && visit.state === 'open'));
+    const required = plans.filter(plan => !plan.routeMembershipOnly)
+      .flatMap(plan => plan.visits.filter(visit => visit.inWeek && visit.state === 'open'));
     if (required.length !== choices.length || required.some(visit => !byId.has(visit.stop.id))) {
       fail('failed-precondition', 'Choose Keep or Move for every open visit shown in the review.');
     }
@@ -245,6 +261,10 @@ async function reviewCurrentWeekRouteMove({
 
     for (const plan of plans) {
       const { snap, template, newSchedule, visits, future, futureDates } = plan;
+      if (plan.routeMembershipOnly) {
+        plan.linkableVisits.forEach(stopId => futureStopIds.add(stopId));
+        continue;
+      }
       const occupied = new Set();
       for (const visit of visits.filter(row => row.inWeek)) {
         const choice = byId.get(visit.stop.id);
@@ -294,7 +314,8 @@ async function reviewCurrentWeekRouteMove({
 
     const routeIds = await planDailyRouteChanges({ t, c, companyId, zone, at, originals, moved, write });
     const assigned = await assignRoute({ db, transaction: t, companyId, recurringServiceStopIds: rssIds,
-      targetDay, targetTechId: target.id, targetTechName: target.name, destinationRouteId, templateUpdates });
+      targetDay, targetTechId: target.id, targetTechIds: target.routeTechIds,
+      targetTechName: target.name, destinationRouteId, templateUpdates });
     const routeLink = linkPatch(assigned.destinationRouteId);
     for (const stopId of futureStopIds) write(stopsRef.doc(stopId), routeLink);
     if (updates.size + rssIds.length + assigned.updatedRouteCount + assigned.deletedRouteCount > 440) {

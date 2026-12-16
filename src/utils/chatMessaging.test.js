@@ -1,10 +1,12 @@
 import { initializeApp } from 'firebase/app';
-import { and, collection, getDocs, getFirestore, limit, or, orderBy, query, queryEqual, where } from 'firebase/firestore';
-import { fetchConversationLinkPickerItems, findVisibleChatWithParticipant } from './chatMessaging';
+import { and, collection, getDoc, getDocs, getDocsFromServer, getFirestore, limit, or, orderBy, query, queryEqual, where } from 'firebase/firestore';
+import { buildConversationLinkSharePayload, fetchConversationLinkPickerItems, findVisibleChatWithParticipant } from './chatMessaging';
 
 jest.mock('firebase/firestore', () => ({
   ...jest.requireActual('firebase/firestore'),
+  getDoc: jest.fn(),
   getDocs: jest.fn(),
+  getDocsFromServer: jest.fn(),
 }));
 
 const db = getFirestore(initializeApp({ projectId: 'demo-chat' }, 'chat-tests'));
@@ -84,17 +86,16 @@ test('the shopping link picker merges its current and legacy sources and shows t
   expect(items.slice(0, 3).map(({ id }) => id)).toEqual(['legacy-9', 'current-9', 'legacy-8']);
 });
 
-test('records without a date stay available through a bounded fallback', async () => {
-  const dated = chat('dated', { createdAt: new Date(2026, 11, 1) });
-  getDocs.mockResolvedValueOnce({ docs: [dated] })
-    .mockResolvedValueOnce({ docs: [chat('undated', {}), dated] });
-
-  const items = await fetchConversationLinkPickerItems({ db, type: 'todo', companyId: 'A' });
-
-  expect(getDocs).toHaveBeenCalledTimes(2);
-  const fallback = query(collection(db, 'companies/A/todoItems'), limit(10));
-  expect(queryEqual(getDocs.mock.calls[1][0], fallback)).toBe(true);
-  expect(items.map(({ id }) => id)).toEqual(['dated', 'undated']);
+test('Todo links use scoped reads and omit task details from the sent attachment', async () => {
+  getDoc.mockResolvedValue({ data: () => ({}) });
+  getDocsFromServer.mockResolvedValue({ docs: [] }).mockResolvedValueOnce({ docs: [chat('dispatch', {})] });
+  getDocsFromServer.mockImplementationOnce(async () => ({ docs: [] }));
+  const expected = query(collection(db, 'companies/A/todoItems'), where('boardId', '==', 'dispatch'), where('boardShared', '==', true));
+  getDocsFromServer.mockImplementation(async source => ({ docs: queryEqual(source, expected) ? [chat('handoff', { title: 'Customer handoff', scope: 'team' })] : [] }));
+  const items = await fetchConversationLinkPickerItems({ db, type: 'todo', companyId: 'A', user: { uid: 'me' } });
+  expect(getDocsFromServer.mock.calls.some(([source]) => queryEqual(source, expected))).toBe(true);
+  expect(items.map(({ title }) => title)).toEqual(['Customer handoff']);
+  expect(buildConversationLinkSharePayload(items[0])).toMatchObject({ recordId: 'handoff', title: 'Todo', subtitle: '' });
 });
 
 test('the shared record picker can still request the complete list outside of messaging', async () => {

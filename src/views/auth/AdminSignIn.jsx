@@ -1,8 +1,9 @@
 import { userFacingErrorMessage } from '../../utils/permissionErrors';
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useContext, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 import toast from 'react-hot-toast';
+import { Context } from '../../context/AuthContext';
 
 const ADMIN_YELLOW = '#efb12f';
 
@@ -12,6 +13,15 @@ export default function AdminSignIn() {
     const [loading, setLoading] = useState(false);
     const auth = getAuth();
     const navigate = useNavigate();
+    const { search } = useLocation();
+    const { accountType } = useContext(Context);
+    const requestedPath = new URLSearchParams(search).get('redirect') || '';
+    const externalConnectionsPath = /^\/admin\/company\/detail\/[a-z0-9_-]+#company-email-connections$/i.test(requestedPath)
+        ? requestedPath : '';
+
+    if (externalConnectionsPath && accountType === 'Admin') {
+        return <Navigate to={externalConnectionsPath} replace />;
+    }
 
     const handleSignIn = async (e) => {
         e.preventDefault();
@@ -31,7 +41,7 @@ export default function AdminSignIn() {
 
             await signInWithEmailAndPassword(auth, email, password);
             toast.success('Admin signed in successfully!');
-            navigate('/admin/dashboard');
+            if (!externalConnectionsPath) navigate('/admin/dashboard');
         } catch (error) {
             console.error("Admin Sign-In Error:", error);
             switch (error.code) {

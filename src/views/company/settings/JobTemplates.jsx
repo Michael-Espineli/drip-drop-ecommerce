@@ -6,7 +6,9 @@ import { Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
 import { CalendarDaysIcon, ChevronDownIcon, DocumentDuplicateIcon, DocumentPlusIcon, EllipsisVerticalIcon, PencilSquareIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { isActiveJobTemplate } from "../../../utils/jobTemplateAvailability";
 import JobTemplateDialog from "./JobTemplateDialog";
+import JobTemplateDiscountFields from "./JobTemplateDiscountFields";
 import { emptyJobTemplateScope, prepareJobTemplateScope } from "../../../utils/jobTemplateDraft";
+import { jobTemplateSubtotalCents, templateDiscountCents, templateDiscountDraft, templateDiscountFromDraft, templateDiscountPreviewCents } from "../../../utils/jobTemplateDiscount";
 import { getJobMaterialVendorItemId, loadJobProductCatalog, buildJobProductCatalog, buildProductFromVendorItem, buildVendorItemProductPatch, productCatalogDocRef } from "../../../utils/productCatalog";
 import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import ServicePayrollTaskEditor from "../sales/ServicePayrollTaskEditor";
@@ -408,6 +410,8 @@ const JobTemplates = ({ onTemplateCreated, onCreateCancel }) => {
   const [templateModal, setTemplateModal] = useState(() => createDialogOnly ? newTemplateModal() : null);
   const [templateForm, setTemplateForm] = useState(emptyTemplateForm);
   const [detailTemplate, setDetailTemplate] = useState(null);
+  const [discountDraft, setDiscountDraft] = useState(templateDiscountDraft);
+  const [savingDiscount, setSavingDiscount] = useState(false);
   const [detailTab, setDetailTab] = useState("overview");
   const [detailLoading, setDetailLoading] = useState(false);
   const [details, setDetails] = useState({ tasks: [], plannedServiceStops: [], laborLineItems: [], shoppingItems: [] });
@@ -656,8 +660,9 @@ const JobTemplates = ({ onTemplateCreated, onCreateCancel }) => {
     [details.shoppingItems]
   );
 
-  const calculatedPriceCents = servicePriceCents + productPriceCents;
-  const templatePriceCents = calculatedPriceCents || cents(detailTemplate?.defaultRateCents || detailTemplate?.rate);
+  const templateSubtotalCents = jobTemplateSubtotalCents(details, cents(detailTemplate?.defaultRateCents ?? detailTemplate?.rate));
+  const templatePriceCents = templateSubtotalCents - templateDiscountCents(detailTemplate?.discount, templateSubtotalCents);
+  const discountPreviewCents = templateDiscountPreviewCents(discountDraft, templateSubtotalCents);
   const templateCostCents = serviceCostCents + productCostCents || cents(detailTemplate?.defaultLaborCostCents);
   const templateProfitCents = templatePriceCents - templateCostCents;
 
@@ -732,6 +737,7 @@ const JobTemplates = ({ onTemplateCreated, onCreateCancel }) => {
     if (!recentlySelectedCompany || !template?.id) return;
 
     setDetailTemplate(template);
+    setDiscountDraft(templateDiscountDraft(template.discount));
     setDetailTab("overview");
     setDetailLoading(true);
     setActionError("");
@@ -1416,6 +1422,8 @@ const JobTemplates = ({ onTemplateCreated, onCreateCancel }) => {
         payload.createdAt = now;
         payload.createdByUserId = user?.uid || "";
         const scope = prepareJobTemplateScope(draftScope || emptyJobTemplateScope(), recentlySelectedCompany, templateId);
+        const discount = templateDiscountFromDraft(templateForm.discount || templateDiscountDraft(), jobTemplateSubtotalCents(scope, payload.defaultRateCents));
+        if (discount) payload.discount = discount;
         const rows = Object.entries(scope).flatMap(([type, items]) => items.map((item) => ({ type, item })));
         if (rows.length > 499) throw new Error("This template has too many items to save together. Remove some items and try again.");
         Object.assign(payload, { taskCount: scope.tasks.length, plannedStopCount: scope.plannedServiceStops.length,
@@ -1450,6 +1458,29 @@ const JobTemplates = ({ onTemplateCreated, onCreateCancel }) => {
       setActionError(userFacingErrorMessage(err, err.code === "permission-denied" ? "You do not have permission to manage job templates." : err.message || "Could not save job template. Your changes are still here; try again."));
     } finally {
       setSaving(false);
+    }
+  };
+
+
+  const saveTemplateDiscount = async (event) => {
+    event.preventDefault();
+    if (!recentlySelectedCompany || !detailTemplate?.id || savingDiscount) return;
+
+    setSavingDiscount(true);
+    setActionError("");
+    setActionMessage("");
+    const templateId = detailTemplate.id;
+    try {
+      const discount = templateDiscountFromDraft(discountDraft, templateSubtotalCents);
+      const patch = { discount, updatedAt: new Date() };
+      await updateDoc(doc(db, "companies", recentlySelectedCompany, "jobTemplates", templateId), patch);
+      setTemplates((items) => items.map((item) => item.id === templateId ? { ...item, ...patch } : item));
+      setDetailTemplate((template) => template?.id === templateId ? { ...template, ...patch } : template);
+      setActionMessage("Template discount saved.");
+    } catch (error) {
+      setActionError(userFacingErrorMessage(error, error.message || "Could not save the template discount. Try again."));
+    } finally {
+      setSavingDiscount(false);
     }
   };
 
@@ -2558,6 +2589,20 @@ const JobTemplates = ({ onTemplateCreated, onCreateCancel }) => {
                   {renderTemplateChildSection(planSection.id)}
                 </section>
               ))}
+              <form aria-label="Template discount" onSubmit={saveTemplateDiscount} className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+                <h3 className="mb-3 text-sm font-bold text-slate-900">Discount</h3>
+                <fieldset disabled={savingDiscount}>
+                  <JobTemplateDiscountFields draft={discountDraft} onChange={setDiscountDraft} subtotalCents={templateSubtotalCents} />
+                  <dl aria-live="polite" className="mt-4 space-y-2 text-sm">
+                    <div className="flex justify-between gap-3"><dt>Subtotal</dt><dd>{moneyFromCents(templateSubtotalCents)}</dd></div>
+                    <div className="flex justify-between gap-3"><dt>Discount</dt><dd>{moneyFromCents(-discountPreviewCents || 0)}</dd></div>
+                    <div className="flex justify-between gap-3 border-t border-slate-200 pt-2 font-bold"><dt>Template total</dt><dd>{moneyFromCents(templateSubtotalCents - discountPreviewCents)}</dd></div>
+                  </dl>
+                  <button type="submit" className="mt-4 rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
+                    {savingDiscount ? "Saving…" : "Save Discount"}
+                  </button>
+                </fieldset>
+              </form>
             </section>
           )}
         </div>

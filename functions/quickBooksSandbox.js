@@ -1,6 +1,8 @@
 const { randomBytes, randomUUID } = require('node:crypto');
 const { onCall, onRequest } = require('firebase-functions/v2/https');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { defineJsonSecret } = require('firebase-functions/params');
+const { warn } = require('firebase-functions/logger');
 const { billingActor } = require('./billingAccess');
 const { documentId, fail } = require('./companyActor');
 const { HttpsError } = require('./appErrors');
@@ -10,10 +12,12 @@ const {
   QuickBooksResponseError, createSandboxClient,
 } = require('./quickBooksSandboxClient');
 const { browse, compareBackfill } = require('./quickBooksSandboxPreview');
+const { createSandboxEstimateManager } = require('./quickBooksSandboxEstimates');
 
 const oauthSecret = defineJsonSecret('QUICKBOOKS_SANDBOX_OAUTH');
 const connections = 'quickBooksSandboxConnections';
 const states = 'quickBooksSandboxOAuthStates';
+const directReader = { get: ref => ref.get() };
 
 function createQuickBooksSandbox({ db, project, getConfig, hostingPreviewOrigin, provider = createSandboxClient, now = Date.now }) {
   function checkedConfig() {
@@ -22,11 +26,16 @@ function createQuickBooksSandbox({ db, project, getConfig, hostingPreviewOrigin,
     return config;
   }
 
-  async function authorize(companyId, uid, reader = { get: ref => ref.get() }) {
+  async function enabled(reader) {
+    if (project !== DEV_PROJECT) return false;
+    const flag = await reader.get(db.collection('featureFlags').doc(FLAG_ID));
+    return flag.data()?.enabled === true;
+  }
+
+  async function authorize(companyId, uid, reader = directReader) {
     if (project !== DEV_PROJECT) fail('failed-precondition', 'The QuickBooks Sandbox preview is available in development.');
     const actor = await billingActor(db, reader, companyId, uid);
-    const flag = await reader.get(db.collection('featureFlags').doc(FLAG_ID));
-    if (flag.data()?.enabled !== true) fail('permission-denied', 'The QuickBooks Sandbox preview is disabled.');
+    if (!(await enabled(reader))) fail('permission-denied', 'The QuickBooks Sandbox preview is disabled.');
     return actor;
   }
 
@@ -140,23 +149,17 @@ function createQuickBooksSandbox({ db, project, getConfig, hostingPreviewOrigin,
     return { connection, token: rotated.access };
   }
 
-  async function preview(request) {
-    const data = request.data || {};
-    const companyId = documentId(data.companyId, 'Company');
-    const uid = request.auth?.uid;
-    const actor = await authorize(companyId, uid);
+  async function withSandboxQuery(companyId, read) {
+    if (project !== DEV_PROJECT) fail('failed-precondition', 'The QuickBooks Sandbox preview is available in development.');
     const config = checkedConfig();
     const client = provider(config);
     try {
       const { connection, token } = await getSession(companyId, config, client);
       const query = (entity, statement) => client.query(token, connection.realm, entity, statement);
-      const result = data.kind === 'backfill'
-        ? await compareBackfill(db, actor, query, data, connection.homeCurrency)
-        : await browse(query, data, connection.homeCurrency);
+      const result = await read(query, connection);
       const latest = await db.collection(connections).doc(companyId).get();
       if (latest.data()?.connectionId !== connection.connectionId) fail('aborted', 'The sandbox connection changed. Reload the preview.');
-      await authorize(companyId, uid);
-      return { ...result, currency: connection.homeCurrency };
+      return result;
     } catch (error) {
       if (error instanceof HttpsError) throw error;
       if (error instanceof QuickBooksResponseError) {
@@ -167,7 +170,43 @@ function createQuickBooksSandbox({ db, project, getConfig, hostingPreviewOrigin,
     }
   }
 
-  return { start, callback, status, preview };
+  async function preview(request) {
+    const data = request.data || {};
+    const companyId = documentId(data.companyId, 'Company');
+    const uid = request.auth?.uid;
+    const actor = await authorize(companyId, uid);
+    const result = await withSandboxQuery(companyId, async (query, { homeCurrency }) => {
+      const page = data.kind === 'backfill'
+        ? await compareBackfill(db, actor, query, data, homeCurrency)
+        : await browse(query, data, homeCurrency);
+      return { ...page, currency: homeCurrency };
+    });
+    await authorize(companyId, uid);
+    return result;
+  }
+
+  const { manageEstimate, pollCompanyEstimates } = createSandboxEstimateManager({ db, authorize, enabled, withSandboxQuery, connections, now });
+
+  async function pollEstimates() {
+    if (!(await enabled(directReader))) return { failures: 0 };
+    const connected = await db.collection(connections).orderBy('realm').get();
+    let failures = 0;
+    for (const snapshot of connected.docs) {
+      const connection = snapshot.data();
+      if (!realmId(connection.realm) || !connection.credentials || connection.reconnectRequired) continue;
+      if (!(await enabled(directReader))) break;
+      try {
+        const company = db.collection('companies').doc(snapshot.id);
+        if ((await company.get()).exists) failures += await pollCompanyEstimates(company, snapshot.ref, connection.realm);
+      } catch (error) {
+        failures += 1;
+        warn('A QuickBooks sandbox estimate check could not finish.', { code: error instanceof HttpsError ? error.code : 'internal' });
+      }
+    }
+    return { failures };
+  }
+
+  return { start, callback, status, preview, manageEstimate, pollEstimates };
 }
 
 function callbackLocation(origin, result) {
@@ -175,12 +214,18 @@ function callbackLocation(origin, result) {
 }
 
 function createQuickBooksSandboxFunctions(db, project) {
+  if (project !== DEV_PROJECT) return {};
   const integration = createQuickBooksSandbox({ db, project, getConfig: () => oauthSecret.value(), hostingPreviewOrigin: process.env.QUICKBOOKS_SANDBOX_PREVIEW_ORIGIN });
   const secretOptions = { secrets: [oauthSecret] };
   return {
     quickBooksSandboxStatus: onCall({ cors: true }, integration.status),
     startQuickBooksSandboxConnection: onCall({ ...secretOptions, cors: true }, integration.start),
     quickBooksSandboxPreview: onCall({ ...secretOptions, cors: true, timeoutSeconds: 120 }, integration.preview),
+    manageQuickBooksSandboxEstimate: onCall({ ...secretOptions, cors: true, timeoutSeconds: 120 }, integration.manageEstimate),
+    pollQuickBooksSandboxEstimates: onSchedule({ ...secretOptions, schedule: '* * * * *', timeZone: 'UTC', timeoutSeconds: 120, maxInstances: 1, concurrency: 1 }, async () => {
+      const result = await integration.pollEstimates();
+      if (result.failures) warn('QuickBooks sandbox estimate checks will retry on the next scheduled run.', result);
+    }),
     quickBooksSandboxCallback: onRequest({ ...secretOptions, invoker: 'public' }, async (request, response) => {
       response.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       if (request.method !== 'GET') return response.status(405).end();

@@ -1,17 +1,32 @@
 import React from 'react';
 import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { getDoc } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
 import CompanySettings from './CompanySettings';
 
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../../../utils/config', () => ({ db: {} }));
+jest.mock('firebase/firestore', () => ({
+    doc: jest.fn(),
+    getDoc: jest.fn(),
+}));
 
-const view = ({ flags = [], loaded = true, canAccessAccounting = true, canConfigureCompany = true, canManageJobTemplates = true } = {}) => (
+beforeEach(() => {
+    getDoc.mockResolvedValue({ exists: () => false });
+});
+
+const view = ({
+    flags = [], loaded = true, canAccessAccounting = true, canConfigureCompany = true, canConfigureEmail = true,
+    canManageJobTemplates = true, canUpload = true, companyId,
+} = {}) => (
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Context.Provider value={{
             companyRoleLoaded: true,
-            hasCompanyPermission: (permissionId) => ({ '400': canAccessAccounting, '900': canConfigureCompany, '920': canManageJobTemplates }[permissionId] ?? true),
+            recentlySelectedCompany: companyId,
+            hasCompanyPermission: (permissionId) => ({
+                '400': canAccessAccounting, '830': canConfigureEmail, '900': canConfigureCompany, '910': canUpload, '920': canManageJobTemplates,
+            }[permissionId] ?? true),
             featureFlagsLoaded: loaded,
             isFeatureEnabled: (flagId) => flags.includes(flagId),
         }}>
@@ -72,6 +87,18 @@ test('shows Lead Settings only with General Company Configuration permission', (
     expect(screen.queryByRole('link', { name: /Lead Settings/ })).not.toBeInTheDocument();
 });
 
+test('External Connections opens admin sign-in for the selected company from Configuration', async () => {
+    const { rerender } = render(view({ companyId: 'pool-company' }));
+    const configuration = within(screen.getByRole('region', { name: 'Configuration' }));
+    const link = await configuration.findByRole('link', { name: /^External Connections/ });
+    const destination = new URL(link.getAttribute('href'), 'https://example.test');
+    expect(destination.pathname).toBe('/adminSignIn');
+    expect(destination.searchParams.get('redirect')).toBe('/admin/company/detail/pool-company#company-email-connections');
+
+    rerender(view({ companyId: 'pool-company', canConfigureEmail: false }));
+    expect(configuration.queryByRole('link', { name: /^External Connections/ })).not.toBeInTheDocument();
+});
+
 test('the Accounting Mode switch follows both flags and the accounting permission', () => {
     const flags = ['feature_flag_004', 'feature_flag_019'];
     const { rerender } = render(view({ flags: ['feature_flag_004'] }));
@@ -98,4 +125,20 @@ test('flag 21 controls Performance History Upload independently of the migration
     rerender(view({ flags: ['feature_flag_021'] }));
     expect(uploadLink()).toHaveAttribute('href', '/company/migration/performance-history-import');
     expect(exportLink()).not.toBeInTheDocument();
+});
+
+test('Murdock needs both Migration and Skimmer flags to see Service History Upload', async () => {
+    const companyId = 'com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e';
+    const flags = ['feature_flag_008', 'feature_flag_009'];
+    const uploadLink = () => screen.queryByRole('link', { name: /^Service History Upload/ });
+    const { rerender } = render(view({ companyId, flags: ['feature_flag_009'] }));
+
+    expect(uploadLink()).not.toBeInTheDocument();
+    rerender(view({ companyId, flags: ['feature_flag_008'] }));
+    expect(uploadLink()).not.toBeInTheDocument();
+    rerender(view({ companyId, flags, canUpload: false }));
+    expect(uploadLink()).not.toBeInTheDocument();
+    rerender(view({ companyId, flags }));
+    expect(await screen.findByRole('link', { name: /^Service History Upload/ }))
+        .toHaveAttribute('href', '/company/migration/skimmer-previous-dosages-upload');
 });

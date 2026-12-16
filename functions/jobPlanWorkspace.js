@@ -134,6 +134,7 @@ async function prepareJobPlanWorkspace({
   }
   const selectedRef = planSnap.exists || !legacySnap.exists ? jobRef.collection('plans').doc(planId) : jobRef.collection('solutions').doc(planId);
   const plan = planSnap.exists ? planSnap.data() : legacySnap.exists ? legacySnap.data() : selectedOption;
+  const discountAmountCents = amount(plan.discountAmountCents);
   if (accepted && selectedOption) {
     const quotedTotal = selectedOption.totalAmountCents ?? selectedOption.rateAmountCents;
     const savedTotal = plan.totalAmountCents ?? plan.rateAmountCents;
@@ -145,6 +146,7 @@ async function prepareJobPlanWorkspace({
       })).sort((left, right) => left.id.localeCompare(right.id));
     };
     if ((quotedTotal !== undefined && savedTotal !== undefined && amount(quotedTotal) !== amount(savedTotal)) ||
+        amount(selectedOption.discountAmountCents) !== discountAmountCents ||
         (Array.isArray(selectedOption.laborLineItems) && JSON.stringify(billingSignature(selectedOption.laborLineItems)) !== JSON.stringify(billingSignature(plan.laborLineItems ?? plan.estimateLaborLineItems)))) {
       throw new HttpsError('failed-precondition', 'This plan changed after the estimate was prepared. Request a revised estimate before accepting.');
     }
@@ -228,25 +230,33 @@ async function prepareJobPlanWorkspace({
     planSelectionStatus: selectionStatus, solutionSelectionStatus: selectionStatus,
     laborLineItems: scope.laborLineItems, estimateLaborLineItems: scope.laborLineItems,
     laborLineCount: scope.laborLineItems.length, taskCount: scope.tasks.length,
-    plannedStopCount: scope.plannedServiceStops.length, materialCount: scope.shoppingItems.length,
+    plannedStopCount: scope.plannedServiceStops.length, materialCount: scope.shoppingItems.length - actualOnly.length,
     updatedAt: timestamp, updatedAtMillis: Date.now(),
   };
-  if (accepted) {
+  const hasAcceptedEstimate = Boolean(job.acceptedPlanId || job.acceptedSolutionId || job.dateEstimateAccepted ||
+    job.acceptedEstimateTotalCents != null || key(job.billingStatus) === 'accepted');
+  if (accepted || !hasAcceptedEstimate) {
     const materialPrice = scope.shoppingItems.filter(item => !item.materialUsageOnly).reduce((sum, item) => sum + amount(item.plannedTotalPriceCents ?? Number(item.plannedUnitPriceCents ?? item.price ?? 0) * Number(item.quantity ?? 1)), 0);
     const { priceCents: laborPrice, costCents: laborCost } = jobLaborTotals(scope);
-    const totalPrice = amount(plan.totalAmountCents ?? plan.rateAmountCents ?? selectedOption?.totalAmountCents ?? selectedOption?.rateAmountCents ?? (laborPrice + materialPrice));
+    const totalPrice = amount(plan.totalAmountCents ?? plan.rateAmountCents ?? selectedOption?.totalAmountCents ?? selectedOption?.rateAmountCents ?? (laborPrice + materialPrice - discountAmountCents));
+    Object.assign(jobUpdates, {
+      rate: totalPrice,
+      laborCost: amount(plan.costSummary?.plannedLaborCostCents ?? plan.laborCostCents ?? plan.plannedLaborCostCents ?? laborCost),
+      estimateLineItems: list(plan.estimateLineItems ?? plan.lineItems ?? selectedOption?.lineItems),
+      estimateSubtotalCents: amount(plan.subtotalAmountCents ?? totalPrice + discountAmountCents),
+      estimateDiscountCents: discountAmountCents,
+      estimateTotalCents: totalPrice,
+    });
+  }
+  if (accepted) {
     Object.assign(jobUpdates, {
       acceptedPlanId: planId, acceptedSolutionId: planId, acceptedPlanTier: tier, acceptedSolutionTier: tier,
       acceptedPlanTierLabel: tierLabel, acceptedSolutionTierLabel: tierLabel,
       acceptedPlanTitle: plan.title || plan.name || '', acceptedSolutionTitle: plan.title || plan.name || '',
       acceptedPlanRecommendationRank: tier, acceptedPlanRecommendationRankLabel: tierLabel,
-      rate: totalPrice,
-      laborCost: amount(plan.costSummary?.plannedLaborCostCents ?? plan.laborCostCents ?? plan.plannedLaborCostCents ?? laborCost),
-      estimateLineItems: list(plan.estimateLineItems ?? plan.lineItems ?? selectedOption?.lineItems),
-      estimateSubtotalCents: amount(plan.subtotalAmountCents ?? totalPrice),
-      estimateTotalCents: totalPrice,
-      acceptedEstimateTotalCents: totalPrice,
-      acceptedEstimateLineItems: list(plan.estimateLineItems ?? plan.lineItems ?? selectedOption?.lineItems),
+      acceptedEstimateTotalCents: jobUpdates.estimateTotalCents,
+      acceptedEstimateDiscountCents: discountAmountCents,
+      acceptedEstimateLineItems: jobUpdates.estimateLineItems,
       acceptedPlanCostSummary: plan.costSummary || {}, acceptedPlanBillingSummary: plan.billingSummary || {},
     });
     if (updateBillingStatus) {

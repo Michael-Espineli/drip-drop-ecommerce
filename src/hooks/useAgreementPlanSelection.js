@@ -30,9 +30,10 @@ export default function useAgreementPlanSelection(agreement) {
     selectedPlanOption?.totalAmountCents ?? selectedPlanOption?.rateAmountCents ??
     agreement?.totalAmountCents ?? agreement?.rateAmountCents ?? 0
   );
+  const displayDiscountAmountCents = Number(selectedPlanOption?.discountAmountCents ?? agreement?.discountAmountCents ?? 0);
 
   return {
-    planOptions, selectedPlanOption, selectedPlanId, displayLineItems, displayTotalAmountCents,
+    planOptions, selectedPlanOption, selectedPlanId, displayLineItems, displayTotalAmountCents, displayDiscountAmountCents,
     selectPlan: (planId) => setChoice({ agreementId: agreement?.id, planId: String(planId) }),
   };
 }

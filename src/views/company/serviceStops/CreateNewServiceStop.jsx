@@ -1,3 +1,5 @@
+import TaskDraftEditor from "../../../components/tasks/TaskDraftEditor";
+import { taskWaterScopeLabel } from "../../../utils/serviceStops/taskWaterScope";
 import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import { operationalTask } from "../../../utils/taskFields";
 import { displayReferenceValue } from '../../../utils/displayReferences';
@@ -218,10 +220,7 @@ const CreateNewServiceStopForm = () => {
     const [selectedTasks, setSelectedTasks] = useState([]);
     const [taskTypeList, setTaskTypeList] = useState([]);
     const [taskGroupList, setTaskGroupList] = useState([]);
-    const [selectedTaskType, setSelectedTaskType] = useState(null);
     const [selectedTaskGroup, setSelectedTaskGroup] = useState(null);
-    const [taskDescription, setTaskDescription] = useState("");
-    const [taskEstimatedTime, setTaskEstimatedTime] = useState("");
     const [addingTask, setAddingTask] = useState(false);
     const [applyingTaskGroup, setApplyingTaskGroup] = useState(false);
     const [estimatedDuration, setEstimatedDuration] = useState(60);
@@ -232,15 +231,15 @@ const CreateNewServiceStopForm = () => {
     const [companyWorkTypes, setCompanyWorkTypes] = useState([]);
     const [workTypeMappings, setWorkTypeMappings] = useState([]);
     const [technicianRates, setTechnicianRates] = useState([]);
-    const [payrollBodyScope, setPayrollBodyScope] = useState(null);
+    const [bodyOfWaterScope, setBodyOfWaterScope] = useState(null);
     const [selectedCategory, setSelectedCategory] = useState(() => categoryOptionForParam(queryCategory, Boolean(jobId)));
     const [selectedManualServiceStopType, setSelectedManualServiceStopType] = useState(null);
     const [selectedPayWorkType, setSelectedPayWorkType] = useState(null);
     const [manualPayOverrideEnabled, setManualPayOverrideEnabled] = useState(false);
     const [manualPayOverrideAmount, setManualPayOverrideAmount] = useState("");
     const [manualPayOverrideNotes, setManualPayOverrideNotes] = useState("");
-    const payrollBodiesOfWater = payrollBodyScope && payrollBodyScope.companyId === recentlySelectedCompany && payrollBodyScope.locationId === serviceLocation?.id
-        ? payrollBodyScope.bodies : null;
+    const locationBodiesOfWater = bodyOfWaterScope && bodyOfWaterScope.companyId === recentlySelectedCompany && bodyOfWaterScope.locationId === serviceLocation?.id
+        ? bodyOfWaterScope.bodies : null;
 
     const moneyFromCents = (value) =>
         new Intl.NumberFormat("en-US", {
@@ -320,7 +319,7 @@ const CreateNewServiceStopForm = () => {
             companyId: recentlySelectedCompany,
             settings: paySettings,
             serviceStop: { serviceLocationId: serviceLocation?.id || "", estimatedMinutes: estimatedDuration },
-            bodiesOfWater: payrollBodiesOfWater,
+            bodiesOfWater: locationBodiesOfWater,
             serviceStopType: selectedServiceStopType,
             serviceStopUseCaseSourceId: selectedCategory.sourceId,
             serviceStopWorkTypeIds: selectedPayWorkType?.id ? [selectedPayWorkType.id] : null,
@@ -345,7 +344,7 @@ const CreateNewServiceStopForm = () => {
         serviceDate,
         serviceLocation?.id,
         estimatedDuration,
-        payrollBodiesOfWater,
+        locationBodiesOfWater,
     ]);
 
     const manualPayOverrideCents = useMemo(() => {
@@ -360,7 +359,7 @@ const CreateNewServiceStopForm = () => {
         return estimateServiceStopPaySummary({
             companyId: recentlySelectedCompany, settings: paySettings,
             serviceStop: { payrollMode: "custom", manualPayOverrideCents, manualPayOverrideNotes, estimatedMinutes: estimatedDuration, serviceLocationId: serviceLocation?.id || "" },
-            bodiesOfWater: payrollBodiesOfWater,
+            bodiesOfWater: locationBodiesOfWater,
             serviceStopType: selectedServiceStopType,
             serviceStopUseCaseSourceId: selectedCategory.sourceId,
             serviceStopWorkTypeIds: selectedPayWorkType?.id ? [selectedPayWorkType.id] : null,
@@ -370,7 +369,7 @@ const CreateNewServiceStopForm = () => {
     }, [manualPayOverrideCents, manualPayOverrideEnabled, manualPayOverrideNotes,
         selectedPaySummary, recentlySelectedCompany, paySettings, estimatedDuration,
         selectedServiceStopType, selectedCategory.sourceId, selectedPayWorkType,
-        selectedTasks, selectedUser, companyWorkTypes, workTypeMappings, technicianRates, serviceDate, serviceLocation?.id, payrollBodiesOfWater]);
+        selectedTasks, selectedUser, companyWorkTypes, workTypeMappings, technicianRates, serviceDate, serviceLocation?.id, locationBodiesOfWater]);
 
     const selectedPlannedStopPayRange = useMemo(() => {
         if (!selectedPlannedStop) return null;
@@ -384,7 +383,7 @@ const CreateNewServiceStopForm = () => {
             companyId: recentlySelectedCompany,
             settings: paySettings,
             serviceStop: { serviceLocationId: serviceLocation?.id || "", estimatedMinutes: selectedPlannedStop.estimatedDuration || estimatedDuration },
-            bodiesOfWater: payrollBodiesOfWater,
+            bodiesOfWater: locationBodiesOfWater,
             serviceStopType: getPlannedStopType(selectedPlannedStop),
             serviceStopUseCaseSourceId: "system_job_service_stop",
             tasks,
@@ -407,24 +406,24 @@ const CreateNewServiceStopForm = () => {
         serviceDate,
         serviceLocation?.id,
         estimatedDuration,
-        payrollBodiesOfWater,
+        locationBodiesOfWater,
     ]);
 
     useEffect(() => {
         const locationId = serviceLocation?.id;
-        if (!recentlySelectedCompany || !locationId || !technicianRates.some(rate => rate.rateType === "perBodyOfWater")) {
-            setPayrollBodyScope(null);
+        if (!recentlySelectedCompany || !locationId) {
+            setBodyOfWaterScope(null);
             return;
         }
         let cancelled = false;
-        setPayrollBodyScope(null);
+        setBodyOfWaterScope(null);
         getDocs(query(collection(db, "companies", recentlySelectedCompany, "bodiesOfWater"), where("serviceLocationId", "==", locationId)))
             .then(snapshot => {
-                if (!cancelled) setPayrollBodyScope({ companyId: recentlySelectedCompany, locationId, bodies: snapshot.docs.map(row => ({ ...row.data(), id: row.id })) });
+                if (!cancelled) setBodyOfWaterScope({ companyId: recentlySelectedCompany, locationId, bodies: snapshot.docs.map(row => ({ ...row.data(), id: row.id })) });
             })
-            .catch(error => console.warn("Could not load BOWs for the payroll estimate:", error));
+            .catch(error => console.warn("Could not load bodies of water for this service location:", error));
         return () => { cancelled = true; };
-    }, [recentlySelectedCompany, serviceLocation?.id, technicianRates]);
+    }, [recentlySelectedCompany, serviceLocation?.id]);
 
     useEffect(() => {
         setSelectedCategory(categoryOptionForParam(queryCategory, Boolean(jobId)));
@@ -695,7 +694,7 @@ const CreateNewServiceStopForm = () => {
         name: task.name || task.description || "New Task",
         description: task.description || "",
         typeId: task.typeId || task.taskTypeId || "",
-        type: canonicalJobTaskType(task.type || task.taskType || selectedTaskType?.value || selectedTaskType?.name || "Task"),
+        type: canonicalJobTaskType(task.type || task.taskType || "Task"),
         estimatedTime: Number(task.estimatedTime || task.estimatedMinutes || 0),
         status: task.status || "Unassigned",
         customerApproval: task.customerApproval ?? false,
@@ -769,39 +768,24 @@ const CreateNewServiceStopForm = () => {
         return savedTasks;
     };
 
-    const addInlineTask = async () => {
+    const addInlineTask = async (draft) => {
+        if (!recentlySelectedCompany || !serviceLocation?.id || addingTask) return false;
+
+        setAddingTask(true);
         try {
-            if (!recentlySelectedCompany) return;
-            if (!taskDescription.trim()) return toast.error("Add a task description.");
-            if (!selectedTaskType?.value && !selectedTaskType?.name) return toast.error("Pick a task type.");
-
-            setAddingTask(true);
-
-            const tasksToAdd = [
-                {
-                    id: jobId ? `comp_wo_tas_${uuidv4()}` : `comp_ss_tas_${uuidv4()}`,
-                    name: taskDescription.trim(),
-                    description: taskDescription.trim(),
-                    typeId: selectedTaskType.id || "",
-                    type: canonicalJobTaskType(selectedTaskType.value || selectedTaskType.name),
-                    estimatedTime: Number(taskEstimatedTime || 0),
-                    status: "Unassigned",
-                },
-            ];
-
-            const savedTasks = jobId
-                ? await saveJobTasks(tasksToAdd)
-                : addLocalTasks(tasksToAdd);
-
-            if (savedTasks.length) {
-                toast.success("Task added and selected.");
-                setTaskDescription("");
-                setSelectedTaskType(null);
-                setTaskEstimatedTime("");
-            }
+            const task = {
+                ...draft,
+                id: jobId ? `comp_wo_tas_${uuidv4()}` : `comp_ss_tas_${uuidv4()}`,
+                serviceLocationId: serviceLocation.id,
+            };
+            if (jobId) await saveJobTasks([task]);
+            else addLocalTasks([task]);
+            toast.success("Task added and selected.");
+            return true;
         } catch (error) {
             console.error("Error adding task from service stop:", error);
             toast.error(userFacingErrorMessage(error, "Failed to add task."));
+            return false;
         } finally {
             setAddingTask(false);
         }
@@ -866,6 +850,12 @@ const CreateNewServiceStopForm = () => {
 
         if (!activeCustomer?.id || !activeServiceLocation?.id) {
             await appAlert("Please select a customer and service location.");
+            return;
+        }
+
+        if (selectedTasks.some((task) => task.bodyOfWaterId && task.serviceLocationId &&
+            task.serviceLocationId !== activeServiceLocation.id)) {
+            await appAlert("Remove tasks assigned to a body of water at another service location.");
             return;
         }
 
@@ -1242,13 +1232,8 @@ const CreateNewServiceStopForm = () => {
                                 toggleTask={toggleTaskSelection}
                                 estimatedDuration={estimatedDuration}
                                 taskTypeList={taskTypeList}
-                                selectedTaskType={selectedTaskType}
-                                setSelectedTaskType={setSelectedTaskType}
-                                taskDescription={taskDescription}
-                                setTaskDescription={setTaskDescription}
-                                payTypes={workTypeOptions}
-                                taskEstimatedTime={taskEstimatedTime}
-                                setTaskEstimatedTime={setTaskEstimatedTime}
+                                serviceLocationId={serviceLocation?.id}
+                                bodiesOfWater={locationBodiesOfWater || []}
                                 addInlineTask={addInlineTask}
                                 addingTask={addingTask}
                                 taskGroupList={taskGroupList}
@@ -1723,13 +1708,8 @@ const TasksTab = ({
     toggleTask,
     estimatedDuration,
     taskTypeList,
-    selectedTaskType,
-    setSelectedTaskType,
-    taskDescription,
-    setTaskDescription,
-    payTypes,
-    taskEstimatedTime,
-    setTaskEstimatedTime,
+    serviceLocationId,
+    bodiesOfWater,
     addInlineTask,
     addingTask,
     taskGroupList,
@@ -1796,8 +1776,13 @@ const TasksTab = ({
                         </p>
                     </div>
                 </div>
-
-
+                <TaskDraftEditor
+                    key={serviceLocationId}
+                    disabled={!serviceLocationId || addingTask}
+                    types={taskTypeList}
+                    bodiesOfWater={bodiesOfWater}
+                    onAdd={addInlineTask}
+                />
             </div>
 
             <div className="overflow-hidden rounded-lg border border-gray-200">
@@ -1838,7 +1823,12 @@ const TasksTab = ({
                                             selected ? "bg-blue-50" : "hover:bg-gray-50",
                                         ].join(" ")}
                                     >
-                                        <td className="p-2 font-medium text-gray-900">{task.name}</td>
+                                        <td className="p-2 font-medium text-gray-900">
+                                            {task.name}
+                                            <span className="block text-xs font-normal text-gray-500">
+                                                {taskWaterScopeLabel(task.bodyOfWaterId, bodiesOfWater)}
+                                            </span>
+                                        </td>
                                         <td className="p-2 text-sm text-gray-700">{task.type || "—"}</td>
                                         <td className="p-2 whitespace-nowrap">
                                             <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-bold text-gray-800">

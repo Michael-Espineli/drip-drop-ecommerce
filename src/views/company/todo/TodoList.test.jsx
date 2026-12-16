@@ -16,10 +16,11 @@ jest.mock('firebase/firestore', () => ({
 const currentUser = { uid: 'tech' };
 const companyUserAccess = { companyUserId: 'tech-company', companyUserDocId: 'tech-doc' };
 const record = (id, data) => ({ id, data: () => data });
-const own = record('own', { title: 'Personal inspection', assignedToCompanyUserDocId: 'tech-doc', boardId: 'private' });
+const own = record('own', { title: 'Personal inspection', assignedToUserId: 'tech-doc', boardShared: false, boardId: 'private' });
 const dispatch = record('dispatch', { name: 'Dispatch', memberUserIds: ['tech'] });
-const team = record('team', { title: 'Dispatch handoff', boardId: 'dispatch', assignedToUserId: 'other' });
-const stale = record('stale', { title: 'Private handoff', boardId: 'private', boardMemberUserIds: ['tech'] });
+const team = record('team', { title: 'Dispatch handoff', boardId: 'dispatch', boardShared: true });
+const outgoing = record('outgoing', { title: 'Customer handoff', boardId: 'dispatch', assignedToUserId: 'other', assignedByUserId: 'tech', boardShared: false });
+const unrelated = record('private', { title: 'Private handoff', boardId: 'dispatch', assignedToUserId: 'other', assignedByUserId: 'someone-else', boardShared: false });
 
 let listeners;
 
@@ -35,7 +36,7 @@ beforeEach(() => {
   });
 });
 
-function renderTodos(canViewAll = false) {
+function renderTodos(canManageBoards = false) {
   render(
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Context.Provider value={{
@@ -43,7 +44,7 @@ function renderTodos(canViewAll = false) {
         user: currentUser,
         companyUserAccess,
         companyRoleLoaded: true,
-        hasCompanyPermission: (permission) => canViewAll && permission === '310',
+        hasCompanyPermission: (permission) => canManageBoards && permission === '310',
       }}>
         <TodoList />
       </Context.Provider>
@@ -58,7 +59,7 @@ const deliver = (listener, docs) => act(() => listener.next({ docs }));
 
 it('opens on direct assignments and removes board tasks when membership changes', () => {
   renderTodos();
-  const assignmentQuery = listenerFor('todoItems', 'assignedToCompanyUserDocId');
+  const assignmentQuery = listenerFor('todoItems', 'assignedToUserId');
   expect(assignmentQuery.source.constraints[0].value).toEqual(['tech', 'tech-company', 'tech-doc']);
   expect(listenerFor('todoItems')).toBeUndefined();
   expect(listenerFor('todoItems', 'boardMemberUserIds')).toBeUndefined();
@@ -68,6 +69,7 @@ it('opens on direct assignments and removes board tasks when membership changes'
   expect(listenerFor('todoItems', 'boardId')).toBeUndefined();
   deliver(boardQuery, [dispatch]);
   const boardTasks = listenerFor('todoItems', 'boardId');
+  expect(boardTasks.source.constraints[1]).toEqual({ field: 'boardShared', comparison: '==', value: true });
   deliver(boardTasks, [team]);
 
   expect(screen.getByRole('button', { name: 'My Todos (1)' })).toHaveAttribute('aria-pressed', 'true');
@@ -85,13 +87,22 @@ it('opens on direct assignments and removes board tasks when membership changes'
   expect(screen.getByText('Personal inspection')).toBeVisible();
 });
 
-it('keeps All Boards available as an explicit choice for company-wide viewers', () => {
+it('shows outgoing assignments separately and scopes board management to member boards', () => {
   renderTodos(true);
-  deliver(listenerFor('todoBoards'), [record('private', { name: 'Private', memberUserIds: ['other'] }), dispatch]);
-  deliver(listenerFor('todoItems'), [own, team, stale]);
+  expect(listenerFor('todoBoards')).toBeUndefined();
+  expect(listenerFor('todoItems')).toBeUndefined();
+  deliver(listenerFor('todoBoards', 'memberUserIds'), [dispatch]);
+  deliver(listenerFor('todoItems', 'assignedToUserId'), [own]);
+  deliver(listenerFor('todoItems', 'assignedByUserId'), [outgoing]);
+  deliver(listenerFor('todoItems', 'boardId'), [team, unrelated]);
 
   expect(screen.getByRole('button', { name: 'My Todos (1)' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByText('Customer handoff')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Assigned by Me (1)' }));
+  expect(screen.getByText('Customer handoff')).toBeVisible();
+  expect(screen.queryByText('Personal inspection')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Dispatch (1)' }));
+  expect(screen.getByText('Dispatch handoff')).toBeVisible();
+  expect(screen.queryByText('Customer handoff')).toBeNull();
   expect(screen.queryByText('Private handoff')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'All Boards (3)' }));
-  expect(screen.getByText('Private handoff')).toBeVisible();
 });

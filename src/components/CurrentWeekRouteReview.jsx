@@ -96,19 +96,29 @@ function CurrentWeekRouteReview({ initialPreview, targetTechId, refresh, save, c
     >
       <form onSubmit={submit} className="flex max-h-[90vh] flex-col">
         <header className="border-b border-slate-200 px-5 py-4">
-          <h2 id="current-week-route-review-heading" className="text-lg font-semibold">What should happen to this week’s stops?</h2>
+          <h2 id="current-week-route-review-heading" className="text-lg font-semibold">
+            {preview.schedules.every(schedule => schedule.routeMembershipOnly)
+              ? 'Review route moves'
+              : 'What should happen to this week’s stops?'}
+          </h2>
           <p className="text-sm text-slate-600">{dateLabel(preview.weekStart)} – {dateLabel(preview.weekEnd)}</p>
         </header>
         <div className="space-y-4 overflow-y-auto px-5 py-4">
           {preview.schedules.map(schedule => (
             <section key={schedule.id} aria-label={schedule.customer} className="rounded-lg border border-slate-200 p-3">
               <h3 className="font-semibold">{schedule.customer}{schedule.location && ` · ${schedule.location}`}</h3>
-              <p className="mt-1 text-sm">From {dateLabel(preview.effectiveDate)} · {schedule.nextDay} · {schedule.nextTech}</p>
-              <p className="text-sm text-slate-600">
-                {schedule.nextDates.length ? `Next visits: ${schedule.nextDates.map(dateLabel).join(', ')}` : 'No future visits before the service end date.'}
-              </p>
+              {schedule.routeMembershipOnly ? (
+                <p className="mt-1 text-sm">Move to the {schedule.nextDay} route for {schedule.nextTech}. The stop already follows this schedule.</p>
+              ) : (
+                <>
+                  <p className="mt-1 text-sm">From {dateLabel(preview.effectiveDate)} · {schedule.nextDay} · {schedule.nextTech}</p>
+                  <p className="text-sm text-slate-600">
+                    {schedule.nextDates.length ? `Next visits: ${schedule.nextDates.map(dateLabel).join(', ')}` : 'No future visits before the service end date.'}
+                  </p>
+                </>
+              )}
               {schedule.conflict && <p role="alert" className="mt-2 text-sm text-rose-700">{schedule.conflict}</p>}
-              {!schedule.conflict && !schedule.visits.length && <p className="mt-2 text-sm">No visit is due this week.</p>}
+              {!schedule.routeMembershipOnly && !schedule.conflict && !schedule.visits.length && <p className="mt-2 text-sm">No visit is due this week.</p>}
               {schedule.visits.map(visit => {
                 const choice = choices[visit.id] || {};
                 const technician = preview.technicians.find(tech => tech.id === choice.techId);
@@ -116,7 +126,7 @@ function CurrentWeekRouteReview({ initialPreview, targetTechId, refresh, save, c
                   <fieldset key={visit.id} className="mt-3 rounded border border-slate-200 p-2" disabled={busy}>
                     <legend className="px-1 text-sm font-semibold">{dateLabel(visit.dateKey)} · {visit.technician}</legend>
                     <p className="text-sm text-slate-600">{visit.status}{visit.state === 'open' && visit.dateKey < preview.today && ' · Overdue'}</p>
-                    {visit.state !== 'open' ? <p className="mt-1 text-sm">{stateLabel[visit.state]}</p> : (
+                    {visit.state !== 'open' ? (stateLabel[visit.state] && <p className="mt-1 text-sm">{stateLabel[visit.state]}</p>) : (
                       <div className="mt-2 space-y-2 text-sm">
                         <label className="flex items-center gap-2">
                           <input type="radio" name={visit.id} checked={choice.action === 'keep'} onChange={() => setChoice(visit.id, { action: 'keep' })} />

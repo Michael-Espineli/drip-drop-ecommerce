@@ -338,7 +338,8 @@ const RouteOverviewDashboard = () => {
         setRoutes(routesSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
         setRecurringStops(recurringStopsSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
         setDailyRoutes(dailyRoutesSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })).filter((route) => !route.duplicateOf));
-        setServiceStopsToday(serviceStopsSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
+        setServiceStopsToday(serviceStopsSnap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
+          .filter(stop => !stop.customerDeactivatedAt));
         setTechnicians(
           usersSnap.docs
             .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))

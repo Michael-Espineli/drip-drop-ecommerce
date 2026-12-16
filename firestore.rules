@@ -625,8 +625,9 @@ service cloud.firestore {
         && request.resource.data.get("stripeCustomerId", "") in ["", null]
         && request.resource.data.get("stripeId", "") in ["", null]
         && request.resource.data.get("stripeSubscriptionId", "") in ["", null]
-        && !request.resource.data.keys().hasAny(["checkoutAttemptId", "checkoutHold", "checkoutVersion", "checkoutCustomerData", "customerLimitOverride"]);
-      allow update: if (companyPermission(companyId, "814") || companyPermission(companyId, "900"))
+        && !request.resource.data.keys().hasAny(["checkoutAttemptId", "checkoutHold", "checkoutVersion", "checkoutCustomerData", "customerLimitOverride", "emailWorkflowFlags"]);
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(["emailWorkflowFlags"])
+        && (companyPermission(companyId, "814") || companyPermission(companyId, "900"))
         && preservesStripeBillingFields()
         && (isCompanyOwner(companyId) || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["ownerId", "stripeConnectedAccountId", "stripeConnectAccountId"]))
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["adminFlags", "verifiedByAdminId", "verified", "isVerified", "customerLimitOverride"]);
@@ -634,7 +635,8 @@ service cloud.firestore {
 
       match /alerts/{alertId} {
         allow create: if (
-            request.resource.data.get("source", "") != "chat" && hasCompanyAccess(companyId)
+            !(request.resource.data.get("source", "") in ["chat", "todoList"])
+            && request.resource.data.get("type", "") != "todo_reminder" && hasCompanyAccess(companyId)
           ) || (
             signedIn() && messagingEnabled()
             && request.resource.data.recipientCompanyId == companyId
@@ -776,9 +778,7 @@ service cloud.firestore {
           companyUserDocId is string && companyUserDocId != "" ? companyUserDocId : request.auth.uid];
       }
       function assignedTodo(data, ids) {
-        return data.get("assignedToUserId", "") in ids || data.get("assignedToCompanyUserDocId", "") in ids
-          || data.get("assignedTechId", "") in ids || data.get("techId", "") in ids
-          || (data.get("scope", "") == "me" && data.get("createdByUserId", "") == request.auth.uid);
+        return data.get("assignedToUserId", "") in ids || data.get("assignedByUserId", "") == request.auth.uid;
       }
       function todoBoardMember(data, ids) {
         return data.get("memberUserIds", []).hasAny(ids) || data.get("memberCompanyUserDocIds", []).hasAny(ids)
@@ -790,14 +790,33 @@ service cloud.firestore {
         return board != null && todoBoardMember(board.data, ids);
       }
       function scopedTodoAccess(data, ids) {
-        return assignedTodo(data, ids) || (data.get("boardId", "") != "" && onAccessibleTodoBoard(data.boardId, ids));
+        return assignedTodo(data, ids) || sharedTodoAccess(data, ids);
+      }
+      function sharedTodoAccess(data, ids) {
+        return data.get("boardShared", false) == true && data.get("boardId", "") != ""
+          && onAccessibleTodoBoard(data.boardId, ids);
+      }
+      function validTodoAssignment(data, ids, previousBoardId) {
+        return (data.get("boardShared", false) == true
+            && data.get("scope", "") == "team"
+            && data.get("assignedToUserId", "") == "" && data.get("assignedByUserId", "") == ""
+            && data.get("assignedToCompanyUserDocId", "") == "" && data.get("assignedTechId", "") == "" && data.get("techId", "") == ""
+            && sharedTodoAccess(data, ids))
+          || (data.get("boardShared", null) == false && data.get("assignedToUserId", "") is string
+            && data.get("assignedToUserId", "") != "" && data.get("assignedByUserId", "") == request.auth.uid
+            && (data.get("scope", "") == "specific" || (data.get("scope", "") == "me" && data.assignedToUserId in ids))
+            && (data.get("boardId", "") in ["", previousBoardId] || onAccessibleTodoBoard(data.boardId, ids)));
       }
       function updatingAccessibleTodo() {
         let ids = todoIdentityIds();
-        let accessFields = ["boardId", "scope", "createdByUserId", "assignedToUserId", "assignedToCompanyUserDocId", "assignedTechId", "techId"];
-        return scopedTodoAccess(resource.data, ids)
-          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(accessFields)
-            || scopedTodoAccess(request.resource.data, ids));
+        let after = request.resource.data;
+        let changed = after.diff(resource.data).affectedKeys();
+        let accessFields = ["boardId", "boardShared", "scope", "assignmentType", "assignedByUserId", "assignedToUserId", "assignedToCompanyUserDocId", "assignedTechId", "techId"];
+        return !changed.hasAny(["createdByUserId", "createdById", "createdByUid", "creatorId"])
+          && scopedTodoAccess(resource.data, ids)
+          && (!changed.hasAny(accessFields) || (
+            (resource.data.get("assignedByUserId", "") == request.auth.uid || resource.data.get("boardShared", false) == true)
+            && validTodoAssignment(after, ids, resource.data.get("boardId", ""))));
       }
       function collectionPermission(name, action) {
         return (name == "mergedCustomers" && permitted(["10", "12", "14", "16"][action]))
@@ -1279,15 +1298,20 @@ service cloud.firestore {
         allow update, delete: if permitted("244");
       }
       match /todoItems/{todoId} {
-        allow read: if (permitted("312") && scopedTodoAccess(resource.data, todoIdentityIds())) || permitted("310");
-        allow create: if (permitted("312") && scopedTodoAccess(request.resource.data, todoIdentityIds())) || permitted("310");
-        allow update: if (permitted("312") && updatingAccessibleTodo()) || permitted("310");
-        allow delete: if permitted("312") && (permitted("310") || resource.data.get("createdByUserId", "") == request.auth.uid);
+        allow read: if permitted("312") && scopedTodoAccess(resource.data, todoIdentityIds());
+        allow create: if permitted("312") && request.resource.data.get("createdByUserId", "") == request.auth.uid
+          && validTodoAssignment(request.resource.data, todoIdentityIds(), "");
+        allow update: if permitted("312") && updatingAccessibleTodo();
+        allow delete: if permitted("312") && (resource.data.get("assignedByUserId", "") == request.auth.uid
+          || (resource.data.get("boardShared", false) == true && resource.data.get("createdByUserId", "") == request.auth.uid
+            && sharedTodoAccess(resource.data, todoIdentityIds())));
       }
       match /todoBoards/{boardId} {
-        allow read: if (permitted("312") && todoBoardMember(resource.data, todoIdentityIds())) || permitted("310");
-        allow create: if permitted("312") && (permitted("310") || request.auth.uid in request.resource.data.get("memberUserIds", []));
-        allow update, delete: if permitted("310") || (permitted("312") && resource.data.get("createdByUserId", "") == request.auth.uid);
+        allow read: if permitted("312") && todoBoardMember(resource.data, todoIdentityIds());
+        allow create: if permitted("312") && request.resource.data.get("createdByUserId", "") == request.auth.uid
+          && todoBoardMember(request.resource.data, todoIdentityIds());
+        allow update, delete: if permitted("312") && todoBoardMember(resource.data, todoIdentityIds())
+          && (permitted("310") || resource.data.get("createdByUserId", "") == request.auth.uid);
       }
       match /workLogs/{logId} {
         allow read: if hasCompanyAccess(companyId) && (canReadPay() || resource.data.userId == request.auth.uid);
@@ -1335,13 +1359,21 @@ service cloud.firestore {
         allow delete: if false;
       }
       match /workOrders/{jobId} {
+        function emailEstimateFields() {
+          return ["emailQuickBooksEstimateNumber", "emailQuickBooksApproval", "emailQuickBooksPlanEstimates"];
+        }
+
         allow read: if permitted("20")
           || (permitted("410") && resource.data.get("operationStatus", "") == "Finished")
           || resource.data.get("createdByUserId", "") == request.auth.uid;
-        allow create: if validJobCreate(jobId, request.resource.data);
-        allow update: if ((hasCompanyAccess(companyId) && resource.data.get("createdByUserId", "") == request.auth.uid
-          && executionUpdate() && request.resource.data.get("operationStatus", "") in ["Draft", "Scheduled", "In Progress"]) || canEditJob(resource.data)) && (preservesPayTerms() || canManagePay())
-          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["createdByUserId", "sourceTemplateId"]);
+        allow create: if !request.resource.data.keys().hasAny(emailEstimateFields())
+          && validJobCreate(jobId, request.resource.data);
+        allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(
+            emailEstimateFields().concat(["createdByUserId", "sourceTemplateId"]))
+          && ((hasCompanyAccess(companyId) && resource.data.get("createdByUserId", "") == request.auth.uid
+            && executionUpdate() && request.resource.data.get("operationStatus", "") in ["Draft", "Scheduled", "In Progress"])
+            || canEditJob(resource.data))
+          && (preservesPayTerms() || canManagePay());
         allow delete: if isCompanyAdmin(companyId) || hasCompanyRolePermission(companyId, "26");
         match /tasks/{taskId} {
           allow read: if permitted("20");
@@ -1428,6 +1460,11 @@ service cloud.firestore {
         allow update: if permitted("52") && linksNewBody();
       }
 
+      match /recurringServiceStop/{recurringStopId}/tasks/{taskId} {
+        allow create: if permitted("244") && validTaskPayCreate()
+          && exists(/databases/$(database)/documents/companies/$(companyId)/recurringServiceStop/$(recurringStopId));
+      }
+
       match /{companyCollection}/{document=**} {
         allow read: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 0);
         allow create: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 1) && (!(companyCollection in ["customers", "serviceLocations"]) || !request.resource.data.keys().hasAny(["serviceOnboarding", "firstServiceCompletedAt", "onboardingRoutingPaymentHolds"]))
@@ -1442,6 +1479,7 @@ service cloud.firestore {
         allow delete: if !(companyCollection in ["stopData", "activeRoutes", "activeRouteLogs", "activeRouteLocations", "settings", "roles", "companyUsers", "todoItems", "todoBoards", "serviceStops", "workOrders", "jobTemplates", "technicianRates", "technicianPayLineItems", "technicianPayStatements", "paySettings", "payrollSchedules", "payrollRuns", "workLogs", "shifts", "workOffers", "payChangeRequests", "routeMoveRequests", "adminNotes"]) && collectionPermission(companyCollection, 3);
       }
       match /adminNotes/{noteId} { allow read, write: if isDripDropAdmin(); }
+      match /companyHistory/{entryId} { allow read: if isDripDropAdmin(); }
 
     }
 
@@ -1853,10 +1891,11 @@ service cloud.firestore {
     }
 
     match /{document=**} {
-      allow read: if isSuperMaster() && !(request.path[3] in ["quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits", "iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries"]);
+      allow read: if isSuperMaster() && !(request.path[3] in ["quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits", "iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries", "todoPrivacyMigrationBackups", "emailWorkflowConnections", "emailWorkflowRoutes"]);
       allow write: if isSuperMaster() && !(request.path[3] in ["salesAgreements", "salesInvoices", "salesBillingProfiles", "salesBillingSubscriptions", "salesPayments", "salesPaymentProfiles", "salesPaymentEvents", "salesInvoiceEvents", "salesPaymentAdjustments", "billingEmailQueue", "billingReminderPolicies", "recurringPartCharges", "chemicalBillingPolicies", "recurringChemicalCharges", "recurringChemicalInvoiceBatches", "stripeSyncLocks", "stripeSyncEvents", "customerPartApprovals", "adminCompanyBillingResets", "quickBooksSandboxConnections", "quickBooksSandboxOAuthStates", "companyEmailVerifications", "companyEmailVerificationLimits"])
-        && !(request.path[3] in ["iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries"])
+        && !(request.path[3] in ["iosAlertDevices", "iosAlertPushQueue", "iosAlertPushDeliveries", "emailWorkflowConnections", "emailWorkflowRoutes"])
         && request.path[3] != "adminDashboardSettings"
+        && request.path[3] != "todoPrivacyMigrationBackups"
         && !(request.path[3] == "companies" && request.path == companyPath(request.path[4]) && !preservesStripeBillingFields())
         && !(request.path[3] == "companies" && request.path == companyEmailSettingsPath(request.path[4]))
         && !(request.path[3] == "companies" && request.path != companyPath(request.path[4]) && request.path[5] in ["subscriptions", "checkoutAttempts", "stripePayouts", "stripeBalanceTransactions"]);

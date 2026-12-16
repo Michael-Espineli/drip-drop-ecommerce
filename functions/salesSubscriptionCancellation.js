@@ -5,12 +5,14 @@ const {id,hash,millis} = require('./billingMath');
 // Fence setup first, then recover/retire its original Stripe request. An unknown
 // create result must never be treated as proof that there is no payable session.
 function createSalesSubscriptionCancellation(db,stripe,now=()=>new Date()) {
-  async function cancelPending({companyId,subscriptionId,uid}) {
+  async function cancelPending({companyId,subscriptionId,uid,expectedCustomerId}) {
     documentId(companyId,'Company'); documentId(subscriptionId,'Billing subscription');
     const ref=db.collection('salesBillingSubscriptions').doc(subscriptionId);
     const reservation=await db.runTransaction(async tx=>{
       const actor=await billingActor(db,tx,companyId,uid),snap=await tx.get(ref),record=snap.data();
       if(!record || record.companyId!==companyId)fail('permission-denied','This billing subscription belongs to another company.');
+      if(expectedCustomerId && record.customerId!==expectedCustomerId)fail('failed-precondition','The billing subscription customer changed.');
+      if(expectedCustomerId)await require('./companyBillingResetState').assertCustomerBillingResetIdle(db,tx,companyId);
       const connected=actor.company.stripeConnectedAccountId || actor.company.stripeConnectAccountId;
       if(record.stripeConnectedAccountId && record.stripeConnectedAccountId!==connected)fail('permission-denied','The company payment account changed.');
       if(record.checkoutCancellationStatus==='complete')return {done:true};
@@ -18,6 +20,7 @@ function createSalesSubscriptionCancellation(db,stripe,now=()=>new Date()) {
       const operationId=record.checkoutCancellationId || `cancel_${hash(`${ref.path}:${record.checkoutAttemptId || record.checkoutSessionId || 'local'}`)}`;
       const hadSetup=record.checkoutCancellationHadSetup ?? Boolean(record.checkoutHold || record.checkoutAttemptId || record.checkoutSessionId || record.stripeSubscriptionId);
       tx.set(ref,{checkoutCancellationRequested:true,checkoutCancellationHadSetup:hadSetup,checkoutCancellationId:operationId,checkoutCancellationStatus:'pending',checkoutCancellationRequestedAt:record.checkoutCancellationRequestedAt || now(),
+        ...(expectedCustomerId ? {customerDeactivatedAt:record.customerDeactivatedAt || now()} : {}),
         checkoutHold:true,status:'cancellationPending',autopayEnabled:false,manualBillingEnabled:false,manualBillingAutoSendEnabled:false,nextAction:'finishCancellation',updatedAt:now()},{merge:true});
       return {record,attempt:attempt?.data(),attemptRef:attempt?.ref,connected,operationId,hadSetup};
     });
@@ -59,13 +62,19 @@ function createSalesSubscriptionCancellation(db,stripe,now=()=>new Date()) {
       await billingActor(db,tx,companyId,uid);
       const current=await tx.get(ref),saved=current.data() || {};
       if(saved.checkoutCancellationId!==operationId)fail('aborted','The cancellation changed. Refresh and retry.');
+      if(expectedCustomerId && saved.customerId!==expectedCustomerId)fail('failed-precondition','The billing subscription customer changed.');
       if(saved.stripeSubscriptionId && saved.stripeSubscriptionId!==subscriptionIdInStripe)fail('aborted','A subscription was confirmed while canceling. Retry cancellation.');
+      const agreement=saved.agreementId?await tx.get(db.collection('salesAgreements').doc(saved.agreementId)):null;
+      const linked=agreement?.data();
       if(attemptRef)tx.set(attemptRef,{status:'canceled',...(session?{sessionId:session.id}:{}),updatedAt:now()},{merge:true});
       tx.set(ref,{status:'canceled',autopayStatus:'canceled',autopayEnabled:false,manualBillingEnabled:false,manualBillingAutoSendEnabled:false,checkoutHold:false,checkoutUrl:'',checkoutStatus:'canceled',
         checkoutCancellationStatus:'complete',cancelAtPeriodEnd:false,canceledAt:now(),nextAction:'reviewCanceledSubscription',
         ...(processorSubscription?{stripeSubscriptionId:processorSubscription.id,stripeStatus:processorSubscription.status}:{}),
         cancellationPaymentReviewRequired:session?.payment_status==='paid' || saved.cancellationPaymentReviewRequired===true,updatedAt:now()},{merge:true});
-      if(record.agreementId)tx.set(db.collection('salesAgreements').doc(record.agreementId),{billingFlowStatus:'canceled',billingFlowNextAction:'reviewCanceledSubscription',manualBillingEnabled:false,manualBillingAutoSendEnabled:false,billingFlowUpdatedAt:now()},{merge:true});
+      if(linked?.companyId===companyId && (!linked.customerId || linked.customerId===saved.customerId) &&
+          (!linked.billingSubscriptionId || linked.billingSubscriptionId===subscriptionId)) {
+        tx.update(agreement.ref,{billingFlowStatus:'canceled',billingFlowNextAction:'reviewCanceledSubscription',manualBillingEnabled:false,manualBillingAutoSendEnabled:false,billingFlowUpdatedAt:now()});
+      }
     });
     return {status:'success',billingStatus:'canceled',nextAction:'reviewCanceledSubscription',paymentReviewRequired:session?.payment_status==='paid',message:'Billing setup canceled. Any completed payment remains in the payment history for review.'};
   }

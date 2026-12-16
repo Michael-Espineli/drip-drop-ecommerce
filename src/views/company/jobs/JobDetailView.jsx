@@ -46,7 +46,9 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
-import { db, functions } from "../../../utils/config";
+import { db, firebaseEnvironment, functions } from "../../../utils/config";
+import QuickBooksSandboxEstimate from "./QuickBooksSandboxEstimate";
+import EmailQuickBooksEstimate from "./EmailQuickBooksEstimate";
 import { Context } from "../../../context/AuthContext";
 import { format } from "date-fns";
 import Select from "react-select";
@@ -55,6 +57,7 @@ import CreatePayrollPayItemDialog from "../payroll/CreatePayrollPayItemDialog";
 import JobDeleteOptionsDialog from "./JobDeleteOptionsDialog";
 import JobUseTemplateDialog from "./JobUseTemplateDialog";
 import { copyJobTemplateScope, combineJobTemplateScope } from "../../../utils/jobTemplateScope";
+import { capJobDiscountCents, jobTemplateSubtotalCents, templateDiscountCents } from "../../../utils/jobTemplateDiscount";
 import { formatAddressLabel } from "../../../utils/customerLocationData";
 import { Dialog, DialogPanel, DialogTitle, Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
 import { GoHistory } from "react-icons/go";
@@ -90,6 +93,7 @@ import {
   FIELD_JOB_ESTIMATE_SEND_PERMISSION_ID,
   INCENTIVIZE_OFFERED_WORK_PERMISSION_ID,
   EDIT_TEMPLATE_WORK_ORDERS_PERMISSION_ID,
+  MANAGE_CUSTOMER_BILLING_PERMISSION_ID,
   UPDATE_JOBS_PERMISSION_ID,
 } from "../../../utils/companyPermissions";
 import { manageTechnicianWork } from "../../../utils/technicianWorkflow";
@@ -181,6 +185,7 @@ import {
   normalizeServiceStopCategory,
   resolveServiceStopTypeFields,
   serviceStopTypeMatchesUseCase,
+  suggestCompanyServiceStopType,
 } from "../../../utils/serviceStopTypes/serviceStopTypeResolver";
 import EquipmentCatalogPicker from "../../components/equipment/EquipmentCatalogPicker";
 import JobTaskProductPicker from "./JobTaskProductPicker";
@@ -986,10 +991,14 @@ const buildPlanEditorSnapshot = ({
               ? item.laborLineTaskIds
               : []),
         ].map(cleanString).sort(),
-        plannedServiceStopIds: [],
+        plannedServiceStopIds: [
+          ...(Array.isArray(item.plannedServiceStopIds) && item.plannedServiceStopIds.length
+            ? item.plannedServiceStopIds
+            : Array.isArray(item.laborLinePlannedServiceStopIds) ? item.laborLinePlannedServiceStopIds : []),
+        ].map(cleanString).sort(),
       };
     }),
-    materials: sortEditableItems(materials).map(({ item, index }) => ({
+    materials: sortEditableItems(materials.filter((item) => !item?.materialUsageOnly)).map(({ item, index }) => ({
       id: cleanString(item.id),
       sortOrder: planSnapshotNumber(item.sortOrder ?? index),
       name: cleanString(item.name || item.dbItemName),
@@ -1009,6 +1018,20 @@ const buildPlanEditorSnapshot = ({
     })),
   });
 };
+
+const jobHasAcceptedEstimate = (job) => Boolean(
+  job.acceptedPlanId || job.acceptedSolutionId || job.dateEstimateAccepted ||
+  job.acceptedEstimateTotalCents != null || String(job.billingStatus || "").trim().toLowerCase() === "accepted"
+);
+
+const draftJobPricing = (plan) => ({
+  rate: plan.totalAmountCents,
+  laborCost: plan.laborCostCents,
+  estimateLineItems: plan.estimateLineItems,
+  estimateSubtotalCents: plan.subtotalAmountCents,
+  estimateDiscountCents: plan.discountAmountCents,
+  estimateTotalCents: plan.totalAmountCents,
+});
 
 const termsTemplateUseCaseKey = (template = {}) =>
   String(template.useCase || template.templateUseCase || template.category || "").trim();
@@ -1367,6 +1390,9 @@ const JobDetailView = () => {
     () => plannedVisitSchedule(plannedServiceStops, serviceStops, taskList),
     [plannedServiceStops, serviceStops, taskList]
   );
+  const plannedStopsToSchedule = plannedServiceStops.filter((stop) =>
+    !isCancelledVisit(stop.status) && !scheduledVisitsByPlan.get(stop.id)?.fullyScheduled
+  );
 
   const [taskGroupList, setTaskGroupList] = useState([]);
   const [loadingTaskGroups, setLoadingTaskGroups] = useState(false);
@@ -1569,6 +1595,7 @@ const JobDetailView = () => {
   const [closeoutWholeJob, setCloseoutWholeJob] = useState(true);
   const [closeoutCancelVisits, setCloseoutCancelVisits] = useState(false);
   const [jobInvoiceActionInProgress, setJobInvoiceActionInProgress] = useState("");
+  const invoiceConversionPanelRef = useRef(null);
   const [cancelingJob, setCancelingJob] = useState(false);
   const [linkedSalesAgreement, setLinkedSalesAgreement] = useState(null);
   const [linkedSalesInvoice, setLinkedSalesInvoice] = useState(null);
@@ -2549,19 +2576,6 @@ const JobDetailView = () => {
       vehicleKind: routeForTech?.vehicleKind || "",
       updatedAt: serverTimestamp(),
     };
-
-    console.info("[JobDetailView][syncActiveRouteForServiceStops]", {
-      companyId: recentlySelectedCompany,
-      routeId,
-      date: format(dayStart, "yyyy-MM-dd"),
-      techId: normalizedTechId,
-      serviceStopsIds,
-      orderCount: routePayload.order.length,
-      repairedStops: stopCompatibilityRepairs.map(({ stop, patch }) => ({
-        id: stop.id,
-        patch,
-      })),
-    });
 
     batch.set(routeRef, routePayload, { merge: true });
     stopCompatibilityRepairs.forEach(({ stop, patch }) => {
@@ -4746,6 +4760,7 @@ const JobDetailView = () => {
   const acceptedEstimatePrice = job.acceptedEstimateTotalCents ?? job.estimateTotalCents ?? (job.dateEstimateAccepted || job.acceptedPlanId ? job.rate : null);
   const displayedEstimatePriceCents = acceptedEstimatePrice != null ? cents(acceptedEstimatePrice)
     : laborLineItems.length || plannedEstimatePriceCents !== 0 ? plannedEstimatePriceCents : cents(job.rate);
+  const hasAcceptedEstimate = jobHasAcceptedEstimate(job);
 
   const activePlan = useMemo(() => (
     (jobPlans || []).find((solution) => solution.id === (job.activePlanId || job.activeSolutionId)) ||
@@ -4880,7 +4895,7 @@ const JobDetailView = () => {
 
     if (lineItems.length || scope.tasks.length || scope.plannedServiceStops.length || scope.laborLineItems.length || scope.shoppingItems.length) return lineItems;
 
-    const total = explicitPlanTotalCents(solution);
+    const total = solution.discountAmountCents > 0 ? cents(solution.subtotalAmountCents) : explicitPlanTotalCents(solution);
     return total > 0
       ? [{
         id: `plan_${solution.id || "option"}`,
@@ -4904,7 +4919,7 @@ const JobDetailView = () => {
 
   const planOptionTotalCents = (solution = {}) => {
     const explicitTotal = explicitPlanTotalCents(solution);
-    if (explicitTotal > 0 && ![...(solution.estimateLineItems || []), ...(solution.lineItems || [])].some(isTaskChargeLine)) return explicitTotal;
+    if ((explicitTotal > 0 || solution.discountAmountCents > 0) && ![...(solution.estimateLineItems || []), ...(solution.lineItems || [])].some(isTaskChargeLine)) return explicitTotal;
     return planLineItems(solution).reduce((total, item) => total + cents(item.totalAmountCents || item.amount || 0), 0);
   };
 
@@ -5058,10 +5073,11 @@ const JobDetailView = () => {
       issuePriorityLevel: priority,
       issuePriorityLabel: priorityLabel,
       isAccepted: false,
-      isActivePlan: true,
+      isActivePlan: false,
       rateAmountCents: 0,
       totalAmountCents: 0,
       subtotalAmountCents: 0,
+      discountAmountCents: 0,
       laborCostCents: 0,
       plannedLaborCostCents: 0,
       materialCostCents: 0,
@@ -5123,6 +5139,7 @@ const JobDetailView = () => {
     laborCostCents,
     status,
     scope = null,
+    requestedDiscountCents = 0,
     fallbackRateCents = cents(job.rate),
     fallbackLaborCostCents = cents(job.laborCost),
   }) => {
@@ -5165,7 +5182,7 @@ const JobDetailView = () => {
       laborLines: laborLineSnapshots,
       materials: materialSnapshots,
     });
-    const subtotalAmountCents = lineItems.reduce(
+    const lineSubtotalCents = lineItems.reduce(
       (total, item) => total + cents(item.totalAmountCents || item.amount || 0),
       0
     );
@@ -5178,7 +5195,9 @@ const JobDetailView = () => {
     const plannedMaterialCostCents = materialSnapshots.reduce((sum, item) => sum + getShoppingPlannedTotalCostCents(item), 0);
     const plannedMaterialPriceCents = materialSnapshots.reduce((sum, item) => sum + getShoppingPlannedTotalPriceCents(item), 0);
     const hasOperationalScope = taskSnapshots.length || plannedStopSnapshots.length || laborLineSnapshots.length || materialSnapshots.length;
-    const calculatedTotalAmountCents = hasOperationalScope ? subtotalAmountCents : (totalAmountCents || fallbackRateCents);
+    const subtotalAmountCents = hasOperationalScope ? lineSubtotalCents : (totalAmountCents ?? fallbackRateCents);
+    const discountAmountCents = capJobDiscountCents(requestedDiscountCents, subtotalAmountCents);
+    const calculatedTotalAmountCents = subtotalAmountCents - discountAmountCents;
     const calculatedLaborCostCents = laborLineSnapshots.length || taskSnapshots.length || plannedStopSnapshots.length ? plannedTotalLaborCents : laborCostCents ?? fallbackLaborCostCents;
     const internalCostCents = calculatedLaborCostCents + plannedMaterialCostCents;
     const projectedProfitCents = calculatedTotalAmountCents - internalCostCents;
@@ -5275,6 +5294,7 @@ const JobDetailView = () => {
       rateAmountCents: calculatedTotalAmountCents,
       totalAmountCents: calculatedTotalAmountCents,
       subtotalAmountCents,
+      discountAmountCents,
       laborCostCents: calculatedLaborCostCents,
       plannedLaborCostCents: calculatedLaborCostCents,
       materialCostCents: plannedMaterialCostCents,
@@ -5298,6 +5318,7 @@ const JobDetailView = () => {
         pricingSource: lineItems.length ? "plannedScopeLineItems" : "jobFallbackRate",
         lineItemCount: lineItems.length,
         subtotalAmountCents,
+        discountAmountCents,
         totalAmountCents: calculatedTotalAmountCents,
         plannedLaborPriceCents,
 
@@ -5335,6 +5356,7 @@ const JobDetailView = () => {
     const localPayload = {
       ...payload,
       _sourceCollection: "plans",
+      _documentId: payload.id,
       updatedAt: new Date(),
     };
 
@@ -5363,6 +5385,7 @@ const JobDetailView = () => {
     historyTitle = "",
     switchToTab = "",
     scope = null,
+    discountAmountCents,
   } = {}) => {
     if (!recentlySelectedCompany || !jobId) throw new Error("Missing job context.");
 
@@ -5375,10 +5398,13 @@ const JobDetailView = () => {
     const nextDescription = typeof description === "string"
       ? description.trim()
       : (existingSolution?.description || "").trim();
-    const hasScopedPricing = [taskList, plannedServiceStops, laborLineItems, shoppingList,
-      existingSolution?.tasks, existingSolution?.plannedServiceStops,
-      existingSolution?.laborLineItems, existingSolution?.estimateLaborLineItems, existingSolution?.shoppingItems,
-    ].some((items) => items?.length);
+    const editorScope = scope || { tasks: taskList, plannedServiceStops, laborLineItems, shoppingItems: shoppingList };
+    const hasScopedPricing = [...Object.values(editorScope), ...Object.values(planScopeArrays(existingSolution))]
+      .some((items) => items?.some((item) => !item.materialUsageOnly));
+    const priorSubtotal = existingSolution
+      ? cents(existingSolution.subtotalAmountCents ?? (explicitPlanTotalCents(existingSolution) + cents(existingSolution.discountAmountCents)))
+      : cents(job.estimateSubtotalCents ?? job.rate);
+    const priorLaborCost = existingSolution ? planOptionLaborCents(existingSolution) : cents(job.laborCost);
     const requestedStatus = normalizeJobPlanStatus(status || existingSolution?.status || JOB_PLAN_STATUS.DRAFT);
     const nextStatus = existingSolution?.isAccepted ? JOB_PLAN_STATUS.ACCEPTED : requestedStatus;
     const nowMillis = Date.now();
@@ -5391,10 +5417,11 @@ const JobDetailView = () => {
         solutionTierLabel,
         title: nextTitle,
         description: nextDescription,
-        fallbackRateCents: hasScopedPricing ? 0 : cents(job.rate),
-        fallbackLaborCostCents: hasScopedPricing ? 0 : cents(job.laborCost),
+        fallbackRateCents: hasScopedPricing ? 0 : priorSubtotal,
+        fallbackLaborCostCents: hasScopedPricing ? 0 : priorLaborCost,
         status: nextStatus,
-        scope,
+        scope: editorScope,
+        requestedDiscountCents: discountAmountCents ?? existingSolution?.discountAmountCents,
       }),
       isAccepted: Boolean(existingSolution?.isAccepted),
       isActivePlan: makeActive ? true : Boolean(existingSolution?.isActivePlan),
@@ -5406,12 +5433,14 @@ const JobDetailView = () => {
       createdByUserId: existingSolution?.createdByUserId || getUserId() || "",
       createdByUserName: existingSolution?.createdByUserName || getAuditUserName(),
     };
+    delete payload._documentId;
 
-    const batch = writeBatch(db);
-    batch.set(doc(jobPlansPath(recentlySelectedCompany, jobId), solutionId), payload, { merge: true });
+    const planRef = doc(jobPlansPath(recentlySelectedCompany, jobId), solutionId);
     let jobUpdates = null;
     if (makeActive) {
-      jobUpdates = {
+      const jobRef = doc(db, "companies", recentlySelectedCompany, "workOrders", jobId);
+      const expectedActivePlanId = job.activePlanId || job.activeSolutionId || "";
+      const activeFields = {
         activePlanId: solutionId,
         activePlanTier: solutionTier,
         activePlanTierLabel: solutionTierLabel,
@@ -5422,11 +5451,6 @@ const JobDetailView = () => {
         activePlanRecommendationRankLabel: solutionTierLabel,
         planSelectionStatus: nextStatus,
         solutionSelectionStatus: nextStatus,
-        rate: payload.totalAmountCents,
-        laborCost: payload.laborCostCents,
-        estimateLineItems: payload.estimateLineItems,
-        estimateSubtotalCents: payload.subtotalAmountCents,
-        estimateTotalCents: payload.totalAmountCents,
         taskCount: payload.taskCount,
         plannedStopCount: payload.plannedStopCount,
         laborLineCount: payload.laborLineCount,
@@ -5434,24 +5458,32 @@ const JobDetailView = () => {
         updatedAt: serverTimestamp(),
         updatedAtMillis: nowMillis,
       };
-
-      batch.update(doc(db, "companies", recentlySelectedCompany, "workOrders", jobId), jobUpdates);
-
-      (jobPlans || [])
-        .filter((solution) => solution.id !== solutionId && solution.isActivePlan)
-        .forEach((solution) => {
-          const sourcePath = solution._sourceCollection === "solutions"
-            ? legacyJobSolutionsPath(recentlySelectedCompany, jobId)
-            : jobPlansPath(recentlySelectedCompany, jobId);
-
-          batch.set(doc(sourcePath, solution.id), {
-            isActivePlan: false,
-            updatedAt: serverTimestamp(),
-            updatedAtMillis: nowMillis,
-          }, { merge: true });
-        });
+      jobUpdates = await runTransaction(db, async (transaction) => {
+        const latest = (await transaction.get(jobRef)).data();
+        if (!latest || (latest.activePlanId || latest.activeSolutionId || "") !== expectedActivePlanId) {
+          throw new Error("The active plan changed while you were editing. Reload this job before saving.");
+        }
+        const updates = { ...activeFields, ...(!jobHasAcceptedEstimate(latest) && draftJobPricing(payload)) };
+        transaction.set(planRef, payload, { merge: true });
+        transaction.update(jobRef, updates);
+        (jobPlans || []).filter((solution) => solution.id !== solutionId && solution.isActivePlan)
+          .forEach((solution) => {
+            const sourcePath = solution._sourceCollection === "solutions"
+              ? legacyJobSolutionsPath(recentlySelectedCompany, jobId)
+              : jobPlansPath(recentlySelectedCompany, jobId);
+            transaction.set(doc(sourcePath, solution._documentId || solution.id), {
+              isActivePlan: false,
+              updatedAt: serverTimestamp(),
+              updatedAtMillis: nowMillis,
+            }, { merge: true });
+          });
+        return updates;
+      });
+    } else {
+      const batch = writeBatch(db);
+      batch.set(planRef, payload, { merge: true });
+      await batch.commit();
     }
-    await batch.commit();
 
     if (jobUpdates) {
       setJob((prev) => ({
@@ -5499,15 +5531,18 @@ const JobDetailView = () => {
 
   const savePlanOption = async () => {
     if (!requireBuildJobEstimatePlan("build job estimate plans")) return;
+    if (savingPlan || !planEditorWorkspaceReady || planScopeSaveInProgress) return;
     if (!planForm.title.trim()) {
       toast.error("Add a plan name");
       return;
     }
 
-    if (!(await savePendingPlanChanges())) return;
-
     try {
       setSavingPlan(true);
+      if (!(await savePendingPlanChanges())) return;
+      if (!jobPlans.length) {
+        await refreshEditorPlanBeforeEstimate();
+      }
       const solutionId = `comp_job_plan_${uuidv4()}`;
       const solutionTier = normalizeJobPlanTier(planForm.planTier || planForm.solutionTier || DEFAULT_JOB_PLAN_TIER);
       const solutionTierLabel = getJobPlanRecommendationLabel(solutionTier);
@@ -5522,24 +5557,7 @@ const JobDetailView = () => {
       });
 
       await setDoc(doc(jobPlansPath(recentlySelectedCompany, jobId), solutionId), payload, { merge: true });
-
-      const inactiveWrites = (jobPlans || [])
-        .filter((solution) => solution.isActivePlan)
-        .map((solution) => {
-          const sourcePath = solution._sourceCollection === "solutions"
-            ? legacyJobSolutionsPath(recentlySelectedCompany, jobId)
-            : jobPlansPath(recentlySelectedCompany, jobId);
-
-          return setDoc(doc(sourcePath, solution.id), {
-            isActivePlan: false,
-            updatedAt: serverTimestamp(),
-            updatedAtMillis: nowMillis,
-          }, { merge: true });
-        });
-
-      if (inactiveWrites.length) await Promise.all(inactiveWrites);
-
-      upsertLocalPlanOption(payload, { makeActive: true });
+      upsertLocalPlanOption(payload, { makeActive: false });
       await recordJobHistory({
         eventType: "Plan",
         title: `Plan added: ${payload.title}`,
@@ -5560,12 +5578,12 @@ const JobDetailView = () => {
 
       setShowPlanModal(false);
       resetPlanForm();
-      toast.success("Plan added");
-      await loadPlanIntoEditor(payload, {
+      const loaded = await loadPlanIntoEditor(payload, {
         confirmUnsavedChanges: false,
         recordHistory: false,
         showToast: false,
       });
+      if (loaded) toast.success("Plan added");
     } catch (err) {
       console.error(err);
       toast.error(userFacingErrorMessage(err, "Failed to create plan"));
@@ -5592,6 +5610,9 @@ const JobDetailView = () => {
     ]);
     if (!jobSnap.exists()) throw new Error("The plan was saved, but the job could not be refreshed. Reload this page.");
     const savedJob = jobSnap.data();
+    if ((savedJob.activePlanId || savedJob.activeSolutionId) !== solution.id) {
+      throw new Error("The job's active plan changed while it was loading. Reload this page to continue.");
+    }
     const tasksToWrite = tasksSnap.docs.map(withFirestoreDocId);
     const plannedStopsToWrite = stopsSnap.docs.map(withFirestoreDocId);
     const materialsToWrite = materialsSnap.docs.map(withFirestoreDocId);
@@ -5628,7 +5649,7 @@ const JobDetailView = () => {
     } = {}
   ) => {
     if (!requireBuildJobEstimatePlan("build job estimate plans")) return;
-    if (!solution?.id || !recentlySelectedCompany || !jobId) return;
+    if (!solution?.id || !recentlySelectedCompany || !jobId || !planEditorWorkspaceReady || planScopeSaveInProgress) return;
 
     if (confirmUnsavedChanges && !(await savePendingPlanChanges())) return false;
 
@@ -5666,6 +5687,8 @@ const JobDetailView = () => {
 
   const planEditorWorkspaceReady = !loading && !plansLoading && !loadingPlanEditorId &&
     !Object.values(sectionLoading).some(Boolean);
+  const planScopeSaveInProgress = applyingJobTemplate || savingTaskEdit || savingLaborLine ||
+    Boolean(addingCatalogServiceId) || savingPlannedStop || savingShoppingItem;
   const editorPlanMatchesJob = Boolean(selectedEditorPlan?.id) &&
     ((!job.activePlanId && !job.activeSolutionId) || selectedEditorPlan.id === (job.activePlanId || job.activeSolutionId));
   const {
@@ -5677,8 +5700,7 @@ const JobDetailView = () => {
     documentKey: `${recentlySelectedCompany}/${jobId}/${selectedEditorPlan?.id || ""}`,
     snapshot: currentPlanEditorSnapshot,
     dirty: hasUnsavedPlanEditorChanges,
-    enabled: canBuildJobEstimatePlan && editorPlanMatchesJob && planEditorWorkspaceReady && !applyingJobTemplate &&
-      !savingTaskEdit && !savingLaborLine && !addingCatalogServiceId,
+    enabled: canBuildJobEstimatePlan && editorPlanMatchesJob && planEditorWorkspaceReady && !savingPlan && !planScopeSaveInProgress,
     save: () => saveCurrentEditorToPlan({
       planId: selectedEditorPlan.id,
       title: planEditorDraft.title.trim() || getJobPlanDisplayName(selectedEditorPlan, "Untitled Plan"),
@@ -5702,7 +5724,8 @@ const JobDetailView = () => {
       (taskList || []).length > 0 ||
       (plannedServiceStops || []).length > 0 ||
       (laborLineItems || []).length > 0 ||
-      (shoppingList || []).length > 0 ||
+      (shoppingList || []).some((item) => !item.materialUsageOnly) ||
+      cents(job.laborCost) > 0 ||
       cents(job.rate) > 0;
 
     if (!hasEditableScope) return null;
@@ -6216,7 +6239,7 @@ const JobDetailView = () => {
 
     if (mappedItems.length || snapshotItems.some(isTaskChargeLine) || taskList.length || plannedServiceStops.length || laborLineItems.length) return mappedItems;
 
-    const fallbackTotal = cents(job.rate);
+    const fallbackTotal = cents(job.estimateDiscountCents ? job.estimateSubtotalCents : job.rate);
     return fallbackTotal > 0
       ? [{
         id: `job_rate_${jobId}`,
@@ -6264,9 +6287,9 @@ const JobDetailView = () => {
     return sourcePlans.map((solution) => {
       const tier = normalizeJobPlanTier(solution.planTier || solution.solutionTier);
       const lineItems = getSalesLineItemsFromSnapshot(planLineItems(solution));
-      const totalAmountCents =
-        planOptionTotalCents(solution) ||
-        lineItems.reduce((total, item) => total + cents(item.totalAmountCents), 0);
+      const discountAmountCents = cents(solution.discountAmountCents);
+      const planTotalCents = planOptionTotalCents(solution);
+      const totalAmountCents = planTotalCents || (discountAmountCents > 0 ? 0 : lineItems.reduce((total, item) => total + cents(item.totalAmountCents), 0));
 
       return {
         id: solution.id,
@@ -6283,6 +6306,7 @@ const JobDetailView = () => {
         recommendationRank: tier,
         recommendationRankLabel: getJobPlanRecommendationLabel(tier),
         totalAmountCents,
+        discountAmountCents,
         rateAmountCents: totalAmountCents,
         laborCostCents: planOptionLaborCents(solution),
         materialCostCents: planOptionMaterialCostCents(solution),
@@ -6406,6 +6430,7 @@ const JobDetailView = () => {
 
     const id = existingAgreement?.id || (sourceIsAgreement && source?.id ? source.id : `sa_${uuidv4()}`);
     const subtotalAmountCents = lineItems.reduce((total, item) => total + cents(item.totalAmountCents), 0);
+    const discountAmountCents = capJobDiscountCents(selectedPlanOption?.discountAmountCents ?? source?.discountAmountCents ?? existingAgreement?.discountAmountCents ?? job.estimateDiscountCents, subtotalAmountCents);
     const sourceRate =
       selectedPlanOption?.totalAmountCents ??
       source?.rateAmountCents ??
@@ -6414,7 +6439,7 @@ const JobDetailView = () => {
       existingAgreement?.totalAmountCents ??
       existingAgreement?.rateAmountCents ??
       0;
-    const totalAmountCents = cents(sourceRate) || subtotalAmountCents || cents(job.rate);
+    const totalAmountCents = discountAmountCents > 0 ? subtotalAmountCents - discountAmountCents : cents(sourceRate) || subtotalAmountCents || cents(job.rate);
     const selectedSolutionId = selectedPlanId;
     const sourceTerms = Array.isArray(source?.termsList) ? source.termsList : [];
     const selectedTerms = normalizeTerms(sourceTerms || []);
@@ -6508,6 +6533,7 @@ const JobDetailView = () => {
       billingSubscriptionId: existingAgreement?.billingSubscriptionId || "",
       rateAmountCents: totalAmountCents,
       subtotalAmountCents,
+      discountAmountCents,
       taxAmountCents: existingAgreement?.taxAmountCents || 0,
       totalAmountCents,
       rateType: "oneTime",
@@ -6702,7 +6728,7 @@ const JobDetailView = () => {
                   <th>Total</th>
                 </tr>
               </thead>
-              <tbody>${optionRows}</tbody>
+              <tbody>${optionRows}${row.plan?.discountAmountCents > 0 ? `<tr><td colspan="2">Discount</td><td>${escapeEstimateHtml(moneyFromCents(-row.plan.discountAmountCents))}</td></tr>` : ""}</tbody>
             </table>
           </section>
         `;
@@ -7027,9 +7053,7 @@ const JobDetailView = () => {
             ? "bg-slate-100 text-slate-800"
             : getStatusClass(agreementStatus);
       const lineItems = planLineItems(solution);
-      const totalAmountCents =
-        planOptionTotalCents(solution) ||
-        lineItems.reduce((total, item) => total + cents(item.totalAmountCents || item.amount || 0), 0);
+      const totalAmountCents = planOptionTotalCents(solution);
       const laborCostCents = planOptionLaborCents(solution);
       const materialCostCents = planOptionMaterialCostCents(solution);
 
@@ -7208,7 +7232,9 @@ const JobDetailView = () => {
     const result = await httpsCallable(functions, 'createJobSalesInvoice')({
       ...(await getCallableAuthPayload()), companyId: recentlySelectedCompany, jobId,
       agreementId: payload.agreementId, contractId: payload.contractId,
-      requireEmail, customerPresentation, invoiceDraft: {
+      requireEmail,
+      ...(customerPresentation !== undefined ? { customerPresentation } : {}),
+      invoiceDraft: {
         invoiceNumber: payload.invoiceNumber, email: payload.email, companyName: payload.companyName,
         customerName: payload.customerName, lineItems: payload.lineItems,
         serviceLocationSnapshots: payload.serviceLocationSnapshots,
@@ -7987,9 +8013,31 @@ const JobDetailView = () => {
     })
   );
 
+  const recentJobStopTypeId = (mode, options) => {
+    const availableTypeIds = new Set(options.map((type) => type.id));
+    const previousStop = sortActualServiceStops(serviceStops).find((stop) =>
+      !isCancelledVisit(stop.operationStatus || stop.status) &&
+      inferActualServiceStopScheduleMode(stop) === mode &&
+      availableTypeIds.has(getActualServiceStopTypeId(stop))
+    );
+    return previousStop ? getActualServiceStopTypeId(previousStop) : "";
+  };
+
+  const suggestJobStopTypeId = (mode = DEFAULT_ACTUAL_SERVICE_STOP_MODE) => {
+    const { useCase, id } = getActualServiceStopScheduleMode(mode);
+    const options = getActualServiceStopTypeOptions(useCase);
+    return recentJobStopTypeId(id, options) ||
+      suggestCompanyServiceStopType(options, useCase)?.id || options[0]?.id || "";
+  };
+
   const isTaskUnavailableForNewServiceStop = (task = {}) => {
     const status = String(task.status || "").trim().toLowerCase();
     return ["scheduled", "in progress"].includes(status) || isFinishedTaskStatus(status) || isCanceledOrRejectedTaskStatus(status);
+  };
+
+  const getTasksToSchedule = (form) => {
+    const selectedTaskIds = new Set(form.taskIds || []);
+    return taskList.filter((task) => selectedTaskIds.has(task.id) && !isTaskUnavailableForNewServiceStop(task));
   };
 
   const openScheduleServiceStopChooser = () => {
@@ -8028,7 +8076,6 @@ const JobDetailView = () => {
 
   const chooseScheduleServiceStopMode = (mode) => {
     const config = getActualServiceStopScheduleMode(mode);
-    const typeOptions = getActualServiceStopTypeOptions(config.useCase);
     const defaultTaskIds = config.id === "jobVisit"
       ? (taskList || [])
         .filter((task) => task.id && !isTaskUnavailableForNewServiceStop(task))
@@ -8038,7 +8085,7 @@ const JobDetailView = () => {
     setScheduleServiceStopMode(config.id);
     setScheduleServiceStopForm({
       ...createActualServiceStopForm(config.id),
-      serviceStopTypeId: typeOptions[0]?.id || "",
+      serviceStopTypeId: suggestJobStopTypeId(config.id),
       taskIds: defaultTaskIds,
     });
     resetScheduleTaskCreator();
@@ -8281,7 +8328,7 @@ const JobDetailView = () => {
   const plannedVisitFormValues = (plannedStop, defaults) => ({
     plannedServiceStopId: plannedStop.id,
     serviceStopTypeId: plannedStop.serviceStopTypeId || plannedStop.typeId || plannedStop.payTypeId ||
-      getActualServiceStopTypeOptions(SERVICE_STOP_TYPE_USE_CASES.jobVisit)[0]?.id || "",
+      suggestJobStopTypeId(),
     estimatedDuration: String(plannedStop.estimatedMinutes ?? plannedStop.estimatedDuration ??
       plannedStop.duration ?? defaults.estimatedDuration),
     description: plannedStop.description || plannedStop.name || "",
@@ -8298,7 +8345,7 @@ const JobDetailView = () => {
       techId: previous.techId,
       serviceDate: previous.serviceDate,
       ...(plannedStop ? plannedVisitFormValues(plannedStop, defaults) : {
-        serviceStopTypeId: getActualServiceStopTypeOptions(SERVICE_STOP_TYPE_USE_CASES.jobVisit)[0]?.id || "",
+        serviceStopTypeId: suggestJobStopTypeId(),
         taskIds: taskList.filter((task) => !isTaskUnavailableForNewServiceStop(task)).map((task) => task.id),
       }),
     }));
@@ -8356,6 +8403,7 @@ const JobDetailView = () => {
     serviceDate,
     durationMinutes,
     context,
+    logTypeWarnings,
   }) => {
     const resolvedTypeFields = resolveServiceStopTypeFields({
       companyServiceStopTypes,
@@ -8364,6 +8412,7 @@ const JobDetailView = () => {
       fallbackName: modeConfig.fallbackName,
       useCase: modeConfig.useCase,
       context,
+      logWarnings: logTypeWarnings,
     });
     const operationStatus = normalizeActualServiceStopOperationStatus(
       form.operationStatus,
@@ -8397,6 +8446,42 @@ const JobDetailView = () => {
     };
   };
 
+  const buildScheduledServiceStopPay = ({ form, plannedStop, selectedWorker, serviceDate, tasks, serviceStopId }) => {
+    const selectedType = getActualServiceStopSelectedType(form.serviceStopTypeId) ||
+      (plannedStop ? getPlannedStopType(plannedStop) : null);
+    const stopFields = actualServiceStopPayloadFromForm({
+      form,
+      modeConfig: getActualServiceStopScheduleMode(form.scheduleMode),
+      selectedType,
+      selectedWorker,
+      serviceDate,
+      durationMinutes: Math.max(0, Number(form.estimatedDuration || 0)) || 15,
+      context: "JobDetailView.saveScheduledServiceStop",
+      logTypeWarnings: Boolean(serviceStopId),
+    });
+    const basePayload = { ...stopFields, ...jobPayFields(plannedStop || {}, stopFields) };
+    const paySummary = estimateServiceStopPaySummary({
+      companyId: recentlySelectedCompany,
+      bodiesOfWater: taskBodyOfWaterList,
+      settings: paySettings,
+      serviceStop: {
+        ...basePayload,
+        id: serviceStopId,
+        jobId,
+        serviceLocationId: serviceLocation.id || job.serviceLocationId || "",
+      },
+      serviceStopType: selectedType || { id: basePayload.typeId, name: basePayload.type },
+      serviceStopUseCaseSourceId: basePayload.typeId,
+      tasks,
+      worker: selectedWorker,
+      workTypes: companyWorkTypes,
+      mappings: workTypeMappings,
+      rates: technicianRates,
+      date: serviceDate,
+    });
+    return { basePayload, paySummary };
+  };
+
   const saveScheduledServiceStop = async (event) => {
     event.preventDefault();
     if (savingScheduledServiceStop) return;
@@ -8417,11 +8502,7 @@ const JobDetailView = () => {
       return toast.error("This job needs a customer and site before scheduling a stop.");
     }
 
-    const durationMinutes = Math.max(0, Number(scheduleServiceStopForm.estimatedDuration || 0)) || 15;
-    const selectedTaskIds = Array.from(new Set(scheduleServiceStopForm.taskIds || []));
-    const tasksToSchedule = (taskList || []).filter((task) =>
-      selectedTaskIds.includes(task.id) && !isTaskUnavailableForNewServiceStop(task)
-    );
+    const tasksToSchedule = getTasksToSchedule(scheduleServiceStopForm);
     const scheduledTaskIds = tasksToSchedule.map((task) => task.id);
 
     if (modeConfig.id === "jobVisit" && !tasksToSchedule.length) {
@@ -8453,52 +8534,13 @@ const JobDetailView = () => {
           : 0;
         const internalId = `SS${serviceStopCount}`;
 
-        const selectedType = getActualServiceStopSelectedType(scheduleServiceStopForm.serviceStopTypeId) ||
-          (plannedStop ? getPlannedStopType(plannedStop) : null);
-        const stopFields = actualServiceStopPayloadFromForm({
+        const { basePayload, paySummary } = buildScheduledServiceStopPay({
           form: scheduleServiceStopForm,
-          modeConfig,
-          selectedType,
+          plannedStop,
           selectedWorker,
           serviceDate,
-          durationMinutes,
-          context: "JobDetailView.saveScheduledServiceStop",
-        });
-        const basePayload = { ...stopFields, ...jobPayFields(plannedStop || {}, stopFields) };
-        console.info("[JobDetailView][saveScheduledServiceStop][serviceStopPayload]", {
-          companyId: recentlySelectedCompany,
-          jobId,
-          mode: modeConfig.id,
-          serviceDate: format(serviceDate, "yyyy-MM-dd"),
-          techId: getCompanyUserId(selectedWorker),
-          tech: getCompanyUserName(selectedWorker),
-          operationStatus: basePayload.operationStatus,
-          billingStatus: basePayload.billingStatus,
-          category: basePayload.category,
-          typeId: basePayload.typeId,
-          type: basePayload.type,
-        });
-        const paySummary = estimateServiceStopPaySummary({
-          companyId: recentlySelectedCompany,
-          bodiesOfWater: taskBodyOfWaterList,
-          settings: paySettings,
-          serviceStop: {
-            ...basePayload,
-            id: serviceStopId,
-            jobId,
-            serviceLocationId: serviceLocation.id || job.serviceLocationId || "",
-          },
-          serviceStopType: selectedType || {
-            id: basePayload.typeId,
-            name: basePayload.type,
-          },
-          serviceStopUseCaseSourceId: basePayload.typeId,
           tasks: tasksToSchedule,
-          worker: selectedWorker,
-          workTypes: companyWorkTypes,
-          mappings: workTypeMappings,
-          rates: technicianRates,
-          date: serviceDate,
+          serviceStopId,
         });
         const address = serviceLocation.address || {
           streetAddress: serviceLocation.streetAddress || "",
@@ -8605,14 +8647,13 @@ const JobDetailView = () => {
         return { newServiceStop, internalId };
       };
 
-      let scheduled;
-      if (plannedStopRef) {
-        scheduled = await runTransaction(db, async (transaction) => {
-          const [counter, visit, ...tasks] = await Promise.all([
-            transaction.get(counterRef),
-            transaction.get(plannedStopRef),
-            ...tasksToSchedule.map((task) => transaction.get(jobTaskRef(task.id))),
-          ]);
+      const scheduled = await runTransaction(db, async (transaction) => {
+        const [counter, visit, ...tasks] = await Promise.all([
+          transaction.get(counterRef),
+          plannedStopRef ? transaction.get(plannedStopRef) : null,
+          ...tasksToSchedule.map((task) => transaction.get(jobTaskRef(task.id))),
+        ]);
+        if (plannedStopRef) {
           if (!visit.exists() || isCancelledVisit(visit.data().status)) {
             return { conflict: "This planned visit is no longer available." };
           }
@@ -8626,16 +8667,12 @@ const JobDetailView = () => {
           if (linkedVisits.some((snapshot) => snapshot.exists() && !isCancelledVisit(snapshot.data().operationStatus || snapshot.data().status))) {
             return { conflict: "This planned visit already has a scheduled service stop." };
           }
-          if (tasks.some((snapshot) => !snapshot.exists() || isTaskUnavailableForNewServiceStop(snapshot.data()))) {
-            return { conflict: "A selected task is no longer available for scheduling. Close this dialog and try again." };
-          }
-          return writeSchedule(transaction, counter);
-        });
-      } else {
-        const batch = writeBatch(db);
-        scheduled = writeSchedule(batch, await getDoc(counterRef));
-        await batch.commit();
-      }
+        }
+        if (tasks.some((snapshot) => !snapshot.exists() || isTaskUnavailableForNewServiceStop(snapshot.data()))) {
+          return { conflict: "A selected task is no longer available for scheduling. Close this dialog and try again." };
+        }
+        return writeSchedule(transaction, counter);
+      });
       if (scheduled.conflict) {
         toast.error(scheduled.conflict);
         return;
@@ -8700,6 +8737,7 @@ const JobDetailView = () => {
       }
 
       closeScheduleServiceStopModal({ force: true });
+      if (!plannedStop && activeTab === "Planned") handleJobTabChange("Actual");
       toast.success(`${modeConfig.title} scheduled`);
 
       const [routeRefresh, materialSync] = await Promise.allSettled([
@@ -9521,7 +9559,16 @@ const JobDetailView = () => {
       snapshots.set(index, snapshot.docs.map((row) => ({ ...row.data(), id: row.id }))); publish();
     }, (error) => console.error("Unable to refresh job payroll", error)));
     subscriptions.push(onSnapshot(doc(db, "companies", recentlySelectedCompany, "workOrders", jobId), (snapshot) => {
-      if (snapshot.exists()) setJob((current) => ({ ...current, payrollReconcileStatus: snapshot.data().payrollReconcileStatus, payrollReconcileConflictIds: snapshot.data().payrollReconcileConflictIds || [] }));
+      if (!snapshot.exists()) return;
+      const savedJob = snapshot.data();
+      setJob((current) => ({
+        ...current,
+        payrollReconcileStatus: savedJob.payrollReconcileStatus,
+        payrollReconcileConflictIds: savedJob.payrollReconcileConflictIds || [],
+        emailQuickBooksEstimateNumber: savedJob.emailQuickBooksEstimateNumber || "",
+        emailQuickBooksApproval: savedJob.emailQuickBooksApproval || null,
+        emailQuickBooksPlanEstimates: savedJob.emailQuickBooksPlanEstimates || {},
+      }));
     }, (error) => console.error("Unable to refresh job payroll status", error)));
     return () => subscriptions.forEach((unsubscribe) => unsubscribe());
   }, [recentlySelectedCompany, jobId, serviceStops.map((stop) => stop.id).sort().join("|")]);
@@ -9754,6 +9801,7 @@ const JobDetailView = () => {
           recommendationRank: normalizeJobPlanTier(data.planTier || data.solutionTier || data.recommendationRank || DEFAULT_JOB_PLAN_TIER),
           recommendationRankLabel: getJobPlanRecommendationLabel(data.planTier || data.solutionTier || data.recommendationRank),
           _sourceCollection: sourceCollection,
+          _documentId: d.id,
         };
       });
 
@@ -10702,6 +10750,10 @@ const JobDetailView = () => {
       if (!latestJobSnap.exists()) throw new Error("This job is no longer available.");
       const template = { ...templateSnap.data(), id: templateId };
       const latestJob = { ...latestJobSnap.data(), id: jobId };
+      const latestPlanId = latestJob.activePlanId || latestJob.activeSolutionId;
+      if (selectedEditorPlan && latestPlanId && latestPlanId !== selectedEditorPlan.id) {
+        throw new Error("The job's active plan changed. Reload this page before applying the template.");
+      }
       const templateScope = Object.fromEntries(["tasks", "plannedServiceStops", "shoppingItems", "laborLineItems"].map((name, index) => [
         name, snapshots[index].docs.length ? snapshots[index].docs.map(withFirestoreDocId) : (Array.isArray(template[name]) ? template[name] : []),
       ]));
@@ -10714,7 +10766,11 @@ const JobDetailView = () => {
         shoppingItems: snapshots[6].docs.map(withFirestoreDocId),
         laborLineItems: normalizeJobLaborLineItems(latestJob.laborLineItems || latestJob.estimateLaborLineItems || []),
       };
-      if (mode === "add" && !existingScope.laborLineItems.length && cents(latestJob.rate) > 0) {
+      const existingFallbackCents = selectedEditorPlan
+        ? cents(selectedEditorPlan.subtotalAmountCents ?? (explicitPlanTotalCents(selectedEditorPlan) + cents(selectedEditorPlan.discountAmountCents)))
+        : cents(latestJob.estimateSubtotalCents ?? latestJob.rate);
+      const existingLaborCost = selectedEditorPlan ? planOptionLaborCents(selectedEditorPlan) : cents(latestJob.laborCost);
+      if (mode === "add" && !existingScope.laborLineItems.length && existingFallbackCents > 0) {
         const existingPrice = buildContractSnapshotFromScope({
           tasks: existingScope.tasks, plannedStops: existingScope.plannedServiceStops,
           laborLines: existingScope.laborLineItems, materials: existingScope.shoppingItems,
@@ -10723,8 +10779,10 @@ const JobDetailView = () => {
           const id = `comp_job_labor_line_${uuidv4()}`;
           existingScope.laborLineItems.push({
             id, laborLineId: id, name: selectedEditorPlan?.title || latestJob.type || "Existing planned work",
-            quantity: 1, unitPriceCents: cents(latestJob.rate), totalPriceCents: cents(latestJob.rate),
-            internalCostCents: cents(latestJob.laborCost), taskIds: existingScope.tasks.map((task) => task.id), sortOrder: 0,
+            quantity: 1,
+            unitPriceCents: existingFallbackCents,
+            totalPriceCents: existingFallbackCents,
+            internalCostCents: existingLaborCost, taskIds: existingScope.tasks.map((task) => task.id), sortOrder: 0,
           });
         }
       }
@@ -10739,6 +10797,10 @@ const JobDetailView = () => {
         userId: getUserId(), userName: getAuditUserName(),
       });
       const nextScope = combineJobTemplateScope(existingScope, copiedScope, mode);
+      const existingDiscountCents = mode === "add"
+        ? cents(selectedEditorPlan ? selectedEditorPlan.discountAmountCents : latestJob.estimateDiscountCents)
+        : 0;
+      const incomingDiscountCents = templateDiscountCents(template.discount, jobTemplateSubtotalCents(copiedScope, cents(template.defaultRateCents)));
       const tier = normalizeJobPlanTier(planEditorDraft.planTier || selectedEditorPlan?.planTier || selectedEditorPlan?.solutionTier || DEFAULT_JOB_PLAN_TIER);
       const title = mode === "overwrite" ? template.name || "Template Plan" : planEditorDraft.title.trim() || existingPlan?.title || `${template.name || "Template"} Plan`;
       const description = mode === "overwrite" ? template.description || "" : [planEditorDraft.description.trim(), template.description || ""].filter(Boolean).join("\n\n");
@@ -10748,20 +10810,23 @@ const JobDetailView = () => {
         ...planSnapshotFromCurrentWork({
           solutionId: planId, solutionTier: tier, solutionTierLabel: getJobPlanRecommendationLabel(tier),
           title, description, status: existingPlan?.status || JOB_PLAN_STATUS.DRAFT, scope: nextScope,
-          fallbackRateCents: cents(template.defaultRateCents) + (mode === "add" ? cents(latestJob.rate) : 0),
-          fallbackLaborCostCents: cents(template.defaultLaborCostCents) + (mode === "add" ? cents(latestJob.laborCost) : 0),
+          requestedDiscountCents: existingDiscountCents + incomingDiscountCents,
+          fallbackRateCents: cents(template.defaultRateCents) + (mode === "add" ? existingFallbackCents : 0),
+          fallbackLaborCostCents: cents(template.defaultLaborCostCents) + (mode === "add" ? existingLaborCost : 0),
         }),
         isActivePlan: true, isAccepted: false, sourceTemplateId: templateId, sourceTemplateName: template.name || "",
         createdAt: existingPlan?.createdAt || serverTimestamp(), createdAtMillis: existingPlan?.createdAtMillis || nowMillis,
         createdByUserId: existingPlan?.createdByUserId || getUserId(),
         createdByUserName: existingPlan?.createdByUserName || getAuditUserName(),
       };
+      delete payload._documentId;
       const jobUpdates = {
         activePlanId: planId, activeSolutionId: planId, activePlanTier: tier, activeSolutionTier: tier,
         activePlanTierLabel: getJobPlanRecommendationLabel(tier), activeSolutionTierLabel: getJobPlanRecommendationLabel(tier),
         activePlanRecommendationRank: tier, activePlanRecommendationRankLabel: getJobPlanRecommendationLabel(tier),
         planSelectionStatus: payload.status, solutionSelectionStatus: payload.status,
         laborLineItems: nextScope.laborLineItems, estimateLaborLineItems: nextScope.laborLineItems,
+        ...(!jobHasAcceptedEstimate(latestJob) && draftJobPricing(payload)),
         updatedAt: serverTimestamp(), updatedAtMillis: nowMillis,
       };
       const removals = snapshots.slice(4).flatMap((snapshot, index) => {
@@ -10843,7 +10908,8 @@ const JobDetailView = () => {
         (plannedServiceStops || []).map((plannedStop) => [plannedStop.id, "comp_job_template_plan_stop_" + uuidv4()])
       );
       const normalizedTemplateLaborLines = normalizeJobLaborLineItems(completeJobLaborLines({ laborLineItems, tasks: taskList, plannedServiceStops, plannedStopCost: getPlannedStopCostCents }));
-      const defaultTemplatePriceCents = laborLineItems.length ? plannedEstimatePriceCents : displayedEstimatePriceCents;
+      const templateDiscountAmountCents = cents(activePlan?.discountAmountCents ?? job.estimateDiscountCents);
+      const defaultTemplatePriceCents = laborLineItems.length ? plannedEstimatePriceCents : displayedEstimatePriceCents + templateDiscountAmountCents;
       const templateIssuePriorityLevel = normalizeIssuePriority(
         job.issuePriorityLevel || job.priorityLevel || job.solutionTier || DEFAULT_ISSUE_PRIORITY
       );
@@ -10859,6 +10925,7 @@ const JobDetailView = () => {
         type: job.type || "",
         jobTypeImage: job.jobTypeImage || "",
         defaultRateCents: defaultTemplatePriceCents,
+        ...(templateDiscountAmountCents > 0 ? { discount: { type: "amount", amountCents: templateDiscountAmountCents } } : {}),
         defaultLaborCostCents: plannedTotalLaborCents || cents(job.laborCost),
         defaultLaborPriceCents: plannedLaborPriceCents,
         defaultMaterialCostCents: plannedMaterialCostCents,
@@ -12155,6 +12222,17 @@ const JobDetailView = () => {
     );
   };
 
+  const planMaterialWorkflowFields = () => {
+    const draftComparison = activeTab === "Planned" && hasAcceptedEstimate && selectedEditorPlan?.id &&
+      selectedEditorPlan.id !== (job.acceptedPlanId || job.acceptedSolutionId || acceptedPlan?.id);
+    const estimateAccepted = !draftComparison && isJobAcceptedForMaterials();
+    return {
+      estimateAccepted,
+      jobBillingStatus: estimateAccepted ? "accepted" : draftComparison ? "draft" : String(job.billingStatus || "draft").toLowerCase(),
+      ...(draftComparison && { planWorkspaceOnly: true, shoppingListActive: false, needsAction: false }),
+    };
+  };
+
   const jobMaterialDefaults = () => ({
     status: initialJobMaterialStatus(), purchaserId: "", purchaserName: "", datePurchased: null,
     userId: "", userName: "", serviceStopId: "", serviceStopInternalId: "",
@@ -12162,8 +12240,7 @@ const JobDetailView = () => {
     needsAction: true, actionDate: Timestamp.fromDate(new Date()), assignedTechIds: [],
     purchasedItem: "", invoiced: false, customerApprovalRequired: false,
     customerApprovalStatus: "notRequired", customerApprovalRequestedAt: null,
-    approvalRequestId: "", partApprovalRequestId: "", estimateAccepted: isJobAcceptedForMaterials(),
-    jobBillingStatus: isJobAcceptedForMaterials() ? "accepted" : String(job.billingStatus || "draft").toLowerCase(),
+    approvalRequestId: "", partApprovalRequestId: "", ...planMaterialWorkflowFields(),
   });
 
   const stageTaskWithProduct = (batch, task, product, { createTask = false, materials = shoppingList, quantity = 1 } = {}) => stageJobTaskProduct({
@@ -12643,7 +12720,7 @@ const JobDetailView = () => {
     setEditingPlannedStopId("");
     setPlannedStopForm({
       ...EMPTY_PLANNED_STOP_FORM,
-      serviceStopTypeId: "",
+      serviceStopTypeId: suggestJobStopTypeId(),
     });
     setNewPlannedStop(true);
   };
@@ -13486,8 +13563,7 @@ const JobDetailView = () => {
         customerApprovalRequestedAt: customerApprovalRequired ? Timestamp.fromDate(new Date()) : null,
         approvalRequestId: "",
         partApprovalRequestId: "",
-        estimateAccepted: isJobAcceptedForMaterials(),
-        jobBillingStatus: isJobAcceptedForMaterials() ? "accepted" : String(job.billingStatus || "draft").toLowerCase(),
+        ...planMaterialWorkflowFields(),
 
         // Legacy web fields for backward compatibility
         itemId: requiresShoppingDbItem ? selectedShoppingDbItem?.dbItemId || "" : "",
@@ -16059,7 +16135,10 @@ const JobDetailView = () => {
       );
     } catch (err) {
       console.error(err);
-      toast.error(userFacingErrorMessage(err, "Failed to mark as invoiced"));
+      const message = invoiceAction === "convert"
+        ? err?.message || "Could not convert the job to an invoice."
+        : "Failed to mark as invoiced";
+      toast.error(userFacingErrorMessage(err, message));
     } finally {
       setJobInvoiceActionInProgress("");
     }
@@ -16270,7 +16349,18 @@ const JobDetailView = () => {
               className="inline-flex items-center justify-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <PlusIcon className="h-4 w-4" aria-hidden="true" />
-              Planned Stop
+              Add Planned Stop
+            </button>
+          )}
+          {can("242") && (
+            <button
+              type="button"
+              onClick={openScheduleServiceStopChooser}
+              disabled={sectionLoading.actual || sectionLoading.plannedWork || savingScheduledServiceStop}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <PlusIcon className="h-4 w-4" aria-hidden="true" />
+              Add Actual Stop
             </button>
           )}
         </div>
@@ -16324,6 +16414,47 @@ const JobDetailView = () => {
     </section>
   );
 
+  const renderPredictedServiceStopLaborCost = (form, plannedStop, selectedWorker) => {
+    const serviceDate = serviceStopDateFromInputValue(form.serviceDate);
+    let paySummary;
+    let detail;
+
+    if (!selectedWorker) {
+      detail = "Select a technician to calculate pay.";
+    } else if (!serviceDate) {
+      detail = "Select a service date to check the applicable rate.";
+    } else if (!paySettings) {
+      detail = "Payroll settings are unavailable.";
+    } else {
+      ({ paySummary } = buildScheduledServiceStopPay({
+        form,
+        plannedStop,
+        selectedWorker,
+        serviceDate,
+        tasks: getTasksToSchedule(form),
+      }));
+      const reviewLine = paySummary.lines.find((line) => line.calculationStatus === "needsReview");
+      const rateLine = paySummary.lines.find((line) => line.rateId);
+      if (reviewLine) {
+        detail = reviewLine.notes;
+      } else if (rateLine) {
+        detail = `${rateLine.payTypeName || rateLine.title} · ${formatPayRate(rateLine)}`;
+      }
+    }
+
+    return (
+      <div role="status" aria-label="Predicted labor cost" className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 md:col-span-2">
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="text-sm font-semibold text-slate-700">Predicted labor cost</p>
+          <p className="text-base font-bold tabular-nums text-slate-950">
+            {paySummary?.needsReview ? "Unavailable" : paySummary ? moneyFromCents(paySummary.totalAmountCents) : "—"}
+          </p>
+        </div>
+        {detail && <p className={paySummary?.needsReview ? "mt-1 text-xs text-amber-800" : "mt-1 text-xs text-slate-600"}>{detail}</p>}
+      </div>
+    );
+  };
+
   const renderActualServiceStopFormFields = ({
     form,
     updateForm,
@@ -16337,9 +16468,13 @@ const JobDetailView = () => {
     const selectedTaskIds = new Set(form.taskIds || []);
     const showTaskPicker = modeConfig.id === "jobVisit" && !isEdit;
     const plannedStop = !isEdit && plannedServiceStops.find((stop) => stop.id === form.plannedServiceStopId);
+    const plannedTypeId = plannedStop ? getActualServiceStopTypeId(plannedStop) : "";
+    const showingRecentType = !isEdit && !plannedTypeId && form.serviceStopTypeId &&
+      form.serviceStopTypeId === recentJobStopTypeId(modeConfig.id, getActualServiceStopTypeOptions(modeConfig.useCase));
     const plannedPay = plannedStop ? jobPayFields(plannedStop) : null;
     const technicianOptions = (companyUserList || []).filter((user) => getCompanyUserId(user));
     const selectedTechnicianOption = form.techId ? findCompanyUserById(form.techId) : null;
+    const predictedLaborCost = !isEdit && renderPredictedServiceStopLaborCost(form, plannedStop, selectedTechnicianOption);
     const selectedServiceStopTypeOption = form.serviceStopTypeId
       ? typeOptions.find((type) => getActualServiceStopTypeOptionId(type) === form.serviceStopTypeId) ||
         getActualServiceStopSelectedType(form.serviceStopTypeId) || (plannedStop ? getPlannedStopType(plannedStop) : null)
@@ -16384,7 +16519,7 @@ const JobDetailView = () => {
           value={selectedServiceStopTypeOption}
           onChange={(option) => updateForm("serviceStopTypeId", option ? getActualServiceStopTypeOptionId(option) : "")}
           isClearable
-          isDisabled={saving || Boolean(plannedStop)}
+          isDisabled={saving || Boolean(plannedTypeId)}
           placeholder={`Use default ${modeConfig.fallbackName}`}
           noOptionsMessage={() => "No pay types found"}
           getOptionValue={(option) => getActualServiceStopTypeOptionId(option)}
@@ -16395,6 +16530,7 @@ const JobDetailView = () => {
           menuPosition="fixed"
           styles={scheduleSelectStyles}
         />
+        {showingRecentType && <p className="mt-1 text-xs text-slate-600">Suggested from a recent service stop on this job.</p>}
       </div>
     );
     const technicianField = (
@@ -16471,20 +16607,22 @@ const JobDetailView = () => {
       </label>
     );
 
-    const additionalFields = <>
-        <label className="block text-sm font-semibold text-slate-700">
-          Estimated Duration (Min)
-          <input
-            type="number"
-            min={plannedStop ? 0 : 1}
-            step="1"
-            value={form.estimatedDuration}
-            onChange={(event) => updateForm("estimatedDuration", event.target.value)}
-            disabled={saving}
-            className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-          />
-        </label>
+    const durationField = (
+      <label className="block text-sm font-semibold text-slate-700">
+        Estimated Duration (Min)
+        <input
+          type="number"
+          min={plannedStop ? 0 : 1}
+          step="1"
+          value={form.estimatedDuration}
+          onChange={(event) => updateForm("estimatedDuration", event.target.value)}
+          disabled={saving}
+          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+        />
+      </label>
+    );
 
+    const additionalFields = <>
         <label className="block text-sm font-semibold text-slate-700">
           Operation Status
           <select
@@ -16773,6 +16911,7 @@ const JobDetailView = () => {
             {technicianField}
             {dateField}
           </div>
+          {predictedLaborCost}
           {paySummary}
           {!selectedTaskIds.size && (
             <p className="text-sm text-amber-800">Choose an available task under Advanced to schedule this visit.</p>
@@ -16781,6 +16920,7 @@ const JobDetailView = () => {
             <summary className="cursor-pointer text-sm font-semibold text-slate-800">Advanced</summary>
             <div className="mt-3 grid gap-4 md:grid-cols-2">
               {payTypeField}
+              {durationField}
               {additionalFields}
             </div>
           </details>
@@ -16790,10 +16930,12 @@ const JobDetailView = () => {
 
     return (
       <div className="grid gap-4 md:grid-cols-2">
+        {plannedStopPicker}
         {payTypeField}
         {technicianField}
-        {plannedStopPicker}
         {dateField}
+        {durationField}
+        {predictedLaborCost}
         {additionalFields}
       </div>
     );
@@ -17128,6 +17270,10 @@ const JobDetailView = () => {
     </div>
   );
 
+  const canManageEmailQuickBooksEstimates = authCtx?.emailWorkflowFlags?.quickBooksEstimates === true &&
+    recentlySelectedCompany && jobId && can("20") &&
+    can(MANAGE_CUSTOMER_BILLING_PERMISSION_ID) && can(UPDATE_JOBS_PERMISSION_ID);
+
   const renderPlanOptionCard = (solution) => {
     const isActive = solution.id === activePlan?.id;
     const isAccepted = solution.id === acceptedPlan?.id || solution.isAccepted;
@@ -17383,7 +17529,7 @@ const JobDetailView = () => {
         }];
       })();
 
-    const materialLines = (shoppingList || []).map((item, index) => {
+    const materialLines = (shoppingList || []).filter((item) => !item.materialUsageOnly).map((item, index) => {
       const quantity = quantityNumber(item.quantity ?? item.quantityString ?? 1) || 1;
       const totalPriceCents = getShoppingPlannedTotalPriceCents(item);
       const totalCostCents = getShoppingPlannedTotalCostCents(item);
@@ -17452,7 +17598,10 @@ const JobDetailView = () => {
     (total, item) => total + cents(item.totalPriceCents),
     0
   );
-  const currentPlanInvoicePriceCents = currentPlanInvoiceSubtotalCents;
+  const currentPlanInvoiceDiscountCents = capJobDiscountCents(
+    selectedEditorPlan ? selectedEditorPlan.discountAmountCents : job.estimateDiscountCents, currentPlanInvoiceSubtotalCents
+  );
+  const currentPlanInvoicePriceCents = currentPlanInvoiceSubtotalCents - currentPlanInvoiceDiscountCents;
   const currentPlanInvoiceInternalCostCents = currentPlanInvoiceLineItems.reduce(
     (total, item) => total + cents(item.internalCostCents),
     0
@@ -17464,9 +17613,6 @@ const JobDetailView = () => {
       : `${moneyFromCents(plannedStopFormPayRange.minAmountCents)} - ${moneyFromCents(plannedStopFormPayRange.maxAmountCents)}`;
   const selectedEditorTier = normalizeJobPlanTier(planEditorDraft.planTier || selectedEditorPlan?.planTier || selectedEditorPlan?.solutionTier || DEFAULT_JOB_PLAN_TIER);
   const selectedEditorPlanTotalCents = selectedEditorPlan ? planOptionTotalCents(selectedEditorPlan) : 0;
-  const plannedStopsToSchedule = (plannedServiceStops || []).filter(
-    (stop) => !stop.serviceStopId && !stop.scheduledServiceStopId && !stop.convertedServiceStopId
-  );
   const plannedMaterialsToPurchase = (shoppingList || []).filter((item) => !isShoppingListItemPurchased(item));
   const quotedMaterials = new Map((job.acceptedEstimateLineItems || acceptedPlan?.lineItems || job.estimateLineItems || []).map((line) => [
     line.metadata?.shoppingListItemId || line.shoppingListItemId || line.id, line,
@@ -17487,6 +17633,7 @@ const JobDetailView = () => {
       const draft = await saveCurrentEditorToPlan({
         title: `${getJobPlanDisplayName(acceptedPlan, "Job estimate")} · Revision`,
         planTier: acceptedPlan?.planTier, status: JOB_PLAN_STATUS.DRAFT, makeActive: false, showToast: false,
+        discountAmountCents: acceptedPlan?.discountAmountCents ?? job.acceptedEstimateDiscountCents,
         scope: { ...scope, shoppingItems: [...include.values()] },
       });
       setSelectedBillingPlanId(draft.id);
@@ -19672,17 +19819,25 @@ const JobDetailView = () => {
                 </DetailDisclosure>
 
                 <div className="space-y-4">
-	                  {canBuildJobEstimatePlan && Boolean(jobPlans.length) && (
-	                    <div className="flex justify-end">
-	                      <button
-	                        type="button"
-	                        onClick={() => openAddPlanModal()}
-	                        className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
-	                      >
-	                        Add New
-	                      </button>
-	                    </div>
-	                  )}
+                  {jobPlans.length > 0 && (canBuildJobEstimatePlan || canManageEmailQuickBooksEstimates) && (
+                    <div className="flex flex-wrap justify-end gap-2">
+                      {canManageEmailQuickBooksEstimates && (
+                        <button type="button" onClick={() => handleJobTabChange("Billing")}
+                          className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50">
+                          Email QuickBooks Estimates
+                        </button>
+                      )}
+                      {canBuildJobEstimatePlan && (
+                        <button
+                          type="button"
+                          onClick={() => openAddPlanModal()}
+                          className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
+                        >
+                          Add New
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {plansLoading ? (
                     <SectionSkeleton title="Loading plans" rows={4} />
@@ -19718,7 +19873,7 @@ const JobDetailView = () => {
                   aria-label="Editing plan"
                   value={selectedPlanEditorId}
                   onChange={(event) => handlePlanEditorSelection(event.target.value)}
-                  disabled={!canBuildJobEstimatePlan || !jobPlans.length || savingPlanEditor || Boolean(loadingPlanEditorId)}
+                  disabled={!canBuildJobEstimatePlan || !jobPlans.length || !planEditorWorkspaceReady || planScopeSaveInProgress || savingPlan || savingPlanEditor}
                   className="min-h-[44px] min-w-0 flex-1 truncate rounded-md border border-slate-300 bg-white px-2 py-2 text-sm font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 sm:min-h-0 sm:px-3"
                 >
                   {!jobPlans.length && <option value="">No saved plans</option>}
@@ -19734,7 +19889,7 @@ const JobDetailView = () => {
                 <button
                   type="button"
                   onClick={() => openAddPlanModal()}
-                  disabled={!canBuildJobEstimatePlan || savingPlanEditor || Boolean(loadingPlanEditorId)}
+                  disabled={!canBuildJobEstimatePlan || !planEditorWorkspaceReady || planScopeSaveInProgress || savingPlan || savingPlanEditor}
                   className="inline-flex min-h-[44px] shrink-0 items-center justify-center whitespace-nowrap rounded-md border border-blue-200 bg-blue-50 px-2 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0 sm:px-3"
                 >
                   Add New Plan
@@ -20049,6 +20204,7 @@ const JobDetailView = () => {
 	                      <div>
 	                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-300">Plan Price</p>
 	                        <p className="mt-1 text-xl font-bold">{moneyFromCents(currentPlanInvoicePriceCents)}</p>
+                          {currentPlanInvoiceDiscountCents > 0 && <p className="text-xs text-slate-300">Discount {moneyFromCents(-currentPlanInvoiceDiscountCents)}</p>}
 	                      </div>
 	                      <div>
 	                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-300">Planned Cost</p>
@@ -21162,13 +21318,13 @@ const JobDetailView = () => {
                       </div>
 
                       {showPurchasedItemPicker && (
-                        <div
-                          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-                          role="dialog"
-                          aria-modal="true"
-                          aria-labelledby="attach-purchased-items-title"
-                        >
-                          <div className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                        <div className="fixed inset-0 z-50 flex items-center justify-center bg-transparent p-4">
+                          <div
+                            role="dialog"
+                            aria-modal="true"
+                            aria-labelledby="attach-purchased-items-title"
+                            className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+                          >
                             <div className="flex items-start justify-between gap-3 border-b border-slate-200 p-5">
                               <div>
                                 <h4 id="attach-purchased-items-title" className="text-lg font-bold text-slate-950">
@@ -21379,6 +21535,41 @@ const JobDetailView = () => {
 
             {activeTab === "Billing" && (
               <div className="space-y-6">
+                {firebaseEnvironment === "development" && recentlySelectedCompany && jobId &&
+                  authCtx?.isFeatureEnabled?.("feature_flag_020") === true &&
+                  can(MANAGE_CUSTOMER_BILLING_PERMISSION_ID) && can(UPDATE_JOBS_PERMISSION_ID) && (
+                    <QuickBooksSandboxEstimate key={`${recentlySelectedCompany}/${jobId}`} companyId={recentlySelectedCompany} jobId={jobId} />
+                  )}
+                {canManageEmailQuickBooksEstimates && (
+                  <section key={`${recentlySelectedCompany}/${jobId}`} aria-label="Email QuickBooks Estimates" className="space-y-3">
+                    <h3 className="text-lg font-bold text-slate-900">Email QuickBooks Estimates</h3>
+                    {plansLoading ? (
+                      <SectionSkeleton title="Loading job plans" rows={2} />
+                    ) : (
+                      <>
+                        {jobPlans.map((plan) => {
+                          const planId = plan._documentId;
+                          const estimate = job.emailQuickBooksPlanEstimates?.[planId];
+                          return (
+                            <EmailQuickBooksEstimate key={planId} companyId={recentlySelectedCompany} jobId={jobId}
+                              planId={planId} label={`Estimate number for ${getJobPlanDisplayName(plan)}`}
+                              number={estimate?.number} approval={estimate?.approval} />
+                          );
+                        })}
+                        {(!jobPlans.length || job.emailQuickBooksEstimateNumber) && (
+                          <>
+                            <EmailQuickBooksEstimate companyId={recentlySelectedCompany} jobId={jobId}
+                              label="Job-wide estimate number" number={job.emailQuickBooksEstimateNumber}
+                              approval={job.emailQuickBooksApproval} />
+                            {jobPlans.length > 0 && (
+                              <p className="text-sm text-slate-600">To move the job-wide estimate to a plan, save its number on that plan.</p>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </section>
+                )}
                 <DetailDisclosure
                   panelId="billing-summary"
                   title="Billing Lifecycle"
@@ -22241,6 +22432,18 @@ const JobDetailView = () => {
         <InvoiceEmailDialog invoice={invoiceEmailOptions.invoice} sending={sendingInvoiceEmail}
           onClose={() => setInvoiceEmailOptions(null)} onSend={handleEmailInvoice} />
       )}
+      {jobInvoiceActionInProgress === "convert" && (
+        <Dialog open onClose={() => {}} initialFocus={invoiceConversionPanelRef} className="relative z-50">
+          <div className="fixed inset-0 bg-slate-950/50" aria-hidden="true" />
+          <div className="fixed inset-0 flex items-center justify-center p-4">
+            <DialogPanel ref={invoiceConversionPanelRef} tabIndex={-1}
+              className="flex w-full max-w-sm items-center justify-center gap-3 rounded-lg border border-theme bg-surface p-6 shadow-2xl focus:outline-none">
+              <ArrowPathIcon className="h-6 w-6 shrink-0 text-[var(--color-primary)] motion-safe:animate-spin" aria-hidden="true" />
+              <DialogTitle className="text-lg font-bold text-theme">Converting job to invoice…</DialogTitle>
+            </DialogPanel>
+          </div>
+        </Dialog>
+      )}
 	      {showCreateTemplateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl">
@@ -22539,7 +22742,9 @@ const JobDetailView = () => {
                       ? "Choose a technician and day. The visit’s details come from the job plan."
                       : scheduleServiceStopMode
                       ? getActualServiceStopScheduleMode(scheduleServiceStopMode).helper
-                      : "Choose whether this is an estimate visit or a service stop for performing the work."}
+                      : plannedStopsToSchedule.length
+                        ? "Choose a planned visit or schedule a new stop."
+                        : "Choose a service stop or an estimate visit."}
                   </p>
                 </div>
                 <button
@@ -22554,18 +22759,36 @@ const JobDetailView = () => {
               </div>
 
               {!scheduleServiceStopMode ? (
-                <div className="grid gap-3 overflow-y-auto p-5 md:grid-cols-2">
-                  {ACTUAL_SERVICE_STOP_SCHEDULE_MODES.map((mode) => (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() => chooseScheduleServiceStopMode(mode.id)}
-                      className="rounded-lg border border-slate-200 bg-white p-4 text-left transition hover:border-blue-300 hover:bg-blue-50"
-                    >
-                      <span className="block text-base font-bold text-slate-950">{mode.buttonLabel}</span>
-                      <span className="mt-1 block text-sm text-slate-600">{mode.helper}</span>
-                    </button>
-                  ))}
+                <div className="space-y-4 overflow-y-auto p-5">
+                  {plannedStopsToSchedule.length > 0 && (
+                    <section aria-labelledby="suggested-job-visits-title" className="space-y-2">
+                      <h3 id="suggested-job-visits-title" className="text-sm font-bold text-slate-900">Suggested planned visits</h3>
+                      <div className="grid gap-2 md:grid-cols-2">
+                        {plannedStopsToSchedule.map((visit) => (
+                          <button key={visit.id} type="button" onClick={() => openPlannedVisitScheduler(visit)}
+                            className="rounded-md border border-blue-200 bg-blue-50 p-3 text-left transition hover:bg-blue-100">
+                            <span className="block text-sm font-semibold text-blue-900">Schedule {visit.name || visit.serviceStopTypeName || "planned visit"}</span>
+                            <span className="mt-1 block text-xs text-slate-600">
+                              {[visit.serviceStopTypeName, formatDurationMinutes(visit.estimatedMinutes)].filter((value) => value && value !== "—").join(" · ")}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  <div className="grid gap-3 md:grid-cols-2">
+                    {ACTUAL_SERVICE_STOP_SCHEDULE_MODES.map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => chooseScheduleServiceStopMode(mode.id)}
+                        className="rounded-lg border border-slate-200 bg-white p-4 text-left transition hover:border-blue-300 hover:bg-blue-50"
+                      >
+                        <span className="block text-base font-bold text-slate-950">{mode.buttonLabel}</span>
+                        <span className="mt-1 block text-sm text-slate-600">{mode.helper}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ) : (
                 <form onSubmit={saveScheduledServiceStop} className="overflow-y-auto">
@@ -22674,7 +22897,7 @@ const JobDetailView = () => {
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 p-5">
               <div>
                 <h3 className="text-xl font-bold text-slate-950">
-                  {editingPlannedStopId ? "Edit Operations Stop" : "Add Operations Stop"}
+                  {editingPlannedStopId ? "Edit Planned Stop" : "Add Planned Stop"}
                 </h3>
                 <p className="mt-1 text-sm text-slate-600">
                   Select the tasks this planned visit will complete before it becomes a scheduled service stop.
@@ -22876,7 +23099,7 @@ const JobDetailView = () => {
                     disabled={savingPlannedStop}
                     className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {savingPlannedStop ? "Saving..." : editingPlannedStopId ? "Save Operations Stop" : "Add Operations Stop"}
+                    {savingPlannedStop ? "Saving..." : editingPlannedStopId ? "Save Planned Stop" : "Add Planned Stop"}
                   </button>
                   <button
                     type="button"
@@ -22983,7 +23206,7 @@ const JobDetailView = () => {
               <button
                 type="button"
 	                onClick={savePlanOption}
-	                disabled={savingPlan || !planForm.title.trim()}
+	                disabled={savingPlan || !planEditorWorkspaceReady || planScopeSaveInProgress || !planForm.title.trim()}
 	                className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
 	              >
 	                {savingPlan ? "Creating..." : "Create Plan"}

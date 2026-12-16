@@ -1,7 +1,7 @@
 import React, { act } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { onSnapshot, writeBatch } from 'firebase/firestore';
+import { getDocs, onSnapshot, updateDoc, writeBatch } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
 import RecurringServiceStopList from '../recurringServiceStops/RecurringServiceStopList';
 import CustomerDetails from './CustomerDetails';
@@ -9,7 +9,9 @@ import CustomerDetails from './CustomerDetails';
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../../../utils/config', () => ({ db: {}, functions: {}, storage: {} }));
 let mockPermissions;
-jest.mock('../../../hooks/useCompanyPermissions', () => () => ({ can: (id) => mockPermissions.includes(id) }));
+jest.mock('../../../hooks/useCompanyPermissions', () => () => ({
+    can: (id) => mockPermissions.includes(id), requirePermission: (id) => mockPermissions.includes(id),
+}));
 jest.mock('../jobs/CreateJobFlowLauncher', () => () => null);
 jest.mock('../partApprovals/PartApprovalCreateModal', () => () => null);
 jest.mock('./CustomerTimelineGraph', () => () => null);
@@ -23,12 +25,15 @@ jest.mock('firebase/firestore', () => {
         collection: path,
         query: (reference, ...filters) => {
             const location = filters.find(filter => filter?.field === 'serviceLocationId')?.value;
+            const body = filters.find(filter => filter?.field === 'bodyOfWaterId')?.value;
+            if (body) return `${reference}?body=${body}`;
             return location ? `${reference}?location=${location}` : reference;
         },
         where: (field, operator, value) => ({ field, operator, value }),
         orderBy: jest.fn(),
-        getDocs: async () => ({ docs: [] }),
+        getDocs: jest.fn(),
         onSnapshot: jest.fn(),
+        updateDoc: jest.fn(),
         serverTimestamp: () => 'server timestamp',
         writeBatch: jest.fn(),
     };
@@ -38,6 +43,8 @@ const record = (id, data) => ({ id, exists: () => true, data: () => data });
 
 beforeEach(() => {
     mockPermissions = [];
+    getDocs.mockReset().mockResolvedValue({ docs: [] });
+    updateDoc.mockReset().mockResolvedValue(undefined);
     onSnapshot.mockImplementation((reference, listener) => {
         if (reference === 'companies/company/customers/customer') {
             listener(record('customer', { firstName: 'Taylor', lastName: 'Customer' }));
@@ -54,6 +61,41 @@ beforeEach(() => {
         }
         return () => {};
     });
+});
+
+test('the customer page disables equipment linked only through a pool when the other choices are cleared', async () => {
+    mockPermissions = ['14', '34', '44', '54', '64', '244', '404', '634'];
+    const location = { ...record('home', { customerId: 'customer', active: true }), ref: { path: 'locations/home' } };
+    const pool = { ...record('pool', { active: true }), ref: { path: 'bodiesOfWater/pool' } };
+    const pump = { ...record('pump', { active: true }), ref: { path: 'equipment/pump' } };
+    getDocs.mockImplementation(async reference => ({ docs: ({
+        'companies/company/serviceLocations': [location],
+        'companies/company/bodiesOfWater?location=home': [pool],
+        'companies/company/equipment?body=pool': [pump],
+    })[reference] || [] }));
+    const batch = { update: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) };
+    writeBatch.mockReturnValue(batch);
+
+    render(
+        <MemoryRouter initialEntries={['/company/customers/details/customer/profile']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <Context.Provider value={{ recentlySelectedCompany: 'company', user: { uid: 'owner' } }}>
+                <Routes>
+                    <Route path="/company/customers/details/:customerId/:tab" element={<CustomerDetails />} />
+                </Routes>
+            </Context.Provider>
+        </MemoryRouter>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Make Inactive' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const equipment = dialog.getByRole('checkbox', { name: /disable equipment/i });
+    dialog.getAllByRole('checkbox').filter(box => box !== equipment).forEach(box => fireEvent.click(box));
+    expect(updateDoc).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Make Inactive' }));
+
+    await screen.findByRole('button', { name: 'Make Active' });
+    expect(batch.update.mock.calls).toEqual([[pump.ref, { active: false, isActive: false }]]);
+    expect(updateDoc.mock.calls).toEqual([['companies/company/customers/customer', { active: false, isActive: false }]]);
 });
 
 test('the customer detail note composer creates an Office note and linked to-do after confirmation', async () => {

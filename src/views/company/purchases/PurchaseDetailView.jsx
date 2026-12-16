@@ -25,6 +25,7 @@ import { format } from "date-fns";
 import { displayRecordReference, displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
 import { appAlert, appConfirm } from "../../../utils/appDialog";
 import { syncLinkedShoppingPurchase } from "../../../utils/shoppingPurchaseSync";
+import { addShoppingItemCustomerNames } from "./shoppingItemCustomerNames";
 import {
     SHOPPING_LIST_STATUS,
     SHOPPING_LIST_STATUS_OPTIONS,
@@ -899,6 +900,9 @@ const PurchaseDetailView = () => {
                     name: data.name || "",
                     description: data.description || "",
                     category: data.category || "",
+                    customerName: data.customerName || "",
+                    customerId: data.customerId || data.customerID || "",
+                    jobId: data.jobId || data.workOrderId || "",
                     status: data.status || "",
                     purchaserName: data.purchaserName || "",
                     quantity: data.quantity || "",
@@ -906,7 +910,7 @@ const PurchaseDetailView = () => {
                 };
             });
 
-            setShoppingListItems(list);
+            setShoppingListItems(await addShoppingItemCustomerNames(db, recentlySelectedCompany, list));
         } catch (error) {
             console.log(error);
             console.log("Load Shopping List Items");
@@ -1208,6 +1212,7 @@ const PurchaseDetailView = () => {
             item.name.toLowerCase().includes(search) ||
             item.description.toLowerCase().includes(search) ||
             item.category.toLowerCase().includes(search) ||
+            item.customerDisplayName.toLowerCase().includes(search) ||
             item.status.toLowerCase().includes(search) ||
             item.purchaserName.toLowerCase().includes(search)
         );
@@ -2156,7 +2161,10 @@ const PurchaseDetailView = () => {
                                                     {item.description || "No description"}
                                                 </p>
                                                 <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-gray-500">
-                                                    <span>{item.category || "Uncategorized"}</span>
+                                                    {item.category !== "Customer" && <span>{item.category || "Uncategorized"}</span>}
+                                                    {(item.customerDisplayName || item.category === "Customer") && (
+                                                        <span className="font-semibold text-gray-700">{item.customerDisplayName || "Customer name unavailable"}</span>
+                                                    )}
                                                     <span>Qty {item.quantity || "—"}</span>
                                                     <span>{item.purchaserName || "No purchaser"}</span>
                                                 </div>

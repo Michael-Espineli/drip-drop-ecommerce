@@ -73,17 +73,15 @@ export const loadRecurringServiceStopTasks = async ({
     collection(db, "companies", companyId, "recurringServiceStop", recurringServiceStopId, "tasks")
   );
 
-  if (tasksSnap.docs.length) {
-    return tasksSnap.docs.map((taskDoc) => ({ id: taskDoc.id, ...taskDoc.data() }));
-  }
-
   const inlineTasks = [
     recurringServiceStop.tasks,
     recurringServiceStop.serviceTasks,
     recurringServiceStop.recurringServiceStopTasks,
-  ].find((value) => Array.isArray(value));
+  ].find((value) => Array.isArray(value)) || [];
 
-  return inlineTasks || [];
+  const canonicalTasks = tasksSnap.docs.map((taskDoc) => ({ ...taskDoc.data(), id: taskDoc.id }));
+  const canonicalIds = new Set(canonicalTasks.map(({ id }) => id));
+  return [...canonicalTasks, ...inlineTasks.filter((task) => !canonicalIds.has(task.id))];
 };
 
 export const buildRecurringTaskFromTemplate = ({
@@ -184,7 +182,14 @@ export const addRecurringTasksToRecurringStopAndFutureStops = async ({
     ref: doc(db, "companies", companyId, "recurringServiceStop", stopId, "tasks", task.id),
     task,
   }));
-  const visitWrites = futureStopsSnap.docs.flatMap((serviceStopDoc) => {
+  const futureStops = futureStopsSnap.docs.filter((serviceStopDoc) => {
+    const stop = serviceStopDoc.data() || {};
+    const status = String(stop.operationStatus || stop.status || "").trim().toLowerCase();
+    return !stop.startTime && !stop.endTime && !stop.completedAt && !stop.finishedAt &&
+      !["finished", "complete", "completed", "skipped", "canceled", "cancelled", "in progress"].includes(status) &&
+      (!stop.serviceLocationId || stop.serviceLocationId === recurringServiceStop.serviceLocationId);
+  });
+  const visitWrites = futureStops.flatMap((serviceStopDoc) => {
     const serviceStop = serviceStopDoc.data() || {};
     const serviceStopId = serviceStop.id || serviceStopDoc.id;
     return recurringTasks.map((recurringTask) => {
@@ -200,7 +205,7 @@ export const addRecurringTasksToRecurringStopAndFutureStops = async ({
   });
   const writes = [...templateWrites, ...visitWrites];
   // Visit task rules read the parent visit. Keep larger sets on individual writes.
-  if (writes.length <= 500 && futureStopsSnap.docs.length <= 8) {
+  if (writes.length <= 500 && futureStops.length <= 8) {
     const batch = writeBatch(db);
     writes.forEach(({ ref, task }) => batch.set(ref, task));
     await batch.commit();
@@ -211,7 +216,7 @@ export const addRecurringTasksToRecurringStopAndFutureStops = async ({
 
   return {
     recurringTasks,
-    futureStopCount: futureStopsSnap.docs.length,
+    futureStopCount: futureStops.length,
   };
 };
 

@@ -4,10 +4,13 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { getDoc, getDocs } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
 import Customers from './Customers';
+import { appConfirm } from '../../../utils/appDialog';
+import { mergeDuplicateCustomers, previewCustomerMerge } from '../../../utils/customerMerge';
 
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext({}) }));
 jest.mock('../../../utils/config', () => ({ db: {} }));
 jest.mock('../../../hooks/useCompanyPermissions', () => () => ({ can: () => true }));
+jest.mock('../../../utils/appDialog', () => ({ appConfirm: jest.fn() }));
 jest.mock('../../../utils/customerMerge', () => ({ mergeDuplicateCustomers: jest.fn(), previewCustomerMerge: jest.fn() }));
 jest.mock('firebase/firestore', () => ({
     collection: (_, ...parts) => parts.join('/'),
@@ -230,4 +233,27 @@ test('reports a customer request failure instead of showing an empty list', asyn
     } finally {
         consoleError.mockRestore();
     }
+});
+
+test('previews and confirms the selected customer pair through the merge command', async () => {
+    const duplicate = { ...customers[0], id: 'amy-copy', firstName: 'Amelia' };
+    getDocs.mockImplementation(async (ref) => snapshot(ref.endsWith('/customers') ? [...customers, duplicate] : []));
+    const summary = { totalReferences: 2, contacts: 1, targets: [{ label: 'Service locations', count: 2 }] };
+    previewCustomerMerge.mockResolvedValue(summary);
+    mergeDuplicateCustomers.mockResolvedValue(summary);
+    appConfirm.mockResolvedValue(true);
+
+    render(page());
+    fireEvent.click(await screen.findByRole('button', { name: /Amy Adams \+ Amelia Adams/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+
+    expect(await screen.findByText('Preview: 2 linked record(s) and 1 contact(s) will move.')).toBeInTheDocument();
+    const pair = { companyId: 'company', primaryCustomerId: 'amy', duplicateCustomerId: 'amy-copy' };
+    expect(previewCustomerMerge).toHaveBeenCalledWith(pair);
+    fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+
+    await waitFor(() => expect(screen.queryByRole('row', { name: /Amelia Adams/ })).not.toBeInTheDocument());
+    expect(appConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Merge Customers' }));
+    expect(mergeDuplicateCustomers).toHaveBeenCalledWith(pair);
+    expect(screen.getByRole('row', { name: /Amy Adams/ })).toBeInTheDocument();
 });

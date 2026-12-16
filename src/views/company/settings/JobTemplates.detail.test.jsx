@@ -148,6 +148,37 @@ test('scope section navigation still edits tasks in the template collection', as
   expect(await screen.findByRole('region', { name: 'Summary' })).toBeInTheDocument();
 });
 
+test('the Template Plan saves percentage and fixed discounts on the full subtotal and can remove them', async () => {
+  await openTemplate();
+  fireEvent.click(screen.getByRole('button', { name: /^Template Plan/ }));
+  const form = within(screen.getByRole('form', { name: 'Template discount' }));
+  const type = form.getByLabelText('Discount type');
+  const save = form.getByRole('button', { name: 'Save Discount' });
+  expect(form.getAllByText('$162.00')).toHaveLength(2);
+
+  fireEvent.change(type, { target: { value: 'percentage' } });
+  fireEvent.change(form.getByLabelText('Discount percentage'), { target: { value: '10.25' } });
+  expect(form.getByText('-$16.61')).toBeInTheDocument();
+  expect(form.getByText('$145.39')).toBeInTheDocument();
+  fireEvent.click(save);
+  await waitFor(() => expect(updateDoc).toHaveBeenLastCalledWith(templatePath, expect.objectContaining({ discount: { type: 'percentage', basisPoints: 1025 } })));
+  await waitFor(() => expect(save).toBeEnabled());
+
+  fireEvent.change(type, { target: { value: 'amount' } });
+  const amount = form.getByLabelText('Discount amount ($)');
+  fireEvent.change(amount, { target: { value: '200' } });
+  expect(amount).toBeInvalid();
+  fireEvent.change(amount, { target: { value: '20' } });
+  expect(form.getByText('$142.00')).toBeInTheDocument();
+  fireEvent.click(save);
+  await waitFor(() => expect(updateDoc).toHaveBeenLastCalledWith(templatePath, expect.objectContaining({ discount: { type: 'amount', amountCents: 2000 } })));
+  await waitFor(() => expect(save).toBeEnabled());
+
+  fireEvent.change(type, { target: { value: '' } });
+  fireEvent.click(save);
+  await waitFor(() => expect(updateDoc).toHaveBeenLastCalledWith(templatePath, expect.objectContaining({ discount: null })));
+});
+
 test('creating an inactive product from a template saves it without selecting it for the template', async () => {
   const batch = { set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) };
   writeBatch.mockReturnValue(batch);

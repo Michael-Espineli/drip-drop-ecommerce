@@ -4,6 +4,7 @@ import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useState, useEffect, useContext, useMemo, useRef } from 'react';
 import { arrayRemove, arrayUnion, collection, doc, query, where, orderBy, getDocs, startAfter, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { Context } from "../../../context/AuthContext";
+import { usePurchaseActionCounts } from "../../../context/PurchaseActionCounts";
 import { db } from "../../../utils/config";
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { PurchasedItem } from '../../../utils/models/PurchasedItem';
@@ -12,7 +13,9 @@ import * as XLSX from "xlsx";
 import { appAlert } from "../../../utils/appDialog";
 import Select from "react-select";
 import { syncLinkedShoppingPurchase } from "../../../utils/shoppingPurchaseSync";
+import { addShoppingItemCustomerNames } from "./shoppingItemCustomerNames";
 import { getCompanyUserDisplayName, sortCompanyUsersByName } from "../../../utils/companyUsers";
+import { purchaseIsConnectedToJob, purchaseNeedsStandaloneInvoice } from "../../../utils/purchaseBillingStatus";
 import {
   ArrowsRightLeftIcon,
   ArrowsPointingInIcon,
@@ -144,21 +147,13 @@ const loadPurchaseColumnWidths = () => {
   }
 };
 
-const purchaseIsConnectedToJob = (item = {}) =>
-  Boolean(
-    item.jobId ||
-    item.workOrderId ||
-    item.assignedJobId ||
-    item.assignedToJob ||
-    item.assignmentStatus === "assignedToJob"
-  );
-
 const purchaseStatusLabel = (item = {}) => {
   if (item.returned) return "Returned";
   if (purchaseIsConnectedToJob(item)) {
     return item.invoiced ? "Job invoiced" : "Connected to Job";
   }
-  if (item.billable) return item.invoiced ? "Invoiced" : "Needs invoice";
+  if (purchaseNeedsStandaloneInvoice(item)) return "Needs invoice";
+  if (item.billable === true) return "Invoiced";
   return "Non-billable";
 };
 
@@ -331,6 +326,7 @@ const ModalShell = ({ title, description, onClose, children, footer }) => (
 const PurchaseListView = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { standaloneInvoiceCount } = usePurchaseActionCounts();
 
   const [purchasedItems, setPurchasedItems] = useState([]);
   const [showFilterModal, setShowFilterModal] = useState(false);
@@ -606,7 +602,7 @@ const PurchaseListView = () => {
     const activeItems = filteredItems.filter((item) => !item.returned);
     const billableItems = activeItems.filter((item) => item.billable);
     const invoicedItems = billableItems.filter((item) => item.invoiced);
-    const needsInvoiceItems = billableItems.filter((item) => !item.invoiced);
+    const needsInvoiceItems = activeItems.filter(purchaseNeedsStandaloneInvoice);
     const nonBillableItems = activeItems.filter((item) => !item.billable);
     const totalSpentCents = activeItems.reduce((total, item) => total + Number(item.totalAfterTax || 0), 0);
     const billableCostCents = billableItems.reduce((total, item) => total + Number(item.totalAfterTax || 0), 0);
@@ -631,7 +627,7 @@ const PurchaseListView = () => {
     const valueForKey = (item, key) => {
       switch (key) {
         case "status":
-          return item.billable ? (item.invoiced ? "invoiced" : "needs invoice") : "non-billable";
+          return purchaseStatusLabel(item).toLowerCase();
         case "quantity":
           return item.quantity;
         case "total":
@@ -921,7 +917,7 @@ const PurchaseListView = () => {
         orderBy("name")
       );
       const querySnapshot = await getDocs(shoppingQuery);
-      const items = querySnapshot.docs.map((docSnap) => {
+      const items = await addShoppingItemCustomerNames(db, recentlySelectedCompany, querySnapshot.docs.map((docSnap) => {
         const data = docSnap.data();
         const firestoreId = docSnap.id;
 
@@ -935,7 +931,7 @@ const PurchaseListView = () => {
           purchaserName: data.purchaserName || "",
           quantity: data.quantity || "",
         };
-      });
+      }));
 
       setShoppingListItems(items);
       return items;
@@ -1145,6 +1141,7 @@ const PurchaseListView = () => {
         item.name,
         item.description,
         item.category,
+        item.customerDisplayName,
         item.status,
         item.purchaserName,
         item.quantity,
@@ -1280,6 +1277,12 @@ const PurchaseListView = () => {
           eyebrow="Company purchases"
           description="Review purchased items, receipt links, billing status, and job connections."
           actions={<>
+            {standaloneInvoiceCount > 0 && (
+              <span className="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-3 py-1 text-sm font-semibold text-red-800"
+                title="Company-wide billable purchases without a job">
+                {standaloneInvoiceCount} awaiting invoice
+              </span>
+            )}
             <Link to={'/company/purchased-items/createNew'}
               className="inline-flex items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700"
             >
@@ -1340,7 +1343,7 @@ const PurchaseListView = () => {
               <p className="text-sm text-slate-500">Uses billing rate when set</p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Invoice Status</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Needs Invoice in This View</p>
               <p className="mt-1 text-xl font-bold text-slate-950">{summary.needsInvoiceCount}</p>
               <p className="text-sm text-slate-500">{summary.invoicedCount} invoiced, {summary.nonBillableCount} non-billable</p>
             </div>
@@ -1681,7 +1684,10 @@ const PurchaseListView = () => {
                     <p className="font-semibold text-gray-800">{item.name || "Unnamed Item"}</p>
                     <p className="mt-1 text-sm text-gray-500">{item.description || "No description"}</p>
                     <div className="mt-2 flex flex-wrap gap-2 text-xs text-gray-500">
-                      <span>{item.category || "Uncategorized"}</span>
+                      {item.category !== "Customer" && <span>{item.category || "Uncategorized"}</span>}
+                      {(item.customerDisplayName || item.category === "Customer") && (
+                        <span className="font-semibold text-gray-700">{item.customerDisplayName || "Customer name unavailable"}</span>
+                      )}
                       <span>{item.status || "No status"}</span>
                       <span>{item.purchaserName || "No purchaser"}</span>
                       <span>Qty {item.quantity || "0"}</span>

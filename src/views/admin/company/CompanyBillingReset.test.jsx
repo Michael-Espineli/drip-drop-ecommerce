@@ -19,11 +19,12 @@ beforeEach(() => {
 });
 
 test("requires the target company's confirmation and continues a reset with the same request ID", async () => {
+  const onComplete = jest.fn();
   callable
     .mockResolvedValueOnce({ data: { active: null } })
     .mockResolvedValueOnce({ data: { status: "deleting", deletedCount: 80 } })
     .mockResolvedValueOnce({ data: { status: "complete" } });
-  render(<CompanyBillingReset companyId="pool-co" companyName="Pool Company" />);
+  render(<CompanyBillingReset companyId="pool-co" companyName="Pool Company" onComplete={onComplete} />);
   fireEvent.click(screen.getByRole("button", { name: "Billing reset" }));
   expect(await screen.findByRole("dialog", { name: "Reset billing for Pool Company" })).toBeInTheDocument();
   const history = screen.getByRole("radio", { name: /reset labor history/i });
@@ -46,6 +47,7 @@ test("requires the target company's confirmation and continues a reset with the 
     requestId: expect.stringMatching(/^[a-f0-9]{32}$/),
   });
   expect(second).toEqual(first);
+  expect(onComplete).toHaveBeenCalledTimes(1);
 });
 
 test("surfaces a preflight blocker and lets the administrator choose a different reset", async () => {

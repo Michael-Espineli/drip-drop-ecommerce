@@ -277,7 +277,7 @@ export default function Customers() {
     const [merging, setMerging] = useState(false);
     const [customerNoteCounts, setCustomerNoteCounts] = useState({});
     const customerAreaFilteringEnabled = featureFlagsLoaded && isFeatureEnabled(CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID);
-    const canMergeCustomers = can("14") && can("16");
+    const canMergeCustomers = can("10") && can("14") && can("16");
     const activeCustomerCount = useMemo(() => allCustomers.filter(customer => customer.active).length, [allCustomers]);
     const customerLimitWaived = useCustomerLimitOverride(customerLimitOverride);
     const upgradeState = getUpgradeState(customerLimitWaived ? null : customerLimit, activeCustomerCount);
@@ -531,14 +531,14 @@ export default function Customers() {
         setMergeLoading(true);
         try {
             const preview = await previewCustomerMerge({
-                db,
                 companyId: recentlySelectedCompany,
+                primaryCustomerId,
                 duplicateCustomerId,
             });
             setMergePreview(preview);
         } catch (error) {
             console.error('Failed to preview customer merge:', error);
-            toast.error(userFacingErrorMessage(error, 'Could not preview this merge.'));
+            toast.error(userFacingErrorMessage(error, error.message || 'Could not preview this merge.'));
         } finally {
             setMergeLoading(false);
         }
@@ -568,7 +568,6 @@ export default function Customers() {
         setMerging(true);
         try {
             const result = await mergeDuplicateCustomers({
-                db,
                 companyId: recentlySelectedCompany,
                 primaryCustomerId,
                 duplicateCustomerId,

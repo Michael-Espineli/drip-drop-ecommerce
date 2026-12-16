@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createPayrollWorkflow } = require('./payrollWorkflow');
 const { createTechnicianRates } = require('./technicianRates');
+const { createRouteStopPaySettings } = require('./routeStopPay');
 const { selectPayRate } = require('./payrollCalculation');
 
 const { MemoryFirestore } = require('./testSupport/memoryFirestore');
@@ -129,6 +130,49 @@ async function drain(db, workflow) {
   }
   throw new Error('Queue did not drain');
 }
+
+test('location settings refresh upcoming route estimates and only affect qualifying completion dates', async () => {
+  const open = { operationStatus: 'Scheduled', techId: 'a', typeId: 'filter', serviceLocationId: 'site', recurringServiceStopId: 'weekly' };
+  const serviceDay = new Date('2026-10-24T18:00:00Z');
+  const completed = at => ({ ...open, serviceDate: serviceDay, operationStatus: 'Finished', completedAt: new Date(at) });
+  const old = `${companyPath}/serviceStops/old`;
+  const rulePath = `${companyPath}/routeStopPaySettings/site`;
+  const { db, workflow } = fixture({ [companyPath]: { ownerId: 'owner', timeZone: 'America/Los_Angeles' },
+    [`${companyPath}/serviceLocations/site`]: { rate: 180 }, [stopPath]: { ...open, serviceDate: serviceDay },
+    [old]: completed('2026-10-24T16:00:00Z'),
+    'users/scheduler/userAccess/company': { roleId: 'scheduler' }, [`${companyPath}/roles/scheduler`]: { permissionIdList: ['44', '420'] },
+  });
+  let now = new Date('2026-10-24T17:00:00Z');
+  const settings = createRouteStopPaySettings(db, () => now);
+  const request = (action, extra = {}, uid = 'owner') => ({ auth: { uid }, data: { action, companyId: 'company', locationId: 'site', ...extra } });
+  const terms = { mode: 'extra', amountCents: 500, effectiveDate: '2026-10-24', expectedRevision: 0, reason: 'Heavy cleanup' };
+  await assert.rejects(settings(request('save', terms, 'scheduler')), { code: 'permission-denied' });
+  assert.equal((await settings(request('get', {}, 'scheduler'))).canEdit, false);
+  await assert.rejects(settings(request('save', { ...terms, effectiveDate: '2026-10-23' })), { code: 'invalid-argument' });
+  const saved = await settings(request('save', terms));
+  assert.deepEqual(await settings(request('save', terms)), saved);
+  await workflow.onRouteStopPayWrite(event(db, rulePath, null, { companyId: 'company', locationId: 'site' }));
+  await drain(db, workflow);
+  assert.equal(db.records.get(stopPath).estimatedPayCents, 5500);
+  assert.equal(db.records.get(old).estimatedPayCents, undefined);
+  assert.equal(db.records.get(`${companyPath}/serviceLocations/site`).rate, 180);
+  db.set(stopPath, completed('2026-10-24T19:00:00Z'));
+  await workflow.reconcileStop('company', 'stop');
+  await workflow.reconcileStop('company', 'old');
+  await workflow.reconcileStop('company', 'stop');
+  assert.deepEqual(active(db).filter(line => line.serviceStopId === 'stop').map(line => line.totalAmountCents), [5000, 500]);
+  assert.deepEqual(active(db).filter(line => line.serviceStopId === 'old').map(line => line.totalAmountCents), [5000]);
+
+  now = new Date('2026-10-24T20:00:00Z');
+  await assert.rejects(settings(request('save', { ...terms, mode: 'fixed', amountCents: 3000 })), { code: 'aborted' });
+  await settings(request('save', { ...terms, mode: 'fixed', amountCents: 3000, expectedRevision: 1 }));
+  await workflow.reconcileStop('company', 'stop');
+  assert.deepEqual(active(db).filter(line => line.serviceStopId === 'stop').map(line => line.totalAmountCents), [5000, 500]);
+  const nextPath = `${companyPath}/serviceStops/next`;
+  db.set(nextPath, completed('2026-10-24T21:00:00Z'));
+  await workflow.reconcileStop('company', 'next');
+  assert.deepEqual(active(db).filter(line => line.serviceStopId === 'next').map(line => line.totalAmountCents), [3000]);
+});
 
 const zeroLine = (extra = {}) => ({ id: 'zero', companyId: 'company', source: 'serviceStopTask', serviceStopId: 'stop',
   serviceStopTaskId: 'task', jobId: 'job', jobTaskId: 'task', payrollComponentId: 'job:job:task',

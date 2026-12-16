@@ -16,6 +16,7 @@ import {
 import { resolveJobCreator } from "../../../utils/jobHistory";
 import { jobPayFields } from "../../../utils/payroll/payCalculation";
 import { completeJobLaborLines, jobLaborTotals, visitCustomerPriceCents } from "../../../utils/jobScopePricing";
+import { templateDiscountCents } from "../../../utils/jobTemplateDiscount";
 import { canUseJobTemplate } from "../../../utils/jobTemplateAvailability";
 import { createJobAtomically } from "../../../utils/createJobAtomically";
 import React, { useContext, useEffect, useMemo, useState, useRef } from "react";
@@ -647,7 +648,7 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
         return null;
     }, [adminOptions, companyDefaults.defaultAdminId, companyDefaults.defaultAdminName, companyUsers, selectedAssignee, scheduleLater, selectedJobAdminId]);
 
-    const templateGeneratedPriceCents = useMemo(() => {
+    const templateGeneratedSubtotalCents = useMemo(() => {
         if (!selectedTemplate) return 0;
 
         const materialTotal = templateDetails.shoppingItems.reduce(
@@ -660,7 +661,9 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
     }, [selectedTemplate, templateDetails]);
 
     const customPriceCents = useMemo(() => centsFromMoney(customPrice), [customPrice]);
-    const generatedPriceCents = mode === "template" ? templateGeneratedPriceCents : customPriceCents;
+    const generatedSubtotalCents = mode === "template" ? templateGeneratedSubtotalCents : customPriceCents;
+    const templateDiscount = mode === "template" ? selectedTemplate?.discount : null;
+    const generatedPriceCents = generatedSubtotalCents - templateDiscountCents(templateDiscount, generatedSubtotalCents);
     const generatedInternalCostCents = useMemo(() => {
         if (mode === "custom") return 0;
 
@@ -1422,8 +1425,9 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
             normalizedShoppingItems,
             normalizedLaborLineItems,
         });
-        const subtotalAmountCents = lineItems.reduce((total, item) => total + Number(item.totalAmountCents || 0), 0);
-        const totalAmountCents = subtotalAmountCents || generatedPriceCents;
+        const subtotalAmountCents = lineItems.reduce((total, item) => total + Number(item.totalAmountCents || 0), 0) || generatedSubtotalCents;
+        const discountAmountCents = templateDiscountCents(templateDiscount, subtotalAmountCents);
+        const totalAmountCents = subtotalAmountCents - discountAmountCents;
         const plannedLaborCostCents = normalizedLaborLineItems.length
             ? normalizedLaborLineItems.reduce((total, line) => total + Number(line.internalCostCents || 0), 0)
             : normalizedPlannedStops.reduce((total, stop) => total + Number(stop.plannedLaborCostCents || 0), 0);
@@ -1483,6 +1487,7 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
             rateAmountCents: totalAmountCents,
             totalAmountCents,
             subtotalAmountCents,
+            discountAmountCents,
             laborCostCents: plannedLaborCostCents,
             plannedLaborCostCents,
             plannedLaborPriceCents,
@@ -1502,6 +1507,7 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
                 pricingSource: selectedTemplate?.id ? "templateGeneratedPrice" : "basicCustomPrice",
                 lineItemCount: lineItems.length,
                 subtotalAmountCents,
+                discountAmountCents,
                 totalAmountCents,
                 projectedProfitCents,
                 profitMarginPercent,
@@ -1969,13 +1975,14 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
                     adminName: resolvedAdmin.name,
                     adminAssignmentSource: resolvedAdmin.source,
                     purchasedItemsIds: [],
-                    rate: starterPlanRecord.totalAmountCents || generatedPriceCents,
+                    rate: starterPlanRecord.totalAmountCents,
                     laborCost: starterPlanRecord.plannedLaborCostCents || generatedInternalCostCents,
                     plannedLaborPriceCents: starterPlanRecord.plannedLaborPriceCents || 0,
                     plannedMaterialCostCents: starterPlanRecord.materialCostCents || 0,
                     plannedMaterialPriceCents: starterPlanRecord.materialPriceCents || 0,
                     estimateSubtotalCents: starterPlanRecord.subtotalAmountCents || 0,
-                    estimateTotalCents: starterPlanRecord.totalAmountCents || generatedPriceCents,
+                    estimateDiscountCents: starterPlanRecord.discountAmountCents,
+                    estimateTotalCents: starterPlanRecord.totalAmountCents,
                     estimateLineItems: starterPlanRecord.estimateLineItems || [],
                     laborLineItems: normalizedLaborLineItems,
                     estimateLaborLineItems: normalizedLaborLineItems,
@@ -2089,7 +2096,7 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
                             : []),
                         ...(!scheduleLater ? [{ field: "scheduledAt", label: "Scheduled Time", before: "-", after: scheduledDate.toLocaleString() }] : []),
                         { field: "laborLineItems", label: "Service Lines", before: "-", after: String(normalizedLaborLineItems.length) },
-                        { field: "rate", label: "Generated Price", before: "-", after: moneyFromCents(starterPlanRecord.totalAmountCents || generatedPriceCents) },
+                        { field: "rate", label: "Generated Price", before: "-", after: moneyFromCents(starterPlanRecord.totalAmountCents) },
                     ],
                     metadata: {
                         sourceTemplateId: selectedTemplate?.id || "",
@@ -2235,7 +2242,7 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
                                             <Metric label="Stops" value={templateDetails.plannedServiceStops.length || 1} />
                                             <Metric label="Service Lines" value={templateDetails.laborLineItems.length} />
                                             <Metric label="Products" value={templateDetails.shoppingItems.length} />
-                                            <Metric label="Price" value={moneyFromCents(templateGeneratedPriceCents)} />
+                                            <Metric label="Price" value={moneyFromCents(generatedPriceCents)} />
                                         </div>
                                     )}
                                     {selectedTemplate && loadingTemplateDetails && (

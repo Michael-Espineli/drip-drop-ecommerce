@@ -213,13 +213,19 @@ export const todoBoardVisibleToUser = (board = {}, userIds = new Set()) => {
   return todoBoardMemberIds(board).some((memberId) => normalizedUserIds.has(memberId));
 };
 
-export const todoIsMine = (todo = {}, userIds = new Set()) => (
+export const todoIsMine = (todo = {}, userIds = new Set()) => typeof todo.boardShared === "boolean" ? (
+  !todo.boardShared && todoUserIdSet(userIds).has(normalizeTodoUserId(todo.assignedToUserId))
+) : (
   todoAssignedToUser(todo, userIds) ||
   (
     todo.scope === TODO_SCOPE.me &&
     todoAssigneeIds(todo).length === 0 &&
     todoCreatedByUser(todo, userIds)
   )
+);
+
+export const todoAssignedByUser = (todo = {}, userId) => (
+  Boolean(userId) && todo.assignedByUserId === userId
 );
 
 export const todoDueState = (todo = {}, now = new Date()) => {
@@ -305,15 +311,3 @@ export const normalizeTodo = (documentSnapshot) => ({
   relatedEntity: null,
   ...documentSnapshot.data(),
 });
-
-export const buildTodoAlertText = (todo = {}) => {
-  const pieces = [];
-
-  if (todo.assignedToName) pieces.push(`Assigned to ${todo.assignedToName}`);
-  if (todo.dueAt) pieces.push(`Due ${formatShortDateTime(todo.dueAt)}`);
-  if (todo.relatedEntity?.type && todo.relatedEntity?.id) {
-    pieces.push(`${todo.relatedEntity.type}: ${todo.relatedEntity.label || todo.relatedEntity.id}`);
-  }
-
-  return pieces.length > 0 ? pieces.join(" | ") : "Todo reminder";
-};

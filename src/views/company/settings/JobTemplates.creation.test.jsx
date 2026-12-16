@@ -34,6 +34,10 @@ async function open() {
 }
 test('metadata, tasks, and linked visits are committed in one batch', async () => {
   await open();
+  fireEvent.change(screen.getByLabelText(/Fallback customer price/), { target: { value: '100' } });
+  fireEvent.change(screen.getByLabelText('Discount type'), { target: { value: 'amount' } });
+  fireEvent.change(screen.getByLabelText('Discount amount ($)'), { target: { value: '12.50' } });
+  expect(screen.getByText('Template price: $87.50')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Create Template' }));
   await waitFor(() => expect(batch.commit).toHaveBeenCalledTimes(1));
   expect(batch.set).toHaveBeenCalledTimes(3);
@@ -41,6 +45,7 @@ test('metadata, tasks, and linked visits are committed in one batch', async () =
   const [taskPath, task] = batch.set.mock.calls.find(([path]) => path.includes('/tasks/'));
   const [visitPath, visit] = batch.set.mock.calls.find(([path]) => path.includes('/plannedServiceStops/'));
   expect(template).toEqual(expect.objectContaining({ name: 'Complete filter template', taskCount: 1, plannedStopCount: 1, createdByUserId: 'creator', isActive: true, active: true }));
+  expect(template.discount).toEqual({ type: 'amount', amountCents: 1250 });
   expect(taskPath.startsWith(templatePath)).toBe(true);
   expect(visitPath.startsWith(templatePath)).toBe(true);
   expect(task.templateId).toBe(template.id);

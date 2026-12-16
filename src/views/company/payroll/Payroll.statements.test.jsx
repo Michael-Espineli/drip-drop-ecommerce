@@ -223,6 +223,27 @@ test("saved statements load their complete linked items on inspection and preser
   expect(technicianWorkflow).not.toHaveBeenCalled();
 });
 
+test("statement details explain adjusted route pay and display the location premium as a separate earning", async () => {
+  const date = new Date();
+  const items = [line("Fixed rate visit", { totalAmountCents: 2000, locationPayAdjustment: { mode: "fixed" },
+    notes: "Location fixed pay applied. Normal pay $21.00. Stop pay $20.00." }),
+  line("Regular visit", { totalAmountCents: 1300 }), line("extra", { totalAmountCents: 500, payrollSource: "locationPremium",
+    payTypeName: "Location premium", displayTitle: "Location premium", locationPayAdjustment: { mode: "extra" },
+    notes: "Location premium added $5.00 per stop. Heavy cleanup." })];
+  mockStatements = [savedStatement("PS-LOCATION", "draft", date, date, { lineItemIds: items.map(item => item.id),
+    subtotalCents: 3800, totalCents: 3800 })];
+  const initial = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async ref => ref.endsWith("technicianPayLineItems") ? docs(items) : initial(ref));
+  await openStatements();
+  fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+  const detail = within(await screen.findByRole("dialog", { name: "PS-LOCATION" }));
+  expect(await detail.findByRole("row", { name: /Fixed rate visit/ })).toHaveTextContent("Normal pay $21.00. Stop pay $20.00.");
+  const premium = detail.getByRole("row", { name: /Location premium added/ });
+  expect(within(premium).getByText("$5.00")).toBeInTheDocument();
+  expect(within(premium).getByText(/Heavy cleanup/)).toBeInTheDocument();
+  expect(within(detail.getByRole("table", { name: "Pay breakdown" })).getByRole("row", { name: /Grand total/ })).toHaveTextContent("$38.00");
+});
+
 test("statement detail totals pay types across rates, hours, and adjustments", async () => {
   const visit = { payTypeName: "Pool service", rateType: "flatPerStop", rateAmountCents: 2500, quantity: 1 };
   const items = [
@@ -291,6 +312,32 @@ test("large technician groups split without losing any earnings or deductions", 
   expect(statementPreviewSummary(items)).toEqual({ technicianCount: 1, totalAmountCents: 804 * 5000 - 500, stopCount: 1 });
 });
 
+test("payroll opens with outstanding statements sorted by the displayed statement ID", async () => {
+  mockStatements = [
+    savedStatement("doc-a", "draft", new Date(2025, 9, 2), undefined, { statementReference: "PS-1000000" }),
+    savedStatement("doc-b", "approved", new Date(2025, 9, 3), undefined, { statementReference: "PS-999999" }),
+    savedStatement("doc-c", "readyForReview", new Date(2025, 9, 1), undefined, { statementReference: "PS-000002" }),
+  ];
+  await openStatements();
+  const outstanding = within(screen.getByRole("table"));
+  const statementIds = () => outstanding.getAllByRole("row").slice(1)
+    .map(row => within(row).getAllByRole("cell")[0].textContent);
+  const ascending = ["PS-000002", "PS-999999", "PS-1000000"];
+  const statementHeader = outstanding.getByRole("columnheader", { name: "Statement" });
+  const sort = screen.getByRole("combobox", { name: "Sort" });
+
+  expect(statementIds()).toEqual(ascending);
+  expect(statementHeader).toHaveAttribute("aria-sort", "ascending");
+  expect(sort).toHaveValue("statementReference-asc");
+
+  fireEvent.click(within(statementHeader).getByRole("button"));
+  expect(statementIds()).toEqual([...ascending].reverse());
+  expect(sort).toHaveValue("statementReference-desc");
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear Filters" }));
+  expect(statementIds()).toEqual(ascending);
+});
+
 test("outstanding statements cover every date and preview dates do not reload the list", async () => {
   const oldDate = new Date(2024, 3, 8);
   mockStatements = [
@@ -343,6 +390,7 @@ test("statement history opens directly and filters paid statements by the overla
   fireEvent.change(screen.getByLabelText("Pay period through"), { target: { value: "2025-10-31" } });
   expect(await screen.findByText("PS-SPANS-BOUNDARY")).toBeInTheDocument();
   expect(screen.getByText("PS-LEGACY-PAID")).toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: "Period" })).toHaveAttribute("aria-sort", "descending");
   for (const reference of ["PS-NOVEMBER", "PS-SEPTEMBER", "PS-OPEN"]) {
     expect(screen.queryByText(reference)).not.toBeInTheDocument();
   }
@@ -418,18 +466,24 @@ test("recording payment removes a statement from outstanding and makes it availa
 
 test("statement detail edits a line, adds a custom deduction, and removes work with updated totals", async () => {
   const now = new Date();
-  const existing = line("Visit pay", { payStatementId: "PS-EDIT" });
+  const existing = line("Visit pay", { payStatementId: "PS-EDIT", customerId: "oak", customerName: "Oak residence" });
   mockStatements = [savedStatement("PS-EDIT", "approved", now, now, { lineItemIds: [existing.id], subtotalCents: 5000 })];
   const initial = getDocs.getMockImplementation();
   getDocs.mockImplementation(async ref => ref.endsWith("technicianPayLineItems") ? docs([existing]) : initial(ref));
-  const edited = { ...existing, statementLineDescription: "Corrected visit", totalAmountCents: 6250 };
+  const edited = { ...existing, statementLineDescription: "Corrected visit", totalAmountCents: 6250, statementLineDateKey: "2026-10-26",
+    statementLineCustomer: { id: "pine", name: "Pine residence" } };
   const custom = line("custom", { statementLineDescription: "Equipment deduction", payrollSource: "statementCustom", totalAmountCents: -255 });
   const result = (revision, lineItems, changedLine, total) => ({ lineItems, changedLine, statement: {
     ...mockStatements[0], status: "draft", lineItemIds: lineItems.map(item => item.id), lineItemsRevision: revision, subtotalCents: total, totalCents: total,
   } });
-  technicianWorkflow.mockResolvedValueOnce(result(1, [edited], edited, 6250))
-    .mockResolvedValueOnce(result(2, [edited, custom], custom, 5995))
-    .mockResolvedValueOnce(result(3, [custom], { ...edited, payStatementId: null }, -255));
+  technicianWorkflow.mockImplementation(async (_name, { action }) => {
+    if (action === "listCustomers") return { customers: [
+      { id: "oak", name: "Oak residence", city: "San Diego" }, { id: "pine", name: "Pine residence", city: "Carlsbad" },
+    ] };
+    if (action === "editLineItem") return result(1, [edited], edited, 6250);
+    if (action === "addLineItem") return result(2, [edited, custom], custom, 5995);
+    return result(3, [custom], { ...edited, payStatementId: null }, -255);
+  });
   await openStatements();
   fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
   const detail = within(await screen.findByRole("dialog", { name: "PS-EDIT" }));
@@ -437,15 +491,33 @@ test("statement detail edits a line, adds a custom deduction, and removes work w
   let form = within(detail.getByRole("form", { name: "Edit line item" }));
   fireEvent.change(form.getByLabelText("Description"), { target: { value: "Corrected visit" } });
   fireEvent.change(form.getByLabelText("Amount (USD)"), { target: { value: "62.50" } });
+  expect(form.getByLabelText("Date")).toHaveValue("2026-10-27");
+  fireEvent.change(form.getByLabelText("Date"), { target: { value: "2026-10-26" } });
+  expect(form.getByText("Oak residence")).toBeInTheDocument();
+  fireEvent.change(form.getByRole("combobox", { name: "Customer" }), { target: { value: "Carlsbad" } });
+  fireEvent.click(await form.findByText("Pine residence"));
   fireEvent.click(form.getByRole("button", { name: "Save Item" }));
   expect(await detail.findByRole("button", { name: "Edit Corrected visit" })).toBeEnabled();
+  expect(detail.getByRole("row", { name: /Corrected visit/ })).toHaveTextContent("Pine residence");
+  expect(detail.getByRole("row", { name: /Corrected visit/ })).toHaveTextContent(new Date(2026, 9, 26).toLocaleDateString());
+  expect(within(detail.getByRole("complementary", { name: "Pay by day" })).getByText(/Oct 26, 2026/)).toBeInTheDocument();
   expect(within(detail.getByRole("table", { name: "Pay breakdown" })).getByText("1 × $62.50/item")).toBeInTheDocument();
   expect(detail.getByRole("button", { name: "Approve Statement" })).toBeEnabled();
   expect(technicianWorkflow).toHaveBeenLastCalledWith("managePayrollStatement", expect.objectContaining({
     statementId: "PS-EDIT", action: "editLineItem", lineItemId: "Visit pay", description: "Corrected visit", amountCents: 6250, expectedRevision: 0,
+    dateKey: "2026-10-26", customerId: "pine",
   }));
+  fireEvent.click(detail.getByRole("button", { name: "Edit Corrected visit" }));
+  form = within(detail.getByRole("form", { name: "Edit line item" }));
+  expect(form.getByLabelText("Date")).toHaveValue("2026-10-26");
+  expect(form.getByText("Pine residence")).toBeInTheDocument();
+  fireEvent.click(form.getByRole("button", { name: "Cancel" }));
 
-  fireEvent.click(detail.getByRole("button", { name: "Add Custom Item" }));
+  const addItemButtons = detail.getAllByRole("button", { name: "Add Custom Item" });
+  expect(addItemButtons).toHaveLength(2);
+  fireEvent.click(addItemButtons[0]);
+  fireEvent.click(within(detail.getByRole("form", { name: "Add custom item" })).getByRole("button", { name: "Cancel" }));
+  fireEvent.click(detail.getAllByRole("button", { name: "Add Custom Item" }).at(-1));
   form = within(detail.getByRole("form", { name: "Add custom item" }));
   fireEvent.change(form.getByLabelText("Description"), { target: { value: "Equipment deduction" } });
   fireEvent.change(form.getByLabelText("Amount (USD)"), { target: { value: "-2.555" } });
@@ -460,9 +532,13 @@ test("statement detail edits a line, adds a custom deduction, and removes work w
   }));
 
   fireEvent.click(detail.getByRole("button", { name: "Remove Corrected visit" }));
-  form = within(detail.getByRole("form", { name: "Remove line item" }));
-  expect(form.getByText(/return to the payroll line items list/)).toBeInTheDocument();
-  fireEvent.click(form.getByRole("button", { name: "Remove Item" }));
+  const removal = () => within(screen.getByRole("alertdialog", { name: "Remove line item?" }));
+  expect(removal().getByText(/return to the payroll line items list/)).toBeInTheDocument();
+  fireEvent.click(removal().getByRole("button", { name: "No" }));
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(technicianWorkflow).not.toHaveBeenCalledWith("managePayrollStatement", expect.objectContaining({ action: "removeLineItem" }));
+  fireEvent.click(detail.getByRole("button", { name: "Remove Corrected visit" }));
+  fireEvent.click(removal().getByRole("button", { name: "Yes" }));
   await act(async () => { await technicianWorkflow.mock.results.at(-1).value; });
   expect(detail.queryByRole("button", { name: "Remove Corrected visit" })).not.toBeInTheDocument();
   expect(technicianWorkflow).toHaveBeenLastCalledWith("managePayrollStatement", expect.objectContaining({

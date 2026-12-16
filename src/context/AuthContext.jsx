@@ -91,6 +91,7 @@ export function AuthContext({ children }) {
     const [recentlySelectedCompany, setRecentlySelectedCompany] = useState(null);
     const [recentlySelectedCompanyName, setRecentlySelectedCompanyName] = useState(null);
     const [companyOwnerId, setCompanyOwnerId] = useState(null);
+    const [companyJobAdminDefault, setCompanyJobAdminDefault] = useState(null);
     const [stripeConnectedAccountId, setStripeConnectedAccountId] = useState(null);
     const [customerBillingEnabled, setCustomerBillingEnabled] = useState(false);
     const [salesBillingAutomationEnabled, setSalesBillingAutomationEnabled] = useState(false);
@@ -109,6 +110,7 @@ export function AuthContext({ children }) {
     // Subscription Information
     const [companySubscription, setCompanySubscription] = useState(null);
     const [companyCustomerLimitOverride, setCompanyCustomerLimitOverride] = useState(null);
+    const [companyEmailWorkflowFlags, setCompanyEmailWorkflowFlags] = useState(null);
 
     // Invite Information
     const [pendingInvite, setPendingInvite] = useState(null);
@@ -351,9 +353,11 @@ export function AuthContext({ children }) {
             setCompanyRoleLoaded(true);
         };
         setCompanyOwnerId(null);
+        setCompanyJobAdminDefault(null);
         setCompanyUserAccess(null);
         setCompanyRole(null);
         setCompanyCustomerLimitOverride(null);
+        setCompanyEmailWorkflowFlags(null);
         setCompanyRoleLoaded(false);
         setCompanyRoleLoading(Boolean(user && accountType === "Company" && recentlySelectedCompany));
         if (!user || accountType !== "Company" || !recentlySelectedCompany) {
@@ -403,6 +407,7 @@ export function AuthContext({ children }) {
             if (cancelled) return;
             companyData = snapshot.exists() ? snapshot.data() : null;
             setCompanyOwnerId(companyData?.ownerId || null);
+            setCompanyJobAdminDefault({ companyId: recentlySelectedCompany, adminId: companyData?.defaultAdminId || "" });
             setRecentlySelectedCompanyName(companyData ? getCompanyDisplayName(companyData) : null);
             setStripeConnectedAccountId(companyData ? getStripeConnectedAccountId(companyData) : null);
             setCustomerBillingEnabled(companyData ? isCustomerBillingEnabled(companyData) : false);
@@ -410,11 +415,14 @@ export function AuthContext({ children }) {
             setShoppingItemInstallInvoiceAutomationEnabled(companyData ? isShoppingItemInstallInvoiceAutomationEnabled(companyData) : false);
             setPayrollEnabled(companyData ? isPayrollEnabled(companyData) : true);
             setCompanyCustomerLimitOverride({ id: recentlySelectedCompany, override: companyData?.customerLimitOverride });
+            setCompanyEmailWorkflowFlags({ id: recentlySelectedCompany, flags: companyData?.emailWorkflowFlags });
             reconcile();
         }, () => {
             if (cancelled) return;
             companyData = null;
+            setCompanyJobAdminDefault(null);
             setCompanyCustomerLimitOverride(null);
+            setCompanyEmailWorkflowFlags(null);
             reconcile();
         });
         const stopAccess = onSnapshot(doc(db, "users", user.uid, "userAccess", recentlySelectedCompany), snapshot => {
@@ -526,8 +534,12 @@ export function AuthContext({ children }) {
         isFeatureEnabled,
         companySubscription,
         setCompanySubscription,
+        defaultJobAdminId: companyJobAdminDefault && companyJobAdminDefault.companyId === recentlySelectedCompany
+            ? companyJobAdminDefault.adminId : "",
         customerLimitOverride: companyCustomerLimitOverride?.id === recentlySelectedCompany
             ? companyCustomerLimitOverride?.override ?? null : null,
+        emailWorkflowFlags: companyEmailWorkflowFlags?.id === recentlySelectedCompany
+            ? companyEmailWorkflowFlags?.flags ?? null : null,
         pendingInvite, // Pass invite data down
         setPendingInvite, // Pass setter function down
     };

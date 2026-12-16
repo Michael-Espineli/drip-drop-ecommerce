@@ -1,5 +1,6 @@
 import ServiceOnboardingPanel from './components/ServiceOnboardingPanel';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
+import { capJobDiscountCents } from '../../../utils/jobTemplateDiscount';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import ServicePayrollTaskEditor from './ServicePayrollTaskEditor';
 import { serializeServiceTasks } from '../../../utils/payroll/servicePayrollPreview';
@@ -580,7 +581,7 @@ const salesPlanOptionLineItems = (option = {}, fallbackLineItems = []) => (
 
 const salesPlanOptionTotalCents = (option = {}, fallbackLineItems = []) => {
   const directTotal = Number(option.totalAmountCents || option.rateAmountCents || 0);
-  if (directTotal) return directTotal;
+  if (directTotal || option.discountAmountCents > 0) return directTotal;
 
   return salesPlanOptionLineItems(option, fallbackLineItems).reduce(
     (total, item) => total + agreementLineItemTotalCents(item),
@@ -1765,6 +1766,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
   const totalAmountCents = agreementIsJobEstimate && selectedEstimatePlanOption
     ? salesPlanOptionTotalCents(selectedEstimatePlanOption, lineItems)
     : (agreement?.totalAmountCents ?? agreement?.rateAmountCents ?? subtotalAmountCents);
+  const discountAmountCents = Number(selectedEstimatePlanOption?.discountAmountCents ?? agreement?.discountAmountCents ?? 0);
   const emailDelivery = agreement?.emailDelivery || {};
   const linkedInspectionServiceStopId = linkedInspectionServiceStopIdForAgreement(agreement || {});
   const inspectionReportUrl = (
@@ -1800,12 +1802,14 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
       return total + (moneyInputToCents(item.unitAmount) * quantity);
     }, 0);
 
+    const draftDiscountCents = agreementIsJobEstimate ? capJobDiscountCents(agreement?.discountAmountCents, subtotal) : 0;
     return {
       subtotalAmountCents: subtotal,
+      discountAmountCents: draftDiscountCents,
       taxAmountCents: 0,
-      totalAmountCents: subtotal,
+      totalAmountCents: subtotal - draftDiscountCents,
     };
-  }, [editDraft]);
+  }, [editDraft, agreementIsJobEstimate, agreement?.discountAmountCents]);
   const selectedEditTermsTemplate = useMemo(
     () => termsTemplates.find((template) => template.id === editDraft?.termsTemplateId) || null,
     [editDraft?.termsTemplateId, termsTemplates]
@@ -2345,6 +2349,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
           defaultSolutionId: selectedPlanId,
           lineItems: selectedLineItems,
           subtotalAmountCents: selectedSubtotalAmountCents,
+          discountAmountCents: Number(selectedEstimatePlanOption.discountAmountCents ?? 0),
           totalAmountCents: selectedTotalAmountCents,
           rateAmountCents: selectedTotalAmountCents,
           updatedAt: serverTimestamp(),
@@ -2840,6 +2845,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
         lineItems: nextLineItems,
         rateAmountCents: editTotals.totalAmountCents,
         subtotalAmountCents: editTotals.subtotalAmountCents,
+        ...(agreementIsJobEstimate ? { discountAmountCents: editTotals.discountAmountCents } : {}),
         taxAmountCents: editTotals.taxAmountCents,
         totalAmountCents: editTotals.totalAmountCents,
         revisionNumber: increment(1),
@@ -3985,6 +3991,12 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                     <dt className="text-slate-500">Subtotal</dt>
                     <dd className="font-semibold text-slate-900">{formatCurrency(subtotalAmountCents)}</dd>
                   </div>
+                  {discountAmountCents > 0 && (
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-slate-500">Discount</dt>
+                      <dd className="font-semibold text-slate-900">{formatCurrency(-discountAmountCents)}</dd>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-3">
                     <dt className="text-slate-500">Total</dt>
                     <dd className="text-lg font-bold text-slate-950">{formatCurrency(totalAmountCents)}</dd>
@@ -4486,6 +4498,12 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                       <span className="text-slate-500">Subtotal</span>
                       <span className="font-semibold text-slate-900">{formatCurrency(editTotals.subtotalAmountCents)}</span>
                     </div>
+                    {editTotals.discountAmountCents > 0 && (
+                      <div className="mt-2 flex justify-between gap-3">
+                        <span className="text-slate-500">Discount</span>
+                        <span className="font-semibold text-slate-900">{formatCurrency(-editTotals.discountAmountCents)}</span>
+                      </div>
+                    )}
                     <div className="mt-2 flex justify-between gap-3 border-t border-slate-200 pt-2">
                       <span className="text-slate-500">Total</span>
                       <span className="text-lg font-bold text-slate-950">{formatCurrency(editTotals.totalAmountCents)}</span>

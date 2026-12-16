@@ -144,6 +144,9 @@ const CompanySettings = () => {
         user?.uid &&
         selectedCompany.ownerId === user.uid
     );
+    const externalConnectionsPath = recentlySelectedCompany
+        ? `/admin/company/detail/${encodeURIComponent(recentlySelectedCompany)}#company-email-connections`
+        : '';
 
     const settings = {
         general: [
@@ -197,6 +200,13 @@ const CompanySettings = () => {
                 description: 'Configure your company\'s email settings.',
                 permissionId: '830',
             },
+            ...(externalConnectionsPath ? [{
+                to: `/adminSignIn?redirect=${encodeURIComponent(externalConnectionsPath)}`,
+                icon: <EnvelopeIcon className="w-6 h-6" />,
+                title: 'External Connections',
+                description: 'Open the Admin Console to manage inbound email workflows.',
+                permissionId: '830',
+            }] : []),
             {
                 to: '/Company/TaskGroups',
                 icon: <ArchiveBoxIcon className="w-6 h-6" />,

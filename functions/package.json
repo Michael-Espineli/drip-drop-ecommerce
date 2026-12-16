@@ -24,6 +24,7 @@
   },
   "main": "index.js",
   "dependencies": {
+    "@fastify/busboy": "^3.0.0",
     "@sendgrid/mail": "^8.1.5",
     "dotenv": "^17.2.3",
     "firebase-admin": "^12.6.0",

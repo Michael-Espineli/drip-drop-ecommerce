@@ -54,7 +54,7 @@ beforeEach(() => {
   }[reference] || [] }));
 });
 
-test('confirms the editable to-do details and commits the office note, task, and reminder together', async () => {
+test('confirms the editable to-do details and commits the office note and private task with its reminder', async () => {
   const batch = { set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) };
   writeBatch.mockReturnValue(batch);
   renderPanel();
@@ -83,10 +83,10 @@ test('confirms the editable to-do details and commits the office note, task, and
   fireEvent.change(reopened.getByLabelText('Title'), { target: { value: 'Filter follow-up' } });
   fireEvent.change(reopened.getByLabelText('Notes'), { target: { value: 'Ask about pump pressure too.' } });
   fireEvent.change(reopened.getByLabelText('Board'), { target: { value: 'office' } });
-  fireEvent.click(reopened.getByRole('button', { name: 'Specific' }));
+  fireEvent.click(reopened.getByRole('button', { name: 'Specific person' }));
   fireEvent.change(reopened.getByLabelText('Assignee'), { target: { value: 'teammate' } });
   fireEvent.change(reopened.getByLabelText('Priority'), { target: { value: 'high' } });
-  fireEvent.click(reopened.getByLabelText(/Create alert notification/));
+  fireEvent.click(reopened.getByLabelText(/Set reminder/));
   const save = reopened.getByRole('button', { name: 'Save Office Note and To-Do' });
   fireEvent.click(save);
   expect(reopened.getByRole('alert')).toHaveTextContent('Choose an alert time or due date');
@@ -101,18 +101,17 @@ test('confirms the editable to-do details and commits the office note, task, and
   expect(audienceField).toHaveValue('office');
   expect(setDoc).not.toHaveBeenCalled();
   expect(batch.commit).toHaveBeenCalledTimes(1);
-  expect(batch.set).toHaveBeenCalledTimes(3);
-  const [[notePath, note], [todoPath, todo], [alertPath, alert]] = batch.set.mock.calls;
+  expect(batch.set).toHaveBeenCalledTimes(2);
+  const [[notePath, note], [todoPath, todo]] = batch.set.mock.calls;
   expect(notePath).toBe(`companies/company/customers/customer/notes/${note.id}`);
   expect(note).toMatchObject({ audience: 'office', visibility: 'office', note: 'Call about the filter.', bodyOfWaterId: 'pool', serviceLocationId: 'home' });
   expect(todoPath).toBe(`companies/company/todoItems/${todo.id}`);
   expect(todo).toMatchObject({
     title: 'Filter follow-up', description: 'Ask about pump pressure too.', status: 'open', boardId: 'office',
-    boardMemberUserIds: ['creator', 'teammate'], assignedToUserId: 'teammate', assignedToCompanyUserDocId: 'staff-member',
+    boardShared: false, assignedByUserId: 'creator', reminderEnabled: true, reminderAt: new Date(dueAt),
+    boardName: '', assignedToUserId: 'teammate', assignedToCompanyUserDocId: 'staff-member',
     priority: 'high', dueAt: new Date(dueAt), relatedEntity: { type: 'customer', id: 'customer', label: 'Taylor Customer' },
   });
-  expect(alertPath).toBe(`companies/company/alerts/${alert.id}`);
-  expect(alert).toMatchObject({ todoId: todo.id, scheduledFor: new Date(dueAt), assignedToUserId: 'teammate' });
 });
 
 test('keeps a failed save open and reuses the document IDs on retry', async () => {

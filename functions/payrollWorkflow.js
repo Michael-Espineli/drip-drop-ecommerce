@@ -1,7 +1,8 @@
-const { calculatePayLines, reconcilePayLines, isTaskPayLine, canClearZeroTask } = require("./payrollCalculation");
+const { calculatePayLines, reconcilePayLines, isNormalPayrollRouteStop, isTaskPayLine, canClearZeroTask } = require("./payrollCalculation");
 const { createPayrollRefreshQueue, rateScopes, matchesScopes } = require("./payrollRefreshQueue");
 const { operationalTask } = require("./taskFields");
 const { loadPayrollBodyOfWaterScope } = require("./payrollBodyOfWaterScope");
+const { loadRouteStopPayRule } = require("./routeStopPay");
 const { employeePayBasis, isEmployee, scheduleRef } = require("./employeePayroll");
 const { date: workDate } = require("./routeState");
 const { resetStateRef, skipPayrollSettingsResetEvent } = require("./companyBillingResetState");
@@ -12,6 +13,7 @@ const id = (value) => String(typeof value === "object" ? value?.id || "" : value
 const payKeys = ["status", "operationStatus", "techId", "tech", "workerId", "workerName", "workerType", "serviceDate", "completedAt", "finishedAt", "endTime",
   "jobId", "jobTaskId", "workOrderTaskId", "serviceStopId", "typeId", "type", "payTypeId", "payTypeName", "payWorkTypeId", "workTypeId",
   "contractedRate", "manualPayOverrideCents", "manualPayOverrideNotes", "payrollMode", "payrollStackBehavior", "payQuantity",
+  "recurringServiceStopId", "recurringStopId", "serviceStopTypeUseCaseRawValue", "category", "otherCompany", "laborContractId", "contractedCompanyId",
   "workerAssignmentMode", "payrollAgreement", "workOfferId", "workOfferClaimId", "estimatedTime", "estimatedMinutes", "estimatedDuration", "actualTime", "duration", "bodyOfWaterIds", "bodyOfWaterId", "bodyOfWaterCount",
   "serviceLocationIds", "serviceLocationId", "serviceLocationCount", "payrollBaseAmountCents", "defaultWorkTypeIds", "name", "description"];
 const signature = (record) => JSON.stringify(payKeys.map((key) => record?.[key] ?? null));
@@ -223,9 +225,11 @@ function createPayrollWorkflow(db, options = {}) {
         const legacyType = ctx.stopTypes.get(stop.typeId);
         if (!stop.payTypeId && !ctx.workTypes.some((type) => type.id === stop.typeId)) stop.defaultWorkTypeIds = legacyType?.defaultWorkTypeIds || [];
       }
-      const bodyOfWaterIdsByServiceLocation = employeeBasis === "hourly" ? {}
-        : await loadPayrollBodyOfWaterScope(transaction, companyRef, [stop, ...tasks], ctx.rates);
-      const input = { ...ctx, companyId, bodyOfWaterIdsByServiceLocation, serviceStop: stop || { id: stopId, operationStatus: "Deleted" }, tasks: stop ? tasks : [] };
+      const [bodyOfWaterIdsByServiceLocation, routeStopPayRule] = await Promise.all([
+        employeeBasis === "hourly" ? {} : loadPayrollBodyOfWaterScope(transaction, companyRef, [stop, ...tasks], ctx.rates),
+        employeeBasis !== "hourly" && stop && isNormalPayrollRouteStop(stop) ? loadRouteStopPayRule(transaction, companyRef, stop) : null,
+      ]);
+      const input = { ...ctx, companyId, bodyOfWaterIdsByServiceLocation, routeStopPayRule, serviceStop: stop || { id: stopId, operationStatus: "Deleted" }, tasks: stop ? tasks : [] };
       const offerPaySnaps = await Promise.all([...agreementCache.keys()].map(value=>transaction.get(companyRef.collection("technicianPayLineItems").where("workOfferId","==",value))));
       const generated = calculatePayLines({...input, payHistory:offerPaySnaps.flatMap(rows)});
       const components = new Set(generated.map((line) => line.payrollComponentId));
@@ -362,6 +366,8 @@ function createPayrollWorkflow(db, options = {}) {
     await reconcileJob(companyId, jobId);
   }
   const processRefresh = refreshQueue.process;
+  const onRouteStopPayWrite = event => refreshQueue.enqueue(event.params.companyId, event.id,
+    [{ kind: "location", locationId: event.params.locationId }]);
   async function onRateWrite(event) {
     const before = event.data?.before?.exists ? event.data.before.data() : null;
     const after = event.data?.after?.exists ? event.data.after.data() : null;
@@ -422,7 +428,7 @@ function createPayrollWorkflow(db, options = {}) {
     if (sig(before)===sig(after)) return;
     for(const offerId of new Set([before?.workOfferId,after?.workOfferId].filter(Boolean))) await reconcileOffer(event.params.companyId,offerId);
   }
-  return { clearZeroDollarTasks, reconcileOffer, onOfferWrite, onPayLineWrite, refreshRequestedStop, reconcileStop, reconcileJob, onStopWrite, onStopTaskWrite, onJobTaskWrite, onRateWrite, onSettingsWrite, processRefresh,
+  return { clearZeroDollarTasks, reconcileOffer, onOfferWrite, onPayLineWrite, refreshRequestedStop, reconcileStop, reconcileJob, onStopWrite, onStopTaskWrite, onJobTaskWrite, onRateWrite, onSettingsWrite, onRouteStopPayWrite, processRefresh,
     loadStopPayContext: companyId => context({ get: ref => ref.get() }, company(companyId)) };
 }
 

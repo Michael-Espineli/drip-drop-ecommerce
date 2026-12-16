@@ -19,6 +19,9 @@ const title = value => value.statementLineDescription || value.taskName || value
 
 function rateLabel(line) {
   if (review(line)) return 'Amount pending review';
+  if (line.locationPayAdjustment && line.notes) {
+    return line.statementLineDescription ? `Statement amount set by payroll. Original calculation. ${line.notes}` : line.notes;
+  }
   if (line.statementLineDescription) return 'Statement amount set by payroll';
   if (line.source === 'manualAdjustment' || line.rateType === 'manual') return line.notes || 'Custom pay / adjustment';
   const money = value => '$' + (cents(value) / 100).toFixed(2);

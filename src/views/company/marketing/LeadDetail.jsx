@@ -1132,6 +1132,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
     const contactPhone = compactText(ownerDetails.phoneNumber, ownerDetails.phone, homeownerPhone);
     const formattedServiceAddress = formatServiceAddress(serviceLocationAddress);
     const createdByDisplayName = compactText(creatorName, lead.createdByName, lead.createdByUserName, lead.creatorEmail);
+    const isMurdockHqLead = lead.requestOrigin === 'murdockHqEmail';
     const publicIntake = lead.publicLeadIntake || lead.leadIntake || {};
     const publicBodiesOfWater = Array.isArray(publicIntake.bodiesOfWater) ? publicIntake.bodiesOfWater : [];
     const publicEquipment = [
@@ -1687,13 +1688,13 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                             <div className={panelClass}>
                                 <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                                     <div>
-                                        <h3 className="text-xl font-bold text-gray-900">Public Intake Details</h3>
+                                        <h3 className="text-xl font-bold text-gray-900">{isMurdockHqLead ? 'Murdock HQ Intake Details' : 'Public Intake Details'}</h3>
                                         <p className="mt-1 text-sm text-gray-600">
-                                            Submitted through the public no-account service request form.
+                                            {isMurdockHqLead ? 'Imported from the Murdock HQ lead email.' : 'Submitted through the public no-account service request form.'}
                                         </p>
                                     </div>
                                     <span className="rounded-full bg-orange-100 px-3 py-1 text-xs font-semibold text-orange-800">
-                                        Public form
+                                        {isMurdockHqLead ? 'Email' : 'Public form'}
                                     </span>
                                 </div>
 

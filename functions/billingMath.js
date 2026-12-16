@@ -6,7 +6,7 @@ const hash=value=>createHash('sha256').update(typeof value==='string'?value:JSON
 const millis=value=>value?.toMillis?.() ?? value?.getTime?.() ?? (typeof value?.seconds==='number'?value.seconds*1000:typeof value?._seconds==='number'?value._seconds*1000:typeof value==='number'?value:typeof value==='string'?Date.parse(value):0);
 const money=(value,label='Amount',signed=false)=>{if(typeof value!=='number'||!Number.isSafeInteger(value)||Math.abs(value)>999999999999||(!signed&&value<0))fail('failed-precondition',`${label} must be a valid integer number of cents.`);return value;};
 const liveSubscription=value=>value && !['canceled','cancelled','incompleteexpired'].includes(key(value));
-function pricing(record={}){
+function pricing(record={}, {allowZero=false}={}){
  const currency=String(record.currency || 'usd').toLowerCase();
  if(!/^[a-z]{3}$/.test(currency))fail('failed-precondition','Choose a valid billing currency.');
  const source=Array.isArray(record.lineItems)?record.lineItems:[];
@@ -24,7 +24,7 @@ function pricing(record={}){
  const subtotal=lines.length?money(lines.reduce((n,line)=>n+line.totalAmountCents,0),'Subtotal'):declared+discount-tax;
  const total=money(subtotal-discount+tax,'Total');
  if(total!==declared)fail('failed-precondition','The accepted billing total does not match its pricing lines. Review the agreement before collecting payment.');
- if(!total)fail('failed-precondition','No recurring payment is due for this price.');
+ if(!total&&!allowZero)fail('failed-precondition','No recurring payment is due for this price.');
  return {currency,lines:lines.length?lines:[{id:'service',name:record.agreementSnapshot?.title || record.title || 'Pool service',quantity:1,unitAmountCents:total,totalAmountCents:total}],subtotalAmountCents:subtotal,discountAmountCents:discount,taxAmountCents:tax,totalAmountCents:total};
 }
 function period(subscription={}){

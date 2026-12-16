@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { collection, doc, query, getDoc, getDocs, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { collection, doc, query, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { Context } from '../../../../context/AuthContext';
 import TaskGroups from './TaskGroups';
 import TaskGroupDetails from './TaskGroupDetails';
@@ -10,7 +10,7 @@ import CreateNewTaskGroup from './CreateNewTaskGroup';
 jest.mock('../../../../utils/config', () => ({ db: {}, auth: { currentUser: { uid: 'owner' } } }));
 jest.mock('../../../../context/AuthContext', () => ({ Context: require('react').createContext({}) }));
 jest.mock('../../../../hooks/useCompanyPermissions', () => () => ({ can: () => true, requirePermission: () => true }));
-jest.mock('react-hot-toast', () => ({ __esModule: true, default: Object.assign(jest.fn(), { success: jest.fn(), dismiss: jest.fn() }) }));
+jest.mock('react-hot-toast', () => ({ __esModule: true, default: Object.assign(jest.fn(), { success: jest.fn(), dismiss: jest.fn(), error: jest.fn() }) }));
 jest.mock('react-select', () => props => <select aria-label="Task type" onChange={event => props.onChange(props.options.find(option => option.value === event.target.value))}>
   <option value="">Choose</option>{props.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
 </select>);
@@ -18,6 +18,7 @@ jest.mock('firebase/firestore', () => ({
   collection: jest.fn((...parts) => parts.filter(part => typeof part === 'string').join('/')),
   doc: jest.fn((...parts) => parts.filter(part => typeof part === 'string').join('/')),
   query: jest.fn(ref => ref), getDoc: jest.fn(), getDocs: jest.fn(), setDoc: jest.fn(), updateDoc: jest.fn(), deleteDoc: jest.fn(), serverTimestamp: () => 'SERVER_TIME',
+  writeBatch: jest.fn(),
 }));
 const base = 'companies/company/settings/taskGroup/taskGroup';
 const snapshot = (id, data) => ({ id, exists: () => true, data: () => data });
@@ -32,6 +33,7 @@ beforeEach(() => {
       : path.endsWith('/taskItems') ? [snapshot('brush', { name: 'Brush', type: 'Clean', contractedRate: 0, estimatedTime: 5 })] : [];
     return { docs, forEach: callback => docs.forEach(callback) }; });
   setDoc.mockResolvedValue(); updateDoc.mockResolvedValue(); deleteDoc.mockResolvedValue();
+  writeBatch.mockImplementation(() => ({ set: setDoc, commit: async () => {} }));
 });
 const renderPage = (page, company = 'company') => render(<MemoryRouter initialEntries={['/groups/group']}><Context.Provider value={{ recentlySelectedCompany: company }}>
   <Routes><Route path="/groups/:taskGroupId" element={page} /><Route path="/company/taskGroups/details/:taskGroupId" element={<p>Saved group</p>} /></Routes>

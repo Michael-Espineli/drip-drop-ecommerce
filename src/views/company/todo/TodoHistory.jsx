@@ -1,13 +1,11 @@
 import { displayReferenceValue } from '../../../utils/displayReferences';
 import { listenCompanyTodos } from "../../../utils/companyTodoAccess";
 import React, { useContext, useEffect, useMemo, useState } from "react";
-import toast from "react-hot-toast";
 import { FaArrowLeft, FaCheckCircle, FaSearch, FaUserCheck, FaUsers } from "react-icons/fa";
 import { MdHistory, MdOutlineSchedule } from "react-icons/md";
 import { Link, useSearchParams } from "react-router-dom";
 import { Context } from "../../../context/AuthContext";
 import { db } from "../../../utils/config";
-import { TODO_ALL_BOARDS_PERMISSION_ID } from "../../../utils/companyPermissions";
 import {
   TODO_DONE_BOARD_LOOKBACK_DAYS,
   TODO_PRIORITY_LABELS,
@@ -19,6 +17,7 @@ import {
   normalizeTodoHistoryDateRange,
   toDate,
   toMillis,
+  todoAssignedByUser,
   todoBoardVisibleToUser,
   todoCompletedInDateRange,
   todoCompletionDate,
@@ -29,7 +28,7 @@ import { normalizeTodoBoard } from "./todoCreation";
 
 const BOARD_FILTER_MINE = "mine";
 const BOARD_FILTER_ALL = "all";
-const BOARD_FILTER_UNASSIGNED = "unassigned";
+const BOARD_FILTER_ASSIGNED_BY = "assigned-by";
 
 const compact = (values) => values.map((value) => String(value || "").trim()).filter(Boolean);
 
@@ -102,9 +101,6 @@ const TodoHistory = () => {
     user,
     dataBaseUser,
     companyUserAccess,
-    companyRoleLoading,
-    companyRoleLoaded,
-    hasCompanyPermission,
   } = useContext(Context);
   const [searchParams, setSearchParams] = useSearchParams();
   const [todoItems, setTodoItems] = useState([]);
@@ -126,8 +122,6 @@ const TodoHistory = () => {
     }
   }, [dateRange.endInput, dateRange.startInput, endParam, setSearchParams, startParam]);
 
-  const canViewAllTodoBoards = companyRoleLoaded && !companyRoleLoading && hasCompanyPermission(TODO_ALL_BOARDS_PERMISSION_ID);
-
   useEffect(() => {
     setSelectedBoardId(BOARD_FILTER_MINE);
     setTodoItems([]);
@@ -148,12 +142,11 @@ const TodoHistory = () => {
       db, companyId: recentlySelectedCompany, userId: user?.uid,
       companyUserId: companyUserAccess?.companyUserId,
       companyUserDocId: companyUserAccess?.companyUserDocId,
-      includeAll: canViewAllTodoBoards,
       onTodos: docs => { setTodoItems(docs.map(normalizeTodo).filter(todo => todo.status === TODO_STATUS.done)); setLoading(false); },
       onBoards: docs => setTodoBoards(docs.map(normalizeTodoBoard).sort((a, b) => a.name.localeCompare(b.name))),
       onError: error => { console.error("Todo access failed", error); setLoading(false); },
     });
-  }, [recentlySelectedCompany, user?.uid, companyUserAccess?.companyUserId, companyUserAccess?.companyUserDocId, canViewAllTodoBoards]);
+  }, [recentlySelectedCompany, user?.uid, companyUserAccess?.companyUserId, companyUserAccess?.companyUserDocId]);
 
   const currentTodoUserIds = useMemo(() => todoUserIdSet([
     user?.uid,
@@ -178,23 +171,17 @@ const TodoHistory = () => {
   ]);
 
   const visibleTodoBoards = useMemo(() => (
-    canViewAllTodoBoards
-      ? todoBoards
-      : todoBoards.filter((board) => todoBoardVisibleToUser(board, currentTodoUserIds))
-  ), [canViewAllTodoBoards, currentTodoUserIds, todoBoards]);
+    todoBoards.filter((board) => todoBoardVisibleToUser(board, currentTodoUserIds))
+  ), [currentTodoUserIds, todoBoards]);
 
   const visibleTodoBoardIds = useMemo(() => (
     new Set(visibleTodoBoards.map((board) => board.id))
   ), [visibleTodoBoards]);
 
-  const visibleTodoItems = useMemo(() => (
-    canViewAllTodoBoards
-      ? todoItems
-      : todoItems.filter((todo) => (
-        todoIsMine(todo, currentTodoUserIds) ||
-        visibleTodoBoardIds.has(todoBoardId(todo))
-      ))
-  ), [canViewAllTodoBoards, currentTodoUserIds, todoItems, visibleTodoBoardIds]);
+  const visibleTodoItems = useMemo(() => todoItems.filter((todo) => (
+    todoIsMine(todo, currentTodoUserIds) || todoAssignedByUser(todo, user?.uid) ||
+    (todo.boardShared === true && visibleTodoBoardIds.has(todoBoardId(todo)))
+  )), [currentTodoUserIds, todoItems, user?.uid, visibleTodoBoardIds]);
 
   const boardById = useMemo(() => (
     new Map(visibleTodoBoards.map((board) => [board.id, board]))
@@ -205,7 +192,7 @@ const TodoHistory = () => {
       !loading &&
       selectedBoardId !== BOARD_FILTER_MINE &&
       selectedBoardId !== BOARD_FILTER_ALL &&
-      selectedBoardId !== BOARD_FILTER_UNASSIGNED &&
+      selectedBoardId !== BOARD_FILTER_ASSIGNED_BY &&
       !visibleTodoBoards.some((board) => board.id === selectedBoardId)
     ) {
       setSelectedBoardId(BOARD_FILTER_MINE);
@@ -224,7 +211,8 @@ const TodoHistory = () => {
         const boardId = todoBoardId(todo);
         const matchesBoard = selectedBoardId === BOARD_FILTER_ALL ||
           (selectedBoardId === BOARD_FILTER_MINE && todoIsMine(todo, currentTodoUserIds)) ||
-          (selectedBoardId === BOARD_FILTER_UNASSIGNED ? !boardId : boardId === selectedBoardId);
+          (selectedBoardId === BOARD_FILTER_ASSIGNED_BY && todoAssignedByUser(todo, user?.uid) && !todoIsMine(todo, currentTodoUserIds)) ||
+          (todo.boardShared === true && boardId === selectedBoardId);
 
         if (!matchesBoard) return false;
         if (!search) return true;
@@ -246,7 +234,7 @@ const TodoHistory = () => {
 
         return toMillis(right.updatedAt || right.createdAt) - toMillis(left.updatedAt || left.createdAt);
       });
-  }, [boardById, currentTodoUserIds, dateScopedTodos, searchTerm, selectedBoardId]);
+  }, [boardById, currentTodoUserIds, dateScopedTodos, searchTerm, selectedBoardId, user?.uid]);
 
   const stats = useMemo(() => {
     const assignedUserIds = new Set(dateScopedTodos
@@ -271,9 +259,9 @@ const TodoHistory = () => {
 
   const boardOptions = [
     { id: BOARD_FILTER_MINE, label: "My Todos" },
+    { id: BOARD_FILTER_ASSIGNED_BY, label: "Assigned by Me" },
     ...visibleTodoBoards.map((board) => ({ id: board.id, label: board.name })),
-    { id: BOARD_FILTER_UNASSIGNED, label: "No board" },
-    { id: BOARD_FILTER_ALL, label: canViewAllTodoBoards ? "All Boards" : "Accessible Todos" },
+    { id: BOARD_FILTER_ALL, label: "Accessible Todos" },
   ];
 
   if (loading) {

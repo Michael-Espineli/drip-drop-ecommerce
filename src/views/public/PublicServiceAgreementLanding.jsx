@@ -112,7 +112,7 @@ const PublicServiceAgreementLanding = () => {
   const [responseNote, setResponseNote] = useState('');
   const [accepting, setAccepting] = useState(false);
   const [responding, setResponding] = useState('');
-  const { planOptions, selectedPlanOption, selectedPlanId, displayLineItems, displayTotalAmountCents, selectPlan } = useAgreementPlanSelection(agreement);
+  const { planOptions, selectedPlanOption, selectedPlanId, displayLineItems, displayTotalAmountCents, displayDiscountAmountCents, selectPlan } = useAgreementPlanSelection(agreement);
   const handlePlanSelection = (planId) => {
     selectPlan(planId);
     updateAcceptance({ acceptedTerms: false, acceptedPricing: false, acceptedAutopayNotice: false });
@@ -494,6 +494,7 @@ const PublicServiceAgreementLanding = () => {
                   formatCurrency={formatCurrency}
                   emptyMessage="No services or products were included."
                 />
+                {displayDiscountAmountCents > 0 && <p className="mt-3 text-right text-sm font-semibold">Discount {formatCurrency(-displayDiscountAmountCents)}</p>}
               </div>
             </section>
 

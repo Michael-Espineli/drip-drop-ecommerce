@@ -26,10 +26,10 @@ import {
 import toast from "react-hot-toast";
 import { FaBell, FaCheckCircle, FaEdit, FaExclamationTriangle, FaPlus, FaRegCircle, FaSave, FaSearch, FaTasks, FaTimes, FaUserCheck, FaUsers } from "react-icons/fa";
 import { MdArchive, MdHistory, MdOutlineSchedule } from "react-icons/md";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { db } from "../../../utils/config";
 import { Context } from "../../../context/AuthContext";
-import { TODO_ALL_BOARDS_PERMISSION_ID } from "../../../utils/companyPermissions";
+import { MANAGE_TODO_BOARDS_PERMISSION_ID } from "../../../utils/companyPermissions";
 import { salesCollectionNames } from "../../../utils/models/Sales";
 import { compareCompanyUsersByName, sortCompanyUsersByName } from "../../../utils/companyUsers";
 import {
@@ -46,6 +46,7 @@ import {
   formatShortDateTime,
   normalizeTodo,
   todoAssigneeIds,
+  todoAssignedByUser,
   todoBoardMemberIds,
   todoBoardVisibleToUser,
   todoCompletedInDateRange,
@@ -58,14 +59,13 @@ import {
 
 const filters = [
   { id: "open", label: "Open" },
-  { id: "mine", label: "Mine" },
   { id: "team", label: "Team" },
   { id: "done", label: "Done" },
 ];
 
 const BOARD_FILTER_MINE = "mine";
 const BOARD_FILTER_ALL = "all";
-const BOARD_FILTER_UNASSIGNED = "unassigned";
+const BOARD_FILTER_ASSIGNED_BY = "assigned-by";
 
 const boardColumns = [
   {
@@ -185,14 +185,14 @@ const makeId = (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36)
 
 const todoBoardId = (todo = {}) => String(todo.boardId || "").trim();
 
-const todoMatchesBoardFilter = (todo, selectedBoardId, userIds) => {
+const todoMatchesBoardFilter = (todo, selectedBoardId, userIds, userId) => {
   const boardId = todoBoardId(todo);
 
   if (selectedBoardId === BOARD_FILTER_ALL) return true;
   if (selectedBoardId === BOARD_FILTER_MINE) return todoIsMine(todo, userIds);
-  if (selectedBoardId === BOARD_FILTER_UNASSIGNED) return !boardId;
+  if (selectedBoardId === BOARD_FILTER_ASSIGNED_BY) return todoAssignedByUser(todo, userId) && !todoIsMine(todo, userIds);
 
-  return boardId === selectedBoardId;
+  return todo.boardShared === true && boardId === selectedBoardId;
 };
 
 const todoBoardName = (todo, boardById) => {
@@ -309,10 +309,9 @@ const TodoList = () => {
     dataBaseUser,
     companyUserAccess,
     name,
-    companyRoleLoading,
-    companyRoleLoaded,
     hasCompanyPermission,
   } = useContext(Context);
+  const [searchParams, setSearchParams] = useSearchParams();
   const [todoItems, setTodoItems] = useState([]);
   const [todoBoards, setTodoBoards] = useState([]);
   const [companyUsers, setCompanyUsers] = useState([]);
@@ -334,7 +333,8 @@ const TodoList = () => {
   const [relatedEntityLoading, setRelatedEntityLoading] = useState(false);
   const [relatedEntitySearch, setRelatedEntitySearch] = useState("");
 
-  const canViewAllTodoBoards = companyRoleLoaded && !companyRoleLoading && hasCompanyPermission(TODO_ALL_BOARDS_PERMISSION_ID);
+  const canManageBoards = hasCompanyPermission(MANAGE_TODO_BOARDS_PERMISSION_ID);
+  const canEditBoard = board => Boolean(board && (canManageBoards || board.createdByUserId === user?.uid));
 
   useEffect(() => {
     setSelectedBoardId(BOARD_FILTER_MINE);
@@ -368,7 +368,6 @@ const TodoList = () => {
       db, companyId: recentlySelectedCompany, userId: user?.uid,
       companyUserId: companyUserAccess?.companyUserId,
       companyUserDocId: companyUserAccess?.companyUserDocId,
-      includeAll: canViewAllTodoBoards,
       onTodos: docs => { setTodoItems(docs.map(normalizeTodo)); setLoading(false); },
       onBoards: docs => setTodoBoards(docs.map(normalizeTodoBoard).sort((a, b) => a.name.localeCompare(b.name))),
       onError: error => { console.error("Todo access failed", error); setLoading(false); },
@@ -391,7 +390,7 @@ const TodoList = () => {
       unsubscribeTodos();
       unsubscribeUsers();
     };
-  }, [recentlySelectedCompany, user?.uid, companyUserAccess?.companyUserId, companyUserAccess?.companyUserDocId, canViewAllTodoBoards, hasCompanyPermission]);
+  }, [recentlySelectedCompany, user?.uid, companyUserAccess?.companyUserId, companyUserAccess?.companyUserDocId, hasCompanyPermission]);
 
   useEffect(() => {
     if (!createTodoModalOpen) return undefined;
@@ -475,25 +474,18 @@ const TodoList = () => {
     user?.uid,
   ]);
 
-  const visibleTodoBoards = useMemo(() => {
-    const memberBoards = todoBoards.filter((board) => todoBoardVisibleToUser(board, currentTodoUserIds));
-    return canViewAllTodoBoards
-      ? [...memberBoards, ...todoBoards.filter((board) => !todoBoardVisibleToUser(board, currentTodoUserIds))]
-      : memberBoards;
-  }, [canViewAllTodoBoards, currentTodoUserIds, todoBoards]);
+  const visibleTodoBoards = useMemo(() => (
+    todoBoards.filter((board) => todoBoardVisibleToUser(board, currentTodoUserIds))
+  ), [currentTodoUserIds, todoBoards]);
 
   const visibleTodoBoardIds = useMemo(() => (
     new Set(visibleTodoBoards.map((board) => board.id))
   ), [visibleTodoBoards]);
 
-  const visibleTodoItems = useMemo(() => (
-    canViewAllTodoBoards
-      ? todoItems
-      : todoItems.filter((todo) => (
-        todoIsMine(todo, currentTodoUserIds) ||
-        visibleTodoBoardIds.has(todoBoardId(todo))
-      ))
-  ), [canViewAllTodoBoards, currentTodoUserIds, todoItems, visibleTodoBoardIds]);
+  const visibleTodoItems = useMemo(() => todoItems.filter((todo) => (
+    todoIsMine(todo, currentTodoUserIds) || todoAssignedByUser(todo, user?.uid) ||
+    (todo.boardShared === true && visibleTodoBoardIds.has(todoBoardId(todo)))
+  )), [currentTodoUserIds, todoItems, user?.uid, visibleTodoBoardIds]);
 
   const boardById = useMemo(() => (
     new Map(visibleTodoBoards.map((board) => [board.id, board]))
@@ -506,14 +498,14 @@ const TodoList = () => {
   ), [recentDoneRange.endInput, recentDoneRange.startInput]);
 
   const boardScopedTodos = useMemo(() => (
-    visibleTodoItems.filter((todo) => todoMatchesBoardFilter(todo, selectedBoardId, currentTodoUserIds))
-  ), [currentTodoUserIds, selectedBoardId, visibleTodoItems]);
+    visibleTodoItems.filter((todo) => todoMatchesBoardFilter(todo, selectedBoardId, currentTodoUserIds, user?.uid))
+  ), [currentTodoUserIds, selectedBoardId, user?.uid, visibleTodoItems]);
 
   const boardCounts = useMemo(() => {
     const counts = {
       all: 0,
       mine: 0,
-      unassigned: 0,
+      assignedBy: 0,
       byBoard: {},
     };
 
@@ -522,30 +514,43 @@ const TodoList = () => {
 
       counts.all += 1;
       if (todoIsMine(todo, currentTodoUserIds)) counts.mine += 1;
+      else if (todoAssignedByUser(todo, user?.uid)) counts.assignedBy += 1;
+      if (todo.boardShared !== true) return;
       const boardId = todoBoardId(todo);
-
-      if (!boardId) {
-        counts.unassigned += 1;
-        return;
-      }
 
       counts.byBoard[boardId] = (counts.byBoard[boardId] || 0) + 1;
     });
 
     return counts;
-  }, [currentTodoUserIds, visibleTodoItems]);
+  }, [currentTodoUserIds, user?.uid, visibleTodoItems]);
 
   const selectedTodo = useMemo(() => (
     visibleTodoItems.find((todo) => todo.id === selectedTodoId) || null
   ), [selectedTodoId, visibleTodoItems]);
+  const canEditAssignment = Boolean(selectedTodo?.boardShared || todoAssignedByUser(selectedTodo || {}, user?.uid));
   const detailsModalOpen = Boolean(selectedTodo && editForm);
+
+  const linkedTodoId = searchParams.get("todoId");
+  useEffect(() => {
+    if (!linkedTodoId) return;
+    const linkedTodo = visibleTodoItems.find(todo => todo.id === linkedTodoId);
+    if (!linkedTodo) return;
+
+    setSelectedTodoId(linkedTodo.id);
+    setEditForm(buildTodoEditForm(linkedTodo, currentTodoUserIds, companyUserOptions));
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      next.delete("todoId");
+      return next;
+    }, { replace: true });
+  }, [companyUserOptions, currentTodoUserIds, linkedTodoId, setSearchParams, visibleTodoItems]);
 
   useEffect(() => {
     if (
       !loading &&
       selectedBoardId !== BOARD_FILTER_MINE &&
       selectedBoardId !== BOARD_FILTER_ALL &&
-      selectedBoardId !== BOARD_FILTER_UNASSIGNED &&
+      selectedBoardId !== BOARD_FILTER_ASSIGNED_BY &&
       !visibleTodoBoards.some((board) => board.id === selectedBoardId)
     ) {
       setSelectedBoardId(BOARD_FILTER_MINE);
@@ -645,7 +650,6 @@ const TodoList = () => {
         if (filter === "open" && !todoIsOpen(todo)) return false;
         if (filter === "done" && !todoCompletedInDateRange(todo, recentDoneRange.startDate, recentDoneRange.endDate)) return false;
         if (filter === "team" && (todo.scope !== TODO_SCOPE.team || !todoIsOpen(todo))) return false;
-        if (filter === "mine" && (!todoIsMine(todo, currentTodoUserIds) || !todoIsOpen(todo))) return false;
 
         if (!search) return true;
 
@@ -660,14 +664,14 @@ const TodoList = () => {
         ].some((value) => String(value || "").toLowerCase().includes(search));
       })
       .sort(compareTodosByUrgency);
-  }, [boardById, boardScopedTodos, currentTodoUserIds, filter, recentDoneRange.endDate, recentDoneRange.startDate, searchTerm]);
+  }, [boardById, boardScopedTodos, filter, recentDoneRange.endDate, recentDoneRange.startDate, searchTerm]);
 
   const selectedBoardLabel = useMemo(() => {
     if (selectedBoardId === BOARD_FILTER_MINE) return "My Todos";
-    if (selectedBoardId === BOARD_FILTER_ALL) return canViewAllTodoBoards ? "All Boards" : "Accessible Todos";
-    if (selectedBoardId === BOARD_FILTER_UNASSIGNED) return "No board";
+    if (selectedBoardId === BOARD_FILTER_ALL) return "Accessible Todos";
+    if (selectedBoardId === BOARD_FILTER_ASSIGNED_BY) return "Assigned by Me";
     return boardById.get(selectedBoardId)?.name || "Board";
-  }, [boardById, canViewAllTodoBoards, selectedBoardId]);
+  }, [boardById, selectedBoardId]);
 
   const selectedEditableBoard = useMemo(() => {
     return boardById.get(selectedBoardId) || null;
@@ -693,13 +697,13 @@ const TodoList = () => {
   ), [form.relatedEntityId, relatedEntityOptions]);
 
   const openCreateTodoModal = () => {
-    setForm((current) => ({ ...current, boardId: selectedEditableBoard?.id || "" }));
+    setForm((current) => ({ ...current, boardId: selectedEditableBoard?.id || "", scope: selectedEditableBoard ? TODO_SCOPE.team : TODO_SCOPE.me }));
     setCreateTodoModalOpen(true);
   };
 
   const selectBoard = (boardId) => {
     setSelectedBoardId(boardId);
-    if (filter === "mine" || (filter === "team" && boardId === BOARD_FILTER_MINE)) setFilter("open");
+    if (filter === "team" && boardId !== BOARD_FILTER_ALL) setFilter("open");
   };
 
   const updateForm = (field, value) => {
@@ -751,11 +755,12 @@ const TodoList = () => {
 
   const openCreateBoardModal = () => {
     resetBoardForm();
+    if (user?.uid) setBoardForm({ ...emptyBoardForm(), memberUserIds: [user.uid] });
     setBoardModalOpen(true);
   };
 
   const startEditBoard = (board) => {
-    if (!board) return;
+    if (!canEditBoard(board)) return;
 
     const memberIds = new Set(todoBoardMemberIds(board));
     setEditingBoardId(board.id);
@@ -798,7 +803,7 @@ const TodoList = () => {
       id: boardId,
       companyId: recentlySelectedCompany,
       name: boardName,
-      memberUserIds: [...new Set([...selectedMembers.map(member => member.userId), ...previousIds("memberUserIds", "boardMemberUserIds")])],
+      memberUserIds: [...new Set([...(!editingBoardId ? [user.uid] : []), ...selectedMembers.map(member => member.userId), ...previousIds("memberUserIds", "boardMemberUserIds")])],
       memberCompanyUserDocIds: [...new Set([...selectedMembers.map(member => member.id), ...previousIds("memberCompanyUserDocIds", "boardMemberCompanyUserDocIds", "boardMemberCompanyUserIds")])],
       ...(editingBoardId ? { boardMemberUserIds: [], boardMemberCompanyUserDocIds: [], boardMemberCompanyUserIds: [] } : {}),
       memberNames: selectedMembers.map((member) => member.userName),
@@ -865,19 +870,27 @@ const TodoList = () => {
 
     const assignee = editForm.scope === TODO_SCOPE.me
       ? currentUserAssignee
-      : companyUserOptions.find((option) => option.userId === editForm.assignedToUserId);
-    if (editForm.scope === TODO_SCOPE.me && !assignee) {
+      : companyUserOptions.find((option) => option.userId === editForm.assignedToUserId) || (
+        selectedTodo.assignedToUserId && editForm.assignedToUserId === selectedTodo.assignedToUserId
+          ? {
+            id: selectedTodo.assignedToCompanyUserDocId || "",
+            userId: selectedTodo.assignedToUserId,
+            userName: selectedTodo.assignedToName || "",
+          }
+          : null
+      );
+    if (canEditAssignment && editForm.scope === TODO_SCOPE.me && !assignee) {
       toast.error("Sign in before assigning a todo to yourself.");
       return;
     }
-    if (editForm.scope === TODO_SCOPE.specific && !assignee) {
+    if (canEditAssignment && editForm.scope === TODO_SCOPE.specific && !assignee) {
       toast.error("Choose a team member for a specific task.");
       return;
     }
 
     const selectedBoard = editForm.boardId ? boardById.get(editForm.boardId) : null;
     const keepExistingBoard = Boolean(editForm.boardId && editForm.boardId === selectedTodo.boardId && !selectedBoard);
-    if (editForm.boardId && !selectedBoard && !keepExistingBoard) {
+    if (canEditAssignment && ((editForm.boardId && !selectedBoard && !keepExistingBoard) || (editForm.scope === TODO_SCOPE.team && !selectedBoard))) {
       toast.error("Choose a valid board.");
       return;
     }
@@ -891,8 +904,7 @@ const TodoList = () => {
     }
 
     const nextStatus = editForm.status || TODO_STATUS.open;
-    const nextScope = editForm.scope === TODO_SCOPE.me && selectedTodo.createdByUserId !== user?.uid
-      ? TODO_SCOPE.specific : editForm.scope;
+    const nextScope = editForm.scope;
 
     setSavingTodoEdit(true);
 
@@ -900,25 +912,26 @@ const TodoList = () => {
       await updateDoc(doc(db, "companies", recentlySelectedCompany, "todoItems", selectedTodo.id), {
         title,
         description: editForm.description.trim(),
-        ...(!keepExistingBoard ? {
+        ...(canEditAssignment && !keepExistingBoard ? {
           boardId: selectedBoard?.id || "",
-          boardName: selectedBoard?.name || "",
-          boardMemberUserIds: selectedBoard?.memberUserIds || [],
-          boardMemberCompanyUserDocIds: selectedBoard?.memberCompanyUserDocIds || [],
-          boardMemberNames: selectedBoard?.memberNames || [],
+          boardName: nextScope === TODO_SCOPE.team ? selectedBoard?.name || "" : "",
         } : {}),
         status: nextStatus,
-        scope: nextScope,
-        assignmentType: nextScope,
-        assignedToUserId: assignee?.userId || "",
-        assignedToCompanyUserDocId: assignee?.id || "",
-        ...(selectedTodo.assignedTechId !== undefined ? { assignedTechId: assignee?.userId || "" } : {}),
-        ...(selectedTodo.techId !== undefined ? { techId: assignee?.userId || "" } : {}),
-        assignedToName: assignee?.userName || "",
+        ...(canEditAssignment ? {
+          scope: nextScope,
+          assignmentType: nextScope,
+          boardShared: nextScope === TODO_SCOPE.team,
+          assignedByUserId: assignee ? user.uid : "",
+          assignedToUserId: assignee?.userId || "",
+          assignedToCompanyUserDocId: assignee?.id || "",
+          ...(selectedTodo.assignedTechId !== undefined ? { assignedTechId: assignee?.userId || "" } : {}),
+          ...(selectedTodo.techId !== undefined ? { techId: assignee?.userId || "" } : {}),
+          assignedToName: assignee?.userName || "",
+        } : {}),
         priority: editForm.priority,
         dueAt,
         reminderEnabled: Boolean(editForm.reminderEnabled),
-        reminderAt: editForm.reminderEnabled ? reminderAt : null,
+        reminderAt: editForm.reminderEnabled ? reminderAt || dueAt : null,
         completedAt: nextStatus === TODO_STATUS.done
           ? (selectedTodo.status === TODO_STATUS.done && selectedTodo.completedAt ? selectedTodo.completedAt : serverTimestamp())
           : null,
@@ -980,9 +993,8 @@ const TodoList = () => {
         : null;
 
     const todoId = makeId("todo");
-    const { todo, alert } = buildTodoCreation({
+    const todo = buildTodoCreation({
       todoId,
-      alertId: form.reminderEnabled ? makeId("alert") : "",
       companyId: recentlySelectedCompany,
       form,
       details,
@@ -994,10 +1006,7 @@ const TodoList = () => {
     setSaving(true);
 
     try {
-      const writes = [setDoc(doc(db, "companies", recentlySelectedCompany, "todoItems", todo.id), todo)];
-      if (alert) writes.push(setDoc(doc(db, "companies", recentlySelectedCompany, "alerts", alert.id), alert));
-
-      await Promise.all(writes);
+      await setDoc(doc(db, "companies", recentlySelectedCompany, "todoItems", todo.id), todo);
       setForm(emptyTodoForm());
       setRelatedEntitySearch("");
       setCreateTodoModalOpen(false);
@@ -1055,7 +1064,7 @@ const TodoList = () => {
             <button
               type="button"
               onClick={() => startEditBoard(selectedEditableBoard)}
-              disabled={!selectedEditableBoard}
+              disabled={!canEditBoard(selectedEditableBoard)}
               className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <FaEdit className="h-3.5 w-3.5" />
@@ -1340,6 +1349,7 @@ const TodoList = () => {
                         <button
                           type="button"
                           onClick={() => startEditBoard(board)}
+                          disabled={!canEditBoard(board)}
                           className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
                         >
                           <FaEdit className="h-3 w-3" />
@@ -1376,6 +1386,14 @@ const TodoList = () => {
                 >
                   My Todos ({boardCounts.mine})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => selectBoard(BOARD_FILTER_ASSIGNED_BY)}
+                  aria-pressed={selectedBoardId === BOARD_FILTER_ASSIGNED_BY}
+                  className={`rounded-md px-3 py-2 text-sm font-semibold transition ${selectedBoardId === BOARD_FILTER_ASSIGNED_BY ? "bg-blue-600 text-white shadow-sm" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
+                >
+                  Assigned by Me ({boardCounts.assignedBy})
+                </button>
                 {visibleTodoBoards.map((board) => (
                   <button
                     key={board.id}
@@ -1389,19 +1407,11 @@ const TodoList = () => {
                 ))}
                 <button
                   type="button"
-                  onClick={() => selectBoard(BOARD_FILTER_UNASSIGNED)}
-                  aria-pressed={selectedBoardId === BOARD_FILTER_UNASSIGNED}
-                  className={`rounded-md px-3 py-2 text-sm font-semibold transition ${selectedBoardId === BOARD_FILTER_UNASSIGNED ? "bg-blue-600 text-white shadow-sm" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
-                >
-                  No Board ({boardCounts.unassigned})
-                </button>
-                <button
-                  type="button"
                   onClick={() => selectBoard(BOARD_FILTER_ALL)}
                   aria-pressed={selectedBoardId === BOARD_FILTER_ALL}
                   className={`rounded-md px-3 py-2 text-sm font-semibold transition ${selectedBoardId === BOARD_FILTER_ALL ? "bg-blue-600 text-white shadow-sm" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
                 >
-                  {canViewAllTodoBoards ? "All Boards" : "Accessible Todos"} ({boardCounts.all})
+                  Accessible Todos ({boardCounts.all})
                 </button>
               </div>
             </section>
@@ -1427,7 +1437,7 @@ const TodoList = () => {
                   </div>
 
                   <div className="mt-4 flex flex-wrap gap-2">
-                    {filters.filter(item => selectedBoardId !== BOARD_FILTER_MINE || !["mine", "team"].includes(item.id)).map((item) => (
+                    {filters.filter(item => item.id !== "team" || selectedBoardId === BOARD_FILTER_ALL).map((item) => (
                       <button
                         key={item.id}
                         type="button"
@@ -1667,6 +1677,7 @@ const TodoList = () => {
                           <select
                             id="edit-todo-board"
                             value={editForm.boardId}
+                            disabled={!canEditAssignment}
                             onChange={(event) => updateEditForm("boardId", event.target.value)}
                             className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
                           >
@@ -1681,7 +1692,7 @@ const TodoList = () => {
                         </div>
                       </div>
 
-                      <div>
+                      {canEditAssignment && <div>
                         <p className="text-sm font-semibold text-slate-700">Assignment</p>
                         <div className="mt-2 grid grid-cols-3 gap-2 rounded-md bg-slate-100 p-1">
                           <button
@@ -1696,19 +1707,19 @@ const TodoList = () => {
                             onClick={() => updateEditForm("scope", TODO_SCOPE.team)}
                             className={`rounded-md px-3 py-2 text-sm font-semibold transition ${editForm.scope === TODO_SCOPE.team ? "bg-white text-slate-950 shadow-sm" : "text-slate-600 hover:text-slate-950"}`}
                           >
-                            Team
+                            Board members
                           </button>
                           <button
                             type="button"
                             onClick={() => updateEditForm("scope", TODO_SCOPE.specific)}
                             className={`rounded-md px-3 py-2 text-sm font-semibold transition ${editForm.scope === TODO_SCOPE.specific ? "bg-white text-slate-950 shadow-sm" : "text-slate-600 hover:text-slate-950"}`}
                           >
-                            Specific
+                            Specific person
                           </button>
                         </div>
-                      </div>
+                      </div>}
 
-                      {editForm.scope === TODO_SCOPE.specific && (
+                      {canEditAssignment && editForm.scope === TODO_SCOPE.specific && (
                         <div>
                           <label className="text-sm font-semibold text-slate-700" htmlFor="edit-todo-assignee">Assignee</label>
                           <select

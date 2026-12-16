@@ -125,6 +125,70 @@ test('an explicitly empty saved plan clears editable drafts and old billing line
   assert.equal(db.records.has(`${jobPath}/laborLineItems/line-A`), false);
 });
 
+test('creating a blank draft and switching plans restores each separate service, product, visit and labor total', async () => {
+  const planAPath = `${jobPath}/plans/plan-A`;
+  const productA = { id: 'part-A', jobId: 'job-1', plannedTotalPriceCents: 2500, status: 'Need to Purchase' };
+  const productB = { id: 'part-B', jobId: 'job-1', plannedTotalPriceCents: 5000, status: 'Need to Purchase' };
+  const actualProduct = { id: 'used-part', jobId: 'job-1', materialUsageOnly: true, status: 'Installed' };
+  db.set(planAPath, {
+    ...empty(), id: 'plan-A', isActivePlan: true, status: 'Draft', totalAmountCents: 11500,
+    subtotalAmountCents: 12500, discountAmountCents: 1000, laborCostCents: 3000,
+    tasks: [{ id: 'task-A' }], plannedServiceStops: [{ id: 'visit-A', taskIds: ['task-A'] }],
+    laborLineItems: [{ id: 'line-A', totalPriceCents: 10000, internalCostCents: 3000, plannedServiceStopIds: ['visit-A'] }],
+    shoppingItems: [productA],
+  });
+  db.set('companies/company-1/shoppingList/part-A', productA);
+  db.set('companies/company-1/shoppingList/used-part', actualProduct);
+  db.set(jobPath, { ...db.records.get(jobPath), estimateDiscountCents: 1000, estimateLineItems: [{ id: 'line-A' }] });
+  db.set(planPath, { ...empty(), id: 'plan-B', totalAmountCents: 0, laborCostCents: 0 });
+
+  await applyPlan();
+  const blank = db.records.get(jobPath);
+  assert.equal(blank.activePlanId, 'plan-B');
+  for (const field of ['rate', 'laborCost', 'estimateSubtotalCents', 'estimateDiscountCents', 'estimateTotalCents', 'materialCount']) {
+    assert.equal(blank[field], 0, field);
+  }
+  assert.deepEqual(blank.laborLineItems, []);
+  assert.deepEqual(blank.estimateLineItems, []);
+  assert.equal(db.records.has('companies/company-1/shoppingList/part-A'), false);
+  assert.deepEqual(db.records.get('companies/company-1/shoppingList/used-part'), actualProduct);
+
+  db.set(planPath, {
+    ...planB(), totalAmountCents: 23000, subtotalAmountCents: 25000, discountAmountCents: 2000, laborCostCents: 4500,
+    plannedServiceStops: [{ id: 'visit-B', taskIds: ['task-B'] }], shoppingItems: [productB],
+  });
+  await applyPlan({ planId: 'plan-A' });
+  assert.equal(db.records.get(jobPath).laborCost, 3000);
+  assert.equal(db.records.get(jobPath).rate, 11500);
+  assert.deepEqual(db.records.get(jobPath).laborLineItems.map((line) => line.id), ['line-A']);
+  assert.deepEqual(db.records.get(jobPath).laborLineItems[0].plannedServiceStopIds, ['visit-A']);
+  assert.equal(db.records.get('companies/company-1/shoppingList/part-A').planWorkspaceOnly, true);
+
+  await applyPlan();
+  const planBJob = db.records.get(jobPath);
+  assert.equal(planBJob.laborCost, 4500);
+  assert.equal(planBJob.rate, 23000);
+  assert.equal(planBJob.estimateDiscountCents, 2000);
+  assert.deepEqual(planBJob.laborLineItems.map((line) => line.id), ['line-B']);
+  assert.equal(db.records.has(`${jobPath}/tasks/task-A`), false);
+  assert.equal(db.records.has(`${jobPath}/plannedServiceStops/visit-A`), false);
+  assert.equal(db.records.has(`${jobPath}/plannedServiceStops/visit-B`), true);
+  assert.equal(db.records.get('companies/company-1/shoppingList/part-B').estimateAccepted, false);
+  assert.equal(db.records.get('companies/company-1/shoppingList/part-B').shoppingListActive, false);
+});
+
+test('loading a draft comparison keeps the accepted estimate totals on the job', async () => {
+  db.set(jobPath, { ...db.records.get(jobPath), billingStatus: 'Accepted', acceptedPlanId: 'plan-A', acceptedEstimateTotalCents: 10000 });
+  await applyPlan();
+  const job = db.records.get(jobPath);
+  assert.equal(job.activePlanId, 'plan-B');
+  assert.equal(job.acceptedPlanId, 'plan-A');
+  assert.equal(job.billingStatus, 'Accepted');
+  assert.equal(job.rate, 10000);
+  assert.equal(job.laborCost, 3000);
+  assert.deepEqual(job.laborLineItems.map((line) => line.id), ['line-B']);
+});
+
 test('new records do not inherit execution or purchase history from a saved snapshot', async () => {
   db.set(planPath, { ...planB(), tasks: [{ id: 'task-B', status: 'Finished', actualTime: 50, workerId: 'old-tech', serviceStopId: { id: 'old-stop' } }],
     shoppingItems: [{ id: 'part-B', status: 'Installed', purchasedItem: 'old-purchase', installedEquipmentId: 'old-pump', invoiced: true }] });
@@ -297,6 +361,19 @@ test('staff acceptance of a free option clears the previous estimate price and l
 });
 
 for (const callableName of ['acceptSalesServiceAgreement', 'acceptPublicSalesServiceAgreement']) {
+  test(`${callableName} carries the selected plan discount into the agreement and job`, async () => {
+    const plan = { ...planB(), subtotalAmountCents: 20000, discountAmountCents: 2500, totalAmountCents: 17500 };
+    db.set(planPath, plan);
+    seedAgreement();
+    db.set('salesAgreements/agreement-1', { planOptions: [{ ...plan, planId: 'plan-B' }] }, { merge: true });
+    await callables[callableName].run(acceptancePayload(), authContext);
+    const agreement = db.records.get('salesAgreements/agreement-1');
+    assert.equal(agreement.discountAmountCents, 2500);
+    assert.equal(agreement.acceptedSnapshot.discountAmountCents, 2500);
+    assert.equal(db.records.get(jobPath).acceptedEstimateDiscountCents, 2500);
+    assert.equal(db.records.get(jobPath).acceptedEstimateTotalCents, 17500);
+  });
+
   test(`${callableName} commits agreement, selected work, and B billing lines together`, async () => {
     seedAgreement();
     await callables[callableName].run(acceptancePayload(), authContext);

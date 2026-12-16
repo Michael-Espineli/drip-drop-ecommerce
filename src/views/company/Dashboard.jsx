@@ -27,7 +27,7 @@ import { MdConstruction, MdOutlineLocalOffer } from 'react-icons/md';
 import Chart from 'react-apexcharts';
 import { db } from "../../utils/config";
 import { Context } from "../../context/AuthContext";
-import { MESSAGES_PERMISSION_ID, TODO_ALL_BOARDS_PERMISSION_ID, TODO_LIST_PERMISSION_ID } from '../../utils/companyPermissions';
+import { MESSAGES_PERMISSION_ID, TODO_LIST_PERMISSION_ID } from '../../utils/companyPermissions';
 import { listenCompanyTodos } from '../../utils/companyTodoAccess';
 import { ACCOUNTING_MODE_FEATURE_FLAG_ID, CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from '../../utils/models/FeatureFlag';
 import { getCurrentCompanyUserIds } from '../../utils/companyUsers';
@@ -1451,7 +1451,6 @@ const Dashboard = () => {
         companyUserAccess?.companyUserId,
         companyUserAccess?.companyUserDocId,
     ]), [companyUserAccess, dataBaseUser, user]);
-    const canViewAllTodoBoards = hasCompanyPermission?.(TODO_ALL_BOARDS_PERMISSION_ID) ?? false;
     const currentUserTagAliases = useMemo(() => (
         buildCurrentUserTagAliases({ user, dataBaseUser, companyUserAccess })
     ), [companyUserAccess, dataBaseUser, user]);
@@ -1551,11 +1550,10 @@ const Dashboard = () => {
             db, companyId: recentlySelectedCompany, userId: user.uid,
             companyUserId: companyUserAccess?.companyUserId,
             companyUserDocId: companyUserAccess?.companyUserDocId,
-            includeAll: canViewAllTodoBoards,
             onTodos: docs => setTodoItems(docs.map(normalizeTodo)),
             onError: error => console.error("Error loading dashboard todo items:", error),
         });
-    }, [canViewAllTodoBoards, companyUserAccess?.companyUserDocId, companyUserAccess?.companyUserId, recentlySelectedCompany, todoListEnabled, user?.uid]);
+    }, [companyUserAccess?.companyUserDocId, companyUserAccess?.companyUserId, recentlySelectedCompany, todoListEnabled, user?.uid]);
 
     useEffect(() => {
         if (!recentlySelectedCompany || !featureFlagsLoaded) {

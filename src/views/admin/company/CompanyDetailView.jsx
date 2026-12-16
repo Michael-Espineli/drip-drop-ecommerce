@@ -1,601 +1,419 @@
-import { userFacingErrorMessage } from '../../../utils/permissionErrors';
-import React, { useState, useEffect, useContext } from "react";
+import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import {
-  query,
-  collection,
-  getDocs,
-  doc,
-  getDoc,
-} from "firebase/firestore";
-import { db, functions } from "../../../utils/config";
+import { collection, doc, getDoc, getDocs, limit, orderBy, query, startAfter } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
-import { Company } from "../../../utils/models/Company";
-import { FaStar, FaStarHalfAlt, FaRegStar } from "react-icons/fa";
 import { format } from "date-fns/format";
-import { Context } from "../../../context/AuthContext";
+import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
+import { ArrowLeftIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
+import { Context } from "../../../context/AuthContext";
 import { getCallableAuthPayload } from "../../../utils/callableAuth";
 import { getCompanyServiceLabels } from "../../../utils/companyServices";
+import { db, functions } from "../../../utils/config";
+import { Company } from "../../../utils/models/Company";
+import { userFacingErrorMessage } from "../../../utils/permissionErrors";
 import CompanyBillingReset from "./CompanyBillingReset";
+import CompanyEmailConnections from "./CompanyEmailConnections";
 import CustomerLimitOverride from "./CustomerLimitOverride";
 
-const CompanyDetailView = () => {
-  const ADMIN_YELLOW = "#efb12f";
+const panel = "min-w-0 rounded-xl border border-slate-800/60 bg-slate-950 p-4 sm:p-5";
+const sectionTitle = "text-lg font-bold text-[#efb12f]";
+const fieldLabel = "text-sm font-semibold text-slate-200";
+const field = "w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-[#efb12f]/60 focus:outline-none focus:ring-2 focus:ring-[#efb12f]/20";
+const primaryButton = "inline-flex items-center justify-center rounded-md bg-[#efb12f] px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-[#efb12f]/90 disabled:cursor-not-allowed disabled:opacity-60";
+const secondaryButton = "rounded-md border border-[#efb12f]/30 bg-[#efb12f]/10 px-3 py-2 text-sm font-semibold text-[#efb12f] hover:bg-[#efb12f]/15 disabled:cursor-not-allowed disabled:opacity-60";
+const textLink = "text-[#efb12f] underline underline-offset-4 hover:text-amber-200";
+const activityPageSize = 5;
 
-  const { user, name } = useContext(Context);
-  const { companyId } = useParams();
+function activityDate(value) {
+  const date = value?.toDate?.() ?? (value ? new Date(value) : null);
+  return date && Number.isFinite(date.getTime()) ? date : null;
+}
 
-  const [company, setCompany] = useState({
-    id: "",
-    companyId: "",
-    companyName: "",
-    services: [],
-    serviceZipCodes: [],
-    dateCreated: "",
-    description: "",
-    duration: "",
+async function loadActivity(companyId, collectionName, cursor) {
+  const ref = collection(db, "companies", companyId, collectionName);
+  const constraints = [orderBy("date", "desc")];
+  if (cursor) constraints.push(startAfter(cursor));
+  const { docs } = await getDocs(query(ref, ...constraints, limit(activityPageSize)));
+  const entries = docs.map((record) => {
+    const data = record.data();
+    return {
+      ...data,
+      id: record.id || data.id,
+      date: activityDate(data.date),
+      dateResolved: activityDate(data.dateResolved),
+    };
   });
+  return { entries, cursor: docs.length === activityPageSize ? docs[docs.length - 1] : null };
+}
 
-  const [notesList, setNotesList] = useState([]);
-  const [historyList, setHistoryList] = useState([]);
+function useCompanyActivity(companyId, collectionName, enabled) {
+  const [page, setPage] = useState({ entries: null, cursor: null, loading: false, failedRequest: null });
+  const requestVersion = useRef(0);
+
+  const fetchPage = useCallback(async (cursor = null) => {
+    const version = ++requestVersion.current;
+    setPage((current) => ({ ...current, loading: true, failedRequest: null }));
+    try {
+      const nextPage = await loadActivity(companyId, collectionName, cursor);
+      if (version === requestVersion.current) {
+        setPage((current) => ({
+          entries: cursor ? [...current.entries, ...nextPage.entries] : nextPage.entries,
+          cursor: nextPage.cursor,
+          loading: false,
+          failedRequest: null,
+        }));
+      }
+    } catch {
+      if (version === requestVersion.current) {
+        setPage((current) => ({ ...current, loading: false, failedRequest: { cursor } }));
+      }
+    }
+  }, [companyId, collectionName]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    fetchPage();
+    return () => { requestVersion.current += 1; };
+  }, [enabled, fetchPage]);
+
+  return { ...page, fetchPage };
+}
+
+function TagList({ values, accent = false }) {
+  const tags = Array.isArray(values) ? [...new Set(values)] : [];
+  if (!tags.length) return null;
+
+  return (
+    <ul className="flex flex-wrap gap-2">
+      {tags.map((tag) => (
+        <li key={tag} className={`max-w-full break-words rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${
+          accent ? "bg-[#efb12f]/10 text-[#efb12f] ring-[#efb12f]/25" : "bg-slate-900/70 text-slate-200 ring-slate-700"
+        }`}>
+          {tag}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function CompanyField({ label, children }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs font-semibold uppercase tracking-wide text-slate-400">{label}</dt>
+      <dd className="mt-1 break-words text-sm text-slate-100">{children || <span className="text-slate-400">None on file</span>}</dd>
+    </div>
+  );
+}
+
+function ActivityList({ activity, emptyMessage, label, olderLabel }) {
+  const { entries, cursor, loading, failedRequest, fetchPage } = activity;
+  if (!entries && !failedRequest) return <p role="status" className="text-sm text-slate-400">Loading {label}…</p>;
+
+  return (
+    <div className="space-y-3">
+      {entries?.length ? (
+        <ul aria-label={label} className="divide-y divide-slate-800/60">
+          {entries.map((entry) => (
+            <li key={entry.id} className="space-y-2 py-4 first:pt-0 last:pb-0">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-slate-400">
+                {entry.updaterName && <span className="break-words font-semibold text-slate-200">{entry.updaterName}</span>}
+                {entry.date && <time dateTime={entry.date.toISOString()}>{format(entry.date, "MMM d, yyyy · h:mm a")}</time>}
+              </div>
+              <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-200">{entry.description}</p>
+              {entry.needsResolution && (
+                <p className={`text-xs font-medium ${entry.resolved ? "text-slate-400" : "text-[#efb12f]"}`}>
+                  {entry.resolved
+                    ? ["Resolved", entry.resolverName && `by ${entry.resolverName}`, entry.dateResolved && `on ${format(entry.dateResolved, "MMM d, yyyy")}`].filter(Boolean).join(" ")
+                    : "Needs Resolution"}
+                </p>
+              )}
+              <TagList values={entry.tags} accent />
+            </li>
+          ))}
+        </ul>
+      ) : !failedRequest && <p className="text-sm text-slate-400">{emptyMessage}</p>}
+      {failedRequest && <p role="alert" className="text-sm text-red-300">Could not load {label}.</p>}
+      {failedRequest ? (
+        <button type="button" className={`${textLink} text-sm font-semibold`} onClick={() => fetchPage(failedRequest.cursor)}>Try again</button>
+      ) : cursor && (
+        <button type="button" className={`${textLink} text-sm font-semibold disabled:opacity-60`} onClick={() => fetchPage(cursor)} disabled={loading}>
+          {loading ? "Loading…" : olderLabel}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function CompanyProfile({ companyId }) {
+  const { user, name } = useContext(Context);
+  const [company, setCompany] = useState(null);
+  const [profileError, setProfileError] = useState("");
+  const adminNotes = useCompanyActivity(companyId, "adminNotes", Boolean(company));
+  const history = useCompanyActivity(companyId, "companyHistory", Boolean(company));
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [notes, setNotes] = useState("");
   const [tag, setTag] = useState("");
   const [tagList, setTagList] = useState([]);
   const [needsResolved, setNeedsResolved] = useState(false);
+  const [isSavingNote, setIsSavingNote] = useState(false);
+  const [noteError, setNoteError] = useState("");
   const [isSavingCompanyFlags, setIsSavingCompanyFlags] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    const fetchCompany = async () => {
+    async function fetchCompany() {
       try {
-        const docRef = doc(db, "companies", companyId);
-        const docSnap = await getDoc(docRef);
+        const snapshot = await getDoc(doc(db, "companies", companyId));
         if (cancelled) return;
-
-        if (!docSnap.exists()) {
-          console.log("No such document!");
+        if (!snapshot.exists()) {
+          setProfileError("Company could not be found.");
           return;
         }
-
-        const itemData = Company.fromFirestore(docSnap);
-        setCompany({ ...itemData, customerLimitOverride: docSnap.data().customerLimitOverride });
-
-        // Admin Notes
-        const adminNotesQuery = query(collection(db, "companies", companyId, "adminNotes"));
-        const notesQuerySnapshot = await getDocs(adminNotesQuery);
-        if (cancelled) return;
-
-        const nextNotes = [];
-        notesQuerySnapshot.forEach((d) => {
-          const notesData = d.data();
-
-          const date = notesData?.date?.toDate?.() ? notesData.date.toDate() : new Date();
-          const formattedDate = format(date, "MMMM d, yyyy HH:mm:ss");
-
-          const dateResolved = notesData?.dateResolved?.toDate?.()
-            ? notesData.dateResolved.toDate()
-            : new Date();
-          const formattedResolvedDate = format(dateResolved, "MMMM d, yyyy HH:mm:ss");
-
-          nextNotes.push({
-            id: notesData.id,
-            updaterId: notesData.ownerId,
-            updaterName: notesData.updaterName,
-            date: notesData.date,
-            description: notesData.description,
-            tags: notesData.tags,
-            needsResolution: notesData.needsResolution,
-            resolved: notesData.resolved,
-            resoloverId: notesData.resolverId,
-            resolverName: notesData.resolverName,
-            dateResolved: notesData.dateResolved,
-            formattedDate,
-            formattedResolvedDate,
-          });
-        });
-        setNotesList(nextNotes);
-
-        // Company History
-        const companyHistoryQuery = query(collection(db, "companies", companyId, "companyHistory"));
-        const historyQuerySnapshot = await getDocs(companyHistoryQuery);
-        if (cancelled) return;
-
-        const nextHistory = [];
-        historyQuerySnapshot.forEach((d) => {
-          const historyData = d.data();
-          const date = historyData?.date?.toDate?.() ? historyData.date.toDate() : new Date();
-          const formattedDate = format(date, "MMMM d, yyyy HH:mm:ss");
-
-          nextHistory.push({
-            id: historyData.id,
-            updaterId: historyData.ownerId,
-            updaterName: historyData.updaterName,
-            date: historyData.date,
-            description: historyData.description,
-            tags: historyData.tags,
-            formattedDate,
-          });
-        });
-        setHistoryList(nextHistory);
-      } catch (e) {
-        console.log("Error on initial Load");
-        console.log(e);
+        setCompany({ ...Company.fromFirestore(snapshot), customerLimitOverride: snapshot.data().customerLimitOverride });
+      } catch (error) {
+        if (!cancelled) setProfileError(userFacingErrorMessage(error, "Could not load the company profile."));
       }
-    };
+    }
 
     fetchCompany();
     return () => { cancelled = true; };
   }, [companyId]);
 
-  async function updateNotes(e) {
-    e.preventDefault();
-    setNotes(e.target.value);
+  function addTag() {
+    const value = tag.trim();
+    if (value) setTagList((current) => current.includes(value) ? current : [...current, value]);
+    setTag("");
   }
 
-  async function updateTagList(e) {
-    e.preventDefault();
-    if (!tagList.includes(tag)) {
-      if (tag !== "") {
-        setTagList((prev) => [...prev, tag]);
-        setTag("");
-      }
-    } else {
-      setTag("");
-    }
-  }
+  async function submitNewNote(event) {
+    event.preventDefault();
+    if (!user?.uid || !notes.trim() || isSavingNote) return;
 
-  async function updateResolved(e) {
-    e.preventDefault();
-    // checkbox: checked means true
-    setNeedsResolved(!!e.target.checked);
-  }
-
-  async function submitNewNotes(e) {
-    e.preventDefault();
-
-    const createCompanyAdminNotes = httpsCallable(functions, "createCompanyAdminNotes");
-    const data = {
-      updaterId: user.uid,
-      updaterName: name,
-      companyId: companyId,
-      description: notes,
-      tags: tagList,
-      needsResolution: needsResolved,
-      resolved: false,
-      resoloverId: "",
-      resolverName: "",
-      dateResolved: new Date(),
-    };
-
-    createCompanyAdminNotes(data)
-      .then((result) => result.data)
-      .then(async () => {
-        const adminNotesQuery = query(collection(db, "companies", companyId, "adminNotes"));
-        const notesQuerySnapshot = await getDocs(adminNotesQuery);
-
-        const nextNotes = [];
-        notesQuerySnapshot.forEach((d) => {
-          const notesData = d.data();
-
-          const date = notesData?.date?.toDate?.() ? notesData.date.toDate() : new Date();
-          const formattedDate = format(date, "MMMM d, yyyy HH:mm:ss");
-
-          const dateResolved = notesData?.dateResolved?.toDate?.()
-            ? notesData.dateResolved.toDate()
-            : new Date();
-          const formattedResolvedDate = format(dateResolved, "MMMM d, yyyy HH:mm:ss");
-
-          nextNotes.push({
-            id: notesData.id,
-            updaterId: notesData.ownerId,
-            updaterName: notesData.updaterName,
-            date: notesData.date,
-            description: notesData.description,
-            tags: notesData.tags,
-            needsResolution: notesData.needsResolution,
-            resolved: notesData.resolved,
-            resoloverId: notesData.resolverId,
-            resolverName: notesData.resolverName,
-            dateResolved: notesData.dateResolved,
-            formattedDate,
-            formattedResolvedDate,
-          });
-        });
-
-        setNotesList(nextNotes);
-        setNotes("");
-        setTag("");
-        setTagList([]);
-        setNeedsResolved(false);
-      })
-      .catch((error) => {
-        console.error(error);
+    setIsSavingNote(true);
+    setNoteError("");
+    try {
+      const authPayload = await getCallableAuthPayload();
+      const { data: result } = await httpsCallable(functions, "createCompanyAdminNotes")({
+        data: {
+          ...authPayload,
+          updaterId: user.uid,
+          updaterName: name || "",
+          companyId,
+          description: notes,
+          tags: tagList,
+          needsResolution: needsResolved,
+          resolved: false,
+          resoloverId: "",
+          resolverName: "",
+          dateResolved: new Date(),
+        },
       });
+      if (result?.status !== 200) throw new Error(result?.error || "Could not save the note.");
+
+      setNotes("");
+      setTag("");
+      setTagList([]);
+      setNeedsResolved(false);
+      toast.success("Admin note added.");
+      await adminNotes.fetchPage();
+    } catch (error) {
+      setNoteError(userFacingErrorMessage(error, "Could not save the note."));
+    } finally {
+      setIsSavingNote(false);
+    }
   }
 
   async function updateCompanyAdminFlags(fields, successMessage) {
     setIsSavingCompanyFlags(true);
-
     try {
-      const updateCompanyAdminFlagsCallable = httpsCallable(functions, "updateCompanyAdminFlags");
       const authPayload = await getCallableAuthPayload();
-      const result = await updateCompanyAdminFlagsCallable({
-        companyId,
-        ...fields,
-        ...authPayload,
-      });
-
+      const result = await httpsCallable(functions, "updateCompanyAdminFlags")({ companyId, ...fields, ...authPayload });
       const updatedFields = result.data?.company || fields;
-      setCompany((current) => current.id !== companyId ? current : ({
+      setCompany((current) => ({
         ...current,
         ...updatedFields,
-        lastVerified: updatedFields.lastVerified?.toDate?.()
-          ? updatedFields.lastVerified.toDate()
-          : current.lastVerified,
+        lastVerified: activityDate(updatedFields.lastVerified) || current.lastVerified,
       }));
       toast.success(successMessage);
     } catch (error) {
-      console.error("Failed to update company admin flags:", error);
-      toast.error(userFacingErrorMessage(error, error.message || "Failed to update company."));
+      toast.error(userFacingErrorMessage(error, "Could not update the company."));
     } finally {
       setIsSavingCompanyFlags(false);
     }
   }
 
-  async function verifyCompany(e) {
-    e.preventDefault();
-    await updateCompanyAdminFlags({ verified: true }, "Company verified.");
-  }
-
-  async function updateHideFromBrowse(e) {
-    const hideFromBrowse = e.target.checked;
-    await updateCompanyAdminFlags(
-      { hideFromBrowse },
-      hideFromBrowse ? "Company hidden from browse pages." : "Company visible on browse pages."
-    );
-  }
-
-  // --- Theme helpers ---
-  const pageWrap = "px-2 md:px-7 py-5 bg-slate-900 min-h-screen";
-  const panel =
-    "bg-slate-950 text-slate-100 border border-slate-800/60 rounded-xl shadow-2xl";
-  const panelInner = "p-4";
-  const title = "font-extrabold text-xl tracking-tight";
-  const sectionTitle = "font-bold text-sm uppercase tracking-wider text-slate-400";
-  const label = "text-slate-400 font-semibold";
-  const text = "text-slate-200";
-  const link =
-    "underline underline-offset-4 hover:opacity-90";
-  const input =
-    `w-full px-3 py-2 rounded-md bg-slate-900/70 border border-slate-800/60 text-slate-100 placeholder:text-slate-500 ` +
-    `focus:outline-none focus:ring-2 focus:ring-[#efb12f]/30`;
-  const btnPrimary =
-    `w-full px-4 py-2 rounded-md font-semibold bg-[#efb12f] text-slate-950 hover:bg-[#efb12f]/90 transition`;
-  const btnAccent =
-    `w-full px-4 py-2 rounded-md font-semibold bg-[#efb12f]/10 text-[#efb12f] ring-1 ring-[#efb12f]/30 hover:bg-[#efb12f]/15 transition`;
+  const verification = company?.needToVerify ? "Verification pending" : company?.verified ? "Verified" : "Unverified";
+  const serviceLabels = getCompanyServiceLabels(company?.services);
 
   return (
-    <div className={pageWrap}>
-      <div className="w-full flex flex-wrap mt-4 gap-4">
-        {/* Left Column */}
-        <div className="w-full lg:w-1/2 lg:pr-3">
-          <div className={`${panel} ${panelInner}`}>
-            <h1 className={title} style={{ color: ADMIN_YELLOW }}>
-              Company Info
-            </h1>
-
-            <div className="mt-3 space-y-2 text-sm">
-              <div className={text}>
-                <span className={label}>Name:</span> {company.name}
-              </div>
-
-              <div className={text}>
-                <span className={label}>Verification:</span>{" "}
-                {company.needToVerify ? (
-                  <span className="ml-2 inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#efb12f]/15 text-[#efb12f] ring-1 ring-[#efb12f]/30">
-                    Pending
-                  </span>
-                ) : company.verified ? (
-                  <span
-                    className={`ml-2 inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#efb12f]/15 text-[#efb12f] ring-1 ring-[#efb12f]/30`}
-                  >
-                    Verified
-                  </span>
-                ) : (
-                  <span className="ml-2 inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-500/15 text-red-200 ring-1 ring-red-500/30">
-                    Unverified
-                  </span>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={(e) => verifyCompany(e)}
-                disabled={isSavingCompanyFlags || company.verified}
-                className="mt-1 rounded-md px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60"
-                style={{ backgroundColor: ADMIN_YELLOW, color: "#020617" }}
-              >
-                Verify
-              </button>
-
-              <label className="mt-3 flex items-center justify-between gap-4 rounded-lg border border-slate-800/60 bg-slate-900/40 p-3">
-                <span>
-                  <span className="block text-sm font-semibold text-slate-200">Hide From Browse</span>
-                  <span className="block text-xs text-slate-500">
-                    Hidden companies do not show on Browse Companies pages.
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={company.hideFromBrowse === true}
-                  onChange={(e) => updateHideFromBrowse(e)}
-                  disabled={isSavingCompanyFlags}
-                  className="h-5 w-5 rounded border-slate-700 bg-slate-900"
-                  style={{ accentColor: ADMIN_YELLOW }}
-                />
-              </label>
-
-              {company.id === companyId && (
-                <CustomerLimitOverride
-                  key={companyId}
-                  override={company.customerLimitOverride}
-                  saving={isSavingCompanyFlags}
-                  onSave={(customerLimitOverride) => updateCompanyAdminFlags(
-                    { customerLimitOverride }, "Customer limit override saved."
-                  )}
-                />
+    <div className="min-h-screen bg-slate-900 px-4 py-5 text-slate-100 sm:px-6 xl:px-8">
+      <div className="mx-auto max-w-screen-2xl space-y-5">
+        <header className={`${panel} sm:px-6`}>
+          <Link to="/admin/company" className="inline-flex items-center gap-2 text-sm font-medium text-slate-300 hover:text-[#efb12f]">
+            <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
+            Companies
+          </Link>
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
+            <div className="min-w-0">
+              <h1 className="break-words text-2xl font-bold tracking-tight text-[#efb12f] sm:text-3xl">
+                {company ? company.name || "Unnamed Company" : "Company Profile"}
+              </h1>
+              {company && (
+                <span className={`mt-3 inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${
+                  company.needToVerify || company.verified
+                    ? "bg-[#efb12f]/10 text-[#efb12f] ring-[#efb12f]/30"
+                    : "bg-red-500/15 text-red-200 ring-red-500/30"
+                }`}>{verification}</span>
               )}
-
-              <div className="flex items-center gap-2">
-                <span className={label}>Rating:</span>
-                <FaStar style={{ color: ADMIN_YELLOW }} />
-                <FaStar style={{ color: ADMIN_YELLOW }} />
-                <FaStar style={{ color: ADMIN_YELLOW }} />
-                <FaStarHalfAlt style={{ color: ADMIN_YELLOW }} />
-                <FaRegStar className="text-slate-500" />
-              </div>
-
-              <div className={text}>
-                <span className={label}>Phone:</span> {company.phoneNumber}
-              </div>
-              <div className={text}>
-                <span className={label}>Email:</span> {company.email}
-              </div>
-
-              <div className={text}>
-                <span className={label}>Website:</span>{" "}
-                {company.websiteURL ? (
-                  <a
-                    href={company.websiteURL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={link}
-                    style={{ color: ADMIN_YELLOW }}
-                  >
-                    Visit
-                  </a>
-                ) : (
-                  <span className="text-slate-500">None</span>
-                )}
-              </div>
-
-              <div className={text}>
-                <span className={label}>Yelp:</span>{" "}
-                {company.yelpURL ? (
-                  <a
-                    href={company.yelpURL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={link}
-                    style={{ color: ADMIN_YELLOW }}
-                  >
-                    View
-                  </a>
-                ) : (
-                  <span className="text-slate-500">None</span>
-                )}
-              </div>
             </div>
+            {company && !company.verified && (
+              <button type="button" className={primaryButton} disabled={isSavingCompanyFlags}
+                onClick={() => updateCompanyAdminFlags({ verified: true }, "Company verified.")}>
+                Verify Company
+              </button>
+            )}
           </div>
+        </header>
 
-          {company.id === companyId && (
-            <div className={`${panel} ${panelInner} mt-4`}>
-              <CompanyBillingReset key={companyId} companyId={companyId} companyName={company.name} />
-            </div>
-          )}
+        {profileError && <p role="alert" className="text-sm text-red-300">{profileError}</p>}
+        {!company && !profileError && <p role="status" className="text-sm text-slate-300">Loading company profile…</p>}
 
-          <div className={`${panel} ${panelInner} mt-4`}>
-            <div className={sectionTitle}>Owner Information</div>
-            <div className="mt-2 text-sm text-slate-200">
-              <span className={label}>Owner Name:</span> {company.ownerName}
-            </div>
-          </div>
+        {company && (
+          <>
+            <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
+              <div className="min-w-0 space-y-5">
+                <section aria-labelledby="company-overview" className={panel}>
+                  <h2 id="company-overview" className={sectionTitle}>Company Overview</h2>
+                  <dl className="mt-4 grid gap-x-6 gap-y-4 sm:grid-cols-2">
+                    <CompanyField label="Owner">{company.ownerName}</CompanyField>
+                    <CompanyField label="Email">{company.email}</CompanyField>
+                    <CompanyField label="Phone">{company.phoneNumber}</CompanyField>
+                    {company.dateCreated && <CompanyField label="Joined">{format(company.dateCreated, "MMM d, yyyy")}</CompanyField>}
+                    <CompanyField label="Website">
+                      {company.websiteURL && <a className={textLink} href={company.websiteURL} target="_blank" rel="noreferrer">Visit website</a>}
+                    </CompanyField>
+                    <CompanyField label="Yelp">
+                      {company.yelpURL && <a className={textLink} href={company.yelpURL} target="_blank" rel="noreferrer">View on Yelp</a>}
+                    </CompanyField>
+                  </dl>
 
-          <div className={`${panel} ${panelInner} mt-4`}>
-            <div className={sectionTitle}>Services</div>
+                  <div className="mt-5 space-y-4 border-t border-slate-800/60 pt-4">
+                    <div>
+                      <h3 className={`${fieldLabel} mb-2`}>Services</h3>
+                      {serviceLabels.length ? <TagList values={serviceLabels} /> : <p className="text-sm text-slate-400">None on file</p>}
+                    </div>
+                    <div>
+                      <h3 className={`${fieldLabel} mb-2`}>Service ZIP Codes</h3>
+                      {company.serviceZipCodes.length ? <TagList values={company.serviceZipCodes} accent /> : <p className="text-sm text-slate-400">None on file</p>}
+                    </div>
+                  </div>
+                </section>
 
-            <div className="mt-3">
-              <div className={label}>Service Zip Codes:</div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {(company.serviceZipCodes || []).map((item) => (
-                  <span
-                    key={item}
-                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold
-                      bg-[#efb12f]/10 text-[#efb12f] ring-1 ring-[#efb12f]/25`}
-                  >
-                    {item}
-                  </span>
-                ))}
+                <section aria-labelledby="company-settings" className={`${panel} space-y-4`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 id="company-settings" className={sectionTitle}>Company Settings</h2>
+                    <Link to="#company-email-connections" className={`${textLink} text-sm font-semibold`}>External Connections</Link>
+                  </div>
+                  <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-800/60 bg-slate-900/40 p-3">
+                    <span>
+                      <span className={`block ${fieldLabel}`}>Hide From Browse</span>
+                      <span className="mt-1 block text-xs text-slate-400">Hidden companies do not show on Browse Companies pages.</span>
+                    </span>
+                    <input type="checkbox" checked={company.hideFromBrowse === true} disabled={isSavingCompanyFlags}
+                      className="h-5 w-5 shrink-0 accent-[#efb12f]"
+                      onChange={(event) => {
+                        const hideFromBrowse = event.target.checked;
+                        updateCompanyAdminFlags({ hideFromBrowse },
+                          hideFromBrowse ? "Company hidden from browse pages." : "Company visible on browse pages.");
+                      }} />
+                  </label>
+                  <CustomerLimitOverride override={company.customerLimitOverride} saving={isSavingCompanyFlags}
+                    onSave={(customerLimitOverride) => updateCompanyAdminFlags({ customerLimitOverride }, "Customer limit override saved.")} />
+                </section>
+
+                <CompanyEmailConnections companyId={companyId} />
+
+                <section aria-labelledby="billing-tools" className={`${panel} flex flex-wrap items-center justify-between gap-3`}>
+                  <h2 id="billing-tools" className={sectionTitle}>Billing Tools</h2>
+                  <div className="w-full sm:w-auto">
+                    <CompanyBillingReset companyId={companyId} companyName={company.name} onComplete={history.fetchPage} />
+                  </div>
+                </section>
               </div>
-            </div>
 
-            <div className="mt-4">
-              <div className={label}>Services:</div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {getCompanyServiceLabels(company.services).map((item) => (
-                  <span
-                    key={item}
-                    className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold
-                      bg-slate-900/70 text-slate-200 ring-1 ring-slate-800/60"
-                  >
-                    {item}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
+              <section aria-labelledby="admin-notes" className={`${panel} space-y-4`}>
+                <h2 id="admin-notes" className={sectionTitle}>Admin Notes</h2>
+                <form onSubmit={submitNewNote} className="space-y-3 rounded-lg border border-slate-800/60 bg-slate-900/40 p-3 sm:p-4">
+                  <label className={`block ${fieldLabel}`}>
+                    Note
+                    <textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={3}
+                      className={`mt-1.5 block resize-y font-normal ${field}`} />
+                  </label>
 
-          <div className={`${panel} ${panelInner} mt-4`}>
-            <h1 className="font-bold" style={{ color: ADMIN_YELLOW }}>
-              Reviews
-            </h1>
-            <div className="text-sm text-slate-400 mt-2">Coming soon…</div>
-          </div>
-
-          <div className={`${panel} ${panelInner} mt-4`}>
-            <h1 className="font-bold" style={{ color: ADMIN_YELLOW }}>
-              File Complaint
-            </h1>
-            <div className="text-sm text-slate-400 mt-2">Coming soon…</div>
-          </div>
-        </div>
-
-        {/* Middle Column: Admin Notes */}
-        <div className="w-full lg:w-1/4 lg:pr-3">
-          <div className={`${panel} ${panelInner}`}>
-            <h1 className={title} style={{ color: ADMIN_YELLOW }}>
-              Admin Notes
-            </h1>
-
-            <div className="mt-4 rounded-lg border border-slate-800/60 overflow-hidden">
-              <div className="p-3 bg-slate-900/40">
-                <textarea
-                  className={`block w-full text-sm rounded-md ${input} min-h-[120px]`}
-                  placeholder="Notes..."
-                  onChange={(e) => updateNotes(e)}
-                  value={notes}
-                />
-
-                <div className="mt-3">
-                  <input
-                    value={tag}
-                    className={input}
-                    onChange={(e) => setTag(e.target.value)}
-                    type="text"
-                    name="Tag"
-                    placeholder="Tag"
-                  />
-                </div>
-
-                <button onClick={(e) => updateTagList(e)} className={`${btnAccent} mt-3`}>
-                  Add Tag
-                </button>
-
-                <div className="flex justify-between items-center mt-3 text-sm text-slate-200">
-                  <span className={label}>Needs Resolution</span>
-                  <input
-                    type="checkbox"
-                    checked={needsResolved}
-                    onChange={(e) => updateResolved(e)}
-                    className={`h-4 w-4 rounded border-slate-700 bg-slate-900 text-[#efb12f] focus:ring-[#efb12f]/30`}
-                  />
-                </div>
-
-                {tagList.length > 0 && (
-                  <ul className="mt-3 flex flex-wrap gap-2">
-                    {tagList.map((item, index) => (
-                      <li
-                        key={index}
-                        className={`text-xs font-semibold px-2.5 py-0.5 rounded-full
-                          bg-[#efb12f]/10 text-[#efb12f] ring-1 ring-[#efb12f]/25`}
-                      >
-                        {item}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                <button onClick={(e) => submitNewNotes(e)} className="font-bold" style={{ color: ADMIN_YELLOW }}>
-                  Submit Notes
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-4 text-sm text-slate-500">
-              <div>Sort by Date</div>
-              <div>Filter by Tags</div>
-            </div>
-
-            <ul className="mt-4 space-y-3">
-              {notesList.map((item, index) => (
-                <li key={index} className="rounded-lg border border-slate-800/60 bg-slate-900/30 p-3">
-                  <div className="text-xs text-slate-400">
-                    <span className="font-semibold text-slate-200">{item.updaterName}</span>{" "}
-                    • {item.formattedDate}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className={`min-w-36 flex-1 ${fieldLabel}`}>
+                      Tag
+                      <input value={tag} onChange={(event) => setTag(event.target.value)} className={`mt-1.5 block font-normal ${field}`}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            addTag();
+                          }
+                        }} />
+                    </label>
+                    <button type="button" onClick={addTag} disabled={!tag.trim()} className={secondaryButton}>Add Tag</button>
                   </div>
 
-                  {item.needsResolution && (
-                    <div className="mt-2 text-xs">
-                      {item.resolved ? (
-                        <span className={`text-[#efb12f]`}>
-                          Resolved by {item.resolverName} on {item.formattedResolvedDate}
-                        </span>
-                      ) : (
-                        <span className="text-[#efb12f]">Not Resolved Yet</span>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="mt-2 text-sm text-slate-200">{item.description}</div>
-
-                  {Array.isArray(item.tags) && item.tags.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {item.tags.map((t, i) => (
-                        <span
-                          key={`${t}-${i}`}
-                          className={`text-xs font-semibold px-2.5 py-0.5 rounded-full
-                            bg-[#efb12f]/10 text-[#efb12f] ring-1 ring-[#efb12f]/25`}
-                        >
-                          {t}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        {/* Right Column: Company History */}
-        <div className="w-full lg:w-1/4 lg:pr-3">
-          <div className={`${panel} ${panelInner}`}>
-            <h1 className={title} style={{ color: ADMIN_YELLOW }}>
-              Company History
-            </h1>
-
-            <div className="mt-4 text-sm text-slate-500">
-              <div>Sort by Date</div>
-              <div>Filter by Tags</div>
+                  <TagList values={tagList} accent />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label className="inline-flex items-center gap-2 text-sm text-slate-200">
+                      <input type="checkbox" checked={needsResolved} className="h-4 w-4 accent-[#efb12f]"
+                        onChange={(event) => setNeedsResolved(event.target.checked)} />
+                      Needs Resolution
+                    </label>
+                    <button type="submit" disabled={!notes.trim() || isSavingNote} className={primaryButton}>
+                      {isSavingNote ? "Saving note…" : "Submit Note"}
+                    </button>
+                  </div>
+                  {noteError && <p role="alert" className="text-sm text-red-300">{noteError}</p>}
+                </form>
+                <div className="max-h-80 overflow-y-auto pr-1" tabIndex={0} role="group" aria-label="Admin note entries">
+                  <ActivityList activity={adminNotes} label="admin notes" emptyMessage="No admin notes yet." olderLabel="Load older notes" />
+                </div>
+              </section>
             </div>
 
-            <ul className="mt-4 space-y-3">
-              {historyList.map((item, index) => (
-                <li key={index} className="rounded-lg border border-slate-800/60 bg-slate-900/30 p-3">
-                  <div className="text-xs text-slate-400">
-                    <span className="font-semibold text-slate-200">{item.updaterName}</span>{" "}
-                    • {item.formattedDate}
+            <footer className="border-t border-slate-800/60 pt-4">
+              <button type="button" aria-haspopup="dialog" className={`${textLink} text-sm font-semibold`} onClick={() => setHistoryOpen(true)}>
+                Company History
+              </button>
+            </footer>
+
+            <Dialog open={historyOpen} onClose={() => setHistoryOpen(false)} className="relative z-[70]">
+              <div className="fixed inset-0 bg-slate-950/75" aria-hidden="true" />
+              <div className="fixed inset-0 flex items-center justify-center p-4">
+                <DialogPanel className={`${panel} flex max-h-[85dvh] w-full max-w-2xl flex-col gap-4 border-slate-700 text-slate-100 shadow-2xl`}>
+                  <div className="flex shrink-0 items-center justify-between gap-3">
+                    <DialogTitle className={sectionTitle}>Company History</DialogTitle>
+                    <button type="button" className={secondaryButton} onClick={() => setHistoryOpen(false)} data-autofocus>
+                      Close
+                    </button>
                   </div>
-                  <div className="mt-2 text-sm text-slate-200">{item.description}</div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
+                  <div className="min-h-0 overflow-y-auto pr-2" tabIndex={0} role="group" aria-label="History entries">
+                    <ActivityList activity={history} label="company history" emptyMessage="No company history yet." olderLabel="Load older history" />
+                  </div>
+                </DialogPanel>
+              </div>
+            </Dialog>
+          </>
+        )}
       </div>
     </div>
   );
-};
+}
 
-export default CompanyDetailView;
+export default function CompanyDetailView() {
+  const { companyId } = useParams();
+  return <CompanyProfile key={companyId} companyId={companyId} />;
+}

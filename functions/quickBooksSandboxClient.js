@@ -96,7 +96,7 @@ function createSandboxClient(config, fetchRequest = fetch) {
 
   async function query(token, realm, entity, statement) {
     const response = await read(token, realm, 'query', statement);
-    if (!response.QueryResponse || typeof response.QueryResponse !== 'object' || Array.isArray(response.QueryResponse)) {
+    if (!response.QueryResponse || typeof response.QueryResponse !== 'object' || Array.isArray(response.QueryResponse) || response.QueryResponse.Fault) {
       fail('unavailable', 'QuickBooks Sandbox returned an incomplete preview. Try again.');
     }
     const rows = response.QueryResponse[entity] ?? [];

@@ -14,6 +14,18 @@ const eligible = line => line.calculationStatus === "approved" && validId(line.t
 const jsonValue = value => value instanceof Date ? value.getTime() : value?.toMillis ? value.toMillis()
   : Array.isArray(value) ? value.map(jsonValue) : value && typeof value === "object"
     ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).map(([k, v]) => [k, jsonValue(v)])) : value;
+const firstText = (...values) => values.find(value => typeof value === "string" && value.trim())?.trim() || "";
+const statementCustomer = (id, data) => {
+  const company = firstText(data.company, data.companyName, data.businessName);
+  const person = [firstText(data.firstName), firstText(data.lastName)].filter(Boolean).join(" ");
+  return { id, name: firstText(data.displayAsCompany === true ? company : "", person, data.customerName, data.displayName, data.name, company, id),
+    company, city: firstText(data.billingAddress?.city, data.address?.city, data.city) };
+};
+const validDateKey = value => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
 
 function createPayrollStatements(db) {
   function scope(request) {
@@ -158,11 +170,20 @@ function createPayrollStatements(db) {
   async function manage(request) {
     const uid = request.auth?.uid;
     if (!uid) fail("unauthenticated", "Sign in to manage payroll statements.");
-    const { companyId, statementId, action, expectedRevision, lineItemId, requestId, amountCents, paidAtMillis } = request.data || {};
+    const { companyId, statementId, action, expectedRevision, lineItemId, requestId, amountCents, paidAtMillis, dateKey, customerId } = request.data || {};
+    if (!validId(companyId)) fail("invalid-argument", "Choose a valid company.");
+    const companyRef = db.collection("companies").doc(companyId);
+    if (action === "listCustomers") {
+      return db.runTransaction(async transaction => {
+        await authorize(transaction, companyRef, uid);
+        const snapshot = await transaction.get(companyRef.collection("customers"));
+        return { customers: snapshot.docs.map(doc => statementCustomer(doc.id, doc.data())) };
+      }, { readOnly: true });
+    }
     const revising = ["addLineItem", "editLineItem", "removeLineItem"].includes(action);
     const writingAmount = action === "addLineItem" || action === "editLineItem";
     const description = typeof request.data?.description === "string" ? request.data.description.trim() : "";
-    if (!validId(companyId) || !validId(statementId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+    if (!validId(statementId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
       (!revising && !["approve", "markPaid"].includes(action)) ||
       (revising && (typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(requestId))) ||
       (["editLineItem", "removeLineItem"].includes(action) && !validId(lineItemId)) ||
@@ -171,10 +192,17 @@ function createPayrollStatements(db) {
         [request.data.paymentReference, request.data.paidNotes].some(value => value != null && typeof value !== "string")))) {
       fail("invalid-argument", "Provide a valid statement and line item or payment details.");
     }
-    const companyRef = db.collection("companies").doc(companyId);
+    if (dateKey !== undefined && (!writingAmount || (dateKey !== null && !validDateKey(dateKey)))) {
+      fail("invalid-argument", "Choose a valid date for the statement line.");
+    }
+    if (customerId !== undefined && (!writingAmount || (customerId !== null && !validId(customerId)))) {
+      fail("invalid-argument", "Choose a valid customer for the statement line.");
+    }
     const statementRef = companyRef.collection("technicianPayStatements").doc(statementId);
     const pay = companyRef.collection("technicianPayLineItems");
-    const fingerprint = revising ? JSON.stringify([action, expectedRevision, lineItemId, description, amountCents]) : null;
+    const changeFields = [action, expectedRevision, lineItemId, description, amountCents];
+    if (dateKey !== undefined || customerId !== undefined) changeFields.push({ dateKey, customerId });
+    const fingerprint = revising ? JSON.stringify(changeFields) : null;
 
     return db.runTransaction(async transaction => {
       await authorize(transaction, companyRef, uid);
@@ -280,6 +308,16 @@ function createPayrollStatements(db) {
       } else {
         patch = { ...patch, payStatementId: statementId, totalAmountCents: amountCents, statementLineDescription: description,
           ...(custom ? { rateAmountCents: amountCents, payTypeName: description, workTypeName: description } : {}) };
+        if (dateKey !== undefined) patch.statementLineDateKey = dateKey;
+        if (customerId !== undefined) {
+          patch.statementLineCustomer = null;
+          if (customerId !== null) {
+            const customer = await transaction.get(companyRef.collection("customers").doc(customerId));
+            if (!customer.exists) fail("failed-precondition", "This customer is no longer available. Choose another customer.");
+            const { id, name } = statementCustomer(customer.id, customer.data());
+            patch.statementLineCustomer = { id, name };
+          }
+        }
       }
       patch.statementLineChangedAt = now;
       patch.statementLineChangedByUserId = uid;

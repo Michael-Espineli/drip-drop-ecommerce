@@ -31,6 +31,61 @@ test('the same repair pays once and resolves the assigned technician rate', () =
   assert.equal(sum(calculate({ tasks: [{ ...task, workerId: 'tech-B' }] })), 5000);
 });
 
+const ordinaryRoute = { ...stop, jobId: '', recurringServiceStopId: 'weekly-route' };
+const locationRule = (mode, amountCents = 2000) => ({ mode, amountCents, effectiveDate: '2026-10-20', reason: 'Heavy cleanup' });
+
+test('fixed, minimum, and extra location pay compare against the assigned technician’s visit total', () => {
+  for (const engine of [server, browser]) for (const mode of ['actual', 'preview']) {
+    const pay = (rule, technicianId) => engine.calculatePayLines(input({ mode, routeStopPayRule: rule,
+      serviceStop: { ...ordinaryRoute, techId: technicianId }, rates: [rate('tech-A', 1300), rate('tech-B', 2100)] }));
+    assert.deepEqual(Array.from(pay(locationRule('fixed'), 'tech-A'), line => line.totalAmountCents), [2000]);
+    assert.match(pay(locationRule('fixed'), 'tech-B')[0].notes, /Normal pay \$21\.00\. Stop pay \$20\.00\. Heavy cleanup/);
+    assert.match(pay(locationRule('minimum'), 'tech-A')[0].notes, /Location minimum applied/);
+    const higher = pay(locationRule('minimum'), 'tech-B')[0];
+    assert.equal(higher.totalAmountCents, 2100);
+    assert.equal(higher.notes, null);
+    const extra = pay(locationRule('extra', 500), 'tech-A');
+    assert.deepEqual(Array.from(extra, line => line.totalAmountCents), [1300, 500]);
+    assert.equal(extra[1].payTypeName, 'Location premium');
+    assert.equal(extra[1].serviceStopId, 'stop');
+    assert.notEqual(extra[0].payrollComponentId, extra[1].payrollComponentId);
+    assert.match(extra[1].notes, /Location premium added \$5\.00 per stop\. Heavy cleanup/);
+  }
+  const multiPool = calculate({ serviceStop: { ...ordinaryRoute, bodyOfWaterCount: 2 },
+    routeStopPayRule: locationRule('minimum'), rates: [rate('tech-A', 1300, { rateType: 'perBodyOfWater' })] });
+  assert.equal(multiPool[0].totalAmountCents, 2600);
+  assert.equal(multiPool[0].locationPayAdjustment, null);
+});
+
+test('a fixed location amount can supply missing pay while minimums and premiums require valid base calculations', () => {
+  for (const mode of ['fixed', 'minimum', 'extra']) {
+    const [line] = calculate({ serviceStop: ordinaryRoute, routeStopPayRule: locationRule(mode), rates: [] });
+    assert.equal(line.totalAmountCents, mode === 'fixed' ? 2000 : 0);
+    assert.equal(line.calculationStatus, mode === 'fixed' ? 'calculated' : 'needsReview');
+  }
+  const withRule = extra => calculate({ serviceStop: ordinaryRoute, routeStopPayRule: locationRule('fixed'), ...extra });
+  assert.equal(sum(withRule({ serviceStop: { ...ordinaryRoute, manualPayOverrideCents: 4700 } })), 4700);
+  assert.equal(sum(withRule({ serviceStop: { ...ordinaryRoute, jobId: 'job' } })), 5000);
+  assert.equal(sum(withRule({ serviceStop: { ...ordinaryRoute, laborContractId: 'contract' } })), 5000);
+  for (const serviceStop of [{ ...ordinaryRoute, payrollMode: 'unpaid' }, { ...ordinaryRoute, employeePayBasis: 'hourly' },
+    { ...ordinaryRoute, operationStatus: 'Not Finished' }]) {
+    assert.deepEqual(withRule({ serviceStop }), []);
+  }
+  assert.deepEqual(withRule({ settings: { payrollEnabled: false } }), []);
+});
+
+test('approved earnings do not split across technicians when a stop with a location premium is reassigned', () => {
+  const rule = locationRule('extra', 500);
+  const original = calculate({ serviceStop: ordinaryRoute, routeStopPayRule: rule });
+  const reassigned = calculate({ serviceStop: { ...ordinaryRoute, techId: 'tech-B' }, routeStopPayRule: rule });
+  for (const lockedIndex of [0, 1]) {
+    const existing = original.map((line, index) => index === lockedIndex ? { ...line, calculationStatus: 'approved' } : line);
+    const result = server.reconcilePayLines({ generated: reassigned, existing });
+    assert.deepEqual(result.writes, []);
+    assert.deepEqual(result.conflicts, [original[lockedIndex].id]);
+  }
+});
+
 test('linked task copies leave the visit earning unchanged', () => {
   for (const mode of ['actual', 'preview']) {
     const original = { ...task, id: 'original' }, duplicate = { ...task, id: 'duplicate' };

@@ -6,7 +6,7 @@ const { addCalendarDays, calendarDate, dateKey } = require('./routeState');
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('This test requires the local Firestore emulator.');
 admin.initializeApp({ projectId: 'demo-dripdrop-workflow' });
 const db = admin.firestore();
-const { updateServiceStopDayPermanently } = require('./callableFunctions/general');
+const { updateServiceStopDayPermanently, updateRecurringServiceStopsRouteAssignment } = require('./callableFunctions/general');
 after(() => admin.app().delete());
 
 test('a reviewed permanent move commits dates, tasks, both route types, and the result atomically in Firestore', async () => {
@@ -64,4 +64,51 @@ test('a reviewed permanent move commits dates, tasks, both route types, and the 
   assert.equal(task.data().workerId, 'sam');
   assert.equal(journal.data().result.requestId, 'approve');
   assert.equal((await run(request)).alreadyApplied, true);
+});
+
+test('Route Builder transfers one recurring stop between planned routes with no extra documents', async () => {
+  const companyId = 'route-builder-move-emulator';
+  const company = db.collection('companies').doc(companyId);
+  const stops = company.collection('recurringServiceStop');
+  const routes = company.collection('recurringRoutes');
+  const date = calendarDate(addCalendarDays(dateKey(new Date(), 'America/Los_Angeles'), 14), 'America/Los_Angeles');
+  const stop = { day: 'Monday', techId: 'worker', startDate: date, frequency: 'Weekly', noEndDate: true };
+  const entry = id => ({ id: id + '-row', recurringServiceStopId: id, order: 1 });
+  const batch = db.batch();
+  batch.set(company, { ownerId: 'office', timeZone: 'America/Los_Angeles' });
+  batch.set(company.collection('companyUsers').doc('worker-member'), { userId: 'worker', userName: 'Worker', status: 'Active' });
+  batch.set(stops.doc('moving'), { ...stop, plannedRouteId: 'source' });
+  batch.set(stops.doc('staying'), { ...stop, day: 'Tuesday', plannedRouteId: 'source' });
+  batch.set(routes.doc('source'), { day: 'Tuesday', techId: 'worker', rssIds: ['moving', 'staying'],
+    recurringRouteOrder: [entry('moving'), { ...entry('staying'), order: 2 }] });
+  batch.set(routes.doc('destination'), { day: 'Monday', techId: 'worker-member', rssIds: [] });
+  batch.set(company.collection('serviceStops').doc('upcoming'), {
+    recurringServiceStopId: 'moving', techId: 'worker', serviceDate: date, operationStatus: 'Not Finished',
+  });
+  await batch.commit();
+
+  const run = currentWeekReview => updateRecurringServiceStopsRouteAssignment.run({
+    rawRequest: {}, auth: { uid: 'office', token: {} },
+    data: { companyId, recurringServiceStopIds: ['moving'], targetDay: 'Monday',
+      targetTech: { userId: 'worker' }, destinationRouteId: 'destination', currentWeekReview },
+  });
+  const preview = await run({ action: 'preview' });
+  assert.equal(preview.schedules[0].routeMembershipOnly, true);
+  const review = { action: 'commit', previewId: preview.previewId, requestId: 'builder-move', choices: [] };
+  assert.equal((await run(review)).destinationRouteId, 'destination');
+  assert.equal((await run(review)).alreadyApplied, true);
+
+  const [source, destination, recurring, visits] = await Promise.all([
+    routes.doc('source').get(), routes.doc('destination').get(), stops.get(), company.collection('serviceStops').get(),
+  ]);
+  assert.deepEqual(source.data().order, [entry('staying')]);
+  assert.deepEqual(source.data().recurringRouteOrder, source.data().order);
+  assert.deepEqual(source.data().rssIds, ['staying']);
+  assert.deepEqual(destination.data().rssIds, ['moving']);
+  assert.deepEqual(destination.data().order.map(item => item.id), ['moving-row']);
+  assert.deepEqual(recurring.docs.map(doc => doc.id).sort(), ['moving', 'staying']);
+  assert.equal(recurring.docs.find(doc => doc.id === 'moving').data().plannedRouteId, 'destination');
+  assert.deepEqual(visits.docs.map(doc => doc.id), ['upcoming']);
+  assert.equal(visits.docs[0].data().plannedRouteId, 'destination');
+  assert.equal(visits.docs[0].data().serviceDate.toMillis(), date.getTime());
 });

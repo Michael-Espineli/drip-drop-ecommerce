@@ -23,6 +23,7 @@ import { SalesAgreementSourceType, salesCollectionNames } from './models/Sales';
 import { isFirebaseNetworkError } from './firebaseNetwork';
 import { sortCompanyUsersByName } from './companyUsers';
 import { getCustomerSalesInvoices } from './sales/customerInvoices';
+import { readCompanyTodos } from './companyTodoAccess';
 
 export const CHAT_VISIBILITY = {
   direct: 'direct',
@@ -828,6 +829,7 @@ export const buildConversationLinkSharePayload = (link = {}, { chat = {}, audien
 
   return {
     ...normalizedLink,
+    ...(normalizedLink.type === CONVERSATION_LINK_TYPES.todo ? { title: 'Todo', subtitle: '' } : {}),
     companyId,
     customerId,
     customerUserId,
@@ -1032,7 +1034,7 @@ const loadCompanyCustomerRecord = async ({ db, companyId, context }) => {
   return record ? [record] : [];
 };
 
-const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId, maxResults }) => {
+const loadCompanyConversationLinkRecords = async ({ db, type, chat, user, companyId, maxResults }) => {
   if (!db || !companyId) return [];
 
   const normalizedType = normalizeLinkType(type);
@@ -1294,7 +1296,11 @@ const loadCompanyConversationLinkRecords = async ({ db, type, chat, companyId, m
   }
 
   if (normalizedType === CONVERSATION_LINK_TYPES.todo) {
-    const records = await loadCompanySubcollectionRecords({ db, companyId, collectionName: 'todoItems', context, maxResults });
+    if (!user?.uid) return [];
+    const access = (await getDoc(doc(db, 'users', user.uid, 'userAccess', companyId))).data() || {};
+    const records = (await readCompanyTodos({
+      db, companyId, userId: user.uid, companyUserId: access.companyUserId, companyUserDocId: access.companyUserDocId,
+    })).map(item => ({ ...item.data(), id: item.id }));
     return records.map((record) => buildPickerItem({
       type: normalizedType,
       record,
@@ -1321,7 +1327,7 @@ export const fetchConversationLinkPickerItems = async ({
 
   const records = audience === 'client'
     ? await loadClientConversationLinkRecords({ db, type, user, chat })
-    : await loadCompanyConversationLinkRecords({ db, type, chat, companyId, maxResults });
+    : await loadCompanyConversationLinkRecords({ db, type, chat, user, companyId, maxResults });
 
   const sorted = sortFreshestRecords(dedupeRecords(records), audience === 'company' && maxResults !== null);
   return maxResults === null ? sorted : sorted.slice(0, maxResults);

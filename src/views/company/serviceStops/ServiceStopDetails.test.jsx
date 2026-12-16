@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { getDoc, getDocs, updateDoc, writeBatch } from 'firebase/firestore';
+import { getDoc, getDocs, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { Context } from '../../../context/AuthContext';
 import { runWorkCompletionEffects } from '../../../utils/workCompletionEffects';
@@ -30,7 +30,8 @@ jest.mock('firebase/functions', () => ({ httpsCallable: jest.fn(() => mockSendRe
 jest.mock('firebase/firestore', () => {
   const ref = (first, ...parts) => [typeof first === 'string' ? first : '', ...parts].filter(Boolean).join('/');
   return {
-    doc: ref, collection: ref, query: (path, ...constraints) => ({ path, constraints }), where: (...args) => args,
+    doc: (first, ...parts) => parts.length ? ref(first, ...parts) : { path: ref(first, 'new-task'), id: 'new-task' },
+    collection: ref, query: (path, ...constraints) => ({ path, constraints }), where: (...args) => args,
     orderBy: jest.fn(), getDoc: jest.fn(), getDocs: jest.fn(), updateDoc: jest.fn(), setDoc: jest.fn(), addDoc: jest.fn(),
     Timestamp: class { static fromDate(value) { return value; } }, serverTimestamp: () => 'server-time', arrayUnion: jest.fn(),
     writeBatch: jest.fn(() => ({ update: mockBatchUpdate, commit: mockCommit })),
@@ -125,6 +126,43 @@ const openFinishStop = async () => {
   fireEvent.click(within(admin).getByRole('button', { name: 'Finish Service Stop Manually' }));
   return screen.findByRole('dialog', { name: 'Finish Service Stop' });
 };
+
+test('a basic task can be saved to the spa while pool and location tasks stay separate', async () => {
+  getDoc.mockImplementation(async (path) => snapshot(
+    path.split('/').pop(),
+    path.endsWith('/serviceStops/visit') ? { ...stop, serviceLocationId: 'site' } : null
+  ));
+  getDocs.mockImplementation(async (ref) => {
+    const path = ref.path || ref;
+    if (path.endsWith('/bodiesOfWater')) return { docs: [
+      snapshot('pool', { name: 'Main Pool' }), snapshot('spa', { name: 'Spa' }),
+    ] };
+    if (path.endsWith('/serviceStops/visit/tasks')) return { docs: [
+      snapshot('pool-task', { name: 'Skim', bodyOfWaterId: 'pool', type: 'Basic', status: 'Not Finished' }),
+      snapshot('gate', { name: 'Lock gate', type: 'Basic', status: 'Not Finished' }),
+    ] };
+    return { docs: [], empty: true, size: 0 };
+  });
+  renderStop();
+
+  expect(within(await screen.findByRole('region', { name: 'Main Pool' })).getByText('Skim')).toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'Service Location' })).getByText('Lock gate')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Add Task' }));
+  fireEvent.change(screen.getByPlaceholderText('Brush walls'), { target: { value: 'Skim' } });
+  fireEvent.change(screen.getByLabelText('Type', { exact: true }), { target: { value: 'Basic' } });
+  fireEvent.change(screen.getByLabelText('Body of Water', { exact: true }), { target: { value: 'spa' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save Task' }));
+
+  expect(within(await screen.findByRole('region', { name: 'Spa' })).getByText('Skim')).toBeInTheDocument();
+  expect(setDoc).toHaveBeenCalledWith(expect.objectContaining({ path: 'companies/company/serviceStops/visit/tasks/new-task' }),
+    expect.objectContaining({ name: 'Skim', bodyOfWaterId: 'spa', type: 'Basic' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Edit', exact: true }));
+  fireEvent.click(within(screen.getByRole('region', { name: 'Spa' })).getByRole('button', { name: 'Mark Finished' }));
+  await waitFor(() => expect(updateDoc).toHaveBeenCalledWith('companies/company/serviceStops/visit/tasks/new-task',
+    expect.objectContaining({ bodyOfWaterId: 'spa', status: 'Finished' })));
+  expect(within(screen.getByRole('region', { name: 'Main Pool' })).getByText('Not Finished')).toBeInTheDocument();
+  expect(within(screen.getByRole('region', { name: 'Service Location' })).getByText('Not Finished')).toBeInTheDocument();
+});
 
 test('places the Back link above the title and returns to Service Stops', async () => {
   renderStop();

@@ -1070,7 +1070,10 @@ const buildServiceAgreementTemplateData = ({
             plannedStopCount: Number(option.plannedStopCount || 0),
             materialCount: Number(option.materialCount || 0),
         })),
-        lineItems: lineItems.map((item) => ({
+        lineItems: [...lineItems, ...(Number(agreement.discountAmountCents) > 0 ? [{
+            name: "Discount", quantity: 1,
+            unitAmountCents: -Number(agreement.discountAmountCents), totalAmountCents: -Number(agreement.discountAmountCents),
+        }] : [])].map((item) => ({
             name: item.name || item.description || "Service",
             description: item.description || "",
             quantity: String(item.quantity || 1),
@@ -1135,6 +1138,7 @@ const publicServiceAgreementSnapshot = (agreement = {}, options = {}) => {
         totalAmountCents: Number(agreement.totalAmountCents || agreement.rateAmountCents || 0),
         rateAmountCents: Number(agreement.rateAmountCents || agreement.totalAmountCents || 0),
         subtotalAmountCents: Number(agreement.subtotalAmountCents || 0),
+        discountAmountCents: Number(agreement.discountAmountCents || 0),
         taxAmountCents: Number(agreement.taxAmountCents || 0),
         rateType: agreement.rateType || "",
         serviceCadence: agreement.serviceCadence || "",

@@ -7,6 +7,9 @@ import { signOut } from 'firebase/auth';
 import { Context } from '../context/AuthContext';
 import MainLayout from './MainLayout';
 import Sidebar from './Sidebar';
+import ReceiptListView from '../views/company/purchases/ReceiptListView';
+import PurchaseListView from '../views/company/purchases/PurchaseListView';
+import { emailReceiptRequest } from '../views/company/purchases/emailReceiptApi';
 
 jest.mock('./Header', () => ({ showSidebar, setShowSidebar }) => (
   <button type="button" aria-expanded={showSidebar} onClick={() => setShowSidebar(!showSidebar)}>
@@ -22,6 +25,7 @@ jest.mock('firebase/firestore', () => ({
   collection: (_, ...parts) => parts.join('/'),
   query: (path, ...filters) => ({ path, filters }),
   where: (field, operator, value) => ({ field, operator, value }),
+  orderBy: (field, direction) => ({ field, direction }),
   getDocs: jest.fn(async () => ({ docs: [] })),
   onSnapshot: jest.fn(),
 }));
@@ -32,9 +36,21 @@ jest.mock('../utils/firestoreCounts', () => ({
   listenForForegroundRefresh: jest.fn(() => () => {}),
 }));
 jest.mock('../utils/chatMessaging', () => ({ isChatUnreadFor: jest.fn(), listenVisibleChats: jest.fn() }));
+jest.mock('../views/company/purchases/emailReceiptApi', () => ({
+  ...jest.requireActual('../views/company/purchases/emailReceiptApi'),
+  emailReceiptRequest: jest.fn(),
+}));
+var mockShowPurchasing;
 jest.mock('../navigation/index', () => ({
   ...jest.requireActual('../navigation/index'),
-  getNav: () => ({ Operations: [{ path: '/company/part-approvals', title: 'Part Approvals', role: 'Company' }, { path: '/company/repair-requests', title: 'Repair Requests', role: 'Company' }] }),
+  getNav: () => ({ Operations: [
+    { path: '/company/part-approvals', title: 'Part Approvals', role: 'Company' },
+    { path: '/company/repair-requests', title: 'Repair Requests', role: 'Company' },
+    ...(mockShowPurchasing ? [
+      { path: '/company/receipts', title: 'Receipts', role: 'Company', permissionId: '100' },
+      { path: '/company/purchased-items', title: 'Purchased Items', role: 'Company', permissionId: '100' },
+    ] : []),
+  ] }),
 }));
 
 const context = {
@@ -52,6 +68,7 @@ let subscriptions;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockShowPurchasing = false;
   getDocs.mockResolvedValue({ docs: [] });
   getServerCount.mockResolvedValue(0);
   getFilteredDocsCount.mockResolvedValue(0);
@@ -80,6 +97,65 @@ const renderSidebar = async (value, props) => {
   await act(async () => { await Promise.resolve(); });
   return view;
 };
+
+test('receipt badges share one queue count and purchase badges exclude invoiced, returned and job-linked items', async () => {
+  mockShowPurchasing = true;
+  emailReceiptRequest.mockResolvedValue({ count: 37 });
+  const purchases = [
+    { id: 'seal', name: 'Billable seal', billable: true },
+    { id: 'union', name: 'Billable union', billable: true, invoiced: false },
+    { id: 'job', name: 'Assigned gasket', billable: true, assignedJobId: 'job-1' },
+    { id: 'legacy', name: 'Visit filter', billable: true, workOrderId: 'job-2' },
+    { id: 'invoiced', name: 'Invoiced fitting', billable: true, invoiced: true },
+    { id: 'returned', name: 'Returned coupling', billable: true, returned: true },
+    { id: 'non-billable', name: 'Shop supplies', billable: false },
+  ];
+  getDocs.mockImplementation(async (ref) => ({
+    docs: ref.path === 'companies/company-1/purchasedItems'
+      ? purchases.map((purchase) => ({ id: purchase.id, data: () => purchase }))
+      : [],
+  }));
+  const layout = (enabled) => (
+    <MemoryRouter initialEntries={['/company/receipts']}>
+      <Context.Provider value={{ ...context, accountType: 'Company', emailWorkflowFlags: { alphaReceipts: enabled } }}>
+        <Routes>
+          <Route element={<MainLayout />}>
+            <Route path="/company/receipts" element={<ReceiptListView />} />
+            <Route path="/company/purchased-items" element={<PurchaseListView />} />
+          </Route>
+        </Routes>
+      </Context.Provider>
+    </MemoryRouter>
+  );
+  const view = render(layout(true));
+  const review = await screen.findByRole('link', { name: /Review Emailed Receipts/ });
+  expect(await within(review).findByText('37')).toBeInTheDocument();
+  expect(within(screen.getByRole('link', { name: /^Receipts/ })).getByText('37')).toBeInTheDocument();
+  expect(emailReceiptRequest).toHaveBeenCalledTimes(1);
+  expect(emailReceiptRequest).toHaveBeenCalledWith('company-1', 'count');
+
+  emailReceiptRequest.mockResolvedValue({ count: 0 });
+  const refreshReceipts = listenForForegroundRefresh.mock.calls.at(-1)[0];
+  act(() => refreshReceipts());
+  await waitFor(() => expect(within(review).queryByText('37')).not.toBeInTheDocument());
+  expect(within(screen.getByRole('link', { name: 'Receipts' })).queryByText('37')).not.toBeInTheDocument();
+  view.rerender(layout(false));
+  expect(screen.queryByRole('link', { name: /Review Emailed Receipts/ })).not.toBeInTheDocument();
+
+  const subscription = subscriptions.find(({ query }) => query?.path === 'companies/company-1/purchasedItems');
+  expect(subscription.query.filters).toEqual([{ field: 'billable', operator: '==', value: true }]);
+  emit(subscription, purchases);
+  const purchaseLink = screen.getByLabelText('2 awaiting invoice').closest('a');
+  expect(within(purchaseLink).getByText('2')).toBeInTheDocument();
+  fireEvent.click(purchaseLink);
+  expect(await screen.findByText('2 awaiting invoice')).toBeInTheDocument();
+  const seal = await screen.findByRole('row', { name: /Billable seal/ });
+  expect(within(seal).getByText('Needs invoice')).toBeInTheDocument();
+  expect(within(screen.getByRole('row', { name: /Assigned gasket/ })).getByText('Connected to Job')).toBeInTheDocument();
+  expect(within(screen.getByRole('row', { name: /Invoiced fitting/ })).getByText('Invoiced')).toBeInTheDocument();
+  emit(subscription, purchases.map((purchase) => purchase.id === 'seal' ? { ...purchase, invoiced: true } : purchase));
+  expect(screen.getByText('1 awaiting invoice')).toBeInTheDocument();
+});
 
 test('choosing a mobile sidebar link closes the drawer, even on the current page', async () => {
   const value = {

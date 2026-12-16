@@ -18,7 +18,22 @@ beforeEach(() => {
   getDocs.mockResolvedValue({ docs: [] });
   batch = { update: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) }; writeBatch.mockReturnValue(batch);
 });
-const open = (allowed = true) => render(<Context.Provider value={{ recentlySelectedCompany: 'company', companyRoleLoaded: true, companyRoleLoading: false, hasCompanyPermission: () => allowed }}><MemoryRouter initialEntries={['/company/items/detail/vendor']}><Routes><Route path='/company/items/detail/:id' element={<DataBaseItemDetailView />} /></Routes></MemoryRouter></Context.Provider>);
+const open = (allowed = true, basePath = '/company/items') => render(
+  <Context.Provider value={{ recentlySelectedCompany: 'company', companyRoleLoaded: true, companyRoleLoading: false, hasCompanyPermission: () => allowed }}>
+    <MemoryRouter initialEntries={[`${basePath}/detail/vendor`]}>
+      <Routes><Route path={`${basePath}/detail/:id`} element={<DataBaseItemDetailView />} /></Routes>
+    </MemoryRouter>
+  </Context.Provider>
+);
+
+test.each(['/company/items', '/company/settings/vendor-items'])('the header links back to %s from the title area', async (basePath) => {
+  open(false, basePath);
+  const heading = await screen.findByRole('heading', { name: 'Supplier seal', level: 1 });
+  const identity = heading.closest('.workspace-header-identity');
+  const backLink = within(identity).getByRole('link', { name: 'Back to Vendor Items' });
+  expect(backLink).toHaveClass('workspace-header-back');
+  expect(backLink).toHaveAttribute('href', basePath);
+});
 
 test("vendor detail opens the shared merge dialog with the current vendor item selected", async () => {
   getDocs.mockImplementation(async path => ({ docs: path.includes('dataBase') ? [

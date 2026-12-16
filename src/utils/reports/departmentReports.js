@@ -220,7 +220,7 @@ const management = (_options, sources, period, detail) => {
       item: row.title || 'Action item', owner: row.assignedToName || 'Unassigned', due: dateFromValue(row.dueAt), status: row.status || 'Open',
     })))] : []),
     coverage([
-      ['Management action items', 'Current team and assigned to-do items are the available action list. Personal to-dos and historical open status are outside this report.'],
+      ['Management action items', 'Current shared to-do items from boards you belong to are the available action list. Historical open status is outside this report.'],
       ['Decisions, projects, risks, policies and SOPs', 'Dedicated registers or labeled workflows are needed for those counts and for departmental submission tracking.'],
       ['Department review', 'Key results, biggest win, root cause, next priorities and ownership support require manager input.'],
     ]),

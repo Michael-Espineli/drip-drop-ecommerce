@@ -1,7 +1,6 @@
 import { serverTimestamp, Timestamp } from 'firebase/firestore';
 import { getCompanyUserDisplayName } from '../../../utils/companyUsers';
-import { ALERT_SEVERITY } from '../../../utils/models/AlertNotification';
-import { buildTodoAlertText, TODO_PRIORITY, TODO_SCOPE, TODO_STATUS } from '../../../utils/models/TodoItem';
+import { TODO_PRIORITY, TODO_SCOPE, TODO_STATUS } from '../../../utils/models/TodoItem';
 
 export const emptyTodoFields = () => ({
   title: '',
@@ -52,6 +51,7 @@ export function prepareTodoDetails({ form, companyUserOptions, currentUserAssign
   if (form.scope === TODO_SCOPE.specific && !assignee) {
     return { error: 'Choose a team member for a specific task.' };
   }
+  if (form.scope === TODO_SCOPE.team && !selectedBoard) return { error: 'Choose the board to share this task with.' };
   if (form.boardId && !selectedBoard) return { error: 'Choose a valid board.' };
 
   const dueAt = timestampFromInput(form.dueAt);
@@ -64,29 +64,29 @@ export function prepareTodoDetails({ form, companyUserOptions, currentUserAssign
 }
 
 export function buildTodoCreation({
-  todoId, alertId, companyId, form, details, relatedEntity, createdByUserId, createdByName,
+  todoId, companyId, form, details, relatedEntity, createdByUserId, createdByName,
 }) {
   const { title, selectedBoard, assignee, dueAt, reminderAt } = details;
+  const boardShared = form.scope === TODO_SCOPE.team;
   const todo = {
     id: todoId,
     companyId,
     title,
     description: form.description.trim(),
     boardId: selectedBoard?.id || '',
-    boardName: selectedBoard?.name || '',
-    boardMemberUserIds: selectedBoard?.memberUserIds || [],
-    boardMemberCompanyUserDocIds: selectedBoard?.memberCompanyUserDocIds || [],
-    boardMemberNames: selectedBoard?.memberNames || [],
+    boardName: boardShared ? selectedBoard?.name || '' : '',
     status: TODO_STATUS.open,
     scope: form.scope,
     assignmentType: form.scope,
+    boardShared,
+    assignedByUserId: assignee ? createdByUserId : '',
     assignedToUserId: assignee?.userId || '',
     assignedToCompanyUserDocId: assignee?.id || '',
     assignedToName: assignee?.userName || '',
     priority: form.priority,
     dueAt,
     reminderEnabled: Boolean(form.reminderEnabled),
-    reminderAt: form.reminderEnabled ? reminderAt : null,
+    reminderAt: form.reminderEnabled ? reminderAt || dueAt : null,
     relatedEntity,
     source: 'web',
     createdByUserId,
@@ -95,41 +95,5 @@ export function buildTodoCreation({
     updatedAt: serverTimestamp(),
   };
 
-  if (!form.reminderEnabled) return { todo, alert: null };
-
-  const message = buildTodoAlertText(todo);
-  const alert = {
-    id: alertId,
-    companyId,
-    title: `Todo reminder: ${title}`,
-    name: `Todo reminder: ${title}`,
-    message,
-    description: message,
-    status: 'unread',
-    read: false,
-    severity: [TODO_PRIORITY.urgent, TODO_PRIORITY.high].includes(form.priority)
-      ? ALERT_SEVERITY.warning
-      : ALERT_SEVERITY.info,
-    type: 'todo_reminder',
-    source: 'todoList',
-    sourceId: todoId,
-    todoId,
-    route: '/company/todo-list',
-    hasItem: true,
-    itemId: todoId,
-    itemName: title,
-    deliveryTargets: ['web', 'ios'],
-    channels: { dashboard: true, ios: true, push: true },
-    assignedToUserId: todo.assignedToUserId,
-    assignedToName: todo.assignedToName,
-    scheduledFor: reminderAt || dueAt,
-    dueAt,
-    relatedEntity,
-    createdByUserId,
-    createdByName,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  return { todo, alert };
+  return todo;
 }

@@ -65,3 +65,43 @@ test('transactions create a private connection and page a same-day backfill thro
   assert.equal(new Set([...first.rows, ...second.rows].map(row => row.local.id)).size, 13);
   assert.equal((await db.collection('salesInvoices').get()).size, 14);
 });
+
+test('scheduled checks write estimate approval and its company alert together and keep the link private', async () => {
+  const companyId = 'estimate-company';
+  const jobId = 'test-job';
+  const job = { billingStatus: 'Estimate', operationStatus: 'Estimate Pending' };
+  const jobRef = db.doc(`companies/${companyId}/workOrders/${jobId}`);
+  await db.doc('featureFlags/feature_flag_020').set({ enabled: true });
+  await db.doc(`companies/${companyId}`).set({ ownerId: 'estimate-owner' });
+  await jobRef.set(job);
+
+  let status = 'Pending';
+  const sandbox = createQuickBooksSandbox({ db, project: DEV_PROJECT, getConfig: () => ({ clientId: 'id', clientSecret: 'secret' }), provider: () => ({
+    exchange: async () => ({ access: 'test-access', refresh: 'test-refresh', expiresIn: 3600 }),
+    company: async () => ({ CompanyName: 'Test QuickBooks' }),
+    preferences: async () => ({}),
+    query: async () => [{ Id: '9', DocNumber: '900', TxnStatus: status, SyncToken: status === 'Accepted' ? '1' : '0' }],
+  }) });
+  const input = data => ({ auth: { uid: 'estimate-owner' }, data: { companyId, jobId, ...data } });
+  const { url } = await sandbox.start(input());
+  const state = new URL(url).searchParams.get('state');
+  assert.match(await sandbox.callback({ state, code: 'oauth-code', realmId: '789' }), /quickbooks=connected$/);
+  const linked = await sandbox.manageEstimate(input({ action: 'link', estimateId: '9' }));
+  assert.equal(linked.estimate.status, 'Pending');
+  assert.equal(linked.estimate.approvalAlertId, '');
+  status = 'Accepted';
+  assert.deepEqual(await Promise.all([sandbox.pollEstimates(), sandbox.pollEstimates()]), [{ failures: 0 }, { failures: 0 }]);
+  const { estimate } = await sandbox.manageEstimate(input({ action: 'status' }));
+  const alerts = await db.collection(`companies/${companyId}/alerts`).get();
+  assert.equal(alerts.size, 1);
+  assert.equal(estimate.status, 'Accepted');
+  assert.equal(estimate.approvalAlertId, alerts.docs[0].id);
+  assert.deepEqual((await jobRef.get()).data(), job);
+
+  const owner = client('estimate-owner');
+  const linkRef = doc(owner, `quickBooksSandboxConnections/${companyId}/jobEstimates/${jobId}`);
+  await assert.rejects(() => getDoc(linkRef), { code: 'permission-denied' });
+  await assert.rejects(() => setDoc(linkRef, { status: 'Accepted' }), { code: 'permission-denied' });
+  const alertRef = doc(owner, alerts.docs[0].ref.path);
+  assert.equal((await getDoc(alertRef)).data().route, `/company/jobs/detail/${jobId}/billing`);
+});

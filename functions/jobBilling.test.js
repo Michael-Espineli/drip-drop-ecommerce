@@ -24,6 +24,41 @@ test('creating a total-only job invoice preserves the accepted pricing and the i
   assert.equal(retry.lineItems[0].name, 'Job');
   assert.equal(retry.acceptedPricingSnapshot.totalAmountCents, 10000);
 });
+
+test('job conversion accepts a null format from an older web client and rejects invalid choices', async () => {
+  const { worker } = setup();
+  await assert.rejects(worker.create(request({ customerPresentation: 'summary' })), { code: 'invalid-argument' });
+  const invoice = await worker.create(request({ requireEmail: false, customerPresentation: null }));
+  assert.equal(invoice.status, 'open');
+  assert.equal(invoice.customerPresentation, undefined);
+});
+
+test('job conversion preserves the selected plan discount and allows a fully discounted one-time invoice', async () => {
+  const { db, worker } = setup();
+  const lineItems = [{ id: 'service', name: 'Service', unitAmountCents: 7000 }, { id: 'product', name: 'Product', unitAmountCents: 3000 }];
+  db.set('salesAgreements/agreement', {
+    discountAmountCents: 1000, acceptedPlanId: 'free',
+    planOptions: [{ planId: 'free', lineItems, discountAmountCents: 10000, totalAmountCents: 0 }],
+  }, { merge: true });
+  const invoice = await worker.create(request());
+  assert.equal(invoice.subtotalAmountCents, 10000);
+  assert.equal(invoice.discountAmountCents, 10000);
+  assert.equal(invoice.totalAmountCents, 0);
+  assert.equal(invoice.amountDueCents, 0);
+  assert.equal(invoice.lineItems.length, 2);
+});
+
+test('job conversion preserves the saved discount when invoicing without a Sales agreement', async () => {
+  const { db, worker } = setup();
+  db.set('companies/company/workOrders/job', {
+    estimateLineItems: [{ name: 'Service', unitAmountCents: 7000 }, { name: 'Product', unitAmountCents: 3000 }],
+    estimateSubtotalCents: 10000, estimateDiscountCents: 1250, estimateTotalCents: 8750,
+  }, { merge: true });
+  const invoice = await worker.create(request({ agreementId: '', contractId: '' }));
+  assert.equal(invoice.discountAmountCents, 1250);
+  assert.equal(invoice.totalAmountCents, 8750);
+});
+
 test('a saved job estimate snapshot preserves combined scope without a Sales agreement',async()=>{
  const f=setup();f.db.set('companies/company/workOrders/job',{rate:10000,estimateLineItems:[{name:'Service',quantity:1,unitAmountCents:7000,totalAmountCents:7000,type:'service'},{name:'Part',quantity:3,unitAmountCents:1000,totalAmountCents:3000,type:'material'}]},{merge:true});
  const result=await f.worker.create(request({agreementId:'',contractId:'',invoiceDraft:{lineItems:[{name:'Wrong',quantity:1,unitAmountCents:10000,totalAmountCents:10000}]}}));assert.equal(result.lineItems.length,2);assert.equal(result.lineItems[1].name,'Part');

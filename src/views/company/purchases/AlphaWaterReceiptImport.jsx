@@ -1,6 +1,6 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useContext, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import Select from "react-select";
 import { arrayUnion, collection, doc, getDocs, orderBy, query, updateDoc } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
@@ -24,9 +24,19 @@ import {
   productOptionSearchText,
 } from "../../../utils/productCatalog";
 import { fetchCompanyVendors } from "../../../utils/vendors";
+import { customAlphaCompanyId, emailReceiptRequest, hasAlphaCreditAmounts, technicianAliasesPath } from "./emailReceiptApi";
+import AlphaReceiptWorkspace, {
+  AlphaReceiptLineItemsHeader, alphaReceiptColumns, alphaReceiptFields, alphaReceiptPanel,
+  alphaReceiptSourceText, alphaReceiptTable, alphaReceiptTableHeading, alphaReceiptTableRow,
+} from "./AlphaReceiptWorkspace";
 
-const MURDOCK_COMPANY_ID = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
 const DEFAULT_PURCHASE_TECH_NAME = "Michael Espineli";
+const creditDocumentPattern = /\b(?:credit\s+(?:memo|note)(?=\s*(?:#|:|no\.?\s|[A-Z]*\d|$))|return\s+authorization(?=\s*(?:#|:|no\.?\s|RMA|\d|$)))/im;
+const moneyPattern = /(?:\(\s*\$?\s*[\d,]+\.\d{2}\s*\)|[−-]?\s*\$?\s*[−-]?\s*[\d,]+\.\d{2})/;
+const moneyCellPattern = new RegExp(`^${moneyPattern.source}$`);
+const quantityPattern = /[−-]?\d+(?:\.\d+)?/;
+const quantityCellPattern = new RegExp(`^${quantityPattern.source}$`);
+const creditReviewMessage = "This document includes a return or vendor credit. Review it against the original invoice before posting.";
 
 const uomOptions = ["ea", "gal", "lb", "lbs", "oz", "ft", "unit", "tab", "quart"];
 const categoryOptions = ["PVC", "Galvanized", "Chemicals", "Useables", "Equipment", "Parts", "Electrical", "Tools", "Misc"];
@@ -69,8 +79,7 @@ const money = (value) =>
   }).format(Number(value || 0));
 
 const centsFromDollars = (value) => {
-  const number = Number(String(value || "").replace(/[$,]/g, ""));
-  return Number.isFinite(number) ? Math.round(number * 100) : 0;
+  return Math.round(dollarsFromText(value) * 100);
 };
 
 const formatDollarsFromCents = (value) => {
@@ -169,7 +178,7 @@ const selectStyles = {
 };
 
 const dollarsFromText = (value) => {
-  const number = Number(String(value || "").replace(/[$,]/g, ""));
+  const number = Number(String(value ?? "").trim().replace(/^\((.*)\)$/, "-$1").replaceAll("−", "-").replace(/[$,\s]/g, ""));
   return Number.isFinite(number) ? number : 0;
 };
 
@@ -201,6 +210,16 @@ const htmlToText = (value) =>
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
+const plainInvoiceSource = (decoded) => {
+  const html = decoded.match(/<html\b[^>]*>[\s\S]*?<\/html\s*>/i)?.[0];
+  const headerBreak = decoded.match(/\r?\n\r?\n/);
+  const headers = headerBreak ? decoded.slice(0, headerBreak.index) : "";
+  const body = headerBreak && /^(?:Delivered-To|MIME-Version|Content-Type|Message-ID):/im.test(headers)
+    ? decoded.slice(headerBreak.index + headerBreak[0].length)
+    : decoded;
+  return htmlToText((html || body).replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ""));
+};
+
 const findLastIndex = (items, predicate) => {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     if (predicate(items[index], index)) return index;
@@ -220,12 +239,12 @@ const findMatchingCompanyUser = (name, companyUsers) => {
   const nameKey = normalizeKey(name);
   if (!nameKey) return null;
 
-  return (
-    companyUsers.find((user) => normalizeKey(getCompanyUserDisplayName(user)) === nameKey) ||
-    companyUsers.find((user) => normalizeKey([user.firstName, user.lastName].filter(Boolean).join(" ")) === nameKey) ||
-    companyUsers.find((user) => normalizeKey(user.firstName) === nameKey || normalizeKey(user.lastName) === nameKey) ||
-    null
-  );
+  const fullMatches = companyUsers.filter((user) => normalizeKey(getCompanyUserDisplayName(user)) === nameKey
+    || normalizeKey([user.firstName, user.lastName].filter(Boolean).join(" ")) === nameKey);
+  if (fullMatches.length) return fullMatches.length === 1 ? fullMatches[0] : null;
+
+  const nameMatches = companyUsers.filter((user) => normalizeKey(user.firstName) === nameKey || normalizeKey(user.lastName) === nameKey);
+  return nameMatches.length === 1 ? nameMatches[0] : null;
 };
 
 const getCompanyUserId = (user) => user?.userId || user?.id || "";
@@ -393,7 +412,7 @@ const buildParsedLine = ({ rowNumber, sku, description, quantity, uom, lotSerial
     sku: normalizedSku,
     name,
     description: name,
-    quantity: String(quantity || "1").trim(),
+    quantity: String(quantity || "1").trim().replaceAll("−", "-").replaceAll(",", ""),
     uom: String(uom || "ea").trim().toLowerCase() || "ea",
     lotSerial: String(lotSerial || "").trim(),
     unitPrice: dollarsFromText(unitPrice).toFixed(2),
@@ -427,8 +446,7 @@ const parseAlphaWaterCompactRows = (rawText) => {
   if (!lineSection) return [];
 
   const rows = [];
-  const rowPattern =
-    /(?:^|\s)(\d+)\s+([A-Z0-9][A-Z0-9-]*)\s+(.+?)\s+(\d+(?:\.\d+)?)\s+(ea|gal|lb|lbs|oz|ft|unit|tab|quart)\s+(\$?[0-9,]+\.\d{2})\s+(\$?[0-9,]+\.\d{2})\s+(Yes|No)\.?(?=\s+\d+\s+[A-Z0-9]|\s*$)/gi;
+  const rowPattern = new RegExp(String.raw`(?:^|\s)(\d+)\s+([A-Z0-9][A-Z0-9-]*)\s+(.+?)\s+(${quantityPattern.source})\s+(ea|gal|lb|lbs|oz|ft|unit|tab|quart)\s+(${moneyPattern.source})\s+(${moneyPattern.source})\s+(Yes|No)\.?(?=\s+\d+\s+[A-Z0-9]|\s*$)`, "gi");
 
   let match;
   while ((match = rowPattern.exec(lineSection))) {
@@ -457,6 +475,7 @@ const extractNetSuiteTableRows = (rawText) => {
     );
 
     if (cells.length < 8 || !/^\d+$/.test(cells[0] || "")) return;
+    const prices = cells.slice(6).filter((cell) => moneyCellPattern.test(cell));
 
     rows.push(
       buildParsedLine({
@@ -466,9 +485,9 @@ const extractNetSuiteTableRows = (rawText) => {
         quantity: cells[3],
         uom: cells[4] || "ea",
         lotSerial: cells[5],
-        unitPrice: cells[6],
-        amount: cells[7],
-        taxable: cells[8],
+        unitPrice: prices.at(-2),
+        amount: prices.at(-1),
+        taxable: cells.at(-1),
       })
     );
   });
@@ -484,14 +503,14 @@ const parseAlphaWaterLineRow = (rowText) => {
   if (tabFields.length >= 6 && /^\d+$/.test(tabFields[0] || "")) {
     const taxIndex = findLastIndex(tabFields, (field) => /^(yes|no)\.?$/i.test(field));
     const amountIndex =
-      taxIndex > -1 ? findLastIndex(tabFields.slice(0, taxIndex), (field) => /^\$?[0-9,]+\.\d{2}$/.test(field)) : -1;
+      taxIndex > -1 ? findLastIndex(tabFields.slice(0, taxIndex), (field) => moneyCellPattern.test(field)) : -1;
     const unitPriceIndex =
       amountIndex > -1
-        ? findLastIndex(tabFields.slice(0, amountIndex), (field) => /^\$?[0-9,]+\.\d{2}$/.test(field))
+        ? findLastIndex(tabFields.slice(0, amountIndex), (field) => moneyCellPattern.test(field))
         : -1;
     const quantityIndex =
       unitPriceIndex > -1
-        ? findLastIndex(tabFields.slice(2, unitPriceIndex), (field) => /^\d+(?:\.\d+)?$/.test(field))
+        ? findLastIndex(tabFields.slice(2, unitPriceIndex), (field) => quantityCellPattern.test(field))
         : -1;
     const absoluteQuantityIndex = quantityIndex > -1 ? quantityIndex + 2 : -1;
 
@@ -515,12 +534,12 @@ const parseAlphaWaterLineRow = (rowText) => {
   }
 
   const flattened = normalizeAlphaWaterPdfRowText(rawRow).replace(/\s+/g, " ").trim();
-  const tailMatch = flattened.match(/^(.*?)\s+(\$?[0-9,]+\.\d{2})\s+(\$?[0-9,]+\.\d{2})\s+(Yes|No)\.?$/i);
+  const tailMatch = flattened.match(new RegExp(String.raw`^(.*?)\s+(${moneyPattern.source})\s+(${moneyPattern.source})\s+(Yes|No)\.?$`, "i"));
   if (!tailMatch) return null;
 
   const [, beforePrices, unitPrice, amount, taxable] = tailMatch;
   const headMatch = beforePrices.match(
-    /^(\d+)\s+([A-Z0-9][A-Z0-9-]*)\s+(.+)\s+(\d+(?:\.\d+)?)(?:\s+(ea|gal|lb|lbs|oz|ft|unit|tab|quart))?(?:\s+(.+))?$/i
+    new RegExp(String.raw`^(\d+)\s+([A-Z0-9][A-Z0-9-]*)\s+(.+)\s+(${quantityPattern.source})(?:\s+(ea|gal|lb|lbs|oz|ft|unit|tab|quart))?(?:\s+(.+))?$`, "i")
   );
 
   if (!headMatch) return null;
@@ -588,18 +607,18 @@ const moneyAfterLabel = (normalizedLines, compact, labelPattern) => {
   const labelRegex = new RegExp(`^${labelPattern}\\b`, "i");
   const lineIndex = findLastIndex(normalizedLines, (line) => labelRegex.test(line));
   if (lineIndex > -1) {
-    const sameLineMatch = normalizedLines[lineIndex].match(/\$[0-9,]+\.\d{2}/);
+    const sameLineMatch = normalizedLines[lineIndex].match(moneyPattern);
     if (sameLineMatch) return dollarsFromText(sameLineMatch[0]);
 
-    const nextLineMatch = normalizedLines[lineIndex + 1]?.match(/\$[0-9,]+\.\d{2}/);
+    const nextLineMatch = normalizedLines[lineIndex + 1]?.match(moneyPattern);
     if (nextLineMatch) return dollarsFromText(nextLineMatch[0]);
   }
 
-  const compactMatch = compact.match(new RegExp(`${labelPattern}\\s+\\$([0-9,.]+)`, "i"));
+  const compactMatch = compact.match(new RegExp(`(?:^|\\s)${labelPattern}\\s+(${moneyPattern.source})`, "i"));
   return dollarsFromText(compactMatch?.[1] || "");
 };
 
-const parseAlphaWaterInvoiceText = (rawText) => {
+export const parseAlphaWaterInvoiceText = (rawText) => {
   const decoded = decodeQuotedPrintable(rawText);
   const plainText = htmlToText(decoded);
   const searchableText = plainText || decoded;
@@ -613,7 +632,9 @@ const parseAlphaWaterInvoiceText = (rawText) => {
     .map((line) => line.trim())
     .filter(Boolean);
 
-  const invoiceNum =
+  const creditDocument = creditDocumentPattern.test(normalized);
+  const creditNumber = normalized.match(/\b(?:Credit\s+(?:Memo|Note)|Return\s+Authorization)\s*(?:#\s*|No\.?\s*)?:?\s*([A-Z]*[- ]?\d+[A-Z0-9-]*)\b/i)?.[1];
+  const invoiceNum = (creditDocument && creditNumber) ||
     compact.match(/Invoice\s*#\s*:?\s*(INV[0-9]+)/i)?.[1] ||
     compact.match(/#(INV[0-9]+)/i)?.[1] ||
     "";
@@ -624,21 +645,24 @@ const parseAlphaWaterInvoiceText = (rawText) => {
 
   const subtotal = moneyAfterLabel(normalizedLines, compact, "Subtotal");
   const tax = moneyAfterLabel(normalizedLines, compact, "Tax Total");
-  const parsedTotal = moneyAfterLabel(normalizedLines, compact, "Total");
+  const parsedTotal = moneyAfterLabel(normalizedLines, compact, "(?<!Tax )Total");
   const total = subtotal && tax && (!parsedTotal || Math.abs(parsedTotal - subtotal) < 0.01)
     ? subtotal + tax
     : parsedTotal;
   const headerIndex = normalizedLines.findIndex((line) => /Customer Account #\s+Sales Rep\s+PO #\s+Terms\s+Due Date/i.test(line));
   const headerValueLine = headerIndex > -1 ? normalizedLines[headerIndex + 1] || "" : "";
-  const parsedTechnicianName =
-    headerValueLine.match(/^\S+\s+.+?\s+([A-Za-z][A-Za-z.'-]*)\s+(?:Due on receipt|Net\s+\d+|COD)\b/i)?.[1] || "";
-  const poNumber =
-    headerValueLine.match(/\s([A-Z0-9-]{3,})\s+(?:Due on receipt|Net\s+\d+|COD)\b/i)?.[1] === parsedTechnicianName
-      ? ""
-      : headerValueLine.match(/\s([A-Z0-9-]{3,})\s+(?:Due on receipt|Net\s+\d+|COD)\b/i)?.[1] || "";
+  const rows = [...decoded.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)].map((row) =>
+    [...row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]\s*>/gi)].map((cell) => htmlToText(cell[1])));
+  const poRow = rows.findIndex((row) => row.some((cell) => /^PO\s*#$/i.test(cell)));
+  const poColumn = rows[poRow]?.findIndex((cell) => /^PO\s*#$/i.test(cell));
+  const poValue = (poRow >= 0 && rows[poRow + 1]?.length === rows[poRow].length ? rows[poRow + 1][poColumn] : "")
+    || headerValueLine.match(/\s([\p{L}\p{N}.'-]+)\s+(?:Due on receipt|Net\s+\d+|COD)\b/iu)?.[1] || "";
+  const parsedTechnicianName = /^[\p{L}\p{M}.' -]+$/u.test(poValue) ? poValue : "";
+  const poNumber = parsedTechnicianName ? "" : poValue;
 
   return {
     invoiceNum,
+    creditDocument,
     invoiceDate: Number.isNaN(invoiceDate.getTime()) ? new Date() : invoiceDate,
     vendorName: compact.match(/Alpha Water Systems,\s*Inc\.?/i)?.[0] || "Alpha Water Systems, Inc.",
     poNumber,
@@ -646,14 +670,14 @@ const parseAlphaWaterInvoiceText = (rawText) => {
     subtotal: subtotal ? subtotal.toFixed(2) : "",
     tax: tax ? tax.toFixed(2) : "",
     total: total ? total.toFixed(2) : "",
-    rawText: normalized,
+    rawText: plainInvoiceSource(decoded),
     lines,
   };
 };
 
-const extractTextFromPdfFile = async (file) => {
+export const extractTextFromPdfFile = async (file) => {
   const data = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data });
+  const loadingTask = pdfjsLib.getDocument({ data, isEvalSupported: false });
   const pdf = await loadingTask.promise;
   const pageTexts = [];
 
@@ -703,6 +727,8 @@ const AlphaWaterReceiptImport = () => {
   const [products, setProducts] = useState([]);
   const [selectedVendorId, setSelectedVendorId] = useState("");
   const [selectedTechId, setSelectedTechId] = useState("");
+  const [technicianMatch, setTechnicianMatch] = useState(null);
+  const [rememberTechnician, setRememberTechnician] = useState(false);
   const [sourceFile, setSourceFile] = useState(null);
   const [bulkQueue, setBulkQueue] = useState([]);
   const [bulkIndex, setBulkIndex] = useState(0);
@@ -728,6 +754,7 @@ const AlphaWaterReceiptImport = () => {
   const [pendingSaveOptions, setPendingSaveOptions] = useState(null);
 
   const selectedVendor = vendors.find((vendor) => vendor.id === selectedVendorId) || null;
+  const creditReview = hasAlphaCreditAmounts(receipt, lines);
   const technicianOptions = useMemo(
     () =>
       companyUsers
@@ -984,16 +1011,25 @@ const AlphaWaterReceiptImport = () => {
     };
   };
 
-  const applyParsedReceipt = (parsed, sourceLabel = "text", extractedText = "", parseContext = {}) => {
-    const parsedTechMatch = findMatchingCompanyUser(parsed.parsedTechnicianName, companyUsers);
+  const applyParsedReceipt = async (parsed, sourceLabel = "text", extractedText = "", parseContext = {}) => {
     const parsedTechName = String(parsed.parsedTechnicianName || "").trim();
+    let match = null;
+    if (parsedTechName) {
+      try {
+        match = await emailReceiptRequest(recentlySelectedCompany, "manualTechnicianMatch", { spelling: parsedTechName });
+      } catch {
+        match = { technician: { id: "", reason: "Saved aliases could not be checked. Select the technician for this receipt.", suggestions: [] } };
+      }
+    }
+    setTechnicianMatch(match && { ...match, spelling: parsedTechName });
+    setRememberTechnician(false);
     const itemsForMatching = parseContext.databaseItems || databaseItems;
     const productsForMatching = parseContext.products || products;
     let parsedNotes = "";
     parsedNotes = appendNote(parsedNotes, parsed.poNumber ? `Alpha Water PO #: ${parsed.poNumber}` : "");
     parsedNotes = appendNote(
       parsedNotes,
-      parsedTechName && !parsedTechMatch ? `PO#: ${parsedTechName}` : ""
+      parsedTechName && !match?.technician?.id ? `PO#: ${parsedTechName}` : ""
     );
     const hydratedLines = (parsed.lines || []).map((line) => {
       const match = findMatchingItem(line, itemsForMatching);
@@ -1013,6 +1049,7 @@ const AlphaWaterReceiptImport = () => {
 
     setReceipt({
       invoiceNum: parsed.invoiceNum || "",
+      creditDocument: hasAlphaCreditAmounts(parsed, parsed.lines || []),
       invoiceDate: parsed.invoiceDate ? parsed.invoiceDate.toISOString().slice(0, 10) : "",
       vendorName: parsed.vendorName || "Alpha Water Systems, Inc.",
       notes: parsedNotes,
@@ -1022,7 +1059,7 @@ const AlphaWaterReceiptImport = () => {
       rawText: parsed.rawText || "",
     });
     const defaultTech = findMatchingCompanyUser(DEFAULT_PURCHASE_TECH_NAME, companyUsers);
-    setSelectedTechId(getCompanyUserId(parsedTechMatch) || getCompanyUserId(defaultTech));
+    setSelectedTechId(parsedTechName ? match?.technician?.id || "" : getCompanyUserId(defaultTech));
     setLines(hydratedLines);
     const nextFeedback = buildParseFeedback({ ...parsed, lines: hydratedLines }, sourceLabel, extractedText);
     if (parseContext.total > 1) {
@@ -1038,9 +1075,14 @@ const AlphaWaterReceiptImport = () => {
     setReceipt((prev) => ({ ...prev, rawText: value }));
   };
 
-  const handleParse = () => {
-    const parsed = parseAlphaWaterInvoiceText(receipt.rawText);
-    applyParsedReceipt(parsed, "pasted text", receipt.rawText);
+  const handleParse = async () => {
+    setParsing(true);
+    try {
+      const parsed = parseAlphaWaterInvoiceText(receipt.rawText);
+      await applyParsedReceipt(parsed, "pasted text", receipt.rawText);
+    } finally {
+      setParsing(false);
+    }
   };
 
   const parseSourceFile = async (file, parseContext = {}) => {
@@ -1052,6 +1094,8 @@ const AlphaWaterReceiptImport = () => {
 
     setSourceFile(file);
     setReceipt(blankParsedReceipt);
+    setTechnicianMatch(null);
+    setRememberTechnician(false);
     setLines([]);
     setCreateItemModalOpen(false);
     setDatabaseItemForm(blankDatabaseItemForm);
@@ -1071,7 +1115,7 @@ const AlphaWaterReceiptImport = () => {
       const sourceLabel = getSourceLabelForFile(file);
       const text = await readSourceFileText(file);
       const parsed = parseAlphaWaterInvoiceText(text);
-      applyParsedReceipt(parsed, sourceLabel, text, { ...parseContext, fileName: file.name });
+      await applyParsedReceipt(parsed, sourceLabel, text, { ...parseContext, fileName: file.name });
       if (parsed.lines?.length) {
         toast.success(`Found ${parsed.lines.length} line item${parsed.lines.length === 1 ? "" : "s"}`);
       } else {
@@ -1245,6 +1289,7 @@ const AlphaWaterReceiptImport = () => {
   };
 
   const createDatabaseItemFromModal = async () => {
+    if (creditReview) return toast.error(creditReviewMessage);
     if (!databaseItemForm.name.trim()) {
       toast.error("Item name is required.");
       return;
@@ -1354,6 +1399,7 @@ const AlphaWaterReceiptImport = () => {
   };
 
   const updateDatabaseItemCostFromLine = async (line) => {
+    if (creditReview) return toast.error(creditReviewMessage);
     const databaseItem = databaseItemsById.get(line.matchedItemId);
     const priceChange = getLinePriceChange(line, databaseItem);
 
@@ -1397,6 +1443,8 @@ const AlphaWaterReceiptImport = () => {
     setSourceFile(null);
     setSourceInputKey((current) => current + 1);
     setReceipt(blankParsedReceipt);
+    setTechnicianMatch(null);
+    setRememberTechnician(false);
     setLines([]);
     setParseFeedback({
       type: "idle",
@@ -1475,10 +1523,11 @@ const AlphaWaterReceiptImport = () => {
   };
 
   const requestSaveReceipt = (options = {}) => {
-    if (recentlySelectedCompany !== MURDOCK_COMPANY_ID) {
+    if (recentlySelectedCompany !== customAlphaCompanyId) {
       toast.error("This importer is only enabled for Murdock Pool Service.");
       return;
     }
+    if (creditReview) return toast.error(creditReviewMessage);
     if (!receipt.invoiceNum.trim()) {
       toast.error("Invoice number is required.");
       return;
@@ -1507,10 +1556,11 @@ const AlphaWaterReceiptImport = () => {
   };
 
   const saveReceipt = async ({ addAnother = false } = {}) => {
-    if (recentlySelectedCompany !== MURDOCK_COMPANY_ID) {
+    if (recentlySelectedCompany !== customAlphaCompanyId) {
       toast.error("This importer is only enabled for Murdock Pool Service.");
       return;
     }
+    if (creditReview) return toast.error(creditReviewMessage);
     if (!receipt.invoiceNum.trim()) return toast.error("Invoice number is required.");
     if (!selectedVendor) return toast.error("Select a vendor before saving.");
     if (!lines.length) return toast.error("Add at least one line item.");
@@ -1710,9 +1760,19 @@ const AlphaWaterReceiptImport = () => {
         pdfUrlList,
         source: "alphaWaterEmailImport",
         rawVendorName: receipt.vendorName || "",
+        ...(technicianMatch?.spelling ? { alphaTechnicianSpelling: technicianMatch.spelling } : {}),
+        ...(technicianMatch?.aliasKey && technicianMatch.technician.id === selectedTechId
+          ? { emailTechnicianAliasKey: technicianMatch.aliasKey } : {}),
       });
 
       await batch.commit();
+      if (rememberTechnician) {
+        try {
+          await emailReceiptRequest(recentlySelectedCompany, "rememberManualTechnician", { receiptId });
+        } catch (error) {
+          toast.error(`Receipt saved. ${userFacingErrorMessage(error, "Update the spelling in Technician Aliases.")}`);
+        }
+      }
 
       if (createdDatabaseItems.length) {
         setDatabaseItems((prev) => {
@@ -1765,7 +1825,7 @@ const AlphaWaterReceiptImport = () => {
     }
   };
 
-  if (recentlySelectedCompany !== MURDOCK_COMPANY_ID) {
+  if (recentlySelectedCompany !== customAlphaCompanyId) {
     return (
       <div className="min-h-screen bg-gray-50 p-6">
         <div className="mx-auto max-w-3xl rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
@@ -1777,25 +1837,17 @@ const AlphaWaterReceiptImport = () => {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 p-4 sm:p-6 lg:p-8">
-      <div className="w-full max-w-none space-y-6">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900">Alpha Water Receipt Import</h1>
-            <p className="mt-1 text-sm text-gray-500">Review parsed invoice fields before creating the receipt.</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate("/company/purchased-items")}
-            className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 shadow-sm hover:bg-gray-50"
-          >
-            Back to Purchases
-          </button>
-        </div>
+    <AlphaReceiptWorkspace title="Alpha Water Receipt Import"
+      description="Review parsed invoice fields before creating the receipt."
+      backLink={{ to: "/company/purchased-items", label: "Purchases" }}>
 
-        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+        {creditReview && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+          <p className="font-semibold">Needs Credit Review</p>
+          <p>{creditReviewMessage}</p>
+        </div>}
+        <section className={alphaReceiptPanel} aria-label="Receipt fields">
           <h2 className="text-lg font-bold text-gray-900">Receipt Fields</h2>
-          <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-12">
+          <div className={`mt-4 ${alphaReceiptFields}`}>
             <label className="text-sm font-semibold text-gray-700 xl:col-span-2">
               Invoice #
               <input
@@ -1834,7 +1886,10 @@ const AlphaWaterReceiptImport = () => {
                 <Select
                   value={selectedTech}
                   options={technicianOptions}
-                  onChange={(option) => setSelectedTechId(option ? getCompanyUserId(option) : "")}
+                  onChange={(option) => {
+                    setSelectedTechId(option ? getCompanyUserId(option) : "");
+                    setRememberTechnician(false);
+                  }}
                   isClearable
                   isSearchable
                   placeholder="Select a Tech"
@@ -1846,6 +1901,30 @@ const AlphaWaterReceiptImport = () => {
                   styles={selectStyles}
                 />
               </div>
+              {technicianMatch && (
+                <div className="mt-2 space-y-2 text-xs font-normal text-slate-700">
+                  <p>Alpha Water PO # <strong>{technicianMatch.spelling}</strong>
+                    {technicianMatch.technician.reason && <> · {technicianMatch.technician.reason}</>}
+                  </p>
+                  {technicianMatch.technician.suggestions.map((person) => (
+                    <button key={person.id} type="button" onClick={() => {
+                      setSelectedTechId(person.id);
+                      setRememberTechnician(false);
+                    }} className="mr-2 rounded-md border border-slate-300 px-2 py-1 text-blue-800">{person.name}</button>
+                  ))}
+                  {technicianMatch.mayManageAliases && (
+                    <>
+                      {selectedTech && selectedTechId !== (technicianMatch.aliasKey ? technicianMatch.technician.id : "") && (
+                        <label className="flex items-center gap-2">
+                          <input type="checkbox" checked={rememberTechnician} onChange={(event) => setRememberTechnician(event.target.checked)} />
+                          Remember this spelling for future Alpha receipts
+                        </label>
+                      )}
+                      <Link to={technicianAliasesPath} className="inline-block font-semibold text-blue-800 underline">Manage Technician Aliases</Link>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
             <label className="text-sm font-semibold text-gray-700 md:col-span-2 xl:col-span-6">
               Notes
@@ -1882,11 +1961,11 @@ const AlphaWaterReceiptImport = () => {
               />
             </label>
           </div>
-        </div>
+        </section>
 
-        <div className="grid gap-6 xl:grid-cols-[320px_minmax(0,1fr)] 2xl:grid-cols-[340px_minmax(0,1fr)]">
-          <div className="space-y-6">
-            <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+        <div className={alphaReceiptColumns}>
+          <div className="min-w-0 space-y-4">
+            <section className={alphaReceiptPanel} aria-label="Source">
               <h2 className="text-lg font-bold text-gray-900">Source</h2>
               <div className="mt-4 space-y-3">
                 <input
@@ -1904,6 +1983,39 @@ const AlphaWaterReceiptImport = () => {
                     {sourceFile.name}
                   </p>
                 ) : null}
+                <section className="space-y-3" aria-labelledby="alpha-import-source-heading">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h2 id="alpha-import-source-heading" className="text-lg font-bold text-slate-900">Source text</h2>
+                    </div>
+                    {sourcePreviewUrl ? (
+                      <a
+                        href={sourcePreviewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="shrink-0 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-700 shadow-sm hover:bg-gray-50"
+                      >
+                        Open original
+                      </a>
+                    ) : null}
+                  </div>
+                  <textarea
+                    aria-labelledby="alpha-import-source-heading"
+                    rows={14}
+                    value={receipt.rawText}
+                    onChange={(event) => handleRawTextChange(event.target.value)}
+                    className={alphaReceiptSourceText}
+                    placeholder="Upload a PDF to auto-fill this, or paste Alpha Water invoice email text here"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleParse}
+                    disabled={parsing || !receipt.rawText.trim()}
+                    className="mt-3 w-full rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    {parsing ? "Parsing..." : "Parse Invoice Text"}
+                  </button>
+                </section>
                 <div className="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
                   <div className="flex items-center justify-between gap-3">
                     <div>
@@ -1968,29 +2080,6 @@ const AlphaWaterReceiptImport = () => {
                           </div>
                         </div>
                       )}
-                      <div>
-                        <div className="mb-2 flex items-center justify-between gap-3">
-                          <p className="text-xs font-semibold uppercase text-gray-500">Parsed Invoice Text</p>
-                          {receipt.rawText.trim() ? (
-                            <p className="text-xs font-semibold text-gray-400">{receipt.rawText.length} characters</p>
-                          ) : null}
-                        </div>
-                        <textarea
-                          rows={14}
-                          value={receipt.rawText}
-                          onChange={(event) => handleRawTextChange(event.target.value)}
-                          className="w-full rounded-lg border border-gray-300 bg-white p-3 text-sm"
-                          placeholder="Upload a PDF to auto-fill this, or paste Alpha Water invoice email text here"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleParse}
-                          disabled={parsing || !receipt.rawText.trim()}
-                          className="mt-3 w-full rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60"
-                        >
-                          {parsing ? "Parsing..." : "Parse Invoice Text"}
-                        </button>
-                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -2005,74 +2094,27 @@ const AlphaWaterReceiptImport = () => {
                   ) : null}
                 </div>
               </div>
-            </div>
+            </section>
 
-            <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="text-lg font-bold text-gray-900">Preview</h2>
-                  <p className="mt-1 truncate text-sm text-gray-500">
-                    {sourceFileName || receipt.invoiceNum || "No source selected"}
-                  </p>
-                </div>
-                {sourcePreviewUrl ? (
-                  <a
-                    href={sourcePreviewUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="shrink-0 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-700 shadow-sm hover:bg-gray-50"
-                  >
-                    Open
-                  </a>
-                ) : null}
-              </div>
-            </div>
           </div>
 
-          <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900">Line Items</h2>
-                <p className="mt-1 text-sm text-gray-500">{lines.length} item(s) parsed</p>
-              </div>
-              <div className="flex flex-col gap-3 sm:items-end">
-                <div className="grid grid-cols-3 gap-3 text-right text-sm">
-                  <div>
-                    <p className="font-semibold text-gray-500">Subtotal</p>
-                    <p className="font-bold text-gray-900">{money(lineTotals.subtotal)}</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-500">Tax</p>
-                    <p className="font-bold text-gray-900">{money(lineTotals.tax)}</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-gray-500">Total</p>
-                    <p className="font-bold text-gray-900">{money(lineTotals.total)}</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={addLine}
-                  className="rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-700 shadow-sm hover:bg-gray-50"
-                >
-                  Add Line Item
-                </button>
-              </div>
-            </div>
+          <section className={alphaReceiptPanel} aria-label="Line items">
+            <AlphaReceiptLineItemsHeader count={lines.length} subtotal={money(lineTotals.subtotal)}
+              tax={money(lineTotals.tax)} total={money(lineTotals.total)} onAdd={addLine} />
 
             <div className="mt-5 overflow-x-auto">
-              <table className="min-w-[1360px] w-full border-separate border-spacing-y-2">
+              <table className={`min-w-[1360px] ${alphaReceiptTable}`} aria-label="Imported receipt line items">
                 <thead>
-                  <tr className="text-left text-xs font-semibold uppercase tracking-wide text-gray-500">
+                  <tr className={alphaReceiptTableHeading}>
                     <th className="px-2 py-1">SKU</th>
                     <th className="px-2 py-1">Name</th>
+                    <th className="px-2 py-1">Vendor Item</th>
                     <th className="px-2 py-1">Qty</th>
                     <th className="px-2 py-1">UOM</th>
                     <th className="px-2 py-1">Lot/Serial</th>
                     <th className="px-2 py-1">Unit</th>
                     <th className="px-2 py-1">Amount</th>
                     <th className="px-2 py-1">Tax</th>
-                    <th className="px-2 py-1">Vendor Item</th>
                     <th className="px-2 py-1">Category</th>
                     <th className="px-2 py-1">Billable</th>
                     <th className="px-2 py-1">Billing Rate</th>
@@ -2094,7 +2136,7 @@ const AlphaWaterReceiptImport = () => {
                     const isUpdatingDatabaseItemCost = Boolean(updatingDatabaseItemCostIds[line.id]);
 
                     return (
-                      <tr key={line.id} className="rounded-lg bg-gray-50 text-sm">
+                      <tr key={line.id} className={alphaReceiptTableRow}>
                         <td className="px-2 py-2">
                           <input
                             value={line.sku}
@@ -2107,54 +2149,6 @@ const AlphaWaterReceiptImport = () => {
                             value={line.name}
                             onChange={(event) => updateLine(line.id, { name: event.target.value, description: event.target.value })}
                             className="w-64 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.quantity}
-                            onChange={(event) => updateLine(line.id, { quantity: event.target.value })}
-                            className="w-20 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <select
-                            value={line.uom}
-                            onChange={(event) => updateLine(line.id, { uom: event.target.value })}
-                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
-                          >
-                            {uomOptions.map((uom) => (
-                              <option key={uom} value={uom}>
-                                {uom}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.lotSerial || ""}
-                            onChange={(event) => updateLine(line.id, { lotSerial: event.target.value })}
-                            className="w-28 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.unitPrice}
-                            onChange={(event) => updateLine(line.id, { unitPrice: event.target.value })}
-                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            value={line.amount}
-                            onChange={(event) => updateLine(line.id, { amount: event.target.value })}
-                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
-                          />
-                        </td>
-                        <td className="px-2 py-2">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(line.taxable)}
-                            onChange={(event) => updateLine(line.id, { taxable: event.target.checked })}
                           />
                         </td>
                         <td className="px-2 py-2">
@@ -2210,7 +2204,7 @@ const AlphaWaterReceiptImport = () => {
                               disabled={saving}
                             />
                           )}
-                          {priceChange ? (
+                          {priceChange && !creditReview ? (
                             <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
                               <p className="font-semibold">
                                 Cost changed: {priceChange.currentRateCents ? moneyFromCents(priceChange.currentRateCents) : "No catalog cost"} -> {moneyFromCents(priceChange.nextRateCents)}
@@ -2225,6 +2219,54 @@ const AlphaWaterReceiptImport = () => {
                               </button>
                             </div>
                           ) : null}
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            value={line.quantity}
+                            onChange={(event) => updateLine(line.id, { quantity: event.target.value })}
+                            className="w-20 rounded-lg border border-gray-300 px-2 py-1"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <select
+                            value={line.uom}
+                            onChange={(event) => updateLine(line.id, { uom: event.target.value })}
+                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
+                          >
+                            {uomOptions.map((uom) => (
+                              <option key={uom} value={uom}>
+                                {uom}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            value={line.lotSerial || ""}
+                            onChange={(event) => updateLine(line.id, { lotSerial: event.target.value })}
+                            className="w-28 rounded-lg border border-gray-300 px-2 py-1"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            value={line.unitPrice}
+                            onChange={(event) => updateLine(line.id, { unitPrice: event.target.value })}
+                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            value={line.amount}
+                            onChange={(event) => updateLine(line.id, { amount: event.target.value })}
+                            className="w-24 rounded-lg border border-gray-300 px-2 py-1"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(line.taxable)}
+                            onChange={(event) => updateLine(line.id, { taxable: event.target.checked })}
+                          />
                         </td>
                         <td className="px-2 py-2">
                           <select
@@ -2282,7 +2324,7 @@ const AlphaWaterReceiptImport = () => {
               ) : (
                 <button
                   type="button"
-                  disabled={loading || parsing || saving || !lines.length}
+                  disabled={loading || parsing || saving || !lines.length || creditReview}
                   onClick={() => requestSaveReceipt({ addAnother: true })}
                   className="rounded-xl border border-green-200 bg-white px-5 py-2 text-sm font-semibold text-green-700 shadow-sm hover:bg-green-50 disabled:opacity-60"
                 >
@@ -2306,7 +2348,7 @@ const AlphaWaterReceiptImport = () => {
               ) : null}
               <button
                 type="button"
-                disabled={loading || parsing || saving || !lines.length}
+                disabled={loading || parsing || saving || !lines.length || creditReview}
                 onClick={() => requestSaveReceipt()}
                 className="rounded-xl bg-green-600 px-5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-green-700 disabled:opacity-60"
               >
@@ -2319,10 +2361,9 @@ const AlphaWaterReceiptImport = () => {
                     : "Save Confirmed Receipt"}
               </button>
             </div>
-          </div>
+          </section>
 
         </div>
-      </div>
       {receiptLoading ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4">
           <div className="w-full max-w-md rounded-lg bg-white p-5 shadow-2xl">
@@ -2645,7 +2686,7 @@ const AlphaWaterReceiptImport = () => {
           </div>
         </div>
       ) : null}
-    </div>
+    </AlphaReceiptWorkspace>
   );
 };
 

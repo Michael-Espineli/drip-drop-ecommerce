@@ -1,3 +1,4 @@
+import { taskWaterScopeLabel } from "../../../utils/serviceStops/taskWaterScope";
 import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import { saveWithCurrentWeekReview } from '../../../components/CurrentWeekRouteReview';
 import { displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
@@ -12,7 +13,6 @@ import {
   where,
   doc,
   getDoc,
-  setDoc,
   updateDoc,
   writeBatch,
   orderBy,
@@ -63,6 +63,7 @@ import {
 } from "../../../utils/databaseEquipmentItems";
 import { isMergedCatalogRecord } from "../../../utils/productCatalog";
 import {
+  addRecurringTasksToRecurringStopAndFutureStops,
   applyTaskGroupToRecurringServiceStop,
   fetchRecurringTaskGroupOptions,
   loadRecurringServiceStopTasks,
@@ -1002,11 +1003,9 @@ const RecurringServiceStopDetails = () => {
           ...prev,
           type: canonicalType,
           equipmentId: needsExistingEquipment ? prev.equipmentId : "",
-          bodyOfWaterId: needsBodyOfWater
-            ? prev.bodyOfWaterId ||
-            selectedEquipment?.bodyOfWaterId ||
-            (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "")
-            : "",
+          bodyOfWaterId: prev.bodyOfWaterId || (needsBodyOfWater
+            ? selectedEquipment?.bodyOfWaterId || (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "")
+            : ""),
           dataBaseItemId: needsInstallItem ? prev.dataBaseItemId : "",
         };
       });
@@ -1020,13 +1019,10 @@ const RecurringServiceStopDetails = () => {
     if (field === "equipmentId") {
       const selectedEquipment = equipmentById.get(value);
       setNewTask((prev) => {
-        const taskType = canonicalJobTaskType(prev.type);
         return {
           ...prev,
           equipmentId: value,
-          bodyOfWaterId: taskTypeRequiresBodyOfWater(taskType)
-            ? selectedEquipment?.bodyOfWaterId || prev.bodyOfWaterId || ""
-            : prev.bodyOfWaterId,
+          bodyOfWaterId: selectedEquipment?.bodyOfWaterId || prev.bodyOfWaterId,
         };
       });
       return;
@@ -1075,7 +1071,7 @@ const RecurringServiceStopDetails = () => {
   };
 
   const sameRecurringTask = (candidate = {}, task = {}, taskIndex = -1, candidateIndex = -1) => {
-    if (task?.id && candidate?.id === task.id) return true;
+    if (task?.id && candidate?.id) return candidate.id === task.id;
     if (task?.taskGroupTaskId && candidate?.taskGroupTaskId === task.taskGroupTaskId) return true;
     if (!task?.id && taskIndex === candidateIndex) return true;
     return false;
@@ -1243,12 +1239,17 @@ const RecurringServiceStopDetails = () => {
 
     const newTaskType = canonicalJobTaskType(newTask.type);
     const selectedEquipment = newTask.equipmentId ? equipmentById.get(newTask.equipmentId) || null : null;
-    const resolvedBodyOfWaterId =
-      newTask.bodyOfWaterId ||
-      selectedEquipment?.bodyOfWaterId ||
-      (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "") ||
-      "";
     const needsBodyOfWater = taskTypeRequiresBodyOfWater(newTaskType);
+    const fallbackBodyOfWaterId = needsBodyOfWater && bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "";
+    const resolvedBodyOfWaterId = newTask.bodyOfWaterId || selectedEquipment?.bodyOfWaterId || fallbackBodyOfWaterId;
+    if (resolvedBodyOfWaterId && !bodiesOfWater.some(({ id }) => id === resolvedBodyOfWaterId)) {
+      toast.error("Select a body of water at this service location");
+      return;
+    }
+    if (selectedEquipment?.bodyOfWaterId && selectedEquipment.bodyOfWaterId !== resolvedBodyOfWaterId) {
+      toast.error("Select equipment at the task's body of water");
+      return;
+    }
     const needsExistingEquipment = taskTypeRequiresEquipment(newTaskType);
     const needsInstallItem = taskTypeRequiresInstallItem(newTaskType);
     const needsEquipmentDatabaseItem = isInstallOrReplaceTaskType(newTaskType);
@@ -1293,7 +1294,7 @@ const RecurringServiceStopDetails = () => {
         }
       }
 
-      let recurringTaskId = "com_rss_tas_" + uuidv4()
+      const recurringTaskId = "com_rss_tas_" + uuidv4();
       const recurringTaskPayload = {
         id: recurringTaskId,
         name: newTask.name.trim(),
@@ -1304,7 +1305,7 @@ const RecurringServiceStopDetails = () => {
         status: newTask.status || "Not Finished",
         equipmentId: needsExistingEquipment ? newTask.equipmentId || "" : "",
         serviceLocationId: recurringServiceStop.serviceLocationId || "",
-        bodyOfWaterId: needsBodyOfWater ? resolvedBodyOfWaterId : "",
+        bodyOfWaterId: resolvedBodyOfWaterId,
         dataBaseItemId: needsInstallItem ? taskDbItem?.id || newTask.dataBaseItemId || "" : "",
         shoppingListItemId: "",
         isTaskGroup: false,
@@ -1312,90 +1313,20 @@ const RecurringServiceStopDetails = () => {
         taskGroupTaskId: ""
       };
 
-      const rssRef = doc(
+      const { futureStopCount } = await addRecurringTasksToRecurringStopAndFutureStops({
         db,
-        "companies",
-        recentlySelectedCompany,
-        "recurringServiceStop",
+        companyId: recentlySelectedCompany,
+        recurringServiceStop,
         recurringServiceStopId,
-        "tasks",
-        recurringTaskId
-      );
-
-      await setDoc(rssRef, recurringTaskPayload);
-
-      const futureStopsQuery = query(
-        collection(db, "companies", recentlySelectedCompany, "serviceStops"),
-        where("recurringServiceStopId", "==", recurringServiceStopId),
-        where("serviceDate", ">=", new Date())
-      );
-
-      const futureStopsSnap = await getDocs(futureStopsQuery);
-
-      await Promise.all(
-        futureStopsSnap.docs.map(async (serviceStopDoc) => {
-          const stop = serviceStopDoc.data();
-          const stopId = stop.id || serviceStopDoc.id;
-          let serviceStopTaskId = "com_ss_tas_" + uuidv4()
-
-          const serviceStopTaskPayload = {
-            id: serviceStopTaskId,
-            name: newTask.name.trim(),
-            type: newTaskType,
-            status: newTask.status || "Not Finished",
-
-            estimatedTime: Number(newTask.estimatedTime || 0),
-            customerApproval: false,
-            actualTime: 0,
-
-            workerId: stop.techId || recurringServiceStop.techId || "",
-            workerType: stop.workerType || "",
-            workerName: stop.tech || recurringServiceStop.tech || "",
-
-            laborContractId: stop.laborContractId || recurringServiceStop.laborContractId || "",
-
-            serviceStopId: {
-              id: stopId,
-              internalId: stop.internalId || "",
-            },
-            jobId: {
-              id: stop.jobId || "",
-              internalId: stop.jobInternalId || "",
-            },
-            recurringServiceStopId: {
-              id: recurringServiceStopId,
-              internalId: recurringServiceStop.internalId || "",
-            },
-            jobTaskId: "",
-            recurringServiceStopTaskId: recurringTaskPayload.id,
-            equipmentId: needsExistingEquipment ? newTask.equipmentId || "" : "",
-            serviceLocationId: stop.serviceLocationId || recurringServiceStop.serviceLocationId || "",
-            bodyOfWaterId: needsBodyOfWater ? resolvedBodyOfWaterId : "",
-            dataBaseItemId: needsInstallItem ? taskDbItem?.id || newTask.dataBaseItemId || "" : "",
-            shoppingListItemId: "",
-          };
-
-          await setDoc(
-            doc(
-              db,
-              "companies",
-              recentlySelectedCompany,
-              "serviceStops",
-              stopId,
-              "tasks",
-              serviceStopTaskId
-            ),
-            serviceStopTaskPayload
-          );
-        })
-      );
+        recurringTasks: [recurringTaskPayload],
+      });
 
       setRecurringServiceStopTasks((prev) => [recurringTaskPayload, ...prev]);
       setShowAddTask(false);
       resetNewTaskForm();
 
       toast.success(
-        `Task added to recurring stop and ${futureStopsSnap.docs.length} future service stop${futureStopsSnap.docs.length === 1 ? "" : "s"
+        `Task added to recurring stop and ${futureStopCount} future service stop${futureStopCount === 1 ? "" : "s"
         }`
       );
     } catch (error) {
@@ -1871,20 +1802,21 @@ const RecurringServiceStopDetails = () => {
                       </select>
                     </div>
 
-                    {newTaskNeedsBodyOfWater && (
+                    {(bodiesOfWater.length > 0 || newTaskNeedsBodyOfWater) && (
                       <div>
                         <label className="mb-1 block text-sm font-semibold text-slate-600">
                           Body of Water
                         </label>
                         <select
+                          aria-label="Body of Water"
                           value={newTask.bodyOfWaterId}
                           onChange={(e) => handleNewTaskChange("bodyOfWaterId", e.target.value)}
                           className="w-full rounded-md border border-slate-300 bg-white px-3 py-2"
                         >
-                          <option value="">Select body of water</option>
+                          <option value="">{newTaskNeedsBodyOfWater ? "Select body of water" : "Service Location"}</option>
                           {bodiesOfWater.map((body) => (
                             <option key={body.id} value={body.id}>
-                              {body.name || "Unnamed Body Of Water"}
+                              {taskWaterScopeLabel(body.id, bodiesOfWater)}
                             </option>
                           ))}
                         </select>
@@ -1998,6 +1930,9 @@ const RecurringServiceStopDetails = () => {
                           Type
                         </th>
                         <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">
+                          Body of Water
+                        </th>
+                        <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-slate-600">
                           Estimated Time
                         </th>
                         <th className="px-3 py-2 text-right text-xs font-semibold uppercase tracking-wider text-slate-600">
@@ -2018,6 +1953,9 @@ const RecurringServiceStopDetails = () => {
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-sm text-slate-700">
                               {task.type || "—"}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-sm text-slate-700">
+                              {taskWaterScopeLabel(task.bodyOfWaterId, bodiesOfWater)}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2 text-sm text-slate-700">
                               {formatMinutes(task.estimatedTime)}

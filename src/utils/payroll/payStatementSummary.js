@@ -11,10 +11,16 @@ const completedDate = (value) => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
+export const statementLineDate = line => line.statementLineDateKey || line.completedDate;
+
+export const statementLineCustomerLabel = line => line.statementLineCustomer === undefined
+  ? line.customerName || line.serviceLocationAddress
+  : line.statementLineCustomer?.name;
+
 export const groupStatementLinesByDay = (lines = []) => {
   const days = new Map();
   lines.forEach((line) => {
-    const date = completedDate(line.completedDate);
+    const date = completedDate(statementLineDate(line));
     const key = date
       ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
       : "undated";

@@ -2110,6 +2110,7 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
           isTaskGroup: Boolean(groupId),
           taskGroupId: groupId,
           taskGroupTaskId: groupId ? task.id : "",
+          bodyOfWaterId: task.bodyOfWaterId || "",
         };
 
         taskList.push(recurringServiceStopTask);
@@ -2236,7 +2237,7 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
 
             equipmentId: "",
             serviceLocationId: stop.serviceLocationId || rssData.serviceLocationId || "",
-            bodyOfWaterId: "",
+            bodyOfWaterId: task.bodyOfWaterId || "",
             shoppingListItemId: "",
           };
 
@@ -6157,6 +6158,7 @@ async function assignRecurringServiceStopsToPlannedRoute({
   recurringServiceStopIds = [],
   targetDay,
   targetTechId,
+  targetTechIds,
   targetTechName,
   destinationRouteId = "",
 }) {
@@ -6199,13 +6201,15 @@ async function assignRecurringServiceStopsToPlannedRoute({
   }
 
   const selectedIdSet = new Set(rssIds);
+  const isMovingOrderItem = (item) => typeof item?.recurringServiceStopId === "string" &&
+    selectedIdSet.has(item.recurringServiceStopId.trim());
   const updatedRSSById = new Map(
     recurringStopSnaps.map((snap) => [
       snap.id,
       {
-        id: snap.id,
         ...snap.data(),
         ...templateUpdates.get(snap.id),
+        id: snap.id,
         day: targetDay,
         techId: targetTechId,
         tech: targetTechName,
@@ -6217,14 +6221,19 @@ async function assignRecurringServiceStopsToPlannedRoute({
   const preferredDestinationRouteDoc = preferredDestinationRouteId
     ? routeDocs.find((routeDoc) => routeDoc.id === preferredDestinationRouteId) || null
     : null;
-  if (preferredDestinationRouteId && (!preferredDestinationRouteDoc ||
-      preferredDestinationRouteDoc.data().day !== targetDay || preferredDestinationRouteDoc.data().techId !== targetTechId)) {
+  const matchesAssignment = (routeDoc) => {
+    const route = routeDoc.data();
+    return (!route.companyId || route.companyId === companyId) &&
+      route.day === targetDay && targetTechIds.includes(route.techId);
+  };
+  if (preferredDestinationRouteId && (!preferredDestinationRouteDoc || !matchesAssignment(preferredDestinationRouteDoc))) {
     throw new HttpsError("failed-precondition", "The destination route changed. Refresh and choose it again.");
   }
-  const existingDestinationRouteDoc = preferredDestinationRouteDoc || routeDocs.find((routeDoc) => {
-    const route = routeDoc.data() || {};
-    return route.day === targetDay && route.techId === targetTechId;
-  }) || null;
+  const matchingDestinations = preferredDestinationRouteDoc ? [] : routeDocs.filter(matchesAssignment);
+  if (matchingDestinations.length > 1) {
+    throw new HttpsError("failed-precondition", "Multiple routes match this assignment. Open the route you want to edit from Planned Routes.");
+  }
+  const existingDestinationRouteDoc = preferredDestinationRouteDoc || matchingDestinations[0] || null;
   const destinationRouteRef = existingDestinationRouteDoc?.ref || recurringRoutesRef.doc(`com_rr_${uuidv4()}`);
   const destinationRouteIdToSave = existingDestinationRouteDoc?.id || destinationRouteRef.id;
   const removedOrderItemsByRssId = new Map();
@@ -6238,19 +6247,21 @@ async function assignRecurringServiceStopsToPlannedRoute({
     const routeData = routeDoc.data() || {};
     const currentOrder = getRecurringRouteOrder(routeData);
     const currentRssIds = getRecurringRouteRssIds(routeData, currentOrder);
-    const removedItems = currentOrder.filter((item) => selectedIdSet.has(item?.recurringServiceStopId));
+    const removedItems = currentOrder.filter(isMovingOrderItem);
 
     removedItems.forEach((item) => {
-      if (item?.recurringServiceStopId && !removedOrderItemsByRssId.has(item.recurringServiceStopId)) {
-        removedOrderItemsByRssId.set(item.recurringServiceStopId, item);
+      const id = item.recurringServiceStopId.trim();
+      if (!removedOrderItemsByRssId.has(id)) {
+        removedOrderItemsByRssId.set(id, item);
       }
     });
 
     const nextOrder = reindexRecurringRouteOrder(
-      currentOrder.filter((item) => !selectedIdSet.has(item?.recurringServiceStopId))
+      currentOrder.filter((item) => !isMovingOrderItem(item))
     );
     const nextRssIds = currentRssIds.filter((rssId) => !selectedIdSet.has(rssId));
-    const changed = removedItems.length > 0 || nextRssIds.length !== currentRssIds.length;
+    const changed = removedItems.length > 0 || nextRssIds.length !== currentRssIds.length ||
+      (Array.isArray(routeData.recurringRouteOrder) && routeData.recurringRouteOrder.some(isMovingOrderItem));
     const isDestinationRoute = routeDoc.id === destinationRouteIdToSave;
 
     if (isDestinationRoute) {
@@ -6286,7 +6297,7 @@ async function assignRecurringServiceStopsToPlannedRoute({
     const destinationRouteData = existingDestinationRouteDoc?.data() || {};
     destinationBaseOrder = reindexRecurringRouteOrder(
       getRecurringRouteOrder(destinationRouteData)
-        .filter((item) => !selectedIdSet.has(item?.recurringServiceStopId))
+        .filter((item) => !isMovingOrderItem(item))
     );
     destinationBaseRssIds = getRecurringRouteRssIds(destinationRouteData, destinationBaseOrder)
       .filter((rssId) => !selectedIdSet.has(rssId));
@@ -6310,7 +6321,7 @@ async function assignRecurringServiceStopsToPlannedRoute({
   transaction.set(destinationRouteRef, {
     id: destinationRouteIdToSave,
     tech: targetTechName,
-    techId: targetTechId,
+    techId: existingDestinationRouteDoc?.data().techId || targetTechId,
     day: targetDay,
     description: destinationDescription,
     order: nextDestinationOrder,
@@ -6328,7 +6339,6 @@ async function assignRecurringServiceStopsToPlannedRoute({
   recurringStopSnaps.forEach((snap) => {
     transaction.set(snap.ref, {
       ...templateUpdates.get(snap.id),
-      day: targetDay,
       techId: targetTechId,
       tech: targetTechName,
       ...routeLinkPatch,

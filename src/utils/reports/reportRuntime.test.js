@@ -154,6 +154,40 @@ test('chemical summaries keep different units separate and match detail totals',
   }
   expect(generateReport(options('chemicals'), data).groups[0].rows.map((row) => row.unit)).toEqual(['gal', 'lb']);
 });
+test('chemical reports resolve customer names for current and legacy dosage records', async () => {
+  const data = sources();
+  const dosageRecord = { date, dosages: data.stopData[0].dosages };
+  data.customers.push({ id: 'business', company: 'Blue Pool Club', displayAsCompany: true, tags: ['South'] });
+  data.stopData = [
+    { ...dosageRecord, id: 'current', customerId: 'customer', serviceStopId: 'stop' },
+    { ...dosageRecord, id: 'legacy', serviceStopId: 'old-stop' },
+    { ...dosageRecord, id: 'legacy-spa', serviceStopId: 'old-stop' },
+    { ...dosageRecord, id: 'unlinked' },
+  ];
+  const config = options('chemicals', { groupBy: 'customer' });
+  const read = jest.fn(async ({ key, path }) => {
+    if (path === 'companies/company/serviceStops/old-stop') return { customerId: 'business' };
+    return data[key];
+  });
+  const loaded = await loadReportSources(config, read);
+  expect(read.mock.calls.map(([source]) => source.path).filter((path) => path.includes('/serviceStops/')))
+    .toEqual(['companies/company/serviceStops/old-stop']);
+
+  const summary = generateReport(config, loaded);
+  expect(summary.groups.map(({ id, name }) => [id, name])).toEqual([
+    ['customer', 'Sam'], ['business', 'Blue Pool Club'], ['no-customer', 'No Customer'],
+  ]);
+  expect(stat(summary, 'Total gal')).toBe('8 gal');
+
+  const detail = generateReport({ ...config, groupBy: 'company', mode: 'detail' }, loaded);
+  expect(detail.groups[0].rows.map((row) => row.customer)).toEqual(['Sam', 'Blue Pool Club', 'Blue Pool Club', '-']);
+
+  const filtered = generateReport({ ...config, selectedCustomerTags: ['South'] }, loaded);
+  expect(filtered.groups.map((group) => group.name)).toEqual(['Blue Pool Club']);
+  const regional = generateReport({ ...config, regionalAccessEnabled: true,
+    userAccess: { fullCustomerRegionAccess: false, customerRegionTags: ['North'] } }, loaded);
+  expect(regional.groups.map((group) => group.name)).toEqual(['Sam']);
+});
 test('job chemical invoice lines are not counted twice in P&L', () => {
   const data = sources(); data.salesInvoices[0].lineItems = [{ sourceType: 'chemical', totalAmountCents: 5000, separatelyBilled: true }];
   expect(stat(generateReport(options('pnl'), data), 'Revenue')).toBe('$610.00');

@@ -30,6 +30,24 @@ test('Cancel keeps the form open and makes only a read-only preview request', as
   expect(callable).toHaveBeenCalledWith({ companyId: 'company', ...recurringAssignment, currentWeekReview: { action: 'preview' } });
 });
 
+test('a planned route transfer with the same schedule shows the existing visit without asking to reschedule it', async () => {
+  const schedule = {
+    ...preview.schedules[0], routeMembershipOnly: true, nextDates: [],
+    visits: [{ ...preview.schedules[0].visits[0], state: 'routeMembershipOnly' }],
+  };
+  const callable = jest.fn()
+    .mockResolvedValueOnce({ data: { ...preview, schedules: [schedule] } })
+    .mockResolvedValueOnce({ data: { success: true, destinationRouteId: 'destination' } });
+  const { result } = await openReview(callable);
+
+  expect(screen.getByRole('heading', { name: 'Review route moves' })).toBeInTheDocument();
+  expect(screen.getByText(/Technician A/)).toBeInTheDocument();
+  expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Save change' }));
+  expect(await result).toEqual({ success: true, destinationRouteId: 'destination' });
+  expect(callable.mock.calls[1][0].currentWeekReview.choices).toEqual([]);
+});
+
 test.each([
   ['Thursday', '2026-11-05', recurringAssignment],
   ['Saturday', '2026-11-07', { newTech: { userId: 'tech' } }],

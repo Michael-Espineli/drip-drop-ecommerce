@@ -30,21 +30,24 @@ const snapshot = (id, data, path = "") => ({ id, ref: `${path}/${id}`, exists: (
 const template = { id: "template-1", name: "Filter service", isActive: true, technicianCanAdd: true, defaultRateCents: 10000, defaultIssuePriorityLevel: 1 };
 const equipment = {
     id: "equipment-1", name: "Filter", type: "Filter", customerId: "customer-1", customerName: "Taylor Customer",
-    serviceLocationId: "location-1", bodyOfWaterId: "pool-1", needsService: true, isActive: true,
+    serviceLocationId: "location-1", bodyOfWaterId: "pool-1", needsService: true, isActive: true, status: "Needs Maintenance",
     nextServiceDate: { toDate: () => new Date(Date.now() + 86400000 * 7) },
 };
+const officeAdmin = snapshot("admin-1", { userId: "office-1", userName: "Office Admin", roleName: "Admin", status: "Active" });
+let companyUsers;
 let writes;
 let activeJobs;
 beforeEach(() => {
     jest.clearAllMocks();
     writes = new Map();
     activeJobs = [];
+    companyUsers = [officeAdmin];
     mockPermissions = ["22", "23", "60", "64"];
     getDoc.mockImplementation(async (path) => snapshot(path.split("/").pop(),
         path.endsWith("/template-1") ? template : path.endsWith("/customer-1") ? { active: true }
             : path.endsWith("/location-1") ? { customerId: "customer-1", address: { streetAddress: "123 Pool Street" } } : {}));
     getDocs.mockImplementation(async (path) => ({ docs:
-        path.endsWith("/companyUsers") ? [snapshot("admin-1", { userId: "office-1", userName: "Office Admin", roleName: "Admin", status: "Active" })]
+        path.endsWith("/companyUsers") ? companyUsers
             : path.endsWith("/customers") ? [snapshot("customer-1", { firstName: "Taylor", lastName: "Customer", active: true })]
                 : path.endsWith("/serviceLocations") ? [snapshot("location-1", { customerId: "customer-1", address: { streetAddress: "123 Pool Street" } })]
                     : path.endsWith("/bodiesOfWater") ? [snapshot("pool-1", { name: "Pool" })]
@@ -56,7 +59,7 @@ beforeEach(() => {
     }));
     createJobAtomically.mockImplementation(async (_, { jobId }, build) => {
         const staged = new Map();
-        await build({
+        const result = await build({
             get: getDoc,
             set: (ref, data) => staged.set(ref, data),
             update: (ref, data) => staged.set(ref, { ...staged.get(ref), ...data }),
@@ -64,14 +67,14 @@ beforeEach(() => {
         writes = staged;
         const savedJob = [...staged.entries()].find(([path]) => /\/workOrders\/[^/]+$/.test(path))?.[1];
         if (savedJob) activeJobs.push({ ...savedJob, id: jobId });
-        return { existing: false };
+        return { ...result, existing: false };
     });
 });
 
 const CurrentPath = () => <p data-testid="current-path">{useLocation().pathname}</p>;
-const renderFlow = (entry) => render(<MemoryRouter initialEntries={[entry]}>
+const renderFlow = (entry, { userId = "office-1", defaultJobAdminId = "" } = {}) => render(<MemoryRouter initialEntries={[entry]}>
     <CurrentPath />
-    <Context.Provider value={{ recentlySelectedCompany: "company-1", user: { uid: "office-1", displayName: "Office Admin" } }}>
+    <Context.Provider value={{ recentlySelectedCompany: "company-1", defaultJobAdminId, user: { uid: userId, displayName: userId === "office-1" ? "Office Admin" : "Field Tech" } }}>
         <Routes>
             <Route path="/company/equipment/:tab" element={<EquipmentList />} />
             <Route path="/company/jobs/basic-create" element={<BasicWorkOrderCreate />} />
@@ -235,6 +238,62 @@ test.each(["Schedule Maintenance", "Schedule Repair"])("equipment quick action %
     await openSchedule();
     expect(screen.getByText("Select template")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: action })).toBeDisabled();
+});
+
+const renderMaintenanceBoard = (context) => {
+    companyUsers.push(
+        snapshot("manager-1", { userId: "zara", userName: "Zara Manager", roleName: "Manager" }),
+        snapshot("admin-2", { userId: "alex", userName: "Alex Admin", roleName: "Admin" }),
+        snapshot("tech-1", { userId: "field-tech", userName: "Field Tech", roleName: "Technician" }),
+        snapshot("inactive-1", { userId: "inactive-admin", userName: "Inactive Admin", roleName: "Admin", status: "Inactive" }),
+    );
+    renderFlow("/company/equipment/needs-maintenance", context);
+};
+
+const openScheduleMaintenance = async () => {
+    fireEvent.click((await screen.findAllByRole("button", { name: "Open quick actions" }))[0]);
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("button", { name: "Schedule Maintenance" }));
+};
+
+const adminInput = () => screen.getByRole("combobox", { name: "Admin" });
+const expectSelectedAdmin = async (name) => {
+    fireEvent.keyDown(adminInput(), { key: "ArrowDown" });
+    expect(await screen.findByRole("option", { name: new RegExp(`^${name} -`), selected: true })).toBeInTheDocument();
+    fireEvent.keyDown(adminInput(), { key: "Escape" });
+};
+
+test.each([
+    ["the signed-in admin", "office-1", "zara", "Office Admin"],
+    ["the Job Templates default by user ID", "field-tech", "zara", "Zara Manager"],
+    ["the Job Templates default by company user ID", "field-tech", "manager-1", "Zara Manager"],
+    ["the first alphabetical admin when the default is inactive", "field-tech", "inactive-admin", "Alex Admin"],
+    ["the first alphabetical admin when there is no default", "field-tech", "", "Alex Admin"],
+])("Schedule Maintenance preselects %s", async (_scenario, userId, defaultJobAdminId, expectedName) => {
+    renderMaintenanceBoard({ userId, defaultJobAdminId });
+    await openScheduleMaintenance();
+    await expectSelectedAdmin(expectedName);
+});
+
+test("Schedule Maintenance resets the admin on reopen and saves a manual selection", async () => {
+    renderMaintenanceBoard({ defaultJobAdminId: "zara" });
+    const chooseZara = async () => {
+        fireEvent.keyDown(adminInput(), { key: "ArrowDown" });
+        fireEvent.click(await screen.findByRole("option", { name: "Zara Manager - Manager" }));
+        await expectSelectedAdmin("Zara Manager");
+    };
+
+    await openScheduleMaintenance();
+    await chooseZara();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await openScheduleMaintenance();
+    await expectSelectedAdmin("Office Admin");
+
+    await chooseZara();
+    await selectTemplate("Template");
+    const submit = screen.getByRole("button", { name: "Schedule Maintenance" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(rootJob()).toEqual(expect.objectContaining({ adminId: "zara", adminName: "Zara Manager" })));
 });
 
 test("equipment detail scheduling requires an explicit template and preserves equipment context", async () => {

@@ -2,6 +2,7 @@ import React from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { getDocs, writeBatch } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { Context } from "../../../context/AuthContext";
 import AlphaWaterReceiptImport from "./AlphaWaterReceiptImport";
 import CreateNewPurchase from "./CreateNewPurchase";
@@ -23,6 +24,7 @@ jest.mock("firebase/firestore", () => ({
   query: (path) => path,
   writeBatch: jest.fn(),
 }));
+jest.mock("firebase/functions", () => ({ httpsCallable: jest.fn() }));
 jest.mock("react-select", () => ({ value, options, onChange, placeholder }) => (
   <select
     aria-label={placeholder}
@@ -139,4 +141,69 @@ test("connecting to an existing product from Alpha Water preserves its availabil
   const connection = batch.update.mock.calls.find(([path]) => path.endsWith(`${productPath}existing`))?.[1];
   expect(connection).toBeDefined();
   for (const key of Object.keys(unavailable)) expect(connection).not.toHaveProperty(key);
+});
+
+const pasteAlphaText = (text) => {
+  fireEvent.change(screen.getByRole("textbox", { name: "Source text" }), { target: { value: text } });
+  fireEvent.click(screen.getByRole("button", { name: "Parse Invoice Text" }));
+};
+
+test("the Alpha importer shows readable email text beside its line item table", async () => {
+  open(AlphaWaterReceiptImport);
+  await waitFor(() => expect(screen.getByLabelText("Vendor")).toHaveValue("vendor"));
+  pasteAlphaText([
+    "MIME-Version: 1.0", "Content-Type: text/html", "",
+    "<html><head><style>.invoice-highlight { color: red; }</style></head>",
+    "<body><p>Invoice # INV100</p><p>Date: 12/16/2026</p>",
+    "<p>Pool union &amp; adapter</p><p>Total $8.00</p></body></html>",
+  ].join("\n"));
+  await waitFor(() => expect(screen.getByLabelText("Invoice #")).toHaveValue("INV100"));
+  const source = screen.getByRole("textbox", { name: "Source text" });
+  expect(source.value).toContain("Pool union & adapter");
+  expect(source.value).not.toMatch(/invoice-highlight|MIME-Version|<html>/);
+  expect(source.compareDocumentPosition(screen.getByRole("table", { name: "Imported receipt line items" })) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+});
+
+test("a pasted Alpha invoice can remember a corrected technician after saving the receipt", async () => {
+  getDocs.mockImplementation(async (path) => ({
+    docs: path.endsWith("/companyUsers") ? [{ id: "gabe", data: () => ({ userId: "gabe", userName: "Gabe Martin" }) }] : [],
+  }));
+  const request = jest.fn(async ({ action }) => ({ data: action === "manualTechnicianMatch"
+    ? { technician: { id: "", suggestions: [{ id: "gabe", name: "Gabe Martin" }], reason: "" }, mayManageAliases: true }
+    : { saved: true } }));
+  httpsCallable.mockReturnValue(request);
+  open(AlphaWaterReceiptImport);
+  await waitFor(() => expect(screen.getByLabelText("Vendor")).toHaveValue("vendor"));
+  pasteAlphaText([
+    "Invoice # INV123", "Date: 12/15/2026", "Customer Account # Sales Rep PO # Terms Due Date",
+    "22813 La Mesa M Branch GBAE Due on receipt 12/15/2026", "Item Description Quantity UOM Lot/Serial Unit Price Amount Tax",
+    "1 BLEACH Bleach 1 gal $4.96 $4.96 Yes", "Subtotal $4.96", "Tax Total $0.42", "Total $5.38",
+  ].join("\n"));
+  fireEvent.click(await screen.findByRole("button", { name: "Gabe Martin" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Remember this spelling for future Alpha receipts" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Confirmed Receipt" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create Receipt", exact: true }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
+    action: "rememberManualTechnician", receiptId: expect.stringMatching(/^com_rec_/),
+  })));
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({ action: "manualTechnicianMatch", spelling: "GBAE" }));
+  expect(batch.set).toHaveBeenCalledWith(expect.stringContaining("/receipts/"), expect.objectContaining({
+    techId: "gabe", alphaTechnicianSpelling: "GBAE",
+  }));
+  expect(batch.commit.mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder[1]);
+});
+
+test("the custom Alpha importer keeps signed credit amounts out of ordinary purchase saves", async () => {
+  open(AlphaWaterReceiptImport);
+  await waitFor(() => expect(screen.getByLabelText("Vendor")).toHaveValue("vendor"));
+  pasteAlphaText([
+    "Credit Memo #CM101", "Date: 12/15/2026", "Item Description Quantity UOM Lot/Serial Unit Price Amount Tax",
+    "1 BLEACH Bleach -1 gal $4.96 ($4.96) Yes", "Subtotal ($4.96)", "Tax Total $-0.42", "Total -$5.38",
+  ].join("\n"));
+  expect(await screen.findByText("Needs Credit Review")).toBeInTheDocument();
+  expect(screen.getByLabelText("Invoice #")).toHaveValue("CM101");
+  expect(screen.getByLabelText("Total")).toHaveValue("-5.38");
+  expect(screen.getByRole("button", { name: "Save Confirmed Receipt" })).toBeDisabled();
+  expect(batch.commit).not.toHaveBeenCalled();
 });

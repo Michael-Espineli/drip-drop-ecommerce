@@ -20,6 +20,7 @@ import {
     validateServiceLocationPhotoFile,
 } from '../../../utils/serviceLocationPhotos';
 import ShareItemButton from '../../components/share/ShareItemButton';
+import RouteStopPaySettings from './RouteStopPaySettings';
 import {
     CheckCircleIcon,
     CloudArrowUpIcon,
@@ -529,6 +530,9 @@ const ServiceLocationDetails = () => {
                         </div>
                     )}
                 </div>
+
+                {(can("420") || can("424")) && <RouteStopPaySettings key={`${recentlySelectedCompany}/${serviceLocationId}`}
+                    companyId={recentlySelectedCompany} locationId={serviceLocationId} />}
 
                 <div className="rounded-xl bg-white p-6 shadow-lg">
                     <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

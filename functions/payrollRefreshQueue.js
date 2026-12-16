@@ -1,4 +1,5 @@
 const { createHash, randomUUID } = require('node:crypto');
+const { finished } = require('./routeState');
 
 const COORDINATOR_ID = 'pending_refresh';
 const PAGE_SIZE = 40;
@@ -42,8 +43,10 @@ function matchesScopes(record, scopes) {
   if (!scopes?.length || scopes.some(s => s.kind === 'company' || s.kind === 'stop' && s.stopId === record?.id)) return true;
   const when = millis(record?.serviceDate);
   const technicianId = record?.techId || record?.technicianId;
-  return scopes.some(s => s.kind === 'rate' && technicianId === s.technicianId &&
-    (when === null || (s.fromMillis === null || when >= s.fromMillis) && (s.toMillis === null || when <= s.toMillis)));
+  const location = record?.serviceLocationId;
+  return scopes.some(s => (s.kind === 'location' && (location?.id || location) === s.locationId && !finished(record)) ||
+    (s.kind === 'rate' && technicianId === s.technicianId &&
+      (when === null || (s.fromMillis === null || when >= s.fromMillis) && (s.toMillis === null || when <= s.toMillis))));
 }
 
 function plansFor(scopes) {
@@ -51,6 +54,7 @@ function plansFor(scopes) {
   const targets = scopes.filter(s => s.kind === 'stop').map(s => s.stopId);
   for (let i = 0; i < targets.length; i += PAGE_SIZE) plans.push({ collection: 'targets', stopIds: targets.slice(i, i + PAGE_SIZE) });
   if (scopes.some(s => s.kind === 'company')) return [...plans, { collection: 'serviceStops' }, { collection: 'workOrders' }];
+  scopes.filter(s => s.kind === 'location').forEach(s => plans.push({ collection: 'serviceStops', locationId: s.locationId }));
   const workers = new Map();
   for (const s of scopes.filter(s => s.kind === 'rate')) {
     const old = workers.get(s.technicianId);
@@ -112,6 +116,7 @@ function createPayrollRefreshQueue(db, handlers, options = {}) {
   function queryFor(companyId, plan, cursor) {
     let query = company(companyId).collection(plan.collection);
     if (plan.technicianId) query = query.where(plan.workerField || 'techId', '==', plan.technicianId);
+    if (plan.locationId) query = query.where('serviceLocationId', '==', plan.locationId);
     const byDate = plan.fromMillis != null || plan.toMillis != null;
     if (plan.fromMillis != null) query = query.where('serviceDate', '>=', new Date(plan.fromMillis));
     if (plan.toMillis != null) query = query.where('serviceDate', '<=', new Date(plan.toMillis));
@@ -151,6 +156,7 @@ function createPayrollRefreshQueue(db, handlers, options = {}) {
       const add = (type, value) => { if (value) targets.set(type + ':' + value, { type, id: value }); };
       if (plan.collection === 'targets') plan.stopIds.forEach(value => add('stop', value));
       else for (const doc of page?.docs || []) {
+        if (plan.locationId && finished(doc.data())) continue;
         if (plan.missingDateOnly && millis(doc.data().serviceDate) !== null) continue;
         add(plan.collection === 'serviceStops' ? 'stop' : 'job', doc.id);
       }

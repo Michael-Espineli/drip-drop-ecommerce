@@ -25,3 +25,14 @@ test('the recurring scheduler leaves approved-part email work to its dedicated w
  let sent=0;await worker.runScheduled(async()=>{sent++;});assert.equal(sent,0);assert.equal(db.records.get('billingEmailQueue/part_pending').status,'pending');
 });
 test('an interrupted invoice sender is surfaced for review without emailing or advancing another period',async()=>{const {db,worker}=setup({manualBillingEnabled:false});db.set('billingEmailQueue/interrupted',{companyId:'company',invoiceId:'old',status:'sending',startedAt:new Date('2026-01-01')});let sends=0;await worker.runScheduled(async()=>{sends++;});assert.equal(db.records.get('billingEmailQueue/interrupted').status,'reviewRequired');assert.equal(sends,0);assert.equal((await db.collection('salesInvoices').get()).size,0);});
+
+test('deactivation stops a queued recurring email and preserves the issued invoice', async () => {
+ const {db,worker}=setup({manualBillingAutoSendEnabled:true});
+ const {invoiceId}=await worker.generate({subscriptionId:'sub',scheduled:true});
+ db.set('salesBillingSubscriptions/sub',{manualBillingEnabled:false,status:'canceled',customerDeactivatedAt:now},{merge:true});
+ let sends=0;
+ await worker.runScheduled(async()=>{sends++;});
+ assert.equal(sends,0);
+ assert.equal(db.records.get(`billingEmailQueue/${invoiceId}`).status,'canceled');
+ assert.equal(db.records.get(`salesInvoices/${invoiceId}`).status,'open');
+});

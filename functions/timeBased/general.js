@@ -688,6 +688,7 @@ async function enqueueRecurringServiceStopTask({
 
 // ---------- Core Expander ----------
 async function expandRecurringServiceStop({ companyId, rssData }) {
+  if (rssData.customerDeactivatedAt) return makeRssOutcome('skipped', 'customer_deactivated_route');
   const db = getFirestore();
   const now = new Date();
   const horizon = new Date(now);
@@ -981,16 +982,16 @@ async function loadRecurringServiceStopTasks(db, companyId, rssData) {
     .collection("tasks")
     .get();
 
-  if (!recurringTasksSnap.empty) {
-    return recurringTasksSnap.docs.map((taskDoc) => ({
-      id: taskDoc.id,
-      ...taskDoc.data(),
-    }));
+  const tasks = recurringTasksSnap.docs.map((taskDoc) => ({ ...taskDoc.data(), id: taskDoc.id }));
+  if (!tasks.length) {
+    const taskGroupId = DEFAULT_RECURRING_TASK_GROUP_ID;
+    const defaults = await loadTaskGroupItems(db, companyId, taskGroupId);
+    tasks.push(...defaults.map(task => ({ ...task, taskGroupId, taskGroupTaskId: task.id })));
   }
 
-  const taskGroupId = DEFAULT_RECURRING_TASK_GROUP_ID;
-  const tasks = await loadTaskGroupItems(db, companyId, taskGroupId);
-  return tasks.map(task => ({ ...task, taskGroupId, taskGroupTaskId: task.id }));
+  const inlineTasks = [rssData.tasks, rssData.serviceTasks, rssData.recurringServiceStopTasks].find(Array.isArray) || [];
+  const taskIds = new Set(tasks.map(({ id }) => id));
+  return [...tasks, ...inlineTasks.filter(task => task?.id && !taskIds.has(task.id))];
 }
 
 function buildServiceDateKey(serviceDate) {
@@ -1039,7 +1040,7 @@ function buildServiceStopTask({ task, serviceStop, rssData, serviceStopTaskId })
   return {
     id: serviceStopTaskId || "com_ss_tas_" + uuidv4(),
     name: String(task.name || "").trim(),
-    type: task.type,
+    type: task.type || "Basic",
     status: task.status || "Not Finished",
     estimatedTime: Number(task.estimatedTime || 0),
 
@@ -1070,9 +1071,10 @@ function buildServiceStopTask({ task, serviceStop, rssData, serviceStopTaskId })
     jobTaskId: "",
     recurringServiceStopTaskId: task.id,
 
-    equipmentId: "",
+    equipmentId: task.equipmentId || "",
     serviceLocationId: serviceStop.serviceLocationId || rssData.serviceLocationId || "",
-    bodyOfWaterId: "",
+    bodyOfWaterId: task.bodyOfWaterId || "",
+    dataBaseItemId: task.dataBaseItemId || "",
     shoppingListItemId: "",
   };
 }
@@ -1109,7 +1111,7 @@ async function createServiceStopsForDates({
     const outcome = await db.runTransaction(async t => {
       const current = await t.get(rssRef);
       const data = current.data();
-      if (!data || (data.routeScheduleRevision || 0) !== (rssData.routeScheduleRevision || 0)) {
+      if (!data || data.customerDeactivatedAt || (data.routeScheduleRevision || 0) !== (rssData.routeScheduleRevision || 0)) {
         return "changed";
       }
       const entry = await findRecurringOccurrence({ t, stops, companyId, rssId: rssData.id, occurrenceKey, serviceDate, zone });
@@ -1130,11 +1132,19 @@ async function createServiceStopsForDates({
       const maySeed = !entry.exists || (!existing.routeScheduleException && !existing.oneTimeRouteMove && !started(existing) && !finished(existing));
       const pending = [];
       if (maySeed) {
+        const savedTasks = entry.exists ? (await t.get(entry.ref.collection("tasks"))).docs : [];
+        const savedIds = new Set(savedTasks.map(task => task.id));
+        const savedTemplateIds = new Set(savedTasks.map(task => {
+          const source = task.data().recurringServiceStopTaskId;
+          return typeof source === "string" ? source : source?.id;
+        }).filter(Boolean));
         for (const task of taskList) {
           const id = buildServiceStopTaskId(stop.id, task);
-          const ref = entry.ref.collection("tasks").doc(id);
-          if (!(await t.get(ref)).exists) {
-            pending.push({ ref, value: buildServiceStopTask({ task, serviceStop: stop, rssData, serviceStopTaskId: id }) });
+          if (!savedIds.has(id) && !savedTemplateIds.has(task.id)) {
+            pending.push({
+              ref: entry.ref.collection("tasks").doc(id),
+              value: buildServiceStopTask({ task, serviceStop: stop, rssData, serviceStopTaskId: id }),
+            });
           }
         }
       }

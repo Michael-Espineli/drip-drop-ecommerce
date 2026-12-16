@@ -13,10 +13,8 @@ import {
     getDocs,
     query,
     where,
-    addDoc,
     setDoc,
     updateDoc,
-    arrayUnion,
     writeBatch,
     Timestamp,
     orderBy,
@@ -43,6 +41,7 @@ import {
 } from "../../../utils/stopData";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
 import { SERVICE_STOPS_PATH, UNFINISHED_STOPS_PATH } from "../../../utils/serviceStops/serviceStopList";
+import { groupTasksByBodyOfWater, taskWaterScopeLabel } from "../../../utils/serviceStops/taskWaterScope";
 import {
     CREATE_SERVICE_AGREEMENTS_PERMISSION_ID,
     FIELD_JOB_ESTIMATE_PLAN_PERMISSION_ID,
@@ -721,6 +720,7 @@ const buildPrintableServiceReportHtml = ({
 
     const taskRows = taskList.map((task) => ({
         name: task.name || "Unnamed Task",
+        bodyOfWater: taskWaterScopeLabel(task.bodyOfWaterId, bodiesOfWater),
         type: task.type || "—",
         status: task.status || "—",
         worker: task.workerName || serviceStop.tech || "—",
@@ -882,6 +882,7 @@ const buildPrintableServiceReportHtml = ({
                     <h2>Tasks</h2>
                     ${reportTableHtml([
         { key: "name", label: "Task" },
+        { key: "bodyOfWater", label: "Body of Water" },
         { key: "type", label: "Type" },
         { key: "status", label: "Status" },
         { key: "worker", label: "Worker" },
@@ -2566,7 +2567,7 @@ const ServiceStopDetails = () => {
 
         const stops = stopsSnapshot.docs
             .map((stopDoc) => ({ id: stopDoc.id, ...stopDoc.data() }))
-            .filter((stop) => stop.techId === techId || (!stop.techId && stop.tech === techName));
+            .filter((stop) => !stop.customerDeactivatedAt && (stop.techId === techId || (!stop.techId && stop.tech === techName)));
         const existingRoutes = routesSnapshot.docs
             .map((routeDoc) => ({ id: routeDoc.id, ref: routeDoc.ref, ...routeDoc.data() }))
             .filter((route) => !route.duplicateOf && route.techId === techId);
@@ -2823,18 +2824,16 @@ const ServiceStopDetails = () => {
             shoppingItem?.dbItemId ||
             shoppingItem?.itemId ||
             "";
+        const fallbackBodyOfWaterId = taskTypeRequiresBodyOfWater(taskType)
+            ? serviceStop?.bodyOfWaterId || (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "")
+            : "";
 
         return {
             taskType,
             equipment,
             dataBaseItem: dataBaseItemId ? equipmentDatabaseItemById.get(dataBaseItemId) || null : null,
             dataBaseItemId,
-            bodyOfWaterId:
-                task.bodyOfWaterId ||
-                equipment?.bodyOfWaterId ||
-                serviceStop?.bodyOfWaterId ||
-                (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "") ||
-                "",
+            bodyOfWaterId: task.bodyOfWaterId || equipment?.bodyOfWaterId || fallbackBodyOfWaterId,
         };
     };
 
@@ -3385,11 +3384,9 @@ const ServiceStopDetails = () => {
                     ...prev,
                     type: canonicalType,
                     equipmentId: needsExistingEquipment ? prev.equipmentId : "",
-                    bodyOfWaterId: needsBodyOfWater
-                        ? prev.bodyOfWaterId ||
-                        selectedEquipment?.bodyOfWaterId ||
-                        (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "")
-                        : "",
+                    bodyOfWaterId: prev.bodyOfWaterId || (needsBodyOfWater
+                        ? selectedEquipment?.bodyOfWaterId || (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "")
+                        : ""),
                     dataBaseItemId: needsInstallItem ? prev.dataBaseItemId : "",
                     shoppingListItemId: needsInstallItem ? prev.shoppingListItemId : "",
                 };
@@ -3404,14 +3401,11 @@ const ServiceStopDetails = () => {
         if (field === "equipmentId") {
             const selectedEquipment = equipmentById.get(value);
             setNewTask((prev) => {
-                const taskType = canonicalJobTaskType(prev.type);
                 return {
                     ...prev,
                     equipmentId: value,
                     serviceLocationId: selectedEquipment?.serviceLocationId || prev.serviceLocationId || serviceStop?.serviceLocationId || "",
-                    bodyOfWaterId: taskTypeRequiresBodyOfWater(taskType)
-                        ? selectedEquipment?.bodyOfWaterId || prev.bodyOfWaterId || ""
-                        : prev.bodyOfWaterId,
+                    bodyOfWaterId: selectedEquipment?.bodyOfWaterId || prev.bodyOfWaterId,
                 };
             });
             return;
@@ -3449,13 +3443,19 @@ const ServiceStopDetails = () => {
             return;
         }
         const selectedEquipment = newTask.equipmentId ? equipmentById.get(newTask.equipmentId) || null : null;
-        const resolvedBodyOfWaterId =
-            newTask.bodyOfWaterId ||
-            selectedEquipment?.bodyOfWaterId ||
-            serviceStop.bodyOfWaterId ||
-            (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "") ||
-            "";
         const needsBodyOfWater = taskTypeRequiresBodyOfWater(newTaskType);
+        const fallbackBodyOfWaterId = needsBodyOfWater
+            ? serviceStop.bodyOfWaterId || (bodiesOfWater.length === 1 ? bodiesOfWater[0].id : "")
+            : "";
+        const resolvedBodyOfWaterId = newTask.bodyOfWaterId || selectedEquipment?.bodyOfWaterId || fallbackBodyOfWaterId;
+        if (resolvedBodyOfWaterId && !bodiesOfWater.some(({ id }) => id === resolvedBodyOfWaterId)) {
+            toast.error("Select a body of water at this service location");
+            return;
+        }
+        if (selectedEquipment?.bodyOfWaterId && selectedEquipment.bodyOfWaterId !== resolvedBodyOfWaterId) {
+            toast.error("Select equipment at the task's body of water");
+            return;
+        }
         const needsExistingEquipment = taskNeedsEquipment(newTaskType);
         const needsInstallItem = taskTypeRequiresInstallItem(newTaskType);
         const needsEquipmentDatabaseItem = isInstallOrReplaceTaskType(newTaskType);
@@ -3500,6 +3500,9 @@ const ServiceStopDetails = () => {
                 }
             }
 
+            const recurringTaskRef = newTask.addToRecurringServiceStop && serviceStop.recurringServiceStopId
+                ? doc(collection(db, "companies", recentlySelectedCompany, "recurringServiceStop", serviceStop.recurringServiceStopId, "tasks"))
+                : null;
             const serviceStopTaskPayload = {
                 name: newTask.name.trim(),
                 type: newTaskType,
@@ -3528,28 +3531,40 @@ const ServiceStopDetails = () => {
                 },
 
                 jobTaskId: "",
-                recurringServiceStopTaskId: "",
+                recurringServiceStopTaskId: recurringTaskRef?.id || "",
 
                 customerId: serviceStop.customerId || "",
                 customerName: serviceStop.customerName || "",
                 equipmentId: needsExistingEquipment ? newTask.equipmentId || "" : "",
                 serviceLocationId: newTask.serviceLocationId || serviceStop.serviceLocationId || "",
-                bodyOfWaterId: needsBodyOfWater ? resolvedBodyOfWaterId : "",
+                bodyOfWaterId: resolvedBodyOfWaterId,
                 dataBaseItemId: needsInstallItem ? taskDbItem?.id || newTask.dataBaseItemId || "" : "",
                 shoppingListItemId: needsInstallItem ? newTask.shoppingListItemId || "" : "",
             };
 
-            const taskRef = await addDoc(
-                collection(
-                    db,
-                    "companies",
-                    recentlySelectedCompany,
-                    "serviceStops",
-                    serviceStopId,
-                    "tasks"
-                ),
-                serviceStopTaskPayload
-            );
+            const taskRef = doc(collection(db, "companies", recentlySelectedCompany, "serviceStops", serviceStopId, "tasks"));
+            if (recurringTaskRef) {
+                const batch = writeBatch(db);
+                batch.set(taskRef, serviceStopTaskPayload);
+                batch.set(recurringTaskRef, {
+                    id: recurringTaskRef.id,
+                    name: serviceStopTaskPayload.name,
+                    description: "",
+                    type: newTaskType,
+                    estimatedTime: serviceStopTaskPayload.estimatedTime,
+                    status: "Not Finished",
+                    bodyOfWaterId: resolvedBodyOfWaterId,
+                    equipmentId: serviceStopTaskPayload.equipmentId,
+                    serviceLocationId: serviceStopTaskPayload.serviceLocationId,
+                    dataBaseItemId: serviceStopTaskPayload.dataBaseItemId,
+                    isTaskGroup: false,
+                    taskGroupId: "",
+                    taskGroupTaskId: "",
+                });
+                await batch.commit();
+            } else {
+                await setDoc(taskRef, serviceStopTaskPayload);
+            }
 
             const createdTask = {
                 id: taskRef.id,
@@ -3584,36 +3599,6 @@ const ServiceStopDetails = () => {
                     await updateDoc(taskRef, replacementUpdates);
                     Object.assign(createdTask, replacementUpdates);
                 }
-            }
-
-            if (
-                newTask.addToRecurringServiceStop &&
-                serviceStop.recurringServiceStopId
-            ) {
-                const recurringTaskPayload = {
-                    id: `comp_rss_task_${crypto.randomUUID()}`,
-                    name: newTask.name.trim(),
-                    type: newTaskType,
-
-                    estimatedTime: Number(newTask.estimatedTime || 0),
-                    status: newTask.status || "Not Finished",
-                    bodyOfWaterId: needsBodyOfWater ? resolvedBodyOfWaterId : "",
-                    equipmentId: needsExistingEquipment ? newTask.equipmentId || "" : "",
-                    dataBaseItemId: needsInstallItem ? taskDbItem?.id || newTask.dataBaseItemId || "" : "",
-                };
-
-                const rssRef = doc(
-                    db,
-                    "companies",
-                    recentlySelectedCompany,
-                    "recurringServiceStop",
-                    serviceStop.recurringServiceStopId
-                );
-
-                await updateDoc(rssRef, {
-                    tasks: arrayUnion(recurringTaskPayload),
-                    // recurringServiceStopTasks: arrayUnion(recurringTaskPayload),
-                });
             }
 
             const nextTasks = [createdTask, ...taskList];
@@ -5142,10 +5127,11 @@ const ServiceStopDetails = () => {
                                         </div>
 
                                         <div>
-                                            <label className="block text-sm font-semibold text-slate-600 mb-1">
+                                            <label htmlFor="stop-task-type" className="block text-sm font-semibold text-slate-600 mb-1">
                                                 Type
                                             </label>
                                             <select
+                                                id="stop-task-type"
                                                 value={newTask.type}
                                                 onChange={(e) => handleTaskFieldChange("type", e.target.value)}
                                                 className="w-full rounded-md border border-slate-300 bg-white px-3 py-2"
@@ -5174,20 +5160,21 @@ const ServiceStopDetails = () => {
                                             </select>
                                         </div>
 
-                                        {newTaskNeedsBodyOfWater && (
+                                        {(bodiesOfWater.length > 0 || newTaskNeedsBodyOfWater) && (
                                             <div>
                                                 <label className="block text-sm font-semibold text-slate-600 mb-1">
                                                     Body of Water
                                                 </label>
                                                 <select
+                                                    aria-label="Body of Water"
                                                     value={newTask.bodyOfWaterId}
                                                     onChange={(e) => handleTaskFieldChange("bodyOfWaterId", e.target.value)}
                                                     className="w-full rounded-md border border-slate-300 bg-white px-3 py-2"
                                                 >
-                                                    <option value="">Select body of water</option>
+                                                    <option value="">{newTaskNeedsBodyOfWater ? "Select body of water" : "Service Location"}</option>
                                                     {bodiesOfWater.map((body) => (
                                                         <option key={body.id} value={body.id}>
-                                                            {body.name || "Unnamed Body Of Water"}
+                                                            {taskWaterScopeLabel(body.id, bodiesOfWater)}
                                                         </option>
                                                     ))}
                                                 </select>
@@ -5356,83 +5343,88 @@ const ServiceStopDetails = () => {
 
                             {taskList.length > 0 ? (
                                 <div className="space-y-4">
-                                    {taskList.map((task) => (
-                                        <div
-                                            key={task.id}
-                                            className="rounded-lg border border-slate-200 p-4 transition hover:bg-slate-50"
-                                        >
-                                            <div className="flex items-start justify-between gap-3">
-                                                <div>
-                                                    <p className="font-semibold text-slate-900">
-                                                        {task.name || "Unnamed Task"}
-                                                    </p>
-                                                    <p className="text-sm text-slate-500 mt-1">
-                                                        {task.type || "—"}
-                                                    </p>
-                                                </div>
-
-                                                <span
-                                                    className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${getStatusClass(
-                                                        task.status
-                                                    )}`}
+                                    {groupTasksByBodyOfWater(taskList, bodiesOfWater).map((group) => (
+                                        <section key={group.id} className="space-y-3" aria-label={group.label}>
+                                            <h4 className="text-sm font-semibold text-slate-700">{group.label}</h4>
+                                            {group.tasks.map((task) => (
+                                                <div
+                                                    key={task.id}
+                                                    className="rounded-lg border border-slate-200 p-4 transition hover:bg-slate-50"
                                                 >
-                                                    {task.status || "—"}
-                                                </span>
-                                            </div>
+                                                    <div className="flex items-start justify-between gap-3">
+                                                        <div>
+                                                            <p className="font-semibold text-slate-900">
+                                                                {task.name || "Unnamed Task"}
+                                                            </p>
+                                                            <p className="text-sm text-slate-500 mt-1">
+                                                                {task.type || "—"}
+                                                            </p>
+                                                        </div>
 
-                                            {editEnabled && task.status !== "Finished" && can("244") && (
-                                                <div className="mt-3">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => markTaskFinished(task)}
-                                                        className="rounded-md bg-green-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-green-700"
-                                                    >
-                                                        Mark Finished
-                                                    </button>
-                                                </div>
-                                            )}
+                                                        <span
+                                                            className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-semibold ${getStatusClass(
+                                                                task.status
+                                                            )}`}
+                                                        >
+                                                            {task.status || "—"}
+                                                        </span>
+                                                    </div>
 
-                                            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-
-                                                <div className="rounded-lg bg-slate-50 px-3 py-2">
-                                                    <p className="text-slate-500">Estimated Time</p>
-                                                    <p className="font-medium text-slate-800">
-                                                        {formatMinutes(task.estimatedTime)}
-                                                    </p>
-                                                </div>
-
-                                                <div className="rounded-lg bg-slate-50 px-3 py-2">
-                                                    <p className="text-slate-500">Actual Time</p>
-                                                    <p className="font-medium text-slate-800">
-                                                        {formatMinutes(task.actualTime)}
-                                                    </p>
-                                                </div>
-
-                                                <div className="rounded-lg bg-slate-50 px-3 py-2">
-                                                    <p className="text-slate-500">Customer Approval</p>
-                                                    <p className="font-medium text-slate-800">
-                                                        {yesNo(task.customerApproval)}
-                                                    </p>
-                                                </div>
-
-                                                <div className="rounded-lg bg-slate-50 px-3 py-2">
-                                                    <p className="text-slate-500">Worker</p>
-                                                    <p className="font-medium text-slate-800">
-                                                        {task.workerName || "—"}
-                                                    </p>
-                                                    {task.workerType && (
-                                                        <p className="text-xs text-slate-500 mt-1">{task.workerType}</p>
+                                                    {editEnabled && task.status !== "Finished" && can("244") && (
+                                                        <div className="mt-3">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => markTaskFinished(task)}
+                                                                className="rounded-md bg-green-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-green-700"
+                                                            >
+                                                                Mark Finished
+                                                            </button>
+                                                        </div>
                                                     )}
-                                                </div>
 
-                                                <div className="rounded-lg bg-slate-50 px-3 py-2">
-                                                    <p className="text-slate-500">Assignment</p>
-                                                    <p className="font-medium text-slate-800 break-all">
-                                                        {task.workerId ? "Assigned" : "Unassigned"}
-                                                    </p>
+                                                    <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+
+                                                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                                                            <p className="text-slate-500">Estimated Time</p>
+                                                            <p className="font-medium text-slate-800">
+                                                                {formatMinutes(task.estimatedTime)}
+                                                            </p>
+                                                        </div>
+
+                                                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                                                            <p className="text-slate-500">Actual Time</p>
+                                                            <p className="font-medium text-slate-800">
+                                                                {formatMinutes(task.actualTime)}
+                                                            </p>
+                                                        </div>
+
+                                                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                                                            <p className="text-slate-500">Customer Approval</p>
+                                                            <p className="font-medium text-slate-800">
+                                                                {yesNo(task.customerApproval)}
+                                                            </p>
+                                                        </div>
+
+                                                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                                                            <p className="text-slate-500">Worker</p>
+                                                            <p className="font-medium text-slate-800">
+                                                                {task.workerName || "—"}
+                                                            </p>
+                                                            {task.workerType && (
+                                                                <p className="text-xs text-slate-500 mt-1">{task.workerType}</p>
+                                                            )}
+                                                        </div>
+
+                                                        <div className="rounded-lg bg-slate-50 px-3 py-2">
+                                                            <p className="text-slate-500">Assignment</p>
+                                                            <p className="font-medium text-slate-800 break-all">
+                                                                {task.workerId ? "Assigned" : "Unassigned"}
+                                                            </p>
+                                                        </div>
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </div>
+                                            ))}
+                                        </section>
                                     ))}
                                 </div>
                             ) : (

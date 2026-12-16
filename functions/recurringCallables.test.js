@@ -92,6 +92,8 @@ test('actual v2 create and retained legacy create accept owner requests and gene
 
 test('a selected group and custom task seed the recurring template and each first visit once', async () => {
   fixture();
+  memory.set(c + '/bodiesOfWater/pool', { serviceLocationId: 'site' });
+  memory.set(c + '/bodiesOfWater/spa', { serviceLocationId: 'site' });
   const taskGroupPath = c + '/settings/taskGroup/taskGroup';
   memory.set(taskGroupPath + '/weekly', { name: 'Special weekly service' });
   memory.set(taskGroupPath + '/weekly/taskItems/brush', { name: 'Brush pool', type: 'Clean', estimatedTime: 10 });
@@ -100,14 +102,19 @@ test('a selected group and custom task seed the recurring template and each firs
     recurringServiceStop: { ...rss, id: 'custom-rss' },
     checklist: {
       taskGroupId: 'weekly',
-      customTasks: [{ name: 'Check gate', description: 'Latch before leaving', type: 'Basic', estimatedTime: 3 }],
+      customTasks: [
+        { name: 'Check gate', description: 'Latch before leaving', type: 'Basic', estimatedTime: 3 },
+        { name: 'Skim', type: 'Basic', estimatedTime: 5, bodyOfWaterId: 'pool' },
+        { name: 'Skim', type: 'Basic', estimatedTime: 5, bodyOfWaterId: 'spa' },
+      ],
     },
     syncRoute: false,
   }, 'owner');
   assert.equal((await general.createFirstRecurringServiceStop2.run(payload)).rssId, 'custom-rss');
   const recordsFor = prefix => [...memory.records].filter(([path]) => path.startsWith(prefix + '/')).map(([, task]) => task);
   const recurringTasks = recordsFor(c + '/recurringServiceStop/custom-rss/tasks');
-  assert.deepEqual(recurringTasks.map(task => task.name), ['Brush pool', 'Check gate']);
+  assert.deepEqual(recurringTasks.map(task => task.name), ['Brush pool', 'Check gate', 'Skim', 'Skim']);
+  assert.deepEqual(recurringTasks.map(task => task.bodyOfWaterId), ['', '', 'pool', 'spa']);
   const [groupTask, customTask] = recurringTasks;
   assert.equal(groupTask.taskGroupId, 'weekly');
   assert.equal(groupTask.taskGroupTaskId, 'brush');
@@ -118,7 +125,8 @@ test('a selected group and custom task seed the recurring template and each firs
   assert.equal(visits.length, 5);
   for (const visit of visits) {
     const tasks = recordsFor(c + '/serviceStops/' + visit.id + '/tasks');
-    assert.deepEqual(tasks.map(task => task.recurringServiceStopTaskId), [groupTask.id, customTask.id]);
+    assert.deepEqual(tasks.map(task => task.recurringServiceStopTaskId), recurringTasks.map(task => task.id));
+    assert.deepEqual(tasks.map(task => task.bodyOfWaterId), ['', '', 'pool', 'spa']);
     assert.equal(tasks[0].taskGroupId, 'weekly');
     assert.equal(tasks[1].description, 'Latch before leaving');
   }
@@ -135,12 +143,16 @@ test('a custom task keeps company defaults and invalid input leaves the schedule
   });
   const stop = { ...rss, id: 'custom-rss' };
   const task = { name: 'Check gate', description: '', type: 'Basic', estimatedTime: 3 };
+  memory.set(c + '/bodiesOfWater/elsewhere', { serviceLocationId: 'other-site' });
   const before = [...memory.records];
   await assert.rejects(general.createFirstRecurringServiceStop2.run(request({
     recurringServiceStop: stop, checklist: { customTasks: [{ ...task, estimatedTime: -1 }] },
   }, 'owner')), { code: 'invalid-argument' });
   await assert.rejects(general.createFirstRecurringServiceStop2.run(request({
     recurringServiceStop: stop, checklist: { taskGroupId: 'unknown' },
+  }, 'owner')), { code: 'failed-precondition' });
+  await assert.rejects(general.createFirstRecurringServiceStop2.run(request({
+    recurringServiceStop: stop, checklist: { customTasks: [{ ...task, bodyOfWaterId: 'elsewhere' }] },
   }, 'owner')), { code: 'failed-precondition' });
   assert.deepEqual([...memory.records], before);
   await general.createFirstRecurringServiceStop2.run(request({
@@ -271,7 +283,7 @@ test('actual rolling worker keeps the biweekly anchor and a repeat dispatch adds
   const start = new Date(last); start.setDate(start.getDate() - 28);
   memory.set(c + '/recurringServiceStop/rss', { ...rss, startDate: start, lastCreated: last, frequency: 'Bi-Weekly' });
   memory.set(c + '/recurringServiceStop/rss/tasks/routine', { name: 'Checklist', type: 'Basic', contractedRate: 0, payrollMode: 'included' });
-  memory.set(c + '/recurringServiceStop/rss/tasks/extra', { name: 'Extra', type: 'Basic', contractedRate: 0, payrollMode: 'custom', manualPayOverrideCents: 1500, payrollStackBehavior: 'stackable', payQuantity: 2 });
+  memory.set(c + '/recurringServiceStop/rss/tasks/extra', { name: 'Extra', type: 'Basic', bodyOfWaterId: 'spa', contractedRate: 0, payrollMode: 'custom', manualPayOverrideCents: 1500, payrollStackBehavior: 'stackable', payQuantity: 2 });
   const payload = { data: { companyId: 'company', recurringServiceStopId: 'rss' } };
   await timed.processRecurringServiceStopTask.run(payload);
   const visits = [...memory.records].filter(([path, value]) => path.startsWith(c + '/serviceStops/') && value.recurringServiceStopId === 'rss' && value.serviceDate).map(([, value]) => value).sort((a, b) => a.serviceDate - b.serviceDate);
@@ -282,6 +294,7 @@ test('actual rolling worker keeps the biweekly anchor and a repeat dispatch adds
   const taskCopies = () => [...memory.records].filter(([path]) => path.startsWith(c + '/serviceStops/') && path.includes('/tasks/')).map(([, value]) => value);
   assert.equal(taskCopies().length, count * 2);
   assert.deepEqual([...new Set(taskCopies().map(task => task.name))].sort(), ['Checklist', 'Extra']);
+  assert.ok(taskCopies().every(task => task.bodyOfWaterId === (task.name === 'Extra' ? 'spa' : '')));
   assert.ok(taskCopies().every(task => task.payrollMode === undefined && task.manualPayOverrideCents === undefined && task.contractedRate === undefined));
   await timed.processRecurringServiceStopTask.run(payload);
   assert.equal([...memory.records].filter(([path, value]) => path.startsWith(c + '/serviceStops/') && value.recurringServiceStopId === 'rss' && value.serviceDate).length, count);
@@ -385,6 +398,86 @@ for (const path of Object.keys(routeRequests)) {
     assert.equal(routeRecord('serviceStops', 'future').assignmentRevision, 1);
   });
 }
+
+test('a Route Builder move transfers the same recurring ID to the selected legacy route once', async context => {
+  currentWeekFixture(context);
+  memory.records.delete(c + '/companyUsers/other');
+  memory.set(c + '/companyUsers/other-member', { userId: 'other', userName: 'Other Tech', status: 'Active' });
+  memory.set(c + '/recurringServiceStop/rss', { id: 'legacy-data-id' }, { merge: true });
+  memory.set(c + '/recurringServiceStop/second', { ...rss, id: 'second' });
+  const sibling = { id: 'second-row', recurringServiceStopId: 'second', order: 4 };
+  const original = { id: 'rss-row', recurringServiceStopId: 'rss', order: 1 };
+  memory.set(c + '/recurringRoutes/route', {
+    day: 'Friday', techId: 'tech', rssIds: ['rss', 'second'], recurringRouteOrder: [original, sibling],
+  });
+  memory.set(c + '/recurringRoutes/legacy-target', { day: 'Monday', techId: 'other-member', description: 'Preferred route' });
+  memory.set(c + '/recurringRoutes/other-target', { day: 'Monday', techId: 'other', rssIds: ['rss'] });
+  const legacySibling = { id: 'legacy-sibling-row', recurringServiceStopId: 'legacy-sibling', order: 1 };
+  memory.set(c + '/recurringRoutes/legacy-source', {
+    day: 'Sunday', techId: 'tech', order: [legacySibling], recurringRouteOrder: [legacySibling, original],
+  });
+  const run = currentWeekReview => general.updateRecurringServiceStopsRouteAssignment.run(request({
+    recurringServiceStopIds: ['rss'], targetDay: 'Monday', targetTech: { userId: 'other' },
+    destinationRouteId: 'legacy-target', currentWeekReview,
+  }, 'owner'));
+  const preview = await run({ action: 'preview' });
+  const commit = { action: 'commit', previewId: preview.previewId, requestId: 'builder-move',
+    choices: [{ stopId: 'current', action: 'keep' }] };
+  const result = await run(commit);
+  assert.equal(result.destinationRouteId, 'legacy-target');
+  const source = routeRecord('recurringRoutes', 'route');
+  assert.deepEqual(source.order, [{ ...sibling, order: 1 }]);
+  assert.deepEqual(source.recurringRouteOrder, source.order);
+  assert.deepEqual(source.rssIds, ['second']);
+  assert.equal(routeRecord('recurringRoutes', 'other-target'), undefined);
+  assert.deepEqual(routeRecord('recurringRoutes', 'legacy-source').recurringRouteOrder, [legacySibling]);
+  const destination = routeRecord('recurringRoutes', 'legacy-target');
+  assert.deepEqual(destination.rssIds, ['rss']);
+  assert.deepEqual(destination.recurringRouteOrder, destination.order);
+  assert.deepEqual(destination.order.map(item => item.id), ['rss-row']);
+  assert.deepEqual(destination.order.map(item => item.recurringServiceStopId), ['rss']);
+  assert.equal(destination.techId, 'other-member');
+  assert.equal(destination.description, 'Preferred route');
+  assert.equal(routeRecord('recurringServiceStop', 'rss').plannedRouteId, 'legacy-target');
+  assert.equal(routeRecord('serviceStops', 'future').plannedRouteId, 'legacy-target');
+  assert.deepEqual([...memory.records.keys()].filter(path => path.startsWith(c + '/recurringServiceStop/')).sort(),
+    [c + '/recurringServiceStop/rss', c + '/recurringServiceStop/second']);
+  assert.deepEqual([...memory.records].filter(([path, stop]) => path.startsWith(c + '/serviceStops/') && stop.recurringServiceStopId === 'rss')
+    .map(([path]) => path).sort(),
+    [c + '/serviceStops/current', c + '/serviceStops/future']);
+  assert.equal((await run(commit)).alreadyApplied, true);
+  assert.deepEqual(routeRecord('recurringRoutes', 'legacy-target').rssIds, ['rss']);
+});
+
+test('a Move with the same day and worker repairs planned route membership without rescheduling visits', async context => {
+  currentWeekFixture(context);
+  memory.set(c + '/recurringRoutes/route', { day: 'Thursday', techId: 'tech', rssIds: ['rss'] });
+  memory.set(c + '/recurringRoutes/target', { day: 'Friday', techId: 'tech', rssIds: [] });
+  const scheduled = routeRecord('recurringServiceStop', 'rss');
+  const current = routeRecord('serviceStops', 'current');
+  const future = routeRecord('serviceStops', 'future');
+  const run = currentWeekReview => general.updateRecurringServiceStopsRouteAssignment.run(request({
+    recurringServiceStopIds: ['rss'], targetDay: 'Friday', targetTech: { userId: 'tech' },
+    destinationRouteId: 'target', currentWeekReview,
+  }, 'owner'));
+
+  const preview = await run({ action: 'preview' });
+  assert.equal(preview.schedules[0].routeMembershipOnly, true);
+  assert.deepEqual(preview.schedules[0].visits.map(visit => [visit.id, visit.state]), [['current', 'routeMembershipOnly']]);
+  const result = await run({ action: 'commit', previewId: preview.previewId, requestId: 'membership-only', choices: [] });
+  assert.equal(result.destinationRouteId, 'target');
+  assert.equal(routeRecord('recurringRoutes', 'route'), undefined);
+  assert.deepEqual(routeRecord('recurringRoutes', 'target').rssIds, ['rss']);
+  const updated = routeRecord('recurringServiceStop', 'rss');
+  assert.equal(updated.day, scheduled.day);
+  assert.deepEqual(updated.lastCreated, scheduled.lastCreated);
+  assert.equal(updated.routeScheduleRevision, scheduled.routeScheduleRevision);
+  assert.deepEqual(routeRecord('serviceStops', 'current'), current);
+  const relinked = routeRecord('serviceStops', 'future');
+  assert.deepEqual(relinked.serviceDate, future.serviceDate);
+  assert.equal(relinked.plannedRouteId, 'target');
+  assert.deepEqual(routeRecord('activeRoutes', 'friday').serviceStopsIds, ['current']);
+});
 
 test('Move uses the requested day and separate technician, keeping the visit, tasks, and correct route counters', async context => {
   currentWeekFixture(context);

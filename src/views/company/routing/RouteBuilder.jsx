@@ -27,8 +27,6 @@ import {
   getPlannedRouteOrder,
   getPlannedRouteRssIds,
   mergeEditedPlannedRouteOrder,
-  mergePlannedRouteOrders,
-  removeRecurringServiceStopsFromOtherPlannedRoutes,
 } from '../../../utils/recurringRouteSync';
 
 const functions = getFunctions();
@@ -38,6 +36,15 @@ const localStartOfTodayMs = () => {
   today.setHours(0, 0, 0, 0);
   return today.getTime();
 };
+
+const routeTechnicianIds = ({ value, id, companyUserDocumentId }) =>
+  [...new Set([value, id, companyUserDocumentId].filter(Boolean))];
+
+const getRoutesForAssignment = (companyId, day, technician) => getDocs(query(
+  collection(db, "companies", companyId, "recurringRoutes"),
+  where("day", "==", day),
+  where("techId", "in", routeTechnicianIds(technician)),
+));
 
 // Reusable form components
 const Input = ({ className = "", ...props }) => (
@@ -56,6 +63,9 @@ const Button = ({ children, className = "", ...props }) => (
 );
 const SelectInput = (props) => (
   <Select
+    menuPlacement="auto"
+    menuPosition="fixed"
+    menuPortalTarget={typeof document !== "undefined" ? document.body : undefined}
     {...props}
     styles={{
       control: (base, state) => ({
@@ -68,7 +78,7 @@ const SelectInput = (props) => (
           borderColor: state.isFocused ? "#3b82f6" : "#94a3b8",
         },
       }),
-      menu: (base) => ({ ...base, zIndex: 30 }),
+      menuPortal: (base) => ({ ...base, zIndex: 30 }),
     }}
   />
 );
@@ -457,6 +467,9 @@ const RouteBuilder = () => {
       futureServiceStopsStartAt: localStartOfTodayMs(),
     });
 
+    if (!result.data?.success) {
+      throw new Error(result.data?.error || "The server did not confirm the recurring stop update.");
+    }
     return result.data;
   };
 
@@ -573,7 +586,7 @@ const RouteBuilder = () => {
         });
         setCompanyServiceStopTypes(typeList);
 
-        const recurringStopList = recurringStopsSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const recurringStopList = recurringStopsSnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
         setAllRecurringStops(recurringStopList);
 
         // If editing, set the technician and stops
@@ -612,12 +625,7 @@ const RouteBuilder = () => {
     const findAndLoadRoute = async () => {
       setIsLoading(true);
       try {
-        const routesQuery = query(
-          collection(db, 'companies', recentlySelectedCompany, 'recurringRoutes'),
-          where("techId", "==", selectedTechnician.value),
-          where("day", "==", selectedDay.value)
-        );
-        const snapshot = await getDocs(routesQuery);
+        const snapshot = await getRoutesForAssignment(recentlySelectedCompany, selectedDay.value, selectedTechnician);
         if (cancelled) return;
 
         if (!snapshot.empty) {
@@ -644,12 +652,6 @@ const RouteBuilder = () => {
     return () => { cancelled = true; };
   }, [selectedDay, selectedTechnician, editingTemplate, recentlySelectedCompany, allStops, buildRouteStopsFromRouteOrder]);
 
-  // =============================
-  // Save logic:
-  // - Existing RSS stops are moved through updateRecurringServiceStop so future stops stay aligned.
-  // - New route stops create their first RSS/service stops through the iOS-compatible callable.
-  // =============================
-
   const handleSaveTemplate = async () => {
     if (!selectedTechnician || !selectedDay || routeStops.length === 0) {
       toast.error("Select a day and technician, then add at least one stop.");
@@ -667,245 +669,126 @@ const RouteBuilder = () => {
     });
 
     let reviewedRoute;
-    const previousRssIds = getPlannedRouteRssIds(editingTemplate || {});
-    const sameAssignment = editingTemplate?.day === selectedDay.value &&
-      [selectedTechnician.value, selectedTechnician.id, selectedTechnician.companyUserDocumentId].includes(editingTemplate?.techId);
-    const destinationRouteIdForNewStops = sameAssignment ? editingTemplate.id : "";
-    const recurringById = new Map(allRecurringStops.map(stop => [stop.id, stop]));
-    const movingIds = routeStops.map(stop => stop.recurringServiceStopId).filter(id => {
-      if (!id || (sameAssignment && previousRssIds.includes(id))) return false;
-      const recurring = recurringById.get(id);
-      return !recurring || recurring.day !== selectedDay.value || recurring.techId !== selectedTechnician.value;
-    });
+    const previousRssIds = new Set(getPlannedRouteRssIds(editingTemplate || {}));
+    const technicianIds = routeTechnicianIds(selectedTechnician);
+    const sameAssignment = editingTemplate?.day === selectedDay.value && technicianIds.includes(editingTemplate.techId);
+    const movingIds = new Set(routeStops
+      .filter(stop => stop.recurringServiceStopId && !stop.missingRecurringStop &&
+        (!sameAssignment || !previousRssIds.has(stop.recurringServiceStopId)))
+      .map(stop => stop.recurringServiceStopId));
+    const descriptionChanged = description !== (editingTemplate?.description || "");
+
     try {
-      if (!editingTemplate) {
-        const matchingRoutes = await getDocs(query(
-          collection(db, 'companies', recentlySelectedCompany, 'recurringRoutes'),
-          where("day", "==", selectedDay.value),
-          where("techId", "==", selectedTechnician.value)
-        ));
-        if (matchingRoutes.docs.length > 1) {
+      if (!sameAssignment && routeStops.some(stop => stop.missingRecurringStop)) {
+        throw new Error("Remove unavailable stops from the draft before reassigning this route.");
+      }
+      let destinationRouteId = sameAssignment ? editingTemplate.id : "";
+      if (!destinationRouteId) {
+        const matches = await getRoutesForAssignment(recentlySelectedCompany, selectedDay.value, selectedTechnician);
+        if (matches.docs.length > 1) {
           throw new Error("Multiple routes match this assignment. Open the route you want to edit from Planned Routes.");
         }
+        destinationRouteId = matches.docs[0]?.id || "";
       }
-      if (movingIds.length) {
+
+      if (movingIds.size) {
         const callable = httpsCallable(functions, "updateRecurringServiceStopsRouteAssignment");
         reviewedRoute = await saveWithCurrentWeekReview(callable, {
           companyId: recentlySelectedCompany,
-          recurringServiceStopIds: movingIds,
+          recurringServiceStopIds: [...movingIds],
           targetDay: selectedDay.value,
           targetTech: { userId: selectedTechnician.value, userName: selectedTechnician.label },
-          ...(sameAssignment && editingTemplate.techId === selectedTechnician.value
-            ? { destinationRouteId: editingTemplate.id } : {}),
+          ...(destinationRouteId && { destinationRouteId }),
         });
         if (!reviewedRoute) return;
+        if (!reviewedRoute.destinationRouteId) {
+          throw new Error("The server did not confirm which route received the moved stops.");
+        }
+        destinationRouteId = reviewedRoute.destinationRouteId;
       }
 
-      // -------------------------
-      // UPDATE EXISTING TEMPLATE
-      // -------------------------
-      if (editingTemplate) {
-        const routeId = editingTemplate.id;
-        const routeRef = doc(db, 'companies', recentlySelectedCompany, 'recurringRoutes', routeId);
-
-        // RSS ids that are still present in the edited routeStops
-        const currentRssIds = routeStops
-          .map(stop => stop.recurringServiceStopId)
-          .filter(Boolean);
-
-        // RSS ids removed during edit
-        const removedRssIds = previousRssIds.filter(
-          rssId => !currentRssIds.includes(rssId)
-        );
-
-        // Delete removed recurring service stops
-        for (const rssId of removedRssIds) {
-          setRouteSaveProgress((progress) => ({
-            ...progress,
-            detail: "Removing deleted route stops...",
-          }));
-          const callable = httpsCallable(functions, "deleteRecurringServiceStop");
-          await callable({
-            stopId: rssId,
-            companyId: recentlySelectedCompany,
-            includePastServiceStops: true,
-          });
-        }
-
-        const newRouteOrder = [];
-        for (let i = 0; i < routeStops.length; i++) {
-          setRouteSaveProgress({
-            action: saveAction,
-            current: i + 1,
-            total: totalRouteStops,
-            detail: `${i + 1}/${totalRouteStops} route stops being updated`,
-          });
-          newRouteOrder.push(await buildRouteOrderItem(routeStops[i], i, {
-            syncExistingRecurringStop: true,
-            destinationRouteId: destinationRouteIdForNewStops,
-            keepSchedule: sameAssignment && previousRssIds.includes(routeStops[i].recurringServiceStopId),
-          }));
-        }
-
-        const routeRecurringServiceStopIds = newRouteOrder
-          .map((item) => item.recurringServiceStopId)
-          .filter(Boolean);
-        const destinationRoutesSnapshot = sameAssignment ? null : await getDocs(query(
-          collection(db, 'companies', recentlySelectedCompany, 'recurringRoutes'),
-          where("day", "==", selectedDay.value),
-          where("techId", "==", selectedTechnician.value)
-        ));
-        const destinationRouteDoc = destinationRoutesSnapshot?.docs.find(routeDoc =>
-          reviewedRoute ? routeDoc.id === reviewedRoute.destinationRouteId : routeDoc.id !== routeId
-        ) || null;
-        const destinationRouteData = destinationRouteDoc?.data() || {};
-        const destinationRouteId = destinationRouteDoc?.id || routeId;
-        const destinationRouteRef = destinationRouteDoc?.ref || routeRef;
-        const routeOrderToSave = destinationRouteDoc
-          ? mergePlannedRouteOrders(getPlannedRouteOrder(destinationRouteData), newRouteOrder)
-          : newRouteOrder;
-        const routeRssIdsToSave = destinationRouteDoc
-          ? getPlannedRouteRssIds(destinationRouteData, routeOrderToSave)
-          : getPlannedRouteRssIds({}, routeOrderToSave);
-
-        await removeRecurringServiceStopsFromOtherPlannedRoutes({
-          db,
-          companyId: recentlySelectedCompany,
-          recurringServiceStopIds: sameAssignment
-            ? routeRecurringServiceStopIds.filter(id => !previousRssIds.includes(id))
-            : routeRecurringServiceStopIds,
-          destinationRouteId,
-        });
-
-        const templateData = {
-          id: destinationRouteId,
-          description: description || destinationRouteData.description || "",
-          day: selectedDay.value,
-          tech: selectedTechnician.label,
-          techId: sameAssignment ? editingTemplate.techId : selectedTechnician.value,
-          order: routeOrderToSave,
-          recurringRouteOrder: routeOrderToSave,
-          rssIds: routeRssIdsToSave,
-          companyId: recentlySelectedCompany,
-          updatedAt: serverTimestamp(),
-        };
-
-        setRouteSaveProgress({
-          action: saveAction,
-          current: totalRouteStops,
-          total: totalRouteStops,
-          detail: "Saving route...",
-        });
-        if (sameAssignment) {
-          await runTransaction(db, async (transaction) => {
-            const current = (await transaction.get(routeRef)).data();
-            if (!current || current.day !== editingTemplate.day || current.techId !== editingTemplate.techId) {
-              throw new Error("The selected route changed. Reopen it before saving.");
-            }
-            transaction.set(routeRef, {
-              ...templateData,
-              description: description === (editingTemplate.description || "") ? current.description || "" : description,
-              ...mergeEditedPlannedRouteOrder(editingTemplate, current, newRouteOrder),
-            }, { merge: true });
-          });
-        } else {
-          const batch = writeBatch(db);
-          batch.set(destinationRouteRef, templateData, { merge: true });
-          await batch.commit();
-        }
-        const newStopIds = new Set(routeStops.map(stop => stop.newRecurringServiceStopId).filter(Boolean));
-        await syncRecurringStopRouteLinks(routeRecurringServiceStopIds.filter(id =>
-          !movingIds.includes(id) && (!sameAssignment || !previousRssIds.includes(id)) &&
-          (!sameAssignment || !newStopIds.has(id))), destinationRouteId);
-
-        toast.success(destinationRouteDoc ? "Route merged successfully!" : "Route successfully updated!");
-        navigate('/company/route-management');
-        return;
+      const currentRssIds = new Set(routeStops.map(stop => stop.recurringServiceStopId).filter(Boolean));
+      for (const rssId of previousRssIds) {
+        if (currentRssIds.has(rssId)) continue;
+        setRouteSaveProgress((progress) => ({ ...progress, detail: "Removing deleted route stops..." }));
+        const callable = httpsCallable(functions, "deleteRecurringServiceStop");
+        await callable({ companyId: recentlySelectedCompany, stopId: rssId, includePastServiceStops: true });
       }
 
-      // -------------------------
-      // CREATE NEW TEMPLATE (iOS FLOW)
-      // 1) create recurring service stops via callable
-      // 2) build binder order[]
-      // 3) save recurringRoute doc
-      // -------------------------
-
-      const binder = [];
-
+      const newRouteOrder = [];
       for (let i = 0; i < routeStops.length; i++) {
         const stop = routeStops[i];
         setRouteSaveProgress({
           action: saveAction,
           current: i + 1,
           total: totalRouteStops,
-          detail: `${i + 1}/${totalRouteStops} route stops being created`,
+          detail: `${i + 1}/${totalRouteStops} route stops being saved`,
         });
-        binder.push(await buildRouteOrderItem(stop, i, {
-          syncExistingRecurringStop: true,
+        newRouteOrder.push(await buildRouteOrderItem(stop, i, {
+          syncExistingRecurringStop: stop.payTypeChanged || descriptionChanged,
+          destinationRouteId,
+          keepSchedule: !movingIds.has(stop.recurringServiceStopId),
         }));
       }
 
-      const routeRecurringServiceStopIds = binder
-        .map((item) => item.recurringServiceStopId)
-        .filter(Boolean);
-      const destinationRoutesSnapshot = await getDocs(query(
-        collection(db, 'companies', recentlySelectedCompany, 'recurringRoutes'),
-        where("day", "==", selectedDay.value),
-        where("techId", "==", selectedTechnician.value)
-      ));
-      const destinationRouteDoc = (reviewedRoute
-        ? destinationRoutesSnapshot.docs.find(routeDoc => routeDoc.id === reviewedRoute.destinationRouteId)
-        : destinationRoutesSnapshot.docs[0]
-      ) || null;
-      const destinationRouteData = destinationRouteDoc?.data() || {};
-      const routeId = destinationRouteDoc?.id || `com_rr_${uuidv4()}`;
-      const routeRef = destinationRouteDoc?.ref || doc(db, 'companies', recentlySelectedCompany, 'recurringRoutes', routeId);
-      const routeOrderToSave = destinationRouteDoc
-        ? mergePlannedRouteOrders(getPlannedRouteOrder(destinationRouteData), binder)
-        : binder;
-      const routeRssIdsToSave = destinationRouteDoc
-        ? getPlannedRouteRssIds(destinationRouteData, routeOrderToSave)
-        : getPlannedRouteRssIds({}, routeOrderToSave);
+      const newStopIds = routeStops.map(stop => stop.newRecurringServiceStopId).filter(Boolean);
+      const assignedIds = new Set([...movingIds, ...(destinationRouteId ? newStopIds : [])]);
+      const routeId = destinationRouteId || `com_rr_${uuidv4()}`;
+      const routeRef = doc(db, "companies", recentlySelectedCompany, "recurringRoutes", routeId);
+      const changedPayTypeIds = new Set(routeStops.filter(stop => stop.payTypeChanged).map(stop => stop.recurringServiceStopId));
 
-      await removeRecurringServiceStopsFromOtherPlannedRoutes({
-        db,
-        companyId: recentlySelectedCompany,
-        recurringServiceStopIds: routeRecurringServiceStopIds,
-        destinationRouteId: routeId,
-      });
-
-      const templateData = {
-        id: routeId,
-        description: description || destinationRouteData.description || "",
-        day: selectedDay.value,
-        tech: selectedTechnician.label,
-        techId: selectedTechnician.value,
-        order: routeOrderToSave,
-        recurringRouteOrder: routeOrderToSave,
-        rssIds: routeRssIdsToSave,
-        companyId: recentlySelectedCompany,
-        updatedAt: serverTimestamp(),
-        ...(destinationRouteDoc ? {} : { createdAt: serverTimestamp() }),
-      };
-
-      const batch = writeBatch(db);
-      batch.set(routeRef, templateData, { merge: true });
       setRouteSaveProgress({
         action: saveAction,
         current: totalRouteStops,
         total: totalRouteStops,
         detail: "Saving route...",
       });
-      await batch.commit();
-      await syncRecurringStopRouteLinks(routeRecurringServiceStopIds.filter(id => !movingIds.includes(id)), routeId);
+      await runTransaction(db, async (transaction) => {
+        const current = (await transaction.get(routeRef)).data();
+        if (destinationRouteId && (!current || current.day !== selectedDay.value || !technicianIds.includes(current.techId))) {
+          throw new Error("The selected route changed. Reopen it before saving.");
+        }
+        const savedIds = new Set(getPlannedRouteRssIds(current || {}));
+        if ([...assignedIds].some(id => !savedIds.has(id))) {
+          throw new Error("A stop changed routes while you were saving. Reopen the route before trying again.");
+        }
+        const currentOrder = getPlannedRouteOrder(current || {});
+        const orderById = new Map(currentOrder.map(item => [item.recurringServiceStopId, item]));
+        const draftOrder = newRouteOrder.map(item => {
+          const id = item.recurringServiceStopId;
+          const saved = orderById.get(id);
+          if (!saved) return item;
+          if (movingIds.has(id) && !changedPayTypeIds.has(id)) return { ...saved, order: item.order };
+          return { ...saved, ...item, id: saved.id || item.id };
+        });
+        const draftIds = new Set(draftOrder.map(item => item.recurringServiceStopId));
+        const orderedStops = sameAssignment ? draftOrder : [
+          ...currentOrder.filter(item => !draftIds.has(item.recurringServiceStopId)),
+          ...draftOrder,
+        ];
+        transaction.set(routeRef, {
+          id: routeId,
+          description: sameAssignment
+            ? (descriptionChanged ? description : current.description || "")
+            : description || current?.description || "",
+          day: selectedDay.value,
+          tech: selectedTechnician.label,
+          techId: current?.techId || selectedTechnician.value,
+          companyId: recentlySelectedCompany,
+          updatedAt: serverTimestamp(),
+          ...(current ? {} : { createdAt: serverTimestamp() }),
+          ...mergeEditedPlannedRouteOrder(sameAssignment ? editingTemplate : {}, current || {}, orderedStops),
+        }, { merge: true });
+      });
+      if (!destinationRouteId && newStopIds.length) await syncRecurringStopRouteLinks(newStopIds, routeId);
 
-      toast.success(destinationRouteDoc ? "Route merged successfully!" : "Route successfully created!");
+      toast.success(editingTemplate ? "Route successfully updated!" : "Route successfully saved!");
       navigate('/company/route-management');
 
     } catch (error) {
       console.error("Error saving template: ", error);
-      if (reviewedRoute) toast.success("The reviewed schedule change was saved. Refresh the route before retrying the remaining edits.");
-      toast.error(userFacingErrorMessage(error, `Failed to save template: ${error?.message || String(error)}`));
+      const message = userFacingErrorMessage(error, `Failed to save route. ${error?.message || String(error)}`);
+      toast.error(reviewedRoute?.destinationRouteId ? `The moves were saved. Reopen the route before retrying its remaining edits. ${message}` : message);
     } finally {
       setIsLoading(false);
       setRouteSaveProgress(null);
@@ -1014,10 +897,12 @@ const RouteBuilder = () => {
 
   const handleAddStop = (stop) => {
     const stopKey = routeStopKey(stop);
-    const selectedType = availableStopTypeSelections[stopKey] || selectedServiceStopType;
-    const newStop = stop.recurringServiceStopId ? stop : { ...stop, newRecurringServiceStopId: `comp_rss_${uuidv4()}` };
+    const selectedType = availableStopTypeSelections[stopKey];
+    const draftStop = stop.recurringServiceStopId
+      ? (selectedType ? stopWithServiceStopType({ ...stop, payTypeChanged: true }, selectedType) : stop)
+      : stopWithServiceStopType({ ...stop, newRecurringServiceStopId: `comp_rss_${uuidv4()}` }, selectedType || selectedServiceStopType);
     setRouteStops((current) => current.some((item) => routeStopKey(item) === stopKey)
-      ? current : [...current, stopWithServiceStopType(newStop, selectedType)]);
+      ? current : [...current, draftStop]);
     setAvailableStopTypeSelections((current) => {
       const next = { ...current };
       delete next[stopKey];
@@ -1028,7 +913,7 @@ const RouteBuilder = () => {
   const handleRouteStopTypeChange = (stopKey, selectedType) => {
     setRouteStops((currentStops) =>
       currentStops.map((stop) =>
-        routeStopKey(stop) === stopKey ? stopWithServiceStopType(stop, selectedType) : stop
+        routeStopKey(stop) === stopKey ? stopWithServiceStopType({ ...stop, payTypeChanged: true }, selectedType) : stop
       )
     );
   };
@@ -1073,8 +958,8 @@ const RouteBuilder = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
-      <div className="flex w-full min-h-[calc(100vh-3rem)] flex-col space-y-6">
+    <div className="bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4 xl:flex xl:h-[calc(100dvh-5.9375rem-var(--app-top-offset))] xl:!min-h-0">
+      <div className="flex min-w-0 w-full flex-col gap-6">
         <WorkspaceRecordHeader title={<>
                 {editingTemplate ? 'Edit Route' : 'New Route'}
               </>} eyebrow="Company management"><div className="workspace-record-toolbar">
@@ -1114,8 +999,8 @@ const RouteBuilder = () => {
         </div></WorkspaceRecordHeader>
 
         <DragDropContext onDragEnd={handleOnDragEnd}>
-          <div className="grid flex-1 grid-cols-1 items-stretch gap-6 xl:grid-cols-[minmax(0,1fr)_420px] 2xl:grid-cols-[minmax(0,1fr)_480px]">
-            <div className="min-w-0 space-y-6">
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:grid-rows-[minmax(0,1fr)] 2xl:grid-cols-[minmax(0,1fr)_480px]">
+            <div className="min-w-0 space-y-6 xl:overflow-y-auto xl:pr-2">
               <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <Field label="Route Description (Optional)" className="md:col-span-2">
@@ -1147,7 +1032,7 @@ const RouteBuilder = () => {
                   <div className="mt-4 rounded-md border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
                     <p className="font-semibold">Whole-route edit</p>
                     <p className="mt-1">
-                      Saving this page updates the planned route, every RSS in Route Stops, and each unfinished future service stop tied to those RSS records. Use Edit RSS on an individual stop for single-recurring-stop changes.
+                      Move transfers the recurring stop to this route. Add creates a new recurring stop. Use Edit RSS to change an individual recurring schedule.
                     </p>
                   </div>
                 )}
@@ -1208,11 +1093,14 @@ const RouteBuilder = () => {
                           value={availableStopTypeSelections[stopKey] || serviceStopTypeForStop(stop)}
                           onChange={(selectedType) => handleAvailableStopTypeChange(stopKey, selectedType)}
                           placeholder="Pay Type"
+                          maxMenuHeight={360}
                           isLoading={isLoading}
                         />
                         <Button
                           onClick={() => handleAddStop(stop)}
-                          className="bg-blue-600 text-white hover:bg-blue-700"
+                          className={isExistingRecurringStop
+                            ? "bg-blue-600 text-white hover:bg-blue-700"
+                            : "bg-emerald-600 text-white hover:bg-emerald-700"}
                         >
                           {isExistingRecurringStop ? "Move" : hasExistingRecurringStops ? "Add New RSS" : "Add"}
                         </Button>
@@ -1233,10 +1121,10 @@ const RouteBuilder = () => {
               </section>
             </div>
 
-            <aside className="min-w-0 xl:flex xl:min-h-[calc(100vh-12rem)]">
-              <section className="flex w-full flex-col rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                <div className="mb-4 flex items-center justify-between gap-4">
-                  <h3 className="text-xl font-bold text-slate-950">Route Stops</h3>
+            <aside className="flex h-[calc(100dvh-5.9375rem-var(--app-top-offset))] min-w-0 xl:h-auto">
+              <section className="flex w-full min-w-0 flex-col rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="mb-4 flex shrink-0 items-center justify-between gap-4">
+                  <h3 id="route-builder-route-stops" className="text-xl font-bold text-slate-950">Route Stops</h3>
                   <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">{routeStops.length}</span>
                 </div>
                 <Droppable droppableId="routeStops">
@@ -1244,7 +1132,10 @@ const RouteBuilder = () => {
                     <div
                       {...provided.droppableProps}
                       ref={provided.innerRef}
-                      className="min-h-[420px] flex-1 space-y-3 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 p-3 xl:min-h-0"
+                      role="region"
+                      aria-labelledby="route-builder-route-stops"
+                      tabIndex={0}
+                      className="min-h-0 flex-1 space-y-3 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 p-3 xl:overscroll-y-contain"
                     >
                       {routeStops.map((stop, index) => {
                         const stopKey = routeStopKey(stop);
@@ -1285,6 +1176,7 @@ const RouteBuilder = () => {
                                     value={serviceStopTypeForStop(stop)}
                                     onChange={(selectedType) => handleRouteStopTypeChange(stopKey, selectedType)}
                                     placeholder="Pay Type"
+                                    maxMenuHeight={360}
                                     isLoading={isLoading}
                                   />
                                   <Button
