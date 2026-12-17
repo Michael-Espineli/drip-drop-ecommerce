@@ -1072,6 +1072,13 @@ service cloud.firestore {
         allow read: if hasCompanyAccess(companyId) && (permitted("234") || permitted("244"));
         allow write: if false;
       }
+      match /companyRatePlans/{ratePlanId} {
+        allow read: if canReadPay();
+        allow create: if canManagePay()
+          && request.resource.data.id == ratePlanId
+          && request.resource.data.companyId == companyId
+          && request.resource.data.createdByUserId == request.auth.uid;
+      }
       match /technicianRates/{rateId} {
         function isSupportedRate(rate) {
           return rate.get("payBasis", "serviceStop") in ["serviceStop", "technicianHourly"] &&
@@ -1367,13 +1374,36 @@ service cloud.firestore {
           return ["emailQuickBooksEstimateNumber", "emailQuickBooksApproval", "emailQuickBooksPlanEstimates"];
         }
 
+        function validEstimatePricingDraft(data) {
+          let pricing = data.get("jobEstimatePricing", null);
+          return pricing == null || (pricing is map
+            && data.get("billingStatus", "") == "Draft"
+            && !data.keys().hasAny(["salesAgreementId", "salesEstimateAgreementId", "salesInvoiceId",
+                "acceptedEstimateTotalCents", "acceptedEstimateLineItems"])
+            && data.get("dateEstimateAccepted", null) == null
+            && pricing.keys().hasOnly(["mode", "hourlyRateCents", "capCents"])
+            && ((pricing.get("mode", "") == "fixed"
+                && pricing.get("hourlyRateCents", null) == null && pricing.get("capCents", null) == null)
+              || (pricing.get("mode", "") == "updating"
+                && pricing.get("hourlyRateCents", 0) is int && pricing.hourlyRateCents > 0 && pricing.hourlyRateCents <= 999999999999
+                && (pricing.get("capCents", null) == null || (pricing.capCents is int && pricing.capCents > 0 && pricing.capCents <= 999999999999)))));
+        }
+        function preservesManagedJobBilling() {
+          let changes = request.resource.data.diff(resource.data).affectedKeys();
+          return resource.data.get("jobEstimatePricing", null) == null
+            || (!changes.hasAny(["dateEstimateAccepted", "estimateAcceptedById", "estimateAcceptType", "salesEstimateAgreementId",
+                "salesAgreementId", "acceptedEstimateTotalCents", "acceptedEstimateLineItems", "salesInvoiceId", "invoiceRef", "invoiceDate", "invoiceType"])
+              && (!changes.hasAny(["billingStatus"]) || !(request.resource.data.get("billingStatus", "") in ["Accepted", "Invoiced", "Paid"])));
+        }
+
         allow read: if permitted("20")
           || (permitted("410") && resource.data.get("operationStatus", "") == "Finished")
           || resource.data.get("createdByUserId", "") == request.auth.uid;
         allow create: if !request.resource.data.keys().hasAny(emailEstimateFields())
-          && validJobCreate(jobId, request.resource.data);
+          && validJobCreate(jobId, request.resource.data) && validEstimatePricingDraft(request.resource.data);
         allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(
-            emailEstimateFields().concat(["createdByUserId", "sourceTemplateId"]))
+            emailEstimateFields().concat(["createdByUserId", "sourceTemplateId", "jobEstimatePricing"]))
+          && preservesManagedJobBilling()
           && ((hasCompanyAccess(companyId) && resource.data.get("createdByUserId", "") == request.auth.uid
             && executionUpdate() && request.resource.data.get("operationStatus", "") in ["Draft", "Scheduled", "In Progress"])
             || canEditJob(resource.data))
@@ -1391,8 +1421,8 @@ service cloud.firestore {
             && matchesTemplateStopPay(request.resource.data, request.resource.data, getAfter(jobPath(jobId)).data);
         }
         match /{subcollection}/{nested=**} {
-          allow read: if subcollection != "tasks" && permitted("20");
-          allow write: if subcollection != "tasks" && (canEditJob(getAfter(jobPath(jobId)).data)
+          allow read: if !(subcollection in ["tasks", "customerPricing"]) && permitted("20");
+          allow write: if !(subcollection in ["tasks", "customerPricing"]) && (canEditJob(getAfter(jobPath(jobId)).data)
             || (subcollection in ["plans", "laborLineItems", "plannedServiceStops"] && permitted("72"))
             || (subcollection == "history" && get(jobPath(jobId)) == null && getAfter(jobPath(jobId)).data.get("createdByUserId", "") == request.auth.uid)
             || (subcollection == "comments" && permitted("20") && request.resource.data.get("userId", "") == request.auth.uid));
@@ -1655,8 +1685,9 @@ service cloud.firestore {
       }
       allow read: if canReadSalesAgreementRecord(resource.data);
       allow get: if canReadAssignedSurveyAgreement(resource.data);
-      allow create: if canCreateSalesAgreementRecord(request.resource.data) && !requiresServerAcceptance(request.resource.data) && !request.resource.data.keys().hasAny(["serviceLifecycle", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]);
-      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(["serviceLifecycle", "onboardingWorkflowVersion", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]) && canUpdateSalesAgreementRecord(resource.data)
+      allow create: if !request.resource.data.keys().hasAny(["managedJobEstimate"]) && canCreateSalesAgreementRecord(request.resource.data) && !requiresServerAcceptance(request.resource.data) && !request.resource.data.keys().hasAny(["serviceLifecycle", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]);
+      allow update: if resource.data.get("managedJobEstimate", false) != true
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["managedJobEstimate", "serviceLifecycle", "onboardingWorkflowVersion", "onboardingBilling", "onboardingReadiness", "onboardingReleasedAt", "onboardingReleasedByUserId", "customerBillingResetAt", "onboardingRequirePaymentBeforeRouting", "onboardingRoutingPaymentUpdatedByUserId"]) && canUpdateSalesAgreementRecord(resource.data)
         && preservesSalesIdentity() && !changesAcceptedRecurringService()
         && (resource.data.get("status", "").lower() == "accepted" || !requiresServerAcceptance(request.resource.data));
       allow delete: if false;
@@ -1689,10 +1720,18 @@ service cloud.firestore {
     }
 
     match /salesInvoices/{invoiceId} {
+      function isManagedJobInvoice(data) {
+        let jobId = data.get("jobId", "");
+        let agreementId = data.get("agreementId", "");
+        let jobPath = /databases/$(database)/documents/companies/$(data.companyId)/workOrders/$(jobId);
+        let agreementPath = /databases/$(database)/documents/salesAgreements/$(agreementId);
+        return (jobId is string && jobId != "" && exists(jobPath) && get(jobPath).data.get("jobEstimatePricing", null) != null)
+          || (agreementId is string && agreementId != "" && exists(agreementPath) && get(agreementPath).data.get("managedJobEstimate", false));
+      }
       allow read: if canReadCompanyBilling(resource.data.companyId);
       allow create: if canCompanyWriteSalesRecord(request.resource.data)
         && !request.resource.data.keys().hasAny(["customerPresentation", "chemicalInvoiceReview"])
-        && validUnpaidSalesInvoice(request.resource.data, invoiceId);
+        && !isManagedJobInvoice(request.resource.data) && validUnpaidSalesInvoice(request.resource.data, invoiceId);
       allow update, delete: if false;
     }
 

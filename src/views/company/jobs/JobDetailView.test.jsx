@@ -272,9 +272,11 @@ test("Billing saves and opens emailed estimates for the selected plan rows", asy
   mockJob.emailQuickBooksPlanEstimates = {
     "filter-doc": { number: "1772", approval: { sourceId: "filter-mail", approvedOn: "2026-12-15" } },
   };
+  let onJobSnapshot;
   const normalSnapshot = onSnapshot.getMockImplementation();
   onSnapshot.mockImplementation((ref, callback, ...rest) => {
     const path = ref.path || ref;
+    if (path.endsWith("/workOrders/job-1")) onJobSnapshot = callback;
     const docs = path.endsWith("/plans") ? [snapshot("pump-doc", { title: "Pump replacement" })]
       : path.endsWith("/solutions") ? [snapshot("filter-doc", { id: "filter-plan", title: "Filter replacement" })] : null;
     if (!docs) return normalSnapshot(ref, callback, ...rest);
@@ -282,12 +284,15 @@ test("Billing saves and opens emailed estimates for the selected plan rows", asy
     return () => {};
   });
   mockWorkspaceCall.mockImplementation(async ({ action, number }) => ({
-    data: action === "source" ? { subject: "Estimate #1772 approved" } : { number, approval: null },
+    data: action === "source" ? { subject: "Estimate #1772 approved" }
+      : action === "applyApproval" ? { updated: true } : { number, approval: null },
   }));
   await openJob("/company/jobs/detail/job-1/billing", { emailWorkflowFlags: { quickBooksEstimates: true } });
 
   const pump = await screen.findByRole("region", { name: "Estimate number for Pump replacement" });
   const filter = screen.getByRole("region", { name: "Estimate number for Filter replacement" });
+  expect(pump.closest("section[aria-labelledby='email-quickbooks-estimates']")).toContainElement(filter);
+  expect(screen.getByRole("heading", { name: "Refine Estimate" }).compareDocumentPosition(pump) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(filter).getByRole("textbox")).toHaveValue("1772");
   fireEvent.change(within(pump).getByRole("textbox"), { target: { value: "1773" } });
   fireEvent.click(within(pump).getByRole("button", { name: "Save number" }));
@@ -298,6 +303,13 @@ test("Billing saves and opens emailed estimates for the selected plan rows", asy
   expect(await within(filter).findByText("Estimate #1772 approved")).toBeInTheDocument();
   expect(mockWorkspaceCall).toHaveBeenCalledWith(expect.objectContaining({ action: "source", planId: "filter-doc" }));
   expect(within(pump).queryByText("Estimate #1772 approved")).not.toBeInTheDocument();
+
+  fireEvent.click(within(filter).getByRole("button", { name: "Apply approval to job" }));
+  expect(await within(filter).findByRole("status")).toHaveTextContent("Approval applied to the job.");
+  expect(mockWorkspaceCall).toHaveBeenCalledWith(expect.objectContaining({ action: "applyApproval", planId: "filter-doc" }));
+  act(() => onJobSnapshot(snapshot("job-1", { ...mockJob, billingStatus: "Accepted", operationStatus: "Unscheduled" })));
+  expect(within(screen.getByRole("banner")).getByText("Accepted", { exact: true })).toBeInTheDocument();
+  expect(within(screen.getByRole("banner")).getByText("Unscheduled", { exact: true })).toBeInTheDocument();
 });
 
 test.each([

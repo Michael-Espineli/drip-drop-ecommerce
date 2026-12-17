@@ -37,6 +37,12 @@ const recurringReportAccess = require("../recurringAccess").createRecurringAcces
 const DEFAULT_SERVICE_STOP_REPORT_TEMPLATE_ID = "d-a987a065df0e43378dafd14c1b7ee419";
 const DEFAULT_JOB_ESTIMATE_TEMPLATE_ID = "d-566087cd96864db0a07167e8a080cc12";
 const DEFAULT_SERVICE_AGREEMENT_TEMPLATE_ID = "d-866f4368544048aeabf108413f8b8c52";
+const { jobPricingRef, managedJobEstimate, jobEstimateTokenMatches } = require("../jobEstimatePricing");
+const { hash: billingHash } = require("../billingMath");
+
+const agreementBaseUrlFromEnvironment = () =>
+    process.env.SERVICE_AGREEMENT_BASE_URL || process.env.APP_BASE_URL || "https://dripdrop-poolapp.com";
+
 const FINANCE_PERMISSION_ID = "404";
 const SEND_SERVICE_AGREEMENTS_PERMISSION_ID = "438";
 const FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID = "628";
@@ -1381,9 +1387,7 @@ const loadPublicServiceAgreementForToken = async ({
     };
     const requestedEmail = normalizeEmail(email);
     const agreementEmail = normalizeEmail(agreement.email || agreement.customerEmail || agreement.billingEmail);
-    const savedAccessToken = String(agreement.emailDelivery?.reviewAccessToken || "").trim();
-
-    if (!savedAccessToken || savedAccessToken !== accessToken) {
+    if (!jobEstimateTokenMatches(agreement, accessToken)) {
         throw new HttpsError("permission-denied", "This service agreement review link is invalid or has been replaced by a newer email.");
     }
 
@@ -1678,7 +1682,7 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
     const payload = getCallableData(data);
     const companyId = payload.companyId;
     const agreementId = payload.agreementId;
-    const agreementBaseUrl = payload.agreementBaseUrl || process.env.SERVICE_AGREEMENT_BASE_URL || process.env.APP_BASE_URL || "https://dripdrop-poolapp.com";
+    let agreementBaseUrl = payload.agreementBaseUrl || agreementBaseUrlFromEnvironment();
     const includeInspectionReport = payload.includeInspectionReport === true || payload.includeInspectionReport === "true";
     const templateId = process.env.SEND_GRID_SERVICE_AGREEMENT_TEMPLATE_ID || process.env.SENDGRID_SERVICE_AGREEMENT_TEMPLATE_ID || DEFAULT_SERVICE_AGREEMENT_TEMPLATE_ID;
 
@@ -1720,6 +1724,23 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
 
     if (agreement.companyId !== companyId) {
         throw new HttpsError("permission-denied", "Agreement does not belong to the selected company.");
+    }
+
+    const managedEstimate = managedJobEstimate(agreement);
+    const projectId = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || admin.app().options.projectId;
+    const managedBaseUrl = projectId === "the-pool-app-dev"
+        ? "https://the-pool-app-dev.web.app"
+        : agreementBaseUrlFromEnvironment();
+    if (managedEstimate) agreementBaseUrl = managedBaseUrl;
+    if (managedEstimate && (!["draft", "sent"].includes(normalizeStatusKey(agreement.status)) || includeInspectionReport)) {
+        throw new HttpsError("failed-precondition", "This job estimate is unavailable to send.");
+    }
+    // A customer approval link must only be delivered to the customer on the estimate.
+    if (managedEstimate && ((payload.primaryEmail || payload.email) &&
+        normalizeEmail(payload.primaryEmail || payload.email) !== normalizeEmail(agreement.email) ||
+        normalizeEmailList(payload.additionalEmails).length ||
+        payload.agreementBaseUrl && payload.agreementBaseUrl !== managedBaseUrl)) {
+        throw new HttpsError("permission-denied", "Send the job approval request to the customer email on the estimate.");
     }
 
     const primaryEmail = normalizeEmail(
@@ -1865,7 +1886,7 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
 
     const sentAt = admin.firestore.FieldValue.serverTimestamp();
 
-    await agreementRef.set({
+    const sentFields = {
         status: "sent",
         email: primaryEmail,
         customerUserId: agreement.customerUserId || customerAccess.customerUserId || null,
@@ -1886,25 +1907,45 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
             replyTo: replyToEmail,
             messageId,
             messageIds,
-            agreementUrl,
-            reviewAccessToken,
+            ...(managedEstimate ? { reviewAccessTokenHash: billingHash(reviewAccessToken) } : { agreementUrl, reviewAccessToken }),
             reviewAccessTokenCreatedAt: sentAt,
             includeInspectionReport,
             hasInspectionReport: Boolean(includeInspectionReport && inspectionReportUrl),
             inspectionReportUrl,
             inspectionReportTitle: "Inspection Report",
-            customerActionUrl: customerAccess.customerActionUrl,
+            ...(!managedEstimate ? { customerActionUrl: customerAccess.customerActionUrl } : {}),
             customerPortalUrl: customerAccess.customerPortalUrl,
-            claimAccountUrl: customerAccess.claimAccountUrl,
+            ...(!managedEstimate ? { claimAccountUrl: customerAccess.claimAccountUrl } : {}),
             hasLinkedCustomerAccount: customerAccess.hasLinkedCustomerAccount,
             testMode: deliveryResults.some((delivery) => delivery.testMode),
             realEmailsFeatureFlagId: primaryDelivery.realEmailsFeatureFlagId || "",
             realEmailsEnabled: primaryDelivery.realEmailsEnabled === true,
             lastSentAt: sentAt,
         }
-    }, { merge: true });
+    };
+    if (managedEstimate) {
+        await db.runTransaction(async (transaction) => {
+            const fresh = (await transaction.get(agreementRef)).data();
+            if (!fresh || !["draft", "sent"].includes(normalizeStatusKey(fresh.status))) {
+                throw new HttpsError("failed-precondition", "The approval request was closed while sending.");
+            }
+            const jobRef = companyRef.collection("workOrders").doc(fresh.jobId);
+            const [job, pricing] = await Promise.all([
+                transaction.get(jobRef), transaction.get(jobPricingRef(jobRef))
+            ]);
+            if (pricing.data()?.pending?.agreementId !== agreementId || job.data()?.salesInvoiceId) {
+                throw new HttpsError("failed-precondition", "This job approval request is no longer current.");
+            }
+            transaction.set(agreementRef, sentFields, { merge: true });
+            if (!pricing.data().accepted) {
+                transaction.set(jobRef, { billingStatus: "Estimate", updatedAt: sentAt }, { merge: true });
+            }
+        });
+    } else {
+        await agreementRef.set(sentFields, { merge: true });
+    }
 
-    await syncLinkedJobForAgreementStatus({
+    if (!managedEstimate) await syncLinkedJobForAgreementStatus({
         agreement: {
             ...agreementForEmail,
             customerUserId: agreement.customerUserId || customerAccess.customerUserId || null,
@@ -1925,7 +1966,7 @@ exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
         message: `Service agreement email sent to ${recipientEmails.length} recipient${recipientEmails.length === 1 ? "" : "s"}.`,
         messageId,
         messageIds,
-        agreementUrl,
+        ...(!managedEstimate ? { agreementUrl } : {}),
         includeInspectionReport,
         hasInspectionReport: Boolean(includeInspectionReport && inspectionReportUrl),
         inspectionReportUrl,
@@ -2065,6 +2106,7 @@ const sendSalesInvoiceEmailCore = async ({
     automationDeliveryKey = "",
     chemicalReviewDelivery = false,
     chemicalAuthorizationText = '',
+    requireCustomerDelivery = false,
     customerPresentation,
     invoiceBaseUrl = process.env.SALES_INVOICE_BASE_URL || process.env.APP_BASE_URL || "",
 }) => {
@@ -2185,7 +2227,9 @@ const sendSalesInvoiceEmailCore = async ({
         (process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT) === 'the-pool-app-dev' &&
         process.env.FORCE_TEST_EMAIL_DELIVERY === 'true' && companyData.devVariableAutopayFixture === true &&
         Boolean(emailDelivery.intendedTo) && emailDelivery.intendedTo.toLowerCase() === emailDelivery.actualTo.toLowerCase();
-    if (scheduledNotice && emailDelivery.testMode && !fixtureNotice) throw new HttpsError('failed-precondition', 'Actual customer email delivery is required before scheduling automatic payment.');
+    if (emailDelivery.testMode && ((scheduledNotice && !fixtureNotice) || (reviewSending && requireCustomerDelivery))) {
+        throw new HttpsError('failed-precondition', 'Actual customer email delivery is required before sending from Chemical Billing.');
+    }
     const dynamicTemplateData = buildSalesInvoiceTemplateData({
         invoice: { ...invoice, customerPresentation: presentation },
         companyData,

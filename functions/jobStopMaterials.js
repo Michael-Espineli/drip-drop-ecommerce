@@ -12,12 +12,14 @@ function createJobStopMaterials(db, now = () => new Date()) {
     const data = request.data || {};
     const companyId = documentId(data.companyId, 'Company');
     const serviceStopId = documentId(data.serviceStopId, 'Service stop');
-    const install = data.action === 'install';
+    const usePlanned = data.action === 'usePlanned';
+    const install = data.action === 'install' || usePlanned;
     if (!install && data.action !== 'useExtra') fail('invalid-argument', 'Choose a material action.');
     const id = install ? documentId(data.shoppingItemId, 'Shopping item') : `comp_shop_usage_${documentId(data.requestId, 'Usage request')}`;
+    const usageRequestId = usePlanned ? documentId(data.requestId, 'Usage request') : '';
     const name = String(data.name || '').trim().slice(0, 180);
     const quantity = Number(data.quantity);
-    if (!install && (!name || !Number.isFinite(quantity) || quantity <= 0 || quantity > 100000)) {
+    if ((!install || usePlanned) && ((!install && !name) || !Number.isFinite(quantity) || quantity <= 0 || quantity > 100000)) {
       fail('invalid-argument', 'Enter a part name and a positive quantity.');
     }
 
@@ -32,9 +34,11 @@ function createJobStopMaterials(db, now = () => new Date()) {
       }
       const jobId = documentId(jobIdOf(stop), 'Job on this service stop');
       const ref = company.collection('shoppingList').doc(id);
-      const [jobSnap, snap] = await Promise.all([
+      const usageRef = usePlanned ? ref.collection('fieldUsage').doc(usageRequestId) : null;
+      const [jobSnap, snap, usageSnap] = await Promise.all([
         tx.get(company.collection('workOrders').doc(jobId)),
         tx.get(ref),
+        usageRef ? tx.get(usageRef) : null,
       ]);
       if (!jobSnap.exists) fail('not-found', 'This stop is no longer linked to a job.');
       const item = snap.data() || {};
@@ -48,11 +52,26 @@ function createJobStopMaterials(db, now = () => new Date()) {
       };
 
       if (install) {
-        if (!snap.exists || jobIdOf(item) !== jobId || itemStopId && itemStopId !== serviceStopId) {
+        if (usageSnap?.exists) {
+          const usage = usageSnap.data();
+          if (usage.quantity !== quantity || usage.serviceStopId !== serviceStopId || usage.recordedByUserId !== actor.uid) {
+            fail('already-exists', 'This part usage request has already been used.');
+          }
+          return { id, status: item.status, installedQuantity: item.installedQuantity };
+        }
+        const previouslyUsed = Number(item.installedQuantity || 0);
+        if (!snap.exists || jobIdOf(item) !== jobId ||
+            itemStopId && itemStopId !== serviceStopId && !(usePlanned && previouslyUsed > 0)) {
           fail('failed-precondition', 'This material is not assigned to this job stop.');
         }
-        if (item.installedAt || key(item.status) === 'installed') return { id, status: 'Installed' };
-        if (item.shoppingListActive === false || item.planWorkspaceOnly || item.returned || !purchaseRecorded(item)) {
+        if (item.installedAt || key(item.status) === 'installed') {
+          if (usePlanned) fail('failed-precondition', 'This line is already installed. Record additional units as an extra part.');
+          return { id, status: 'Installed' };
+        }
+        if (item.shoppingListActive === false || item.planWorkspaceOnly || item.returned) {
+          fail('failed-precondition', 'This material is unavailable for this job.');
+        }
+        if (!usePlanned && !purchaseRecorded(item)) {
           fail('failed-precondition', 'Mark this material purchased before recording installation.');
         }
         const approvalId = item.partApprovalRequestId || item.approvalRequestId;
@@ -62,7 +81,19 @@ function createJobStopMaterials(db, now = () => new Date()) {
           fail('failed-precondition', 'This material needs a valid customer approval before installation.');
         }
         const count = Number(item.quantity ?? item.quantityString);
-        if (Number.isFinite(count) && count > 0) fields.installedQuantity = count;
+        const installedQuantity = usePlanned ? Math.round((previouslyUsed + quantity) * 1e6) / 1e6 : count;
+        if (usePlanned && (!Number.isFinite(count) || installedQuantity > count || installedQuantity <= previouslyUsed)) {
+          fail('failed-precondition', 'Enter a quantity within the remaining units. Record additional units as an extra part.');
+        }
+        if (usePlanned && approval && installedQuantity !== Number(approval.data().approvedPricingSnapshot?.quantity ?? count)) {
+          fail('failed-precondition', 'This separately approved part must be recorded at its approved quantity.');
+        }
+        if (usageRef) tx.set(usageRef, { quantity, serviceStopId, recordedByUserId: actor.uid, recordedAt: timestamp });
+        if (usePlanned && installedQuantity < count) {
+          tx.set(ref, { installedQuantity, updatedAt: timestamp }, { merge: true });
+          return { id, status: item.status || '', installedQuantity };
+        }
+        if (Number.isFinite(installedQuantity) && installedQuantity > 0) fields.installedQuantity = installedQuantity;
         tx.set(ref, fields, { merge: true });
         if (approval) tx.set(approval.ref, { ...fields, status: approval.data().status || 'approved', shoppingListItemStatus: 'Installed' }, { merge: true });
       } else {

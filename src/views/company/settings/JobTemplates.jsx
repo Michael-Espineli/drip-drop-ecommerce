@@ -2714,7 +2714,7 @@ const JobTemplates = ({ onTemplateCreated, onCreateCancel }) => {
             <div>
               <h2 className="text-sm font-semibold uppercase text-slate-500">Default Job Admin</h2>
               <p className="mt-1 text-sm text-slate-600">
-                Fallback admin for jobs created through Create and Schedule Job.
+                Fallback admin for Create Job and Create and Schedule Job.
               </p>
             </div>
             <div className="flex w-full flex-col gap-2 sm:flex-row lg:w-auto">

@@ -1385,13 +1385,19 @@ const JobDetailView = () => {
     });
   }, [serviceCatalogItems, serviceCatalogSearchTerm]);
 
-  const handleJobTabChange = useCallback((nextTab) => {
+  const handleJobTabChange = useCallback((nextTab, hash = "") => {
     const sectionId = JOB_DETAIL_SECTION_ID_BY_TAB[nextTab] || DEFAULT_JOB_DETAIL_SECTION_ID;
     setActiveTab(nextTab);
     if (jobId) {
-      navigate(`/company/jobs/detail/${jobId}/${sectionId}`);
+      navigate(`/company/jobs/detail/${jobId}/${sectionId}${hash}`);
     }
   }, [jobId, navigate]);
+
+  useEffect(() => {
+    if (activeTab === "Billing" && location.hash === "#email-quickbooks-estimates") {
+      document.getElementById("email-quickbooks-estimates")?.scrollIntoView?.();
+    }
+  }, [activeTab, loading, location.hash]);
 
   // Tasks
   const [taskTypeList, setTaskTypeList] = useState([]);
@@ -9613,6 +9619,8 @@ const JobDetailView = () => {
         ...current,
         payrollReconcileStatus: savedJob.payrollReconcileStatus,
         payrollReconcileConflictIds: savedJob.payrollReconcileConflictIds || [],
+        billingStatus: savedJob.billingStatus ?? current.billingStatus,
+        operationStatus: savedJob.operationStatus ?? current.operationStatus,
         emailQuickBooksEstimateNumber: savedJob.emailQuickBooksEstimateNumber || "",
         emailQuickBooksApproval: savedJob.emailQuickBooksApproval || null,
         emailQuickBooksPlanEstimates: savedJob.emailQuickBooksPlanEstimates || {},
@@ -17322,6 +17330,8 @@ const JobDetailView = () => {
   const canManageEmailQuickBooksEstimates = authCtx?.emailWorkflowFlags?.quickBooksEstimates === true &&
     recentlySelectedCompany && jobId && can("20") &&
     can(MANAGE_CUSTOMER_BILLING_PERMISSION_ID) && can(UPDATE_JOBS_PERMISSION_ID);
+  const canApplyRecordedQuickBooksApproval = ["", "draft", "estimate", "estimate sent", "estimate pending"].includes(normalizeJobStatus(job.billingStatus)) &&
+    !job.salesInvoiceId && !job.invoiceDate && !["canceled", "cancelled"].includes(normalizeJobStatus(job.operationStatus));
 
   const renderPlanOptionCard = (solution) => {
     const isActive = solution.id === activePlan?.id;
@@ -19871,7 +19881,7 @@ const JobDetailView = () => {
                   {jobPlans.length > 0 && (canBuildJobEstimatePlan || canManageEmailQuickBooksEstimates) && (
                     <div className="flex flex-wrap justify-end gap-2">
                       {canManageEmailQuickBooksEstimates && (
-                        <button type="button" onClick={() => handleJobTabChange("Billing")}
+                        <button type="button" onClick={() => handleJobTabChange("Billing", "#email-quickbooks-estimates")}
                           className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50">
                           Email QuickBooks Estimates
                         </button>
@@ -21589,36 +21599,6 @@ const JobDetailView = () => {
                   can(MANAGE_CUSTOMER_BILLING_PERMISSION_ID) && can(UPDATE_JOBS_PERMISSION_ID) && (
                     <QuickBooksSandboxEstimate key={`${recentlySelectedCompany}/${jobId}`} companyId={recentlySelectedCompany} jobId={jobId} />
                   )}
-                {canManageEmailQuickBooksEstimates && (
-                  <section key={`${recentlySelectedCompany}/${jobId}`} aria-label="Email QuickBooks Estimates" className="space-y-3">
-                    <h3 className="text-lg font-bold text-slate-900">Email QuickBooks Estimates</h3>
-                    {plansLoading ? (
-                      <SectionSkeleton title="Loading job plans" rows={2} />
-                    ) : (
-                      <>
-                        {jobPlans.map((plan) => {
-                          const planId = plan._documentId;
-                          const estimate = job.emailQuickBooksPlanEstimates?.[planId];
-                          return (
-                            <EmailQuickBooksEstimate key={planId} companyId={recentlySelectedCompany} jobId={jobId}
-                              planId={planId} label={`Estimate number for ${getJobPlanDisplayName(plan)}`}
-                              number={estimate?.number} approval={estimate?.approval} />
-                          );
-                        })}
-                        {(!jobPlans.length || job.emailQuickBooksEstimateNumber) && (
-                          <>
-                            <EmailQuickBooksEstimate companyId={recentlySelectedCompany} jobId={jobId}
-                              label="Job-wide estimate number" number={job.emailQuickBooksEstimateNumber}
-                              approval={job.emailQuickBooksApproval} />
-                            {jobPlans.length > 0 && (
-                              <p className="text-sm text-slate-600">To move the job-wide estimate to a plan, save its number on that plan.</p>
-                            )}
-                          </>
-                        )}
-                      </>
-                    )}
-                  </section>
-                )}
                 <DetailDisclosure
                   panelId="billing-summary"
                   title="Billing Lifecycle"
@@ -21794,6 +21774,7 @@ const JobDetailView = () => {
 	                        ) : (
 	                          billingPlanEstimateRows.map((estimateRow) => {
 	                            const active = selectedBillingPlanEstimate?.planId === estimateRow.planId;
+                              const emailEstimate = canManageEmailQuickBooksEstimates && job.emailQuickBooksPlanEstimates?.[estimateRow.plan?._documentId];
 	                            const planEstimateMetrics = [
 	                              { label: "Price", value: moneyFromCents(estimateRow.totalAmountCents), valueClass: "text-slate-950" },
 	                              { label: "Services", value: moneyFromCents(estimateRow.laborCostCents), valueClass: "text-slate-950" },
@@ -21895,6 +21876,9 @@ const JobDetailView = () => {
 	                                    <p className="truncate text-base font-bold text-gray-800">
 	                                      {estimateRow.title}
 	                                    </p>
+                                        {emailEstimate?.number && <p className="mt-1 text-xs font-semibold text-slate-700">
+                                          QuickBooks #{emailEstimate.number}{emailEstimate.approval ? " · Approved" : ""}
+                                        </p>}
 
 	                                    {estimateRow.description ? (
 	                                      <p className="mt-1 line-clamp-2 text-sm text-gray-600">
@@ -22033,6 +22017,38 @@ const JobDetailView = () => {
                               </span>
                             )}
                           </div>
+                        )}
+
+                        {canManageEmailQuickBooksEstimates && (
+                          <section key={`${recentlySelectedCompany}/${jobId}`} aria-labelledby="email-quickbooks-estimates" className="mt-5 space-y-3">
+                            <h5 id="email-quickbooks-estimates" className="text-sm font-bold text-slate-900">Email QuickBooks Estimates</h5>
+                            {plansLoading ? (
+                              <SectionSkeleton title="Loading job plans" rows={2} />
+                            ) : (
+                              <>
+                                {jobPlans.map((plan) => {
+                                  const planId = plan._documentId;
+                                  const estimate = job.emailQuickBooksPlanEstimates?.[planId];
+                                  return (
+                                    <EmailQuickBooksEstimate key={planId} companyId={recentlySelectedCompany} jobId={jobId}
+                                      planId={planId} label={`Estimate number for ${getJobPlanDisplayName(plan)}`}
+                                      number={estimate?.number} approval={estimate?.approval}
+                                      canApplyApproval={canApplyRecordedQuickBooksApproval} />
+                                  );
+                                })}
+                                {(!jobPlans.length || job.emailQuickBooksEstimateNumber) && (
+                                  <>
+                                    <EmailQuickBooksEstimate companyId={recentlySelectedCompany} jobId={jobId}
+                                      label="Job-wide estimate number" number={job.emailQuickBooksEstimateNumber}
+                                      approval={job.emailQuickBooksApproval} canApplyApproval={canApplyRecordedQuickBooksApproval} />
+                                    {jobPlans.length > 0 && (
+                                      <p className="text-sm text-slate-600">To move the job-wide estimate to a plan, save its number on that plan.</p>
+                                    )}
+                                  </>
+                                )}
+                              </>
+                            )}
+                          </section>
                         )}
 
                         <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_180px]">

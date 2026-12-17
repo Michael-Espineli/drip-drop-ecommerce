@@ -9,10 +9,12 @@ export const emailReceiptInput = "w-full rounded-md border border-slate-300 bg-w
 export const emailReceiptButton = "inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50";
 export const emailReceiptPrimary = "inline-flex items-center rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50";
 
+export const negativeAlphaAmount = value => Number(String(value ?? "").trim().replace(/^\((.*)\)$/, "-$1").replaceAll("−", "-").replace(/[$,\s]/g, "")) < 0;
+export const hasAlphaReturnLine = line => line.isReturn === true || [line.quantity, line.unitPrice ?? line.price, line.amount].some(negativeAlphaAmount);
+
 export function hasAlphaCreditAmounts(receipt, lines) {
-  const negative = (value) => Number(String(value ?? "").trim().replace(/^\((.*)\)$/, "-$1").replaceAll("−", "-").replace(/[$,\s]/g, "")) < 0;
-  return receipt.creditDocument === true || [receipt.subtotal, receipt.tax, receipt.total].some(negative)
-    || lines.some((line) => [line.quantity, line.unitPrice ?? line.price, line.amount].some(negative));
+  return receipt.creditDocument === true || [receipt.subtotal, receipt.tax, receipt.total].some(negativeAlphaAmount)
+    || lines.some(hasAlphaReturnLine);
 }
 
 export async function emailReceiptRequest(companyId, action, payload = {}) {

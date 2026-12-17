@@ -169,3 +169,34 @@ after(async () => {
   for (const { app, db } of Object.values(users)) { await terminate(db); await deleteApp(app); }
   await admin.app().delete();
 });
+
+test('updating job pricing can be set at creation while approvals and linked invoices require the server', async () => {
+  await seeded;
+  const company = users.full.db;
+  const jobId = 'managed-estimate';
+  const jobPath = p + 'workOrders/' + jobId;
+  const pricing = { mode: 'updating', hourlyRateCents: 15000, capCents: 30000 };
+  const job = { id: jobId, createdByUserId: 'full', billingStatus: 'Draft', jobEstimatePricing: pricing };
+  await setDoc(doc(company, jobPath), job);
+  await denied(() => setDoc(doc(company, p + 'workOrders/invalid-pricing'), {
+    ...job, id: 'invalid-pricing', jobEstimatePricing: { ...pricing, capCents: -1 },
+  }));
+  const owner = users.owner.db;
+  await updateDoc(doc(owner, jobPath), { operationStatus: 'In Progress' });
+  await denied(() => updateDoc(doc(owner, jobPath), { jobEstimatePricing: { ...pricing, capCents: 90000 } }));
+  await denied(() => setDoc(doc(owner, jobPath + '/customerPricing/current'), { accepted: { capCents: 90000 } }));
+  await denied(() => updateDoc(doc(owner, jobPath), { billingStatus: 'Accepted' }));
+
+  const agreementPath = 'salesAgreements/managed-estimate';
+  await denied(() => setDoc(doc(owner, agreementPath), {
+    companyId, jobId, managedJobEstimate: true, customerId: 'customer', status: 'draft', sourceType: 'oneOffJob',
+  }));
+  await store.doc(agreementPath).set({
+    companyId, jobId, managedJobEstimate: true, customerId: 'customer', status: 'sent', sourceType: 'oneOffJob',
+  });
+  await denied(() => updateDoc(doc(owner, agreementPath), { status: 'accepted' }));
+  const invoice = { companyId, customerId: 'customer', status: 'open', totalAmountCents: 40000, amountDueCents: 40000 };
+  await setDoc(doc(owner, 'salesInvoices/manual-unlinked-estimate'), invoice);
+  await denied(() => setDoc(doc(owner, 'salesInvoices/estimate-by-job'), { ...invoice, jobId }));
+  await denied(() => setDoc(doc(owner, 'salesInvoices/estimate-by-agreement'), { ...invoice, agreementId: 'managed-estimate' }));
+});

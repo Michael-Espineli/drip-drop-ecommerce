@@ -13,14 +13,20 @@ import AlphaReceiptWorkspace, {
 } from "./AlphaReceiptWorkspace";
 import {
   emailReceiptButton, emailReceiptInput, emailReceiptPrimary, emailReceiptRequest, receiptReviewPath,
-  hasAlphaCreditAmounts, ignoredReceiptReviewPath, sourceDate, sourceTime, technicianAliasesPath,
+  hasAlphaCreditAmounts, hasAlphaReturnLine, ignoredReceiptReviewPath, negativeAlphaAmount, sourceDate, sourceTime, technicianAliasesPath,
 } from "./emailReceiptApi";
 
-const blankLine = { vendorItemId: "", sku: "", name: "", description: "", quantity: "1", uom: "", price: "", amount: "", lotSerial: "", taxable: false };
-const editableLine = (line = {}) => ({
-  ...blankLine, ...line, description: line.description ?? line.name ?? "",
-  invoicePrice: line.price ?? "", invoiceLotSerial: line.lotSerial ?? "", clientId: uuidv4(),
-});
+const blankLine = { vendorItemId: "", returnPurchaseId: "", sku: "", name: "", description: "", quantity: "1", uom: "", price: "", amount: "", lotSerial: "", taxable: false };
+const positive = value => String(value ?? "").trim().replace(/^\((.*)\)$/, "$1").replace(/^[−-]/, "");
+const negative = value => positive(value) ? "-" + positive(value) : "";
+const editableLine = (line = {}, creditDocument = false) => {
+  const isReturn = creditDocument || hasAlphaReturnLine(line);
+  return {
+    ...blankLine, ...line, isReturn, description: line.description ?? line.name ?? "",
+    ...(isReturn && { quantity: negative(line.quantity ?? "1"), price: positive(line.price), amount: negative(line.amount) }),
+    invoicePrice: line.price ?? "", invoiceLotSerial: line.lotSerial ?? "", clientId: uuidv4(),
+  };
+};
 
 function ReviewQueue({ companyId, canUpdateReceipts, ignored }) {
   const { refreshReceiptReviewCount } = usePurchaseActionCounts();
@@ -171,10 +177,11 @@ function ReceiptDraft({ companyId, id }) {
     emailReceiptRequest(companyId, "detail", { id }).then((result) => {
       if (!mounted.current) return;
       setData(result);
+      const creditTotal = value => result.creditDocument ? negative(value) : value;
       setDraft({
-        number: result.number, date: result.date, subtotal: result.subtotal, tax: result.tax, total: result.total,
-        lines: result.lines.map(editableLine), notes: result.poValue ? "Alpha Water PO # " + result.poValue : "", confirmTotals: false,
-        creditDocument: result.creditReview,
+        number: result.number, date: result.date, subtotal: creditTotal(result.subtotal), tax: creditTotal(result.tax), total: creditTotal(result.total),
+        lines: result.lines.map(line => editableLine(line, result.creditDocument)), notes: result.poValue ? "Alpha Water PO # " + result.poValue : "", confirmTotals: false,
+        creditDocument: result.creditDocument === true,
       });
       setVendorId(result.vendorId);
       setTechId(result.technician.id);
@@ -196,7 +203,15 @@ function ReceiptDraft({ companyId, id }) {
       lines: previous.lines.map(line => {
         if (line.clientId !== clientId) return line;
         const updated = { ...line, ...updates };
-        if (updates.amount === undefined && (updates.quantity !== undefined || updates.price !== undefined)) {
+        if (updates.sku !== undefined && updates.sku !== line.sku) updated.returnPurchaseId = "";
+        if (updates.quantity !== undefined && negativeAlphaAmount(updates.quantity)) updated.isReturn = true;
+        if (updated.isReturn !== line.isReturn) {
+          updated.returnPurchaseId = "";
+          updated.vendorItemId = "";
+          updated.quantity = updated.isReturn ? negative(updated.quantity) : positive(updated.quantity);
+        }
+        if (updated.isReturn && updates.quantity !== undefined) updated.quantity = negative(updated.quantity);
+        if (updates.amount === undefined && (updates.quantity !== undefined || updates.price !== undefined || updates.isReturn !== undefined)) {
           updated.amount = receiptLineAmount(updated.quantity, updated.price);
         }
         return updated;
@@ -238,21 +253,24 @@ function ReceiptDraft({ companyId, id }) {
       const text = await extractTextFromPdfFile(file);
       const parsed = parseAlphaWaterInvoiceText(text);
       if (!parsed.lines.length && !parsed.creditDocument) throw new Error("No line items could be read from this PDF. Enter the invoice fields shown in the attachment.");
-      setDraft((previous) => ({
-        ...previous,
-        creditDocument: previous.creditDocument || hasAlphaCreditAmounts(parsed, parsed.lines),
-        number: parsed.invoiceNum || previous.number,
-        date: /\bDate\s*:\s*\d/i.test(text) ? parsed.invoiceDate.toISOString().slice(0, 10) : previous.date,
-        subtotal: parsed.subtotal || previous.subtotal,
-        tax: parsed.tax || previous.tax,
-        total: parsed.total || previous.total,
-        confirmTotals: false,
-        lines: parsed.lines.map((line) => editableLine({
-          sku: line.sku, name: line.name || line.description || line.sku, description: line.description, quantity: String(line.quantity),
-          uom: line.uom, lotSerial: line.lotSerial, price: String(line.unitPrice ?? ""), amount: String(line.amount ?? ""),
-          taxable: line.taxable,
-        })),
-      }));
+      setDraft((previous) => {
+        const creditDocument = previous.creditDocument || parsed.creditDocument === true;
+        const totalField = (parsedAmount, original) => parsedAmount ? (creditDocument ? negative(parsedAmount) : parsedAmount) : original;
+        return {
+          ...previous, creditDocument,
+          number: parsed.invoiceNum || previous.number,
+          date: /\bDate\s*:\s*\d/i.test(text) ? parsed.invoiceDate.toISOString().slice(0, 10) : previous.date,
+          subtotal: totalField(parsed.subtotal, previous.subtotal),
+          tax: totalField(parsed.tax, previous.tax),
+          total: totalField(parsed.total, previous.total),
+          confirmTotals: false,
+          lines: parsed.lines.map(line => editableLine({
+            sku: line.sku, name: line.name || line.description || line.sku, description: line.description, quantity: String(line.quantity),
+            uom: line.uom, lotSerial: line.lotSerial, price: String(line.unitPrice ?? ""), amount: String(line.amount ?? ""),
+            taxable: line.taxable,
+          }, creditDocument)),
+        };
+      });
       if (parsed.parsedTechnicianName && !data.poValue) setNotice("The PDF lists " + parsed.parsedTechnicianName + " in the PO field. Select the technician below.");
     } catch (problem) {
       setError(userFacingErrorMessage(problem, "Could not read the receipt attachment."));
@@ -263,7 +281,7 @@ function ReceiptDraft({ companyId, id }) {
 
   async function save(event) {
     event.preventDefault();
-    if (saving || moving || attachmentBusy || catalogBusy || !data.maySave || hasAlphaCreditAmounts(draft, draft.lines)) return;
+    if (saving || moving || attachmentBusy || catalogBusy || !data.maySave || missingReturn || (creditReview && !data.mayReturn)) return;
     setSaving(true);
     setError("");
     try {
@@ -272,7 +290,7 @@ function ReceiptDraft({ companyId, id }) {
         vendorId, techId, remember, confirmNoTechnician: noTechnician,
       });
       refreshReceiptReviewCount();
-      toast.success(result.duplicate ? "This invoice already has a saved receipt." : "Receipt saved.");
+      toast.success(result.duplicate ? "This document already has a saved receipt." : creditReview ? "Receipt and returns saved." : "Receipt saved.");
       navigate(receiptReviewPath, { replace: true });
     } catch (problem) {
       setError(userFacingErrorMessage(problem, "Could not save the emailed receipt."));
@@ -296,7 +314,9 @@ function ReceiptDraft({ companyId, id }) {
     }
   }
 
-  const creditReview = draft && hasAlphaCreditAmounts(draft, draft.lines);
+  const creditReview = draft && (data.creditReview || hasAlphaCreditAmounts(draft, draft.lines));
+  const missingReturn = draft && (draft.lines.some(line => hasAlphaReturnLine(line) && !line.returnPurchaseId)
+    || (creditReview && !draft.lines.some(line => line.returnPurchaseId)));
   const readOnly = saving || moving || catalogBusy || !data?.maySave;
   const sourceEmail = data && (
     <SourceEmail data={data} attachments={attachments} attachmentBusy={attachmentBusy || catalogBusy || saving || moving}
@@ -332,8 +352,9 @@ function ReceiptDraft({ companyId, id }) {
         <>
           {creditReview && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-              <h2 className="font-semibold">Needs Credit Review</h2>
-              <p>Keep this source in Receipt Reconciliation while you review its return or credit against the original invoice.</p>
+              <h2 className="font-semibold">{draft.creditDocument ? "Credit Memo" : "Returns on this invoice"}</h2>
+              <p>{data.mayReturn ? "Match each return line to the original purchased item. Enter the quantity credited by Alpha Water."
+                : "A user with purchase update permission can match and save the returns."}</p>
             </div>
           )}
           {data.reasons.length > 0 && (
@@ -347,7 +368,7 @@ function ReceiptDraft({ companyId, id }) {
               <h2 id="email-receipt-fields-heading" className="text-lg font-bold text-slate-900">Receipt Fields</h2>
               <div className={`mt-4 ${alphaReceiptFields}`}>
                 {[
-                  ["number", "Invoice number", "text"], ["date", "Invoice date", "date"],
+                  ["number", draft.creditDocument ? "Credit memo number" : "Invoice number", "text"], ["date", draft.creditDocument ? "Credit memo date" : "Invoice date", "date"],
                 ].map(([name, label, type]) => (
                   <label className="space-y-1 text-sm font-semibold xl:col-span-2" key={name}>
                     <span>{label}</span>
@@ -359,7 +380,7 @@ function ReceiptDraft({ companyId, id }) {
                   <span>Vendor</span>
                   <select className={emailReceiptInput} value={vendorId} required onChange={(event) => {
                     setVendorId(event.target.value);
-                    setDraft(previous => ({ ...previous, lines: previous.lines.map(line => ({ ...line, vendorItemId: "" })) }));
+                    setDraft(previous => ({ ...previous, lines: previous.lines.map(line => ({ ...line, vendorItemId: "", returnPurchaseId: "" })) }));
                   }}>
                     <option value="">Select vendor</option>
                     {data.vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
@@ -409,10 +430,10 @@ function ReceiptDraft({ companyId, id }) {
             <div className={alphaReceiptColumns}>
               {sourceEmail}
               <fieldset disabled={readOnly} className={alphaReceiptPanel}>
-                <EmailReceiptLineItems companyId={companyId} vendor={data.vendors.find(vendor => vendor.id === vendorId)}
-                  lines={draft.lines} totals={draft} disabled={readOnly || attachmentBusy} creditReview={creditReview}
+                <EmailReceiptLineItems companyId={companyId} sourceId={id} vendor={data.vendors.find(vendor => vendor.id === vendorId)}
+                  lines={draft.lines} totals={draft} disabled={readOnly || attachmentBusy} creditDocument={draft.creditDocument} mayReturn={data.mayReturn}
                   onChange={setLine} onBusyChange={setCatalogBusy}
-                  onAdd={() => setDraft(previous => ({ ...previous, confirmTotals: false, lines: [...previous.lines, editableLine()] }))}
+                  onAdd={() => setDraft(previous => ({ ...previous, confirmTotals: false, lines: [...previous.lines, editableLine({}, previous.creditDocument)] }))}
                   onRemove={clientId => setDraft(previous => ({
                     ...previous, confirmTotals: false, lines: previous.lines.filter(line => line.clientId !== clientId),
                   }))} />
@@ -422,8 +443,9 @@ function ReceiptDraft({ companyId, id }) {
                     <input type="checkbox" checked={draft.confirmTotals} onChange={(event) => field("confirmTotals", event.target.checked)} />
                     I verified any differences in the invoice totals
                   </label>
-                  <button className={`sm:ml-auto ${emailReceiptPrimary}`} disabled={attachmentBusy || catalogBusy || creditReview}
-                    type="submit">{saving ? "Saving…" : "Save Receipt"}</button>
+                  {missingReturn && <p className="text-sm text-amber-900">Match each return to its original purchase before saving.</p>}
+                  <button className={`sm:ml-auto ${emailReceiptPrimary}`} disabled={attachmentBusy || catalogBusy || missingReturn || (creditReview && !data.mayReturn)}
+                    type="submit">{saving ? "Saving…" : draft.creditDocument ? "Save Credit Memo" : "Save Receipt"}</button>
                 </div>
               </fieldset>
             </div>

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { MemoryFirestore } = require('./testSupport/memoryFirestore');
-const { createChemicalInvoiceReview, consentVersion, makeReview, variableTermsHash } = require('./chemicalInvoiceReview');
+const { createChemicalInvoiceReview, consentVersion, makeReview, signupAvailable, variableTermsHash } = require('./chemicalInvoiceReview');
 const { createSavedCustomerPayments } = require('./savedCustomerPayments');
 const { createManualRecurringBilling } = require('./manualRecurringBilling');
 const { authorizationHash } = require('./serviceOnboarding');
@@ -89,6 +89,47 @@ test('the enrolled plan generates a draft even for its base service bill', async
   assert.equal(invoice.chemicalInvoiceReview.collection, 'variable');
   assert.equal(invoice.chemicalInvoiceReview.extraCents, 0);
   assert.equal(invoice.chemicalInvoiceReview.plannedAmountCents, 12500);
+});
+
+test('production signup and chemical invoice delivery require live email and a verified sender', async t => {
+  const environment = { GCLOUD_PROJECT: 'the-pool-app-3e652', SEND_GRID_API_KEY: 'SG.example',
+    FORCE_TEST_EMAIL_DELIVERY: 'false', SALES_INVOICE_BASE_URL: '', APP_BASE_URL: '' };
+  for (const [key, value] of Object.entries(environment)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const f = fixture();
+  const isAvailable = () => signupAvailable(f.db, { get: ref => ref.get() }, agreement);
+  f.db.set('chemicalBillingPolicies/company', { enabled: true });
+  assert.equal(await isAvailable(), false);
+
+  const manual = { ...f.bill, chemicalInvoiceReview: makeReview({ policy: f.policy, baseCents: 12500, extraCents: 1500, totalCents: 14000 }) };
+  f.db.set('salesInvoices/manual', manual);
+  await f.worker.run();
+  assert.equal(f.notices.length, 0);
+  for (const id of ['bill', 'manual']) {
+    assert.equal((await f.db.doc(`salesInvoices/${id}`).get()).data().chemicalInvoiceReview.status, 'pendingReview');
+  }
+
+  f.db.set('featureFlags/feature_flag_012', { enabled: true });
+  assert.equal(await isAvailable(), false);
+  const email = 'settings@example.test';
+  f.db.set('companies/company/settings/emailConfiguration', { emailIsOn: true, verifiedReplyToEmail: email,
+    replyToEmail: email, sendGridVerifiedEmail: email });
+  assert.equal(await isAvailable(), true);
+  process.env.FORCE_TEST_EMAIL_DELIVERY = 'true';
+  assert.equal(await isAvailable(), false);
+  process.env.FORCE_TEST_EMAIL_DELIVERY = 'false';
+
+  const ready = fixture();
+  ready.db.set('featureFlags/feature_flag_012', { enabled: true });
+  ready.db.set('companies/company/settings/emailConfiguration', f.db.records.get('companies/company/settings/emailConfiguration'));
+  await ready.worker.run();
+  assert.equal(ready.notices.length, 1);
+  assert.equal(ready.notices[0].task.invoiceBaseUrl, 'https://dripdrop-poolapp.com');
+  assert.equal(ready.notices[0].task.requireCustomerDelivery, true);
+  assert.equal((await ready.ref.get()).data().chemicalInvoiceReview.status, 'scheduled');
 });
 
 test('the platform stores the homeowner limit only after their Stripe signup completes', async () => {

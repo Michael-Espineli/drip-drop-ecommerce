@@ -620,6 +620,7 @@ exports.configureCollectionReminders = require('./collectionReminders').configur
 exports.queueCollectionReminders = require('./collectionReminders').queueCollectionReminders;
 exports.deliverCollectionReminder = require('./collectionReminders').deliverCollectionReminder;
 exports.createJobSalesInvoice = require('./jobBilling').createJobSalesInvoice;
+exports.manageJobEstimatePricing = onCall(require('./jobEstimatePricing').createJobEstimatePricing(db));
 
 exports.ensureOwnTechnicianRoute = require("./technicianWork").ensureOwnTechnicianRoute;
 exports.updateRouteMileage = onCall(require("./routeMileage").createRouteMileage(db));
@@ -634,6 +635,7 @@ exports.processChemicalDeliveryEmail = require('firebase-functions/v2/firestore'
 exports.getTechnicianPaysheet = onCall({ timeoutSeconds: 120 }, require("./technicianPaysheet").createTechnicianPaysheet(admin.firestore()));
 exports.manageRouteStopPay = onCall(require("./routeStopPay").createRouteStopPaySettings(admin.firestore()));
 exports.manageCustomerMerge = onCall({ timeoutSeconds: 120 }, require("./customerMerge").createCustomerMerge(db));
+exports.manageStopDataCleanup = onCall({ timeoutSeconds: 120 }, require("./stopDataCleanup").createStopDataCleanup(db));
 exports.mergeCatalogDuplicates = onCall(require("./catalogMerge").createCatalogMerge(admin.firestore()));
 exports.deleteCatalogProductAndVendorItems = onCall(require("./catalogMerge").createCatalogProductDeletion(admin.firestore()));
 

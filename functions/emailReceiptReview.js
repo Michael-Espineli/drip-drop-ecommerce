@@ -1,7 +1,8 @@
 const { FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { active, can, documentId, fail } = require('./companyActor');
+const { isReturnAmount, prepareReturns, returnCandidates, writeReturns } = require('./alphaReceiptReturns');
 const {
-  alphaInvoiceNumber, alphaNeedsCreditReview, cents, clean, dateString, hash, normalizeName, validInvoiceNumber,
+  alphaInvoiceNumber, alphaNeedsCreditReview, alphaReceipt, cents, clean, dateString, hash, normalizeName, validInvoiceNumber,
 } = require('./emailWorkflowParsing');
 
 const aliases = (connection) => connection.collection('technicianAliases');
@@ -152,7 +153,8 @@ function summarize(data, users, rules, vendorId, catalog) {
   if (draft.truncated) reasons.push('The source contains more than 120 line items');
   if (!draft.lines.length || draft.lines.some((line) => !line.name || !Number(line.quantity)
     || line.priceCents === null || line.amountCents === null)) reasons.push('Check the line items');
-  if (draft.lines.some((line) => catalog && !catalog.bySku.get(line.sku.toUpperCase()))) reasons.push('Review unmatched vendor items');
+  if (!draft.creditDocument && draft.lines.some((line) => catalog && Number(line.quantity) > 0 && line.priceCents >= 0
+    && line.amountCents >= 0 && !catalog.bySku.get(line.sku.toUpperCase()))) reasons.push('Review unmatched vendor items');
   const lineTotal = draft.lines.reduce((sum, line) => sum + (line.amountCents ?? 0), 0);
   if ([draft.subtotalCents, draft.taxCents, draft.totalCents].some((value) => value === null)
     || draft.subtotalCents !== lineTotal || draft.totalCents !== draft.subtotalCents + draft.taxCents
@@ -166,7 +168,7 @@ function shapeDraft(data, users, rules, vendorId, catalog) {
   const { technician, reasons } = summarize(data, users, rules, vendorId, catalog);
   return {
     number: data.draft.number, date: data.draft.date, poValue: data.draft.poValue,
-    creditReview: alphaNeedsCreditReview(data.draft),
+    creditReview: alphaNeedsCreditReview(data.draft), creditDocument: data.draft.creditDocument === true,
     subtotal: dollars(data.draft.subtotalCents), tax: dollars(data.draft.taxCents), total: dollars(data.draft.totalCents),
     lines: data.draft.lines.map((line) => ({
       sku: line.sku, name: line.name, description: line.description ?? line.name,
@@ -179,14 +181,23 @@ function shapeDraft(data, users, rules, vendorId, catalog) {
   };
 }
 
-function validateDraft(input) {
+function recoverCreditDraft(data) {
+  if (!data.draft.creditDocument || data.draft.lines.length || !data.body) return data;
+  const recovered = alphaReceipt({ html: '', body: data.body, subject: data.subject });
+  return recovered.lines.length ? { ...data, draft: { ...recovered,
+    date: data.draft.date || recovered.date, poValue: data.draft.poValue || recovered.poValue,
+  } } : data;
+}
+
+function validateDraft(input, { creditDocument = false, requiresReturns = false } = {}) {
   const number = alphaInvoiceNumber(input?.number);
   const date = dateString(input?.date);
   const subtotal = cents(input?.subtotal);
   const tax = cents(input?.tax);
   const total = cents(input?.total);
-  if (!validInvoiceNumber(number) || !date || [subtotal, tax, total].some((amount) => amount === null)) {
-    fail('invalid-argument', 'Enter a valid invoice number, date, subtotal, tax, and total.');
+  const validNumber = creditDocument ? /^[A-Z0-9][A-Z0-9._/-]{0,59}$/.test(number) : validInvoiceNumber(number);
+  if (!validNumber || !date || [subtotal, tax, total].some((amount) => amount === null)) {
+    fail('invalid-argument', 'Enter a valid document number, date, subtotal, tax, and total.');
   }
   if (!Array.isArray(input.lines) || !input.lines.length || input.lines.length > 120) {
     fail('invalid-argument', 'Enter between 1 and 120 line items.');
@@ -194,16 +205,30 @@ function validateDraft(input) {
   const lines = input.lines.map((line) => {
     const name = clean(line?.name, 240);
     const description = clean(line?.description ?? line?.name, 500);
-    const quantity = clean(line?.quantity, 30);
-    const price = cents(line?.price);
-    const amount = cents(line?.amount);
+    let quantity = clean(line?.quantity, 30);
+    let price = cents(line?.price);
+    let amount = cents(line?.amount);
     if (!name || !/^-?\d{1,8}(?:\.\d{1,6})?$/.test(quantity) || Number(quantity) === 0 || price === null || amount === null) {
       fail('invalid-argument', 'Each line needs a name, quantity, unit price, and amount.');
     }
-    return { name, description, quantity, price, amount, sku: clean(line.sku, 100), uom: clean(line.uom, 20),
+    const returning = creditDocument || line.isReturn === true || Boolean(line.returnPurchaseId) || isReturnAmount(line);
+    const returnPurchaseId = line.returnPurchaseId ? documentId(line.returnPurchaseId, 'Original purchase') : '';
+    if (returning) {
+      if (!returnPurchaseId) fail('failed-precondition', 'Select the original purchased item for each return line.');
+      quantity = '-' + quantity.replace(/^-/, '');
+      price = Math.abs(price);
+      amount = -Math.abs(amount);
+    }
+    return { name, description, quantity, price, amount, returnPurchaseId, sku: clean(line.sku, 100), uom: clean(line.uom, 20),
       vendorItemId: line.vendorItemId ? documentId(line.vendorItemId, 'Vendor item') : '',
       lotSerial: clean(line.lotSerial, 90), taxable: line.taxable === true };
   });
+  if ((requiresReturns || [subtotal, tax, total].some(amount => amount < 0)) && !lines.some(line => line.returnPurchaseId)) {
+    fail('failed-precondition', 'This document requires at least one return linked to an original purchase.');
+  }
+  if (creditDocument && [subtotal, tax, total].some(amount => amount > 0)) {
+    fail('failed-precondition', 'Enter credit memo totals as negative amounts.');
+  }
   const lineTotal = lines.reduce((sum, line) => sum + line.amount, 0);
   const changedTotals = lines.some((line) => Math.abs(Math.round(Number(line.quantity) * line.price) - line.amount) > 1)
     || lineTotal !== subtotal || subtotal + tax !== total;
@@ -343,8 +368,9 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
 
       const id = documentId(input.id, 'Emailed receipt');
       const source = await tx.get(mailRef(companyId, id));
-      const data = source.data();
-      if (!data || data.type !== 'alphaReceipts') fail('not-found', 'Emailed receipt not found.');
+      const record = source.data();
+      if (!record || record.type !== 'alphaReceipts') fail('not-found', 'Emailed receipt not found.');
+      const data = recoverCreditDraft(record);
       if (input.action === 'ignore' || input.action === 'restore') {
         if (!mayManageAliases) fail('permission-denied', 'Receipt update permission is required to ignore or restore this receipt.');
         const ignore = input.action === 'ignore';
@@ -365,6 +391,11 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
         if (!attachment) fail('not-found', 'Receipt attachment not found.');
         return { attachment };
       }
+      if (input.action === 'returnCandidates') {
+        if (!mayManageAliases) fail('permission-denied', 'Purchase update permission is required to match returns.');
+        const vendorId = documentId(input.vendorId, 'Vendor');
+        return { candidates: await returnCandidates(tx, company.collection('purchasedItems'), vendorId, input) };
+      }
       const key = normalizeName(data.draft.poValue) ? aliasId(data.draft.poValue) : null;
       const ruleRef = key ? aliases(connection).doc(key) : null;
       const [options, alias] = await Promise.all([selectors(tx, company), ruleRef ? tx.get(ruleRef) : null]);
@@ -374,7 +405,7 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
         return {
           ...options, ...draft, from: data.from, subject: data.subject, body: data.body, receivedAt: data.receivedAt,
           status: data.status, receiptId: data.receiptId || '', attachments: data.attachments.map(({ name }) => name),
-          maySave: data.status !== 'ignored' && can(actor, '102'),
+          maySave: data.status !== 'ignored' && can(actor, '102'), mayReturn: mayManageAliases,
           mayIgnore: mayManageAliases && !data.receiptId && (data.reviewQueue === true || data.status === 'ignored'),
           mayManageAliases,
         };
@@ -383,15 +414,10 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
       if (!can(actor, '102')) fail('permission-denied', 'Receipt creation permission is required to save this receipt.');
       if (data.receiptId) return { receiptId: data.receiptId };
       if (data.status === 'ignored') fail('failed-precondition', 'Restore this receipt to reconciliation before saving it.');
-      if (alphaNeedsCreditReview(data.draft) || input.draft?.creditDocument === true) {
-        fail('failed-precondition', 'This source includes a return or vendor credit. Keep it in Receipt Reconciliation for credit review.');
-      }
-
-      const draft = validateDraft(input.draft);
-      if ([draft.subtotal, draft.tax, draft.total].some((amount) => amount < 0)
-        || draft.lines.some((line) => Number(line.quantity) < 0 || line.price < 0 || line.amount < 0)) {
-        fail('failed-precondition', 'Review the return or vendor credit before saving these amounts as purchases.');
-      }
+      const creditDocument = data.draft.creditDocument === true || input.draft?.creditDocument === true;
+      const draft = validateDraft(input.draft, { creditDocument, requiresReturns: alphaNeedsCreditReview(data.draft) });
+      const hasReturns = draft.lines.some(line => line.returnPurchaseId);
+      if (hasReturns && !mayManageAliases) fail('permission-denied', 'Purchase update permission is required to save returns.');
       const vendor = options.vendors.find((entry) => entry.id === input.vendorId);
       const technician = options.users.find((user) => user.id === input.techId);
       if (!vendor || (input.techId && !technician)) fail('invalid-argument', 'Select a company vendor and an active technician.');
@@ -421,13 +447,18 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
       }
 
       const matchedItems = draft.lines.map(line => {
+        if (line.returnPurchaseId) return null;
         if (!line.vendorItemId) return catalog.bySku.get(line.sku.toUpperCase());
         const item = catalog.byId.get(line.vendorItemId);
         if (!item) fail('failed-precondition', 'Choose an available catalog item from the selected vendor for each linked line.');
         return item;
       });
-      const products = await purchaseProducts(tx, company, matchedItems);
+      const purchasedItems = company.collection('purchasedItems');
+      const [products, originalsToReturn] = await Promise.all([
+        purchaseProducts(tx, company, matchedItems), prepareReturns(tx, purchasedItems, vendor.id, draft.lines, draft.date),
+      ]);
       const receiptId = 'com_rec_email_' + id;
+      writeReturns(tx, originalsToReturn, receiptId);
       const techId = technician?.id || '';
       const techName = technician?.name || '';
       const aliasUsed = key && (input.remember === true || (alias?.data()?.active !== false && alias?.data()?.userId === techId)) ? key : '';
@@ -436,26 +467,29 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
       }
       const purchasedItemIds = [];
       draft.lines.forEach((line, index) => {
-        const item = matchedItems[index];
+        const original = originalsToReturn.get(line.returnPurchaseId)?.purchase;
+        const item = original || matchedItems[index];
         const purchaseId = 'comp_pi_email_' + id + '_' + (index + 1);
-        const catalogId = item?.id || '';
+        const catalogId = (original ? original.itemId || original.dbItemId || original.dataBaseItemId : item?.id) || '';
         const product = products.get(catalogId);
         const productId = product?.id || item?.productId || item?.genericItemId || '';
         const productName = product?.name || product?.commonName || product?.specificName
           || item?.productName || item?.genericItemName || '';
         const billingRate = product?.sellPrice ?? product?.billingRate ?? product?.defaultSellPrice ?? item?.billingRate;
-        const billable = Boolean(item?.billable);
+        const billable = !original && Boolean(item?.billable);
         purchasedItemIds.push(purchaseId);
-        tx.create(company.collection('purchasedItems').doc(purchaseId), {
+        tx.create(purchasedItems.doc(purchaseId), {
           id: purchaseId, receiptId, invoiceNum: draft.number, date: draft.date, techId, techName,
           venderId: vendor.id, venderName: vendor.name, vendorId: vendor.id, vendorName: vendor.name,
           itemId: catalogId, dbItemId: catalogId, dataBaseItemId: catalogId, name: line.name, description: line.description,
           category: item?.category || 'Misc', subCategory: item?.subCategory || 'Misc',
           price: line.price, lineAmountCents: line.amount, quantity: Number(line.quantity), quantityString: line.quantity, uom: line.uom,
           productId, productName, genericItemId: productId, genericItemName: productName,
-          billable, billingRate: Number.isSafeInteger(billingRate) ? billingRate : line.price,
-          invoiced: false, returned: false, status: billable ? 'Needs invoice' : 'Non-billable',
-          customerId: '', customerName: '', sku: line.sku, lotSerial: line.lotSerial, notes: draft.notes,
+          billable, billingRate: original ? 0 : Number.isSafeInteger(billingRate) ? billingRate : line.price,
+          invoiced: false, returned: Boolean(original), status: original ? 'Returned' : billable ? 'Needs invoice' : 'Non-billable',
+          customerId: '', customerName: '', sku: line.sku || clean(original?.sku, 100), lotSerial: line.lotSerial, notes: draft.notes,
+          ...(original && { originalPurchaseId: line.returnPurchaseId, originalReceiptId: original.receiptId || '',
+            originalInvoiceNum: original.invoiceNum || original.invoiceNumber || '', returnedAt: FieldValue.serverTimestamp() }),
           jobId: '', workOrderId: '', assignedJobId: '', assignedToJob: false, assignmentStatus: 'unassigned',
           billingOwner: 'purchasedItem', jobBillingStatus: '', jobBillable: false, jobBillingRate: 0,
           source: 'alphaWaterEmailImport', taxable: line.taxable,
@@ -468,6 +502,7 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
         cost: draft.subtotal, tax: draft.tax, costAfterTax: draft.total, notes: draft.notes, pdfUrlList: [],
         source: 'alphaWaterEmailImport', rawVendorName: 'Alpha Water Systems, Inc.',
         emailReceiptSourceId: id, emailTechnicianAliasKey: aliasUsed,
+        ...(hasReturns && { hasReturns, creditDocument }),
       });
       tx.set(invoiceKey, { receiptId });
       tx.update(source.ref, { status: 'saved', reviewQueue: false, receiptId, savedBy: actor.uid, savedAt: FieldValue.serverTimestamp() });

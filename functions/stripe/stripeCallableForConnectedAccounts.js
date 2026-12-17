@@ -15,6 +15,7 @@ const sgMail = require("@sendgrid/mail");
 
 const db = admin.firestore(); 
 const { prepareJobPlanWorkspace } = require('../jobPlanWorkspace');
+const { managedJobEstimate, jobEstimateTokenMatches, prepareManagedJobAcceptance } = require('../jobEstimatePricing');
 const {
   createStripeProxy,
   getStripeApiKey,
@@ -231,10 +232,7 @@ const userCanAccessSalesRecord = async ({ auth, record }) => {
 
 const publicAgreementLinkCanAccess = ({ agreement, accessToken, email }) => {
   if (!customerCanReviewAgreementStatus(agreement)) return false;
-  const savedAccessToken = String(agreement?.emailDelivery?.reviewAccessToken || '').trim();
-  const requestedAccessToken = String(accessToken || '').trim();
-
-  if (!savedAccessToken || !requestedAccessToken || savedAccessToken !== requestedAccessToken) {
+  if (!jobEstimateTokenMatches(agreement, String(accessToken || '').trim())) {
     return false;
   }
 
@@ -599,6 +597,7 @@ exports.applyJobPlanWorkspace = legacyCallable(async (data, context) => {
       if (!agreementSnap.exists || agreement.companyId !== companyId || linkedJobIdForAgreement(agreement) !== jobId) {
         throw new HttpsError('permission-denied', 'This estimate does not belong to the selected job.');
       }
+      if (managedJobEstimate(agreement)) throw new HttpsError('failed-precondition', 'Send the managed pricing terms to the customer for approval.');
       const selection = agreementWithSelectedSolution(agreement, planId);
       if (selection.selectedSolutionId && selection.selectedSolutionId !== planId) {
         throw new HttpsError('failed-precondition', 'This plan is not included in the selected estimate.');
@@ -665,6 +664,7 @@ const syncLinkedJobForAgreementStatus = async ({
   responseType = '',
   responseNote = '',
 }) => {
+  if (managedJobEstimate(agreement)) return;
   const companyId = agreement.companyId || '';
   const jobId = linkedJobIdForAgreement(agreement);
   if (!companyId || !jobId) return;
@@ -1837,7 +1837,10 @@ exports.acceptSalesServiceAgreement = legacyCallable(async (data, context) => {
       transaction, agreement: freshAgreement, selectedSolutionId, selectedSolutionOption: freshSelection.selectedOption,
       timestamp: acceptedAt, actorUserId: callableAuth.uid, actorUserName: acceptedByName,
     });
+    const applyJobEstimate = await prepareManagedJobAcceptance({ db, tx: transaction,
+      agreement: freshAgreement, timestamp: acceptedAt, customerAuth: callableAuth });
     linkedJobAcceptance?.apply();
+    applyJobEstimate?.();
 
     if (salesBillingAutomationEnabled) {
       transaction.set(subscriptionRef, nextSubscription, { merge: true });
@@ -2501,7 +2504,10 @@ exports.acceptPublicSalesServiceAgreement = legacyCallable(async (data, context)
       transaction, agreement: freshAgreement, selectedSolutionId, selectedSolutionOption: freshSelection.selectedOption,
       timestamp: acceptedAt, actorUserId: acceptedByUserId || 'email-link', actorUserName: acceptedByName,
     });
+    const applyJobEstimate = await prepareManagedJobAcceptance({ db, tx: transaction,
+      agreement: freshAgreement, timestamp: acceptedAt, viaEmail: true });
     linkedJobAcceptance?.apply();
+    applyJobEstimate?.();
 
     if (salesBillingAutomationEnabled) {
       transaction.set(subscriptionRef, nextSubscription, { merge: true });

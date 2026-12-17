@@ -86,6 +86,9 @@ import { itemPhotoFieldsFromSource } from "../../../utils/itemPhotos";
 import {
     filterCompanyUserAdminOptions,
     getCompanyUserDisplayName,
+    getCurrentCompanyUserIds,
+    isActiveCompanyUser,
+    isLikelyAdminCompanyUser,
     sortCompanyUsersByName,
 } from "../../../utils/companyUsers";
 import EquipmentCatalogPicker from "../../components/equipment/EquipmentCatalogPicker";
@@ -224,7 +227,10 @@ const CreateNewJob = () => {
     const navigate = useNavigate();
     const location = useLocation();
 
-    const { recentlySelectedCompany, dataBaseUser, currentUser, user } = useContext(Context);
+    const {
+        recentlySelectedCompany, dataBaseUser, currentUser, user, companyUserAccess,
+        companyRole, companyOwnerId, defaultJobAdminId,
+    } = useContext(Context);
     const { requirePermission } = useCompanyPermissions();
     const {
         customerId: customerIdParam,
@@ -264,7 +270,7 @@ const CreateNewJob = () => {
     const [jobId] = useState(() => `comp_wo_${uuidv4()}`);
     const [internalId, setInternalId] = useState("");
 
-    const [adminList, setAdminList] = useState([]);
+    const [companyRoster, setCompanyRoster] = useState(null);
     const [customerList, setCustomerList] = useState([]);
     const [serviceLocationList, setServiceLocationList] = useState([]);
     const [bodyOfWaterList, setBodyOfWaterList] = useState([]);
@@ -281,7 +287,43 @@ const CreateNewJob = () => {
     const [taskGroupList, setTaskGroupList] = useState([]);
     const [selectedTaskGroup, setSelectedTaskGroup] = useState(null);
 
-    const [selectedAdmin, setSelectedAdmin] = useState(null);
+    const [adminOverride, setAdminOverride] = useState(null);
+    const { adminList, initialAdmin } = useMemo(() => {
+        if (!companyRoster || companyRoster.companyId !== recentlySelectedCompany) {
+            return { adminList: [], initialAdmin: null };
+        }
+
+        const members = companyRoster.members;
+        const signedInIds = getCurrentCompanyUserIds({
+            user: currentUser || user, dataBaseUser, companyUserAccess, companyId: recentlySelectedCompany,
+        });
+        const currentMember = members.find((member) => (
+            [member.userId, member.id, member.documentId].some((id) => signedInIds.has(id))
+        ));
+        const currentRoleName = companyRole?.name || companyUserAccess?.roleName;
+        const isCurrentAdmin = Boolean(companyOwnerId && companyOwnerId === createdByUserId)
+            || isLikelyAdminCompanyUser(currentRoleName ? { roleName: currentRoleName } : currentMember);
+        const currentAdmin = isCurrentAdmin ? currentMember : null;
+        const configuredAdmin = defaultJobAdminId && members.find((member) => (
+            [member.userId, member.id, member.documentId].includes(defaultJobAdminId)
+        ));
+        const eligible = new Set(filterCompanyUserAdminOptions(members));
+        if (currentAdmin) eligible.add(currentAdmin);
+        if (configuredAdmin) eligible.add(configuredAdmin);
+
+        return {
+            adminList: members.filter((member) => eligible.has(member)),
+            initialAdmin: currentAdmin || configuredAdmin || null,
+        };
+    }, [
+        companyRoster, recentlySelectedCompany, currentUser, user, dataBaseUser, companyUserAccess,
+        companyRole?.name, companyOwnerId, createdByUserId, defaultJobAdminId,
+    ]);
+    const selectedAdmin = (
+        adminOverride && adminOverride.companyId === recentlySelectedCompany
+            ? adminList.find((admin) => admin.documentId === adminOverride.documentId)
+            : null
+    ) || initialAdmin;
     const [selectedCustomer, setSelectedCustomer] = useState(null);
     const [selectedServiceLocation, setSelectedServiceLocation] = useState(null);
     const [selectedBodyOfWater, setSelectedBodyOfWater] = useState(null);
@@ -1104,6 +1146,8 @@ const CreateNewJob = () => {
     };
 
     useEffect(() => {
+        let cancelled = false;
+
         const fetchData = async () => {
             if (!recentlySelectedCompany) return;
 
@@ -1112,6 +1156,7 @@ const CreateNewJob = () => {
 
                 const settingsRef = doc(db, "companies", recentlySelectedCompany, "settings", "workOrders");
                 const settingsSnap = await getDoc(settingsRef);
+                if (cancelled) return;
                 const nextCount = settingsSnap.exists()
                     ? Number(settingsSnap.data().increment || 0) + 1
                     : 1;
@@ -1136,6 +1181,7 @@ const CreateNewJob = () => {
                     fetchRecurringTaskGroupOptions({ db, companyId: recentlySelectedCompany }),
                     getDocs(query(collection(db, "companies", recentlySelectedCompany, "jobTemplates"))),
                 ]);
+                if (cancelled) return;
 
                 const companyUserOptions = sortCompanyUsersByName(adminsSnap.docs.map((docSnap) => {
                     const data = docSnap.data();
@@ -1146,18 +1192,16 @@ const CreateNewJob = () => {
                     return {
                         ...data,
                         id,
+                        documentId: docSnap.id,
                         userId,
                         userName: name,
                         label: `${name}${data.roleName ? ` — ${data.roleName}` : ""}`,
                         value: userId,
                     };
-                }));
-                const admins = filterCompanyUserAdminOptions(companyUserOptions);
-
-                setAdminList(admins);
-                setSelectedAdmin((currentAdmin) => {
-                    const currentAdminId = currentAdmin?.userId || currentAdmin?.id || "";
-                    return admins.find((admin) => admin.userId === currentAdminId || admin.id === currentAdminId) || admins[0] || null;
+                }).filter(isActiveCompanyUser));
+                setCompanyRoster({
+                    companyId: recentlySelectedCompany,
+                    members: companyUserOptions,
                 });
 
                 const customers = customersSnap.docs.map((docSnap) => {
@@ -1210,14 +1254,16 @@ const CreateNewJob = () => {
                     }
                 }
             } catch (error) {
+                if (cancelled) return;
                 console.error("Error loading create job data:", error);
                 appAlert(userFacingErrorMessage(error, "Failed to load create job data."));
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
 
         fetchData();
+        return () => { cancelled = true; };
     }, [recentlySelectedCompany, startingTemplateFromState, startingTemplateIdFromState, templateIdParam, templateRequired]);
 
     useEffect(() => {
@@ -2415,7 +2461,9 @@ const CreateNewJob = () => {
                                         inputId="create-job-admin"
                                         options={adminList}
                                         value={selectedAdmin}
-                                        onChange={setSelectedAdmin}
+                                        onChange={(admin) => setAdminOverride(admin
+                                            ? { companyId: recentlySelectedCompany, documentId: admin.documentId }
+                                            : null)}
                                         placeholder="Select Admin"
                                         styles={selectStyles}
                                     />

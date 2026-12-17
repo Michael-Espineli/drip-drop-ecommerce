@@ -22,9 +22,9 @@ In **Admin Console → Company Profile → External Connections**, set **Email d
 
 ## Murdock HQ Leads
 
-Enable **Murdock HQ Leads** in External Connections. With **Connect Gmail**, use the connected inbox where the HQ notices arrive. With **Email forwarding**, copy the Murdock HQ Leads address and set a Gmail filter for `noreply@resend.murdockpoolservice.com` with `New Lead` in the subject.
+Enable **Murdock HQ Leads** in External Connections. With **Connect Gmail**, the connected inbox is checked for both **New Lead** and **New Contact Inquiry** notices. With **Email forwarding**, use the same Murdock HQ Leads address for both. In Gmail, set the filter's **From** field to `noreply@resend.murdockpoolservice.com` and **Has the words** to `{subject:"New Lead" subject:"New Contact Inquiry"}`.
 
-A new, authenticated HQ notice creates a pending lead in **Leads** and an unread company alert that opens it. The import records the form source, contact details, property address and type, and requested service. Any SMS consent reported in the email appears in the company private notes. Messages with the same HQ lead ID share a lead and alert. Gmail imports messages received after enabling the switch.
+A new, authenticated HQ notice creates a pending lead in **Leads** and an unread company alert that opens it. The import records contact details, the property address, and the requested service. Contact inquiries also include the customer's message. When the notice reports a property type or SMS consent, those fields are captured, with consent stored in company private notes. Delivery retries share a lead and alert using the HQ lead ID or original message ID. Gmail imports within the connection's active sync window.
 
 ## Connect Gmail pilot
 
@@ -40,7 +40,7 @@ A new, authenticated HQ notice creates a pending lead in **Leads** and an unread
 
 ## Verify the pilot
 
-- In Job Billing, save a separate email estimate number and confirm an approval appears on the matching job with its source email and a job history entry. The company alert opens Job Billing and updates its link if the job is matched later.
+- In **Job Billing → Plan Estimates and Snapshot → Refine Estimate**, save a separate QuickBooks estimate number for each plan. A verified approval appears on the matching plan with its source email and a job history entry. The job moves to **Accepted** and appears as **Unscheduled** when it has no scheduled work. Jobs in later billing stages keep their current status. Use **Apply approval to job** when an older recorded approval still needs to update the billing status.
 - Open the Alpha Water invoice or credit alert to review its draft, compare it to the source, and save it. A delivery retry uses the existing draft and alert.
 - Confirm a new technician spelling and remember it. The custom Alpha Water importer and emailed receipt review use the same company aliases. Use **Manage Technician Aliases** to correct or disable a match and inspect the receipts that used it. Murdock can reach the aliases from Receipts while email forwarding is off.
 - Check a vendor credit memo or an invoice with negative lines. The imports preserve the signed amounts and flag the document for credit review. Emailed documents remain in Receipt Reconciliation while the original invoice and credit are reviewed.

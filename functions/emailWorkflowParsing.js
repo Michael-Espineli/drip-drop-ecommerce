@@ -90,6 +90,13 @@ function tableRows(html) {
     .filter((row) => row.length);
 }
 
+function plainCreditRows(body) {
+  const text = body.replace(/\t+/g, '\n').split('\n').map(line => line.trim()).filter(Boolean).join('\n');
+  const detail = (text.split(/^Quantity\nItem\nOptions\nRate\nAmount\n/im)[1] || '').split(/\nTotal\n/i, 1)[0];
+  const pattern = new RegExp(`^(\\d+(?:\\.\\d+)?)\\n([a-z\\d._/-]+)\\n([^\\n]+)\\n(${SIGNED_MONEY.source})\\n(${SIGNED_MONEY.source})(?=\\n|$)`, 'gim');
+  return [...detail.matchAll(pattern)].map(([, quantity, sku, name, price, amount]) => ['1', sku, name, quantity, 'ea', '', price, amount]);
+}
+
 function alphaReceipt({ html, body, subject }) {
   const invoiceHeader = html.match(/<macro\b[^>]*\bid\s*=\s*["']nlheader["'][^>]*>[\s\S]*?<\/macro\s*>/i)?.[0];
   const compact = (htmlToText(invoiceHeader) + ' ' + body).replace(/\s+/g, ' ');
@@ -102,27 +109,42 @@ function alphaReceipt({ html, body, subject }) {
   const poHeader = rows.findIndex((row) => row.some((cell) => /^PO\s*#$/i.test(cell)));
   const poColumn = poHeader < 0 ? -1 : rows[poHeader].findIndex((cell) => /^PO\s*#$/i.test(cell));
   const poRow = rows[poHeader + 1] || [];
-  const poValue = poColumn >= 0 && poRow.length === rows[poHeader].length ? clean(poRow[poColumn], 100) : '';
+  const poValue = poColumn >= 0 && poRow.length === rows[poHeader].length ? clean(poRow[poColumn], 100)
+    : creditDocument ? clean(body.match(/^PO #\nShipping Method\n([^\n]+)/im)?.[1], 100) : '';
   const table = html.match(/<table\b[^>]*\bclass\s*=\s*["']?itemtable\b[^>]*>[\s\S]*?<\/table\s*>/i)?.[0] || '';
-  const items = tableRows(table).filter((row) => row.length >= 8 && /^\d+$/.test(row[0]));
+  const creditItems = creditDocument && /<th\b[^>]*>\s*Quantity\s*<\/th>/i.test(table);
+  const rowsToParse = creditItems ? [...table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)].map(row => {
+    const cells = [...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td\s*>/gi)].map(cell => htmlToText(cell[1]));
+    if (cells.length !== 5) return [];
+    const [quantity, item, , rate, amount] = cells;
+    const [sku, ...description] = item.split('\n');
+    return ['1', sku, description.join(' ') || sku, quantity, 'ea', '', rate, amount];
+  }) : creditDocument && !table ? plainCreditRows(body) : tableRows(table);
+  const items = rowsToParse.filter((row) => row.length >= 8 && /^\d+$/.test(row[0]));
   const money = (label) => cents(body.match(new RegExp('(?:^|\\n)' + label + '[ \\t\\r\\n]+(' + SIGNED_MONEY.source + ')', 'i'))?.[1]
     || compact.match(new RegExp('(?:^|\\s)' + label + '\\s+(' + SIGNED_MONEY.source + ')', 'i'))?.[1]);
+  const lines = items.slice(0, 120).map(([, sku, name, quantity, uom, lotSerial, ...amounts]) => {
+    const prices = amounts.filter((cell) => cents(cell) !== null);
+    return {
+      sku: clean(sku, 100), name: clean(name, 240), quantity: clean(quantity, 30).replaceAll(',', '').replaceAll('−', '-'),
+      uom: clean(uom, 20) || 'ea', lotSerial: clean(lotSerial, 90), priceCents: cents(prices.at(-2)),
+      amountCents: cents(prices.at(-1)), taxable: /^yes$/i.test(amounts.at(-1) || ''),
+    };
+  });
+  const signed = amount => creditDocument && amount !== null && amount > 0 ? -amount : amount;
+  const deriveTotals = creditDocument && (creditItems || !table) && lines.length > 0;
+  const subtotal = money('Subtotal') ?? (deriveTotals ? lines.reduce((sum, line) => sum + (line.amountCents || 0), 0) : null);
+  const total = signed(money('(?<!Tax )Total'));
+  const tax = signed(money('Tax(?: Total)?')) ?? (deriveTotals && total !== null && subtotal !== null ? total - signed(subtotal) : null);
   return {
     number,
-    date: dateString(compact.match(/Date:\s*(\d{1,2}\/\d{1,2}\/\d{4})\b/i)?.[1]),
+    date: dateString(compact.match(/Date:\s*(\d{1,2}\/\d{1,2}\/\d{4})\b/i)?.[1]
+      || (creditDocument && (htmlToText(invoiceHeader) || body).match(/\b(\d{1,2}\/\d{1,2}\/\d{4})\b/)?.[1])),
     poValue,
     creditDocument,
-    subtotalCents: money('Subtotal'),
-    taxCents: money('Tax Total'),
-    totalCents: money('(?<!Tax )Total'),
-    lines: items.slice(0, 120).map(([, sku, name, quantity, uom, lotSerial, ...amounts]) => {
-      const prices = amounts.filter((cell) => cents(cell) !== null);
-      return {
-        sku: clean(sku, 100), name: clean(name, 240), quantity: clean(quantity, 30).replaceAll(',', '').replaceAll('−', '-'), uom: clean(uom, 20) || 'ea',
-        lotSerial: clean(lotSerial, 90), priceCents: cents(prices.at(-2)), amountCents: cents(prices.at(-1)),
-        taxable: /^yes$/i.test(amounts.at(-1) || ''),
-      };
-    }),
+    subtotalCents: signed(subtotal), taxCents: tax, totalCents: total,
+    lines: creditDocument ? lines.map(line => ({ ...line, quantity: line.quantity.replace(/^(-)?(?=\d)/, '-'),
+      priceCents: line.priceCents === null ? null : Math.abs(line.priceCents), amountCents: signed(line.amountCents) })) : lines,
     truncated: items.length > 120,
   };
 }

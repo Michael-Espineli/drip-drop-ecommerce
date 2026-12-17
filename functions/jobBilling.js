@@ -8,13 +8,15 @@ const {isTaskChargeLine,hasDraftTaskCharges,draftTaskChargeMessage}=require('./j
 const {dayStart,addInterval}=require('./billingCalendar');
 const {assertCustomerBillingResetIdle}=require('./companyBillingResetState');
 const {parseCustomerPresentation}=require('./invoicePresentation');
+const {jobPricingRef,readPricingSummary,managedJobEstimate}=require('./jobEstimatePricing');
 
 function createJobBilling(db,now=()=>new Date()){
   async function create(request){
     const data=request.data||{},companyId=documentId(data.companyId,'Company'),jobId=documentId(data.jobId,'Job');
     // Earlier web clients sent an unset format as null through Firebase's callable encoder.
     const customerPresentation = parseCustomerPresentation(data.customerPresentation ?? undefined);
-    const draft=data.invoiceDraft||{},agreementId=data.agreementId?documentId(data.agreementId,'Agreement'):'',contractId=data.contractId?documentId(data.contractId,'Contract'):'';
+    const draft=data.invoiceDraft||{};
+    const requestedAgreementId=data.agreementId?documentId(data.agreementId,'Agreement'):'',requestedContractId=data.contractId?documentId(data.contractId,'Contract'):'';
     return db.runTransaction(async tx=>{
       const actor=await billingActor(db,tx,companyId,request.auth?.uid);
       await assertCustomerBillingResetIdle(db,tx,companyId);
@@ -22,6 +24,12 @@ function createJobBilling(db,now=()=>new Date()){
       if(!jobSnap.exists)fail('not-found','Job not found.');
       const customerSnap=job.customerId?await tx.get(db.collection('companies').doc(companyId).collection('customers').doc(documentId(job.customerId,'Customer'))):null;
       const customer=customerSnap?.data()||{};
+      const managed=Boolean(job.jobEstimatePricing);
+      // Resolve the authoritative agreement inside the transaction on every retry.
+      const pricingState=managed?(await tx.get(jobPricingRef(jobRef))).data()||{}:null;
+      const agreementId=managed?pricingState.accepted?.agreementId||'':requestedAgreementId;
+      const contractId=managed?'':requestedContractId;
+
       const agreement=agreementId?await tx.get(db.collection('salesAgreements').doc(agreementId)):null;
       const contract=contractId?await tx.get(db.collection('contracts').doc(contractId)):null;
       for(const source of [agreement,contract])if(source&&(!source.exists||source.data().companyId!==companyId||source.data().customerId&&source.data().customerId!==job.customerId||source.data().jobId&&source.data().jobId!==jobId))fail('permission-denied','The pricing source belongs to another company, customer, or job.');
@@ -40,6 +48,15 @@ function createJobBilling(db,now=()=>new Date()){
         if(hasDraftTaskCharges(current.data()))fail('failed-precondition',draftTaskChargeMessage);
         tx.set(jobRef,{salesInvoiceId:current.id,invoiceRef:current.id,invoiceType:'salesInvoice'},{merge:true});
         return {...current.data(),id:current.id};
+      }
+      if(!managed&&managedJobEstimate(agreement?.data()))fail('failed-precondition','Use the job pricing review to issue this invoice.');
+      let reviewed;
+      if(managed){
+        reviewed=await readPricingSummary(db,tx,db.collection('companies').doc(companyId),jobRef,job,pricingState);
+        if(!reviewed.accepted)fail('failed-precondition','The customer must accept the estimate before invoicing.');
+        if(reviewed.overCap)fail('failed-precondition','The customer must approve a higher not-to-exceed amount before invoicing.');
+        if(reviewed.unconfirmed)fail('failed-precondition','Confirm billable minutes for every completed visit.');
+        if(!reviewed.reviewHash||reviewed.reviewHash!==data.pricingReviewHash)fail('failed-precondition','Review the current job price in iOS before issuing the invoice.');
       }
       const savedSource=agreement?.data()||contract?.data()||job;
       const acceptedPlan=(savedSource.planOptions||savedSource.solutionOptions||[]).find(plan=>(plan.planId||plan.id||plan.solutionId)===(savedSource.acceptedPlanId||savedSource.acceptedSolutionId));
@@ -70,7 +87,7 @@ function createJobBilling(db,now=()=>new Date()){
       });
       const amount=hasTaskCharges ? lines.reduce((sum,line)=>sum+line.totalAmountCents,0) : savedAmount;
       if(hasTaskCharges && !amount)fail('failed-precondition','Add a priced service, visit, or product before invoicing this job.');
-      const price=pricing({...source,lineItems:lines,discountAmountCents,amountCents:money(amount,'Saved job price'),currency:source.currency||'usd'}, {allowZero:discountAmountCents>0});
+      const price=reviewed?.price||pricing({...source,lineItems:lines,discountAmountCents,amountCents:money(amount,'Saved job price'),currency:source.currency||'usd'}, {allowZero:discountAmountCents>0});
       await assertApprovedJobPartsCovered(tx,db,{companyId,jobId,lines:price.lines});
       const snapshotHash=hash({agreementId,contractId,revision:source.revisionNumber||0,price});
       if(revision&&current?.data().replacesInvoiceId===data.replaceClosedInvoiceId&&current.data().acceptedPricingSnapshotHash===snapshotHash){
@@ -90,15 +107,21 @@ function createJobBilling(db,now=()=>new Date()){
         customerId:job.customerId||'',customerUserId:customer.customerUserId||customer.userId||source.customerUserId||null,customerName:customer.customerName||customer.name||source.customerName||draft.customerName||'',email,billingEmail:email,customerEmail:email,
         relationshipId:customer.relationshipId||source.relationshipId||'',customerCompanyRelationshipId:customer.customerCompanyRelationshipId||source.customerCompanyRelationshipId||'',
         stripeConnectedAccountId:actor.company.stripeConnectedAccountId||actor.company.stripeConnectAccountId||'',billingSubscriptionId:'',
-        invoiceNumber:draft.invoiceNumber||`${job.internalId||'JOB'}-${invoiceId.slice(-8).toUpperCase()}`,type:'oneTime',status:'open',billingScope:'job',sourceType:'jobEstimateConversion',sourceId:jobId,
+        invoiceNumber:draft.invoiceNumber||`${job.internalId||'JOB'}-${invoiceId.slice(-8).toUpperCase()}`,type:'oneTime',status:'open',billingScope:'job',sourceType:reviewed?.mode==='updating'?'jobActuals':'jobEstimateConversion',sourceId:jobId,
         paymentTerms,dueDate:days?addInterval(today,'day',days,timeZone):today,deliveryMethod:source.invoiceDeliveryMethod||'email',currency:price.currency,
         lineItems:price.lines,subtotalAmountCents:price.subtotalAmountCents,discountAmountCents:price.discountAmountCents,taxAmountCents:price.taxAmountCents,totalAmountCents:price.totalAmountCents,
         amountPaidCents:0,amountDueCents:price.totalAmountCents,writeOffAmountCents:0,creditAmountCents:0,memo:source.description||source.termsSummary||source.notes||job.description||'',
         acceptedPricingSnapshotHash:snapshotHash,acceptedPricingSnapshot:{agreementId,contractId,revisionNumber:source.revisionNumber||0,...price},billingRevision:0,
         serviceLocationSnapshots:job.serviceLocationSnapshots||draft.serviceLocationSnapshots||[],createdAt:now(),updatedAt:now(),createdByUserId:actor.uid};
       if (customerPresentation) fields.customerPresentation = customerPresentation;
+      if (reviewed) fields.jobPricingReview = { mode: reviewed.mode, capCents: reviewed.capCents,
+        agreementId, originalTotalCents: reviewed.originalTotalCents, reviewHash: reviewed.reviewHash };
       if(revision)Object.assign(fields,{replacesInvoiceId:current.id,reissueReason:String(data.reason).trim(),reissuedByUserId:actor.uid});
-      tx.set(ref,fields);tx.set(jobRef,{salesInvoiceId:invoiceId,invoiceRef:invoiceId,invoiceType:'salesInvoice',invoiceDate:now()},{merge:true});
+      if(reviewed?.pendingAgreementId&&['draft','sent','revised'].includes(reviewed.pendingStatus)){
+        tx.set(db.collection('salesAgreements').doc(reviewed.pendingAgreementId),{status:'superseded',updatedAt:now()},{merge:true});
+        tx.set(jobPricingRef(jobRef),{pending:null},{merge:true});
+      }
+      tx.set(ref,fields);tx.set(jobRef,{salesInvoiceId:invoiceId,invoiceRef:invoiceId,invoiceType:'salesInvoice',invoiceDate:now(),...(reviewed?{billingStatus:'Invoiced'}:{})},{merge:true});
       if(contract?.exists)tx.set(contract.ref,{salesInvoiceId:invoiceId,updatedAt:now()},{merge:true});
       tx.set(db.collection('salesInvoiceEvents').doc(`job_${hash(invoiceId)}`),{companyId,invoiceId,jobId,action:revision?'reissue':'createFromJob',actorUserId:actor.uid,acceptedPricingSnapshotHash:snapshotHash,previousInvoiceId:current?.id||'',reason:revision?fields.reissueReason:'',createdAt:now()});
       return fields;

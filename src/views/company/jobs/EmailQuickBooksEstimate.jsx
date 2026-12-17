@@ -3,7 +3,7 @@ import { httpsCallable } from "firebase/functions";
 import { functions } from "../../../utils/config";
 import { userFacingErrorMessage } from "../../../utils/permissionErrors";
 
-export default function EmailQuickBooksEstimate({ companyId, jobId, planId, label, number = "", approval }) {
+export default function EmailQuickBooksEstimate({ companyId, jobId, planId, label, number = "", approval, canApplyApproval }) {
   const [value, setValue] = useState(number);
   const [saved, setSaved] = useState({ number, approval });
   const [source, setSource] = useState(null);
@@ -28,6 +28,7 @@ export default function EmailQuickBooksEstimate({ companyId, jobId, planId, labe
         companyId, jobId, ...(planId && { planId }), action, number: value,
       });
       if (action === "source") setSource(data);
+      else if (action === "applyApproval") setNotice(data.updated ? "Approval applied to the job." : "The job already reflects this approval or has moved to a later status.");
       else {
         setSaved(data);
         setValue(data.number);
@@ -64,6 +65,10 @@ export default function EmailQuickBooksEstimate({ companyId, jobId, planId, labe
                 onClick={() => source ? setSource(null) : submit("source")}>
                 {source ? "Hide source email" : "View source email"}
               </button>
+              {canApplyApproval && <button type="button" disabled={busy} className="font-semibold text-blue-700 underline"
+                onClick={() => submit("applyApproval")}>
+                Apply approval to job
+              </button>}
             </>
           ) : <p className="text-slate-600">Waiting for the QuickBooks approval email.</p>}
         </div>

@@ -5,6 +5,7 @@ import { getDocs } from "firebase/firestore";
 import toast from "react-hot-toast";
 import { Context } from "../../../context/AuthContext";
 import StopData from "./StopData";
+import { MURDOCK_STOP_DATA_COMPANY_ID, STOP_DATA_CLEANUP_PATH } from "./stopDataCleanupAccess";
 
 jest.mock("../../../utils/config", () => ({ db: {} }));
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext({}) }));
@@ -25,8 +26,8 @@ const storeRecord = (id, extra = {}) => ({
   readings: [{ id: "ph", name: "pH", amount: "7.4" }],
   ...extra,
 });
-const view = (company = "company") => (
-  <Context.Provider value={{ recentlySelectedCompany: company }}>
+const view = (company = "company", permissions = []) => (
+  <Context.Provider value={{ recentlySelectedCompany: company, hasCompanyPermission: id => permissions.includes(id) }}>
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <StopData />
     </MemoryRouter>
@@ -184,4 +185,16 @@ test("company records and matching compatibility copies still display only once"
   render(view());
   await screen.findByText("1 visible from 1 records across 1 service stops.");
   expect(screen.getAllByText("shared")).toHaveLength(1);
+});
+
+test("only authorized Murdock users see the cleanup link", async () => {
+  getDocs.mockResolvedValue(snapshot());
+  const permissions = ["840", "10", "40", "50", "240", "244"];
+  const { rerender } = render(view("other", permissions));
+  expect(screen.queryByRole("link", { name: "Clean up duplicates" })).not.toBeInTheDocument();
+  rerender(view(MURDOCK_STOP_DATA_COMPANY_ID, permissions.filter(id => id !== "244")));
+  expect(screen.queryByRole("link", { name: "Clean up duplicates" })).not.toBeInTheDocument();
+  rerender(view(MURDOCK_STOP_DATA_COMPANY_ID, permissions));
+  expect(screen.getByRole("link", { name: "Clean up duplicates" })).toHaveAttribute("href", STOP_DATA_CLEANUP_PATH);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled());
 });

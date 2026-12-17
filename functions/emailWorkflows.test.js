@@ -66,6 +66,26 @@ function leadNotice(id = 'abcdef012345abcdef012345') {
   };
 }
 
+function contactInquiry() {
+  const details = [
+    ['Name', 'Sample Inquiry'], ['Email', 'inquiry@example.test'], ['Phone', '+1 (619) 555-0102'],
+    ['Service Type', 'Chemical Balancing'], ['Address', '123 Sample Rd, La Mesa, California 91941'],
+    ['Submitted', 'December 17, 2026 at 3:29 AM'],
+  ];
+  const message = 'I need help starting up a newly resurfaced pool.\nPlease call on Friday.';
+  return {
+    from: 'Murdock Pool Service <' + MURDOCK_HQ_LEAD_SENDER + '>',
+    subject: 'New Contact Inquiry from Sample Inquiry',
+    dkim: '{@resend.murdockpoolservice.com : pass}',
+    text: ['New Contact Inquiry', '', ...details.map(parts => parts.join(': ')), '', 'Message:', message].join('\n'),
+    html: '<h1>New Contact Inquiry</h1><h2>Contact Details</h2><table>'
+      + details.map(([label, value]) => `<tr><td><strong>${label}:</strong></td>\n<td>${value}</td></tr>`).join('\n')
+      + '</table><h3>Message</h3><div>' + message + '</div>'
+      + '<div><p><strong>Quick Actions</strong></p>\n<a>Reply via Email</a>\n<a>Call Now</a></div>'
+      + '<p>Powered by <a>Cyberdime</a></p>',
+  };
+}
+
 function gmailMessage(id, fields, receivedAt, signer) {
   return {
     id, internalDate: String(receivedAt), labelIds: ['INBOX'], sizeEstimate: 5000,
@@ -179,6 +199,24 @@ test('keeps signed Alpha credit amounts and flags credits on regular invoices', 
   assert.equal(alphaNeedsCreditReview(alphaReceipt(readMail(invoice()))), false);
 });
 
+test('reads the positive-quantity Alpha credit template and recovers it from saved email text', () => {
+  const subject = 'Alpha Water Systems, Inc.: Credit Memo #CM5768';
+  const html = '<macro id="nlheader"><table><tr><td>Credit Memo</td></tr><tr><td>#CM5768</td></tr><tr><td>12/16/2026</td></tr></table></macro>'
+    + '<table class="itemtable"><tr><th>Quantity</th><th>Item</th><th>Options</th><th>Rate</th><th>Amount</th></tr>'
+    + '<tr><td>2</td><td><span>UNION-200</span><br />Self-aligning union</td><td></td><td>$14.60</td><td>$29.20</td></tr></table>'
+    + '<table><tr><td>Total</td><td>$31.68</td></tr></table>';
+  const mail = readMail({ html, subject });
+  const parsed = alphaReceipt(mail);
+  assert.equal(parsed.date, '2026-12-16');
+  assert.equal(parsed.number, 'CM5768');
+  assert.equal(parsed.subtotalCents, -2920);
+  assert.equal(parsed.taxCents, -248);
+  assert.equal(parsed.totalCents, -3168);
+  assert.deepEqual(parsed.lines[0], { sku: 'UNION-200', name: 'Self-aligning union', quantity: '-2', uom: 'ea',
+    lotSerial: '', priceCents: 1460, amountCents: -2920, taxable: false });
+  assert.deepEqual(alphaReceipt({ ...mail, html: '' }), parsed);
+});
+
 test('uses the authenticated Murdock HQ message fields and scopes the Gmail search to its sender', async () => {
   const fields = leadNotice();
   const lead = murdockHqLead(readMail(fields));
@@ -197,10 +235,29 @@ test('uses the authenticated Murdock HQ message fields and scopes the Gmail sear
   const api = createGmailApi(async url => {
     const request = new URL(url);
     assert.equal(request.pathname, '/gmail/v1/users/me/messages');
-    assert.match(request.searchParams.get('q'), /from:noreply@resend\.murdockpoolservice\.com subject:"New Lead"/);
+    assert.match(request.searchParams.get('q'), /from:noreply@resend\.murdockpoolservice\.com \{subject:"New Lead" subject:"New Contact Inquiry"\}/);
     return { ok: true, json: async () => ({ messages: [] }) };
   });
   await api.list('test-token', 'murdockHqLeads', 1000, 2000);
+});
+
+test('reads both representations of an authenticated HQ contact inquiry and keeps the customer message separate', () => {
+  const fields = contactInquiry();
+  const lead = murdockHqLead(readMail(fields));
+  assert.deepEqual(lead, {
+    leadSource: 'Contact Inquiry', externalId: '', homeownerName: 'Sample Inquiry',
+    homeownerEmail: 'inquiry@example.test', homeownerPhone: '+1 (619) 555-0102',
+    address: { streetAddress: '123 Sample Rd', city: 'La Mesa', state: 'CA', zip: '91941', latitude: null, longitude: null },
+    propertyType: '', services: 'Chemical Balancing', smsConsent: '',
+    message: 'I need help starting up a newly resurfaced pool.\nPlease call on Friday.',
+  });
+  const plain = { ...fields, html: '', text: fields.text.replaceAll('\n', '\r\n') };
+  assert.deepEqual(murdockHqLead(readMail(plain)), lead);
+  assert.equal(murdockHqLead(readMail({ ...fields, dkim: '{@amazonses.com : pass}' })), null);
+  assert.equal(murdockHqLead(readMail({ ...fields, from: 'other@resend.murdockpoolservice.com' })), null);
+  assert.equal(murdockHqLead(readMail({ ...fields, subject: 'Fwd: ' + fields.subject })), null);
+  const noContact = plain.text.replace(/^Email:.*\r\n|^Phone:.*\r\n/gm, '');
+  assert.equal(murdockHqLead(readMail({ ...plain, text: noContact + '\nEmail: another@example.test' })), null);
 });
 
 test('imports Murdock HQ leads and one company alert across both delivery methods', {
@@ -263,17 +320,27 @@ test('imports Murdock HQ leads and one company alert across both delivery method
     assert.equal(record.data().body, undefined);
     assert.equal(hqState(await call({ action: 'get' })).lastDelivery.status, 'Lead created and company alerted');
 
+    const inquiry = contactInquiry();
+    assert.equal(await deliver(workflows, address, inquiry, 'original-contact-inquiry'), 204);
+    assert.equal(await deliver(workflows, address, inquiry, 'original-contact-inquiry'), 204);
+    const [importedInquiry] = (await leads.get()).docs.filter(doc => doc.data().leadSource === 'Contact Inquiry');
+    assert.equal(importedInquiry.data().serviceName, 'Chemical Balancing');
+    assert.match(importedInquiry.data().serviceDescription, /newly resurfaced pool/);
+    assert.equal((await company.collection('alerts').doc('murdock_hq_lead_' + importedInquiry.id).get()).data().route, '/company/leads/' + importedInquiry.id);
+
     const startedAt = Date.now();
     await connection.update({ deliveryMethod: 'gmail', gmail: { id: 'test-connection', startedAt } });
     await deliverGmail(fields, 'same-lead-via-gmail', startedAt + 1);
-    assert.equal((await leads.get()).size, 1);
-    await deliverGmail(leadNotice('abcdef012345abcdef012346'), 'new-lead-via-gmail', startedAt + 2);
+    await deliverGmail(inquiry, 'original-contact-inquiry', startedAt + 1);
     assert.equal((await leads.get()).size, 2);
-    assert.equal((await company.collection('alerts').get()).size, 2);
+    await deliverGmail(leadNotice('abcdef012345abcdef012346'), 'new-lead-via-gmail', startedAt + 2);
+    await deliverGmail(inquiry, 'new-contact-inquiry', startedAt + 3);
+    assert.equal((await leads.get()).size, 4);
+    assert.equal((await company.collection('alerts').get()).size, 4);
 
     await call({ action: 'set', type, enabled: false });
-    await deliverGmail(leadNotice('abcdef012345abcdef012347'), 'workflow-off', startedAt + 3);
-    assert.equal((await leads.get()).size, 2);
+    await deliverGmail(inquiry, 'workflow-off', startedAt + 4);
+    assert.equal((await leads.get()).size, 4);
   } finally {
     const results = await leads.get();
     await Promise.all(results.docs.map(doc => doc.ref.delete()));
@@ -490,7 +557,13 @@ test('matches multiple emailed estimate numbers to individual job plans and keep
   try {
     const batch = db.batch();
     batch.set(company, { ownerId: 'owner' });
-    batch.set(order, { billingStatus: 'Estimate Sent', activePlanId: pump.id });
+    batch.set(order, { billingStatus: 'Estimate Sent', operationStatus: 'Estimate Pending', activePlanId: pump.id });
+    batch.set(company.collection('serviceStops').doc('estimate-visit'), {
+      jobId: order.id, serviceStopTypeUseCaseRawValue: 'jobEstimate', operationStatus: 'Not Finished', serviceDate: new Date(),
+    });
+    batch.set(company.collection('serviceStops').doc('canceled-visit'), {
+      jobId: order.id, operationStatus: 'Skipped', serviceDate: new Date(),
+    });
     batch.set(otherOrder, {});
     batch.set(otherOrder.collection('plans').doc('foreign-plan'), {});
     batch.set(pump, { title: types.pump });
@@ -512,18 +585,38 @@ test('matches multiple emailed estimate numbers to individual job plans and keep
     const firstApproval = attempts.find(({ status }) => status === 'fulfilled').value.approval;
     const firstAlert = company.collection('alerts').doc(quickBooksApprovalAlertId(firstApproval.sourceId));
     assert.equal((await firstAlert.get()).data().message, `QuickBooks approved estimate #1772 for ${types[firstPlan]}.`);
-    assert.equal((await order.collection('history').doc('email_estimate_' + firstApproval.sourceId).get()).data().metadata.planId, firstPlan);
+    const firstHistory = (await order.collection('history').doc('email_estimate_' + firstApproval.sourceId).get()).data();
+    assert.equal(firstHistory.metadata.planId, firstPlan);
+    assert.deepEqual(firstHistory.changes.map(({ field, after }) => [field, after]), [
+      ['billingStatus', 'Accepted'], ['operationStatus', 'Unscheduled'],
+    ]);
+    assert.equal((await order.get()).data().operationStatus, 'Unscheduled');
     assert.equal((await readSource(firstPlan)).subject, approval('1772').subject);
 
     assert.deepEqual(await save(secondPlan, '1773'), { number: '1773', approval: null });
     await assert.rejects(() => readSource(secondPlan), { code: 'not-found' });
+    await company.collection('serviceStops').doc('work-visit').set({
+      jobId: { id: order.id }, category: 'Job', operationStatus: 'Not Finished', serviceDate: new Date(),
+    });
+    await order.update({ operationStatus: 'Scheduled' });
     assert.equal(await deliver(workflows, address, approval('1773'), 'later-approval'), 204);
     const saved = (await order.get()).data();
     assert.equal(saved.emailQuickBooksPlanEstimates[firstPlan].approval.number, '1772');
     assert.equal(saved.emailQuickBooksPlanEstimates[secondPlan].approval.number, '1773');
     assert.equal((await readSource(secondPlan)).subject, approval('1773').subject);
     assert.equal(saved.activePlanId, pump.id);
-    assert.equal(saved.billingStatus, 'Estimate Sent');
+    assert.equal(saved.billingStatus, 'Accepted');
+    assert.equal(saved.operationStatus, 'Scheduled');
+
+    // Older approvals already attached to a plan can update the job without replaying the email.
+    await order.update({ billingStatus: 'Estimate', operationStatus: 'Estimate Pending' });
+    const applyApproval = () => workflows.job(request({ action: 'applyApproval', jobId: order.id, planId: secondPlan }));
+    assert.deepEqual(await applyApproval(), { updated: true });
+    assert.deepEqual(await applyApproval(), { updated: false });
+    const applied = (await order.get()).data();
+    assert.equal(applied.billingStatus, 'Accepted');
+    assert.equal(applied.operationStatus, 'Scheduled');
+    assert.equal(applied.activePlanId, pump.id);
 
     await save(undefined, '1774');
     assert.equal(await deliver(workflows, address, approval('1774'), 'job-wide-approval'), 204);
@@ -551,7 +644,10 @@ test('matches multiple emailed estimate numbers to individual job plans and keep
     await workflows.job(request({ action: 'saveNumber', jobId: otherOrder.id, planId: removed.id, number: '1775' }));
     await removed.delete();
     assert.equal(await deliver(workflows, address, approval('1775'), 'deleted-plan-approval'), 204);
+    await order.update({ billingStatus: 'Invoiced', operationStatus: 'Finished' });
     assert.equal((await save(secondPlan, '1775')).approval.number, '1775');
+    assert.equal((await order.get()).data().billingStatus, 'Invoiced');
+    assert.equal((await order.get()).data().operationStatus, 'Finished');
   } finally {
     await db.recursiveDelete(company);
     await db.recursiveDelete(connection);
@@ -642,7 +738,9 @@ test('signed forwarding updates jobs and reconciles receipts behind independent 
     assert.equal(await deliver(workflows, estimates, approval(), 'duplicate-approval'), 204);
     assert.equal((await alerts.get()).size, 1);
     assert.equal((await order.collection('history').get()).size, 1);
-    assert.equal((await order.get()).data().billingStatus, 'Estimate Sent');
+    const approvedJob = (await order.get()).data();
+    assert.equal(approvedJob.billingStatus, 'Accepted');
+    assert.equal(approvedJob.operationStatus, 'Unscheduled');
     assert.equal((await workflows.job(call({ jobId: order.id, action: 'source' }))).subject, approval().subject);
 
     await toggle('quickBooksEstimates', false);
@@ -725,6 +823,40 @@ test('signed forwarding updates jobs and reconciles receipts behind independent 
     assert.ok(credit.reasons.includes('Return or vendor credit needs review'));
     await assert.rejects(() => workflows.receipt(call({ ...save.data, id: credit.id })), { code: 'failed-precondition' });
     assert.equal((await company.collection('receipts').get()).size, 1);
+    const original = purchases.find(purchase => purchase.itemId === 'bleach');
+    const findOriginal = await workflows.receipt(call({ action: 'returnCandidates', id: credit.id, vendorId: 'alpha', sku: 'BLEACH' }));
+    assert.deepEqual(findOriginal.candidates.map(({ id, quantity }) => [id, quantity]), [[original.id, 16]]);
+    const creditDraft = await workflows.receipt(call({ action: 'detail', id: credit.id }));
+    const returnSave = call({ action: 'save', id: credit.id, vendorId: 'alpha', techId: 'gabe', draft: {
+      ...creditDraft, subtotal: '-9.92', tax: '-0.84', total: '-10.76', lines: [{
+        ...creditDraft.lines[0], quantity: '-2', amount: '-9.92', returnPurchaseId: original.id,
+      }],
+    } });
+    const returned = await Promise.all([workflows.receipt(returnSave), workflows.receipt(returnSave)]);
+    assert.equal(returned[0].receiptId, returned[1].receiptId);
+    const itemRef = company.collection('purchasedItems').doc(original.id);
+    assert.deepEqual((await itemRef.get()).data().quantity, 14);
+    assert.deepEqual((await itemRef.get()).data().vendorReturnedQuantity, 2);
+    const returnReceipt = (await company.collection('receipts').doc(returned[0].receiptId).get()).data();
+    assert.equal(returnReceipt.costAfterTax, -1076);
+    const returnLine = (await company.collection('purchasedItems').doc(returnReceipt.purchasedItemIds[0]).get()).data();
+    assert.deepEqual([returnLine.originalPurchaseId, returnLine.quantity, returnLine.lineAmountCents, returnLine.billable, returnLine.returned], [original.id, -2, -992, false, true]);
+
+    assert.equal(await deliver(workflows, receipts, invoice('INV4430777'), 'mixed-return'), 204);
+    const mixed = (await workflows.receipt(call({ action: 'list' }))).drafts.find(row => row.number === 'INV4430777');
+    const mixedDraft = await workflows.receipt(call({ action: 'detail', id: mixed.id }));
+    const makeMixed = quantity => call({ action: 'save', id: mixed.id, vendorId: 'alpha', techId: 'gabe', draft: {
+      ...mixedDraft, confirmTotals: true, lines: [mixedDraft.lines[0], {
+        ...mixedDraft.lines[0], quantity: String(-quantity), amount: (-4.96 * quantity).toFixed(2), returnPurchaseId: original.id,
+      }],
+    } });
+    await assert.rejects(() => workflows.receipt(makeMixed(15)), { code: 'failed-precondition' });
+    await itemRef.update({ invoiced: true, salesInvoiceId: 'existing-customer-invoice' });
+    const savedMixed = await workflows.receipt(makeMixed(1));
+    const protectedPurchase = (await itemRef.get()).data();
+    assert.deepEqual([protectedPurchase.quantity, protectedPurchase.vendorReturnedQuantity, protectedPurchase.salesInvoiceId], [14, 3, 'existing-customer-invoice']);
+    const mixedReceipt = (await company.collection('receipts').doc(savedMixed.receiptId).get()).data();
+    assert.equal(mixedReceipt.purchasedItemIds.length, 2);
 
     const manualCompanyId = 'com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e';
     const manualCompany = db.collection('companies').doc(manualCompanyId);

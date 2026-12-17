@@ -29,14 +29,16 @@ jest.mock('firebase/firestore', () => ({
 const snapshot = (id, data) => ({ id, exists: () => true, data: () => data });
 const template = { id: 'template-1', name: 'Pump repair', description: 'Template scope', defaultIssuePriorityLevel: 4 };
 let writes;
+let companyUsers;
 beforeEach(() => {
   jest.clearAllMocks();
   writes = new Map();
   mockPermissions = null;
   mockTemplateFlags = {};
+  companyUsers = [snapshot('admin-1', { userId: 'user-1', userName: 'Alex', roleName: 'Admin', status: 'Active' })];
   getDoc.mockImplementation(async (path) => snapshot(path.split('/').pop(), path.endsWith('/location-1') ? { customerId: 'customer-1', address: { streetAddress: '123 Pool Street' } } : {}));
   getDocs.mockImplementation(async (path) => ({ docs: path.endsWith('/companyUsers')
-    ? [snapshot('admin-1', { userId: 'user-1', userName: 'Alex', status: 'Active' })]
+    ? companyUsers
     : path.endsWith('/customers') ? [snapshot('customer-1', { firstName: 'Taylor', lastName: 'Customer' })]
     : path.endsWith('/serviceLocations') ? [snapshot('location-1', { customerId: 'customer-1', address: { streetAddress: '123 Pool Street' } })]
     : path.endsWith('/jobTemplates') ? [snapshot(template.id, { ...template, isActive: true, technicianCanAdd: true, ...mockTemplateFlags })]
@@ -83,6 +85,58 @@ test('request priority can be adjusted before creating a job', async () => {
   expect(priority).toHaveValue('3');
   fireEvent.change(priority, { target: { value: '4' } });
   expect(priority).toHaveValue('4');
+});
+
+const customerJobForm = (userId, defaultJobAdminId, context = {}) => (
+  <MemoryRouter initialEntries={['/company/jobs/createNew/customer-1/location-1']}>
+    <Context.Provider value={{ recentlySelectedCompany: 'company-1', user: { uid: userId }, defaultJobAdminId, ...context }}>
+      <Routes>
+        <Route path="/company/jobs/createNew/:customerId/:locationId" element={<CreateNewJob />} />
+      </Routes>
+    </Context.Provider>
+  </MemoryRouter>
+);
+
+const addJobAdmins = () => companyUsers.push(
+  snapshot('creator-record', { userId: 'creator', userName: 'Zara', roleName: 'Admin', status: 'Active' }),
+  snapshot('dispatch-record', { id: 'dispatch-profile', userId: 'dispatcher', userName: 'Morgan', roleName: 'Dispatcher', status: 'Active' }),
+  snapshot('inactive-record', { userId: 'inactive', userName: 'Inactive Admin', roleName: 'Admin', status: 'Inactive' }),
+  snapshot('tech-record', { userId: 'tech', userName: 'Riley', roleName: 'Technician', status: 'Active' }),
+);
+
+test.each([
+  ['the signed-in admin', 'creator', 'dispatcher', 'Zara — Admin', 'creator'],
+  ['the configured admin by account ID', 'tech', 'dispatcher', 'Morgan — Dispatcher', 'dispatcher'],
+  ['the configured admin by membership ID', 'tech', 'dispatch-record', 'Morgan — Dispatcher', 'dispatcher'],
+])('the customer Create Job page defaults to %s and saves that assignment', async (_scenario, userId, defaultId, option, adminId) => {
+  addJobAdmins();
+  render(customerJobForm(userId, defaultId));
+  const admin = await screen.findByRole('combobox', { name: 'Admin' });
+  fireEvent.keyDown(admin, { key: 'ArrowDown' });
+  expect(await screen.findByRole('option', { name: option, selected: true })).toBeInTheDocument();
+  fireEvent.keyDown(admin, { key: 'Escape' });
+
+  const button = screen.getAllByRole('button', { name: 'Create Job' })[0];
+  await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'false'));
+  fireEvent.click(button);
+  await waitFor(() => expect([...writes.entries()]).toContainEqual([
+    expect.stringMatching(/\/workOrders\/[^/]+$/),
+    expect.objectContaining({ adminId }),
+  ]));
+});
+
+test('an unavailable default leaves Admin blank and later settings preserve a manual selection', async () => {
+  addJobAdmins();
+  const { rerender } = render(customerJobForm('tech', 'inactive'));
+  const admin = await screen.findByRole('combobox', { name: 'Admin' });
+  expect(screen.getByText('Select Admin')).toBeInTheDocument();
+
+  fireEvent.keyDown(admin, { key: 'ArrowDown' });
+  expect(screen.queryByRole('option', { name: /Inactive Admin/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('option', { name: 'Zara — Admin' }));
+  rerender(customerJobForm('tech', 'dispatcher'));
+  fireEvent.keyDown(admin, { key: 'ArrowDown' });
+  expect(screen.getByRole('option', { name: 'Zara — Admin', selected: true })).toBeInTheDocument();
 });
 
 test('From Template requires an explicit choice and blocks creation after clearing it', async () => {

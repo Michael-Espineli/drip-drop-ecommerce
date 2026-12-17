@@ -15,6 +15,7 @@ import {
 import { saveVendorProductConnection } from "../../../utils/productVendorConnections";
 import { ProductAvailabilityDisclosure } from "../productCatalog/ProductAvailabilityFields";
 import AlphaReceiptVendorItemModal from "./AlphaReceiptVendorItemModal";
+import AlphaReturnPurchasePicker from "./AlphaReturnPurchasePicker";
 import { receiptVendorValues } from "./alphaReceiptFields";
 import { emailReceiptButton } from "./emailReceiptApi";
 import {
@@ -115,7 +116,7 @@ function ProductConnection({ companyId, item, product, products, productOptions,
 }
 
 export default function EmailReceiptLineItems({
-  companyId, vendor, lines, totals, disabled, creditReview, onChange, onAdd, onRemove, onBusyChange,
+  companyId, sourceId, vendor, lines, totals, disabled, creditDocument, mayReturn, onChange, onAdd, onRemove, onBusyChange,
 }) {
   const { can } = useCompanyPermissions();
   const selectedVendorId = vendor?.id;
@@ -145,14 +146,14 @@ export default function EmailReceiptLineItems({
     value: product.id, label: getProductDisplayName(product), searchText: productOptionSearchText(product),
   })).sort((a, b) => a.label.localeCompare(b.label)), [products]);
   const creatingLine = lines.find(line => line.clientId === creatingFor);
-  const mayEditCatalog = !disabled && !creditReview;
+  const mayEditCatalog = !disabled;
 
   function chooseItem(line, item, created = false) {
     const values = receiptVendorValues(line, item, "price");
     onChange(line.clientId, {
       vendorItemId: item.id, sku: item.sku || line.sku, name: getVendorItemDisplayName(item) || line.name,
       description: created ? item.description : line.description || item.description || "",
-      ...(!creditReview ? { ...values, amount: receiptLineAmount(line.quantity, values.price) } : {}),
+      ...values, amount: receiptLineAmount(line.quantity, values.price),
     });
   }
 
@@ -204,7 +205,7 @@ export default function EmailReceiptLineItems({
         <thead>
           <tr className={alphaReceiptTableHeading}>
             {identityFields.map(fieldHeading)}
-            <th scope="col" className="w-[20%] px-1 py-1">Vendor item</th>
+            <th scope="col" className="w-[23%] px-1 py-1">{creditDocument ? "Original purchase" : "Purchase or return"}</th>
             {invoiceFields.map(fieldHeading)}
             <th scope="col" className="w-8 px-1 py-1">Tax</th>
             <th scope="col" className="w-16 px-1 py-1"><span className="sr-only">Actions</span></th>
@@ -219,13 +220,14 @@ export default function EmailReceiptLineItems({
             const product = item && products ? findLinkedProductForVendorItem(item, products) : null;
             const price = inputAmount(line.invoicePrice);
             const cost = price === null ? null : Math.round(price * 100);
-            const canUpdateCost = item && can("854") && mayEditCatalog && cost > 0 && getVendorItemCostCents(item) !== cost;
+            const canUpdateCost = !line.isReturn && item && can("854") && mayEditCatalog && cost > 0 && getVendorItemCostCents(item) !== cost;
             const selectorId = "receipt-line-vendor-item-" + line.clientId;
             const lineInput = ([name, , label]) => {
-              const readOnly = ["uom", "lotSerial", "price", "amount"].includes(name);
+              const readOnly = ["uom", "lotSerial", "amount"].includes(name) || (name === "price" && !line.isReturn);
+              const value = name === "quantity" && line.isReturn ? String(line.quantity).replace(/^-/, "") : line[name] ?? "";
               return <td key={name}>
-                <input className={readOnly ? alphaReceiptReadOnlyInput : alphaReceiptLineInput} value={line[name] ?? ""}
-                  aria-label={label + " for line " + number} title={line[name]} readOnly={readOnly}
+                <input className={readOnly ? alphaReceiptReadOnlyInput : alphaReceiptLineInput} value={value}
+                  aria-label={(name === "price" && line.isReturn ? "Unit credit" : label) + " for line " + number} title={value} readOnly={readOnly}
                   onChange={readOnly ? undefined : event => onChange(line.clientId, name === "sku"
                     ? { sku: event.target.value, vendorItemId: "" } : { [name]: event.target.value })} />
               </td>;
@@ -234,6 +236,14 @@ export default function EmailReceiptLineItems({
               {identityFields.map(lineInput)}
               <td>
                 <div className="min-w-0 space-y-2">
+                  {!creditDocument && mayReturn && <select aria-label={"Line type for line " + number}
+                    className={alphaReceiptLineInput} value={line.isReturn ? "return" : "purchase"} disabled={disabled}
+                    onChange={event => onChange(line.clientId, { isReturn: event.target.value === "return" })}>
+                    <option value="purchase">Purchase</option><option value="return">Return</option>
+                  </select>}
+                  {line.isReturn ? <AlphaReturnPurchasePicker key={vendor?.id} companyId={companyId} sourceId={sourceId}
+                    vendorId={vendor?.id} line={line} number={number} disabled={disabled || !mayReturn}
+                    onChange={updates => onChange(line.clientId, updates)} /> : <>
                   <Select inputId={selectorId} aria-label={"Search vendor items for line " + number} value={selected} options={options}
                     isDisabled={disabled || !vendor || !vendorItems} isSearchable isClearable filterOption={filterOption} styles={selectStyles}
                     menuPortalTarget={selectMenuPortalTarget} menuPosition="fixed"
@@ -244,13 +254,14 @@ export default function EmailReceiptLineItems({
                   {!item && vendor && vendorItems && can("852") && mayEditCatalog &&
                     <button type="button" className={emailReceiptButton} onClick={() => setCreatingFor(line.clientId)}>Create vendor item</button>}
                   {item && products && <ProductConnection key={item.id} companyId={companyId} item={item} product={product}
-                    products={products} productOptions={productOptions} mayCreate={can("852")} mayUpdate={can("854") && !creditReview}
+                    products={products} productOptions={productOptions} mayCreate={can("852")} mayUpdate={can("854")}
                     disabled={disabled} onBusyChange={onBusyChange} />}
                   {canUpdateCost && <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span>Vendor cost {currency(getVendorItemCostCents(item))} · Invoice cost {currency(cost)}</span>
                     <button type="button" className={emailReceiptButton} disabled={updatingCost}
                       onClick={() => updateCost(line, item, cost)}>Update vendor item cost</button>
                   </div>}
+                  </>}
                 </div>
               </td>
               {invoiceFields.map(lineInput)}

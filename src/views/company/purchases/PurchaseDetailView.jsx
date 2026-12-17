@@ -335,8 +335,8 @@ const PurchaseDetailView = () => {
                         invoiceNum: purchaseData.invoiceNum || "",
                         price: formatCurrency((purchaseData.price || 0) / 100),
                         total: formatCurrency(
-                            ((purchaseData.price || 0) / 100) *
-                            parseFloat(purchaseData.quantityString || 0)
+                            Number.isSafeInteger(purchaseData.lineAmountCents) ? purchaseData.lineAmountCents / 100 :
+                                ((purchaseData.price || 0) / 100) * parseFloat(purchaseData.quantityString || 0)
                         ),
                         billingRate: formatCurrency(
                             (purchaseData.billingRate || 0) / 100
@@ -361,6 +361,10 @@ const PurchaseDetailView = () => {
                         invoiceRef: purchaseData.invoiceRef || "",
                         invoiceStatus: purchaseData.invoiceStatus || "",
                         returned: !!purchaseData.returned,
+                        originalPurchaseId: purchaseData.originalPurchaseId || "",
+                        originalInvoiceNum: purchaseData.originalInvoiceNum || "",
+                        vendorReturnedQuantity: purchaseData.vendorReturnedQuantity || 0,
+                        lastVendorReturnReceiptId: purchaseData.lastVendorReturnReceiptId || "",
                         customerId: purchaseData.customerId || "",
                         customerName: purchaseData.customerName || "",
                         priceRaw: purchaseData.price || 0,
@@ -483,6 +487,7 @@ const PurchaseDetailView = () => {
     };
 
     const editJob = () => {
+        if (purchase.originalPurchaseId) return;
         setEditForm({
             name: purchase.name || "",
             invoiceNum: purchase.invoiceNum || "",
@@ -839,6 +844,7 @@ const PurchaseDetailView = () => {
     };
 
     const updateReturned = async (value) => {
+        if (purchase.originalPurchaseId || purchase.vendorReturnedQuantity > 0) return;
         try {
             setUpdating(true);
 
@@ -1389,12 +1395,12 @@ const PurchaseDetailView = () => {
                                 collectionPath={`companies/${recentlySelectedCompany}/purchasedItems`}
                                 webPath={`/company/purchased-items/detail/${purchaseId}`}
                             />
-                            <button
+                            {!purchase.originalPurchaseId && <button
                                 onClick={editJob}
                                 className="px-4 py-2 text-sm font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-xl shadow-sm hover:bg-blue-100 transition"
                             >
                                 Edit
-                            </button>
+                            </button>}
                         </div>
                     ) : (
                         <div className="flex flex-wrap gap-2">
@@ -1577,6 +1583,7 @@ const PurchaseDetailView = () => {
                                                 type="number"
                                                 step="0.01"
                                                 value={editForm.quantityString}
+                                                disabled={purchase.vendorReturnedQuantity > 0}
                                                 onChange={(e) =>
                                                     handleEditFieldChange(
                                                         "quantityString",
@@ -1950,7 +1957,18 @@ const PurchaseDetailView = () => {
                                         Return Status
                                     </p>
 
-                                    {edit ? (
+                                    {purchase.originalPurchaseId ? (
+                                        <Link to={`/company/purchased-items/detail/${purchase.originalPurchaseId}`} className="text-sm font-semibold text-blue-700 underline">
+                                            Original purchase {purchase.originalInvoiceNum}
+                                        </Link>
+                                    ) : purchase.vendorReturnedQuantity > 0 ? (
+                                        <div className="space-y-1 text-sm">
+                                            <p>{purchase.vendorReturnedQuantity} returned to vendor</p>
+                                            {purchase.lastVendorReturnReceiptId && <Link to={`/company/receipts/detail/${purchase.lastVendorReturnReceiptId}`} className="font-semibold text-blue-700 underline">
+                                                Open latest return receipt
+                                            </Link>}
+                                        </div>
+                                    ) : edit ? (
                                         <label className="flex items-center gap-2 text-gray-700">
                                             <input
                                                 type="checkbox"

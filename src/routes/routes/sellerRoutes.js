@@ -1,5 +1,6 @@
 import { lazy } from "react";
 import { COMPANY_SETUP_GUIDE_PATH, COMPANY_SETUP_IMPORT_PATH } from "../../views/company/setup/companyStartupOptions";
+import { STOP_DATA_CLEANUP_PATH, STOP_DATA_PATH } from "../../views/company/settings/stopDataCleanupAccess";
 import { Navigate, useLocation } from "react-router-dom";
 import useCompanyPermissions from "../../hooks/useCompanyPermissions";
 import {
@@ -164,6 +165,7 @@ const CompanySetupGuide = lazy(() => import("../../views/company/setup/CompanySe
 const EmailConfiguration = lazy(() => import("../../views/company/settings/EmailConfiguration/EmailConfiguration"))
 const ReadingsAndDosages = lazy(() => import("../../views/company/settings/ReadingsAndDosages/ReadingsAndDosages"))
 const StopData = lazy(() => import("../../views/company/settings/StopData"))
+const StopDataCleanup = lazy(() => import("../../views/company/settings/StopDataCleanup"))
 const CompanyInfo = lazy(() => import("../../views/company/companyInfo/CompanyInfo"))
 
 const Subscriptions = lazy(() => import("../../views/company/settings/Subscriptions/Subscriptions"))
@@ -911,8 +913,16 @@ export const sellerRoutes = [
     }
     ,
     {
-        path: '/company/settings/stop-data',
+        path: STOP_DATA_PATH,
         element: <StopData />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company',
+        permissionId: '840',
+    }
+    ,
+    {
+        path: STOP_DATA_CLEANUP_PATH,
+        element: <StopDataCleanup />,
         ability: ['Admin', 'Seller'],
         role: 'Company',
         permissionId: '840',

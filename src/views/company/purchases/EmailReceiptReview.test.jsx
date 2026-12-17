@@ -117,6 +117,30 @@ test("an already-saved invoice also returns to receipt reconciliation", async ()
   await waitFor(() => expect(screen.getByText("No emailed receipts to review.")).toBeInTheDocument());
 });
 
+test("links a credit memo line to the original purchase and submits only the returned quantity", async () => {
+  emailReceiptRequest.mockImplementation(async (_, action) => ({
+    detail: { ...detail, number: "CM5768", creditReview: true, creditDocument: true, mayReturn: true,
+      subtotal: "29.20", tax: "2.48", total: "31.68", lines: [
+        { sku: "UNION-200", name: "Union", quantity: "2", price: "14.60", amount: "29.20" },
+      ] },
+    returnCandidates: { candidates: [{ id: "original", sku: "UNION-200", invoice: "INV123", name: "Union", quantity: 5 }] },
+    save: { receiptId: "credit-receipt" },
+    list: { drafts: [], cursor: "" },
+  }[action]));
+  openReview("/company/receipts/review/draft-1");
+  const save = await screen.findByRole("button", { name: "Save Credit Memo" });
+  expect(save).toBeDisabled();
+  expect(screen.getByLabelText("Quantity for line 1")).toHaveValue("2");
+  expect(screen.queryByRole("combobox", { name: "Search vendor items for line 1" })).not.toBeInTheDocument();
+  await screen.findByRole("option", { name: /INV123.*5 available/ });
+  fireEvent.change(screen.getByRole("combobox", { name: "Original purchase for line 1" }), { target: { value: "original" } });
+  fireEvent.click(save);
+  await screen.findByText("No emailed receipts to review.");
+  expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "save", expect.objectContaining({ draft: expect.objectContaining({
+    creditDocument: true, total: "-31.68", lines: [expect.objectContaining({ returnPurchaseId: "original", quantity: "-2", amount: "-29.20" })],
+  }) }));
+});
+
 test("ignores a receipt from reconciliation, opens its source, and restores it", async () => {
   let ignored = false;
   emailReceiptRequest.mockImplementation(async (_, action, payload) => {

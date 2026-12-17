@@ -2,12 +2,12 @@ const {test,after}=require('node:test');
 const assert=require('node:assert/strict');
 const admin=require('firebase-admin');
 const {initializeApp,deleteApp}=require('firebase/app');
-const {getFirestore,connectFirestoreEmulator,doc,getDoc,getDocs,setDoc,updateDoc,deleteField,collection,query,where,terminate}=require('firebase/firestore');
+const {getFirestore,connectFirestoreEmulator,doc,getDoc,getDocs,setDoc,updateDoc,deleteDoc,deleteField,collection,query,where,terminate}=require('firebase/firestore');
 if(!process.env.FIRESTORE_EMULATOR_HOST) throw Error('This test requires the local Firestore emulator.');
 const projectId='demo-dripdrop-workflow';
 admin.initializeApp({projectId});const db=admin.firestore(),clients=[];
 function client(uid){const app=initializeApp({projectId,apiKey:'local-test'},uid);const firestore=getFirestore(app);const [host,port]=process.env.FIRESTORE_EMULATOR_HOST.split(':');connectFirestoreEmulator(firestore,host,Number(port),{mockUserToken:{sub:uid,user_id:uid}});clients.push({app,firestore});return firestore;}
-const tech=client('tech'),manager=client('manager'),viewer=client('viewer'),outsider=client('outsider'),operator=client('operator');
+const tech=client('tech'),manager=client('manager'),viewer=client('viewer'),outsider=client('outsider'),operator=client('operator'),owner=client('owner');
 const p='companies/company/';
 const seeded=(async()=>{const docs={
  'companies/company':{ownerId:'owner'},'users/tech/userAccess/company':{roleId:'tech',roleName:'Technician'},'users/manager/userAccess/company':{roleId:'manager',roleName:'Team Lead'},'users/viewer/userAccess/company':{roleId:'viewer',roleName:'Viewer'},
@@ -24,7 +24,6 @@ const seeded=(async()=>{const docs={
 const denied=fn=>assert.rejects(fn,error=>error.code==='permission-denied');
 test('company owners cannot create, change, or remove the platform customer limit override', async () => {
  await seeded;
- const owner = client('owner');
  const existing = doc(owner, 'companies/override-test');
  const newCompany = doc(owner, 'companies/override-new');
  await db.doc('featureFlags/feature_flag_000').set({ enabled: true });
@@ -40,6 +39,29 @@ test('technicians read their own pay and cannot list or read another technician 
 test('clients cannot forge pay, rates, decisions, work claims, clock records, or company approval policy',async()=>{await seeded;for(const [path,value] of [['technicianPayLineItems/own',{totalAmountCents:999999}],['technicianRates/own',{amountCents:999999}],['payChangeRequests/own',{status:'Approved'}],['workOffers/offer',{acceptedByUserId:'tech',status:'Accepted'}],['workLogs/own',{current:false}],['shifts/own',{isCurrent:false}],['settings/companyWide',{routeCoverageMode:'automatic'}],['paySettings/main',{payrollEnabled:false}],['roles/tech',{permissionIdList:['424']}]] ) await denied(()=>updateDoc(doc(tech,p+path),value));});
 test('clock and request history is private and offered-work snapshots use the server list',async()=>{await seeded;await getDoc(doc(tech,p+'workLogs/own'));await getDoc(doc(tech,p+'payChangeRequests/own'));await denied(()=>getDoc(doc(tech,p+'workLogs/other')));await denied(()=>getDoc(doc(tech,p+'payChangeRequests/other')));await denied(()=>getDoc(doc(tech,p+'workOffers/offer')));await denied(()=>getDoc(doc(outsider,p+'paySettings/main')));});
 test('pay readers and pay managers have distinct financial capabilities',async()=>{await seeded;await getDocs(collection(viewer,p+'technicianPayLineItems'));await denied(()=>updateDoc(doc(viewer,p+'technicianRates/own'),{amountCents:6000}));await updateDoc(doc(manager,p+'technicianRates/own'),{amountCents:6000});await denied(()=>updateDoc(doc(manager,p+'workOffers/offer'),{status:'Accepted'}));});
+test('technician rate plans can be listed by payroll readers and created by payroll managers', async () => {
+ await seeded;
+ const path = p + 'companyRatePlans';
+ const plan = {
+  id: 'default', companyId: 'company', name: 'Default Rate Plan', status: 'active',
+  effectiveStartDate: new Date(), createdAt: new Date(), createdByUserId: 'manager',
+ };
+
+ await getDocs(collection(manager, path));
+ await denied(() => setDoc(doc(viewer, path, plan.id), { ...plan, createdByUserId: 'viewer' }));
+ await denied(() => setDoc(doc(manager, path, plan.id), { ...plan, companyId: 'other-company' }));
+ await denied(() => setDoc(doc(manager, path, plan.id), { ...plan, createdByUserId: 'viewer' }));
+ await denied(() => setDoc(doc(manager, path, 'mismatched-id'), plan));
+ const managerPlan = doc(manager, path, plan.id);
+ await setDoc(managerPlan, plan, { merge: true });
+
+ assert.deepEqual((await getDocs(collection(viewer, path))).docs.map(snapshot => snapshot.id), [plan.id]);
+ assert.equal((await getDoc(doc(owner, path, plan.id))).exists(), true);
+ await denied(() => getDocs(collection(tech, path)));
+ await denied(() => getDoc(doc(outsider, path, plan.id)));
+ await denied(() => updateDoc(managerPlan, { name: 'Changed' }));
+ await denied(() => deleteDoc(managerPlan));
+});
 test('company payroll generation summaries follow payroll reader and manager permissions',async()=>{
  await seeded;
  for(const path of ['settings/payStatements','settings/payStatements/history/previous']){

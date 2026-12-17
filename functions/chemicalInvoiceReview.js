@@ -3,6 +3,7 @@ const { documentId, fail } = require('./companyActor');
 const { hash, key, millis, invoiceDue } = require('./billingMath');
 const { agreementServiceHeld, customerBillingEnabled } = require('./agreementServiceState');
 const { assertCustomerBillingResetIdle } = require('./companyBillingResetState');
+const { REAL_EMAILS_FEATURE_FLAG_ID, getCompanyCustomerEmailBlock } = require('./emailDelivery');
 
 const noticeMs = 10 * 86400000;
 const consentVersion = 'variable-chemical-autopay-v1';
@@ -12,6 +13,8 @@ const openStatuses = ['draft', 'open', 'overdue', 'partiallypaid', 'sent'];
 const activeStatuses = ['pendingReview', 'ready', 'notifying', 'scheduled', 'collecting'];
 const closed = invoice => !openStatuses.includes(key(invoice?.status));
 const normalizedEmail = value => String(value || '').trim().toLowerCase();
+const projectId = () => process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT;
+const isProduction = () => projectId() === 'the-pool-app-3e652';
 const variableTermsHash = agreement => {
   const { chemicalTerms } = require('./recurringChemicalCharges');
   return hash(chemicalTerms(agreement?.acceptedSnapshot?.chemicalTerms || agreement || {}));
@@ -31,7 +34,17 @@ async function signupAvailable(db, reader, agreement) {
   if (!hasSeparateBilling(agreement.acceptedSnapshot?.chemicalTerms || chemicalTerms(agreement))) return false;
   const [policy, usage] = await Promise.all([reader.get(policies(db).doc(agreement.companyId)),
     reader.get(db.collection('chemicalBillingPolicies').doc(agreement.companyId))]);
-  return policy.data()?.variableAutopayEnabled === true && usage.data()?.enabled === true;
+  if (policy.data()?.variableAutopayEnabled !== true || usage.data()?.enabled !== true) return false;
+  return !isProduction() || await customerEmailReady(db, reader, agreement.companyId);
+}
+
+async function customerEmailReady(db, reader, companyId) {
+  if (process.env.FORCE_TEST_EMAIL_DELIVERY === 'true' || !process.env.SEND_GRID_API_KEY?.startsWith('SG.')) return false;
+  const [flag, settings] = await Promise.all([
+    reader.get(db.collection('featureFlags').doc(REAL_EMAILS_FEATURE_FLAG_ID)),
+    reader.get(db.collection('companies').doc(companyId).collection('settings').doc('emailConfiguration')),
+  ]);
+  return flag.data()?.enabled === true && !getCompanyCustomerEmailBlock(settings.data());
 }
 
 function authorizationLimit(agreement, requested) {
@@ -189,6 +202,9 @@ function createChemicalInvoiceReview(db, { now = () => new Date(), sendInvoice, 
       const invoice = (await tx.get(ref)).data(), review = invoice?.chemicalInvoiceReview;
       if (review?.status !== 'ready') return null;
       if (closed(invoice) || invoiceDue(invoice) <= 0 || invoice.paymentProcessing) return null;
+      if (isProduction() && !await customerEmailReady(db, tx, invoice.companyId)) {
+        fail('failed-precondition', 'Enable customer email and verify the company sender before sending from Chemical Billing.');
+      }
       require('./chemicalDeliveryBilling').assertDeliveryReady(invoice);
       const { company, sub, agreement } = await currentScope(tx, invoice);
       const variable = review.collection === 'variable';
@@ -206,9 +222,10 @@ function createChemicalInvoiceReview(db, { now = () => new Date(), sendInvoice, 
         fingerprint: invoiceFingerprint(invoice) };
       tx.update(ref, { chemicalInvoiceReview: reserved, automationDeliveryKey: deliveryKey, automationEmailStatus: 'sending',
         automationEmailStartedAt: stamp, ...(variable ? { dueDate: chargeAt } : {}) });
-      return { invoice, reserved, authorizationText: variable ? sub.variableAutopayAuthorization.consentText : '',
-        previewOrigin: company.devVariableAutopayFixture === true && (process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT) === 'the-pool-app-dev'
-          ? process.env.VARIABLE_AUTOPAY_DEV_PREVIEW_ORIGIN : '' };
+      const invoiceBaseUrl = projectId() === 'the-pool-app-dev' && company.devVariableAutopayFixture === true
+        ? process.env.VARIABLE_AUTOPAY_DEV_PREVIEW_ORIGIN
+        : isProduction() && (process.env.SALES_INVOICE_BASE_URL || process.env.APP_BASE_URL || 'https://dripdrop-poolapp.com');
+      return { invoice, reserved, invoiceBaseUrl, authorizationText: variable ? sub.variableAutopayAuthorization.consentText : '' };
     });
     if (!reserved) return;
     const { invoice, reserved: review } = reserved;
@@ -226,7 +243,7 @@ function createChemicalInvoiceReview(db, { now = () => new Date(), sendInvoice, 
     }
     const result = await sendInvoice({ companyId: invoice.companyId, invoiceId: ref.id, automationDeliveryKey: review.deliveryKey,
       chemicalReviewDelivery: true, chemicalAuthorizationText: reserved.authorizationText,
-      ...(reserved.previewOrigin ? { invoiceBaseUrl: reserved.previewOrigin } : {}) });
+      ...(reserved.invoiceBaseUrl ? { invoiceBaseUrl: reserved.invoiceBaseUrl } : {}), requireCustomerDelivery: isProduction() });
     const sentAt = now();
     if (review.collection === 'variable' && (result?.testMode !== false && result?.devNoticeDeliveredToFixture !== true ||
       millis(review.chargeAt) - sentAt.getTime() < noticeMs)) {

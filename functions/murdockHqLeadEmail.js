@@ -3,8 +3,11 @@ const { clean, emailAddress, hash, senderAuthenticated } = require('./emailWorkf
 
 const MURDOCK_COMPANY_ID = 'com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e';
 const MURDOCK_HQ_LEAD_SENDER = 'noreply@resend.murdockpoolservice.com';
-const DETAIL_FIELD = /^(?:[-•]\s*)?(Source|Name|Email|Phone|SMS Consent|Address|Property Type|Services Requested):\s*(.*)$/i;
-const DETAIL_END = /^(?:AI Workflow Status|View Lead Details|Powered by)\b/i;
+const LEAD_FIELD = /^(?:[-•]\s*)?(Source|Name|Email|Phone|SMS Consent|Address|Property Type|Services Requested):\s*(.*)$/i;
+const INQUIRY_FIELD = /^(Name|Email|Phone|Service Type|Address|Submitted):\s*(.*)$/i;
+const LEAD_END = /^[ \t]*(?:AI Workflow Status|View Lead Details|Powered by)\b/im;
+const INQUIRY_MESSAGE = /(?:^|\n)[ \t]*Message[ \t]*:?[ \t]*\n/i;
+const INQUIRY_FOOTER = /\n[ \t]*Quick Actions[ \t]*\n(?:Reply via Email|Call Now)\b|\n[ \t]*Powered by\s+Cyberdime[ \t]*(?:\n|$)/i;
 const SOURCE = 'Murdock HQ';
 
 function linkedLeadId(markup) {
@@ -19,29 +22,23 @@ function linkedLeadId(markup) {
 
 function serviceAddress(value) {
   const address = clean(value, 500);
-  const match = address.match(/^(.+),\s*([^,]+),\s*([a-z]{2})\s*,?\s*(\d{5}(?:-\d{4})?)$/i);
+  const match = address.match(/^(.+),\s*([^,]+),\s*([a-z]+(?: +[a-z]+)*)[\s,]+(\d{5}(?:-\d{4})?)$/i);
+  const region = match?.[3] || '';
   return {
     streetAddress: match ? match[1].trim() : address,
     city: match ? match[2].trim() : '',
-    state: match ? match[3].toUpperCase() : '',
+    state: region.toLowerCase() === 'california' ? 'CA' : region.length === 2 ? region.toUpperCase() : region,
     zip: match ? match[4] : '',
     latitude: null,
     longitude: null,
   };
 }
 
-function murdockHqLead(mail) {
-  if (mail.from !== MURDOCK_HQ_LEAD_SENDER
-    || !senderAuthenticated(mail.dkim, 'resend.murdockpoolservice.com')
-    || !/^(?:🎯\s*)?New Lead:\s*\S/i.test(mail.subject)) return null;
-
-  const details = /(?:^|\n)Lead Details\s*:?\s*\n([\s\S]*)/i.exec(mail.body)?.[1];
-  if (!details) return null;
+function detailFields(details, fieldPattern) {
   const fields = new Map();
   let field;
   for (const line of details.split('\n').map(line => line.trim()).filter(Boolean)) {
-    if (DETAIL_END.test(line)) break;
-    const match = DETAIL_FIELD.exec(line);
+    const match = fieldPattern.exec(line);
     if (match) {
       field = match[1].toLowerCase();
       if (fields.has(field)) return null;
@@ -50,6 +47,26 @@ function murdockHqLead(mail) {
       fields.set(field, line);
     }
   }
+  return fields;
+}
+
+function murdockHqLead(mail) {
+  if (mail.from !== MURDOCK_HQ_LEAD_SENDER
+    || !senderAuthenticated(mail.dkim, 'resend.murdockpoolservice.com')) return null;
+
+  const inquiry = /^New Contact Inquiry from\s+\S/i.test(mail.subject);
+  if (!inquiry && !/^(?:🎯\s*)?New Lead:\s*\S/i.test(mail.subject)) return null;
+  const body = mail.body.replaceAll('\r\n', '\n');
+  const heading = inquiry ? /^New Contact Inquiry[ \t]*\n(?:[ \t]*\n)*(?:Contact Details[ \t]*:?[ \t]*\n)?/i.exec(body)
+    : /(?:^|\n)Lead Details\s*:?\s*\n/i.exec(body);
+  const details = heading && body.slice(heading.index + heading[0].length);
+  if (!details) return null;
+
+  const messageHeading = inquiry ? INQUIRY_MESSAGE.exec(details) : null;
+  const facts = inquiry ? details.slice(0, messageHeading?.index) : details.split(LEAD_END, 1)[0];
+  const message = messageHeading ? details.slice(messageHeading.index + messageHeading[0].length).split(INQUIRY_FOOTER, 1)[0] : '';
+  const fields = detailFields(facts, inquiry ? INQUIRY_FIELD : LEAD_FIELD);
+  if (!fields) return null;
 
   const homeownerName = clean(fields.get('name'), 160);
   const homeownerEmail = emailAddress(fields.get('email'));
@@ -59,14 +76,15 @@ function murdockHqLead(mail) {
 
   const consent = clean(fields.get('sms consent'), 60);
   return {
-    externalId: linkedLeadId(mail.html || '') || linkedLeadId(mail.body),
-    leadSource: clean(fields.get('source'), 120) || SOURCE,
+    externalId: inquiry ? '' : linkedLeadId(mail.html || '') || linkedLeadId(mail.body),
+    leadSource: inquiry ? 'Contact Inquiry' : clean(fields.get('source'), 120) || SOURCE,
     homeownerName,
     homeownerEmail,
     homeownerPhone,
     address: serviceAddress(fields.get('address')),
     propertyType: clean(fields.get('property type'), 120),
-    services: clean(fields.get('services requested'), 500),
+    services: clean(fields.get(inquiry ? 'service type' : 'services requested'), 500),
+    message: clean(message, 4000),
     smsConsent: /^(?:✅\s*)?yes$/i.test(consent) ? 'Yes'
       : /^(?:❌\s*)?no$/i.test(consent) ? 'No' : '',
   };
@@ -89,7 +107,7 @@ function writeMurdockHqLead(tx, { company, companyData, message, lead, type, now
     requestOrigin: 'murdockHqEmail', externalLeadId: lead.externalId,
     homeownerName: lead.homeownerName, homeownerEmail: lead.homeownerEmail, homeownerPhone: lead.homeownerPhone,
     serviceLocationAddress: lead.address,
-    serviceName, serviceDescription: lead.services, serviceType: serviceName,
+    serviceName, serviceDescription: lead.message || lead.services, serviceType: serviceName,
     leadIntake: { source: 'murdockHqEmail', propertyType: lead.propertyType, serviceType: serviceName },
     creatorId: '', creatorName: SOURCE, customerId: '', homeownerId: '',
     createdAt: writtenAt, updatedAt: writtenAt, dateCompleted: null,

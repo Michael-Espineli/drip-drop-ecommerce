@@ -13,6 +13,7 @@ import { collection, getDocs } from "firebase/firestore";
 import toast from "react-hot-toast";
 import { Context } from "../../../context/AuthContext";
 import { db } from "../../../utils/config";
+import { canCleanUpStopData, STOP_DATA_CLEANUP_PATH } from "./stopDataCleanupAccess";
 
 const STORE_READ_CONCURRENCY = 6;
 
@@ -358,7 +359,8 @@ const StopDataDetailModal = ({ record, onClose }) => {
 };
 
 const StopData = () => {
-  const { recentlySelectedCompany } = useContext(Context);
+  const { recentlySelectedCompany, hasCompanyPermission } = useContext(Context);
+  const showCleanup = canCleanUpStopData(recentlySelectedCompany, hasCompanyPermission);
   const [records, setRecords] = useState([]);
   const [serviceStopCount, setServiceStopCount] = useState(0);
   const [filters, setFilters] = useState(emptyFilters);
@@ -547,15 +549,25 @@ const StopData = () => {
                 <p className="mt-1 text-sm text-slate-500">Readings, dosages, observations, and equipment measurements captured during service stops.</p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={loadStopData}
-              disabled={loading}
-              className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <ArrowPathIcon className={`h-5 w-5 ${loading ? "animate-spin" : ""}`} />
-              Refresh
-            </button>
+            <div className="flex flex-wrap gap-2">
+              {showCleanup && (
+                <Link
+                  to={STOP_DATA_CLEANUP_PATH}
+                  className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 transition hover:bg-slate-50"
+                >
+                  Clean up duplicates
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={loadStopData}
+                disabled={loading}
+                className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <ArrowPathIcon className={`h-5 w-5 ${loading ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
           </div>
         </section>
 

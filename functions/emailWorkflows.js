@@ -1,6 +1,6 @@
 const { randomBytes } = require('node:crypto');
 const { FieldPath, FieldValue } = require('firebase-admin/firestore');
-const { can, companyActor, documentId, fail } = require('./companyActor');
+const { can, companyActor, documentId, fail, key } = require('./companyActor');
 const { isPlatformAdmin } = require('./platformAccess');
 const {
   alphaNeedsCreditReview, alphaReceipt, clean, CREDIT_DOCUMENT, emailAddress, estimateKey, gmailVerification, hash, MAX_MAIL_BYTES,
@@ -37,7 +37,7 @@ async function readEstimateTarget(tx, jobRef, planId, job = null) {
   if (!job) job = (await tx.get(jobRef)).data();
   if (!job) return null;
   if (!planId) {
-    return { jobRef, planId, number: job.emailQuickBooksEstimateNumber || '', approval: job.emailQuickBooksApproval || null };
+    return { jobRef, job, planId, number: job.emailQuickBooksEstimateNumber || '', approval: job.emailQuickBooksApproval || null };
   }
   const savedPlan = await tx.get(jobRef.collection('plans').doc(planId));
   const plan = savedPlan.data() || (await tx.get(jobRef.collection('solutions').doc(planId))).data();
@@ -45,7 +45,7 @@ async function readEstimateTarget(tx, jobRef, planId, job = null) {
   const planName = clean(plan.title) || clean(plan.planName) || clean(plan.name) || 'Untitled Plan';
   const estimates = job.emailQuickBooksPlanEstimates || {};
   const saved = Object.hasOwn(estimates, planId) ? estimates[planId] : null;
-  return { jobRef, planId, planName, number: saved?.number || '', approval: saved?.approval || null };
+  return { jobRef, job, planId, planName, number: saved?.number || '', approval: saved?.approval || null };
 }
 
 function writeJobEstimate(tx, { jobRef, planId }, number, approval) {
@@ -57,17 +57,73 @@ function writeJobEstimate(tx, { jobRef, planId }, number, approval) {
   }
 }
 
-function writeApproval(transaction, target, approval, sourceId) {
+async function hasScheduledWork(tx, { jobRef, job }) {
+  const stops = jobRef.parent.parent.collection('serviceStops');
+  const stopIds = (Array.isArray(job.serviceStopIds) ? job.serviceStopIds : [job.serviceStopIds])
+    .map(value => clean(typeof value === 'object' ? value?.id : value, 500))
+    .filter(id => id && !id.includes('/') && !['.', '..'].includes(id));
+  const [linked, ...matches] = await Promise.all([
+    Promise.all([...new Set(stopIds)].map(id => tx.get(stops.doc(id)))),
+    ...['jobId', 'jobId.id', 'workOrderId', 'assignedJobId'].map(field => tx.get(stops.where(field, '==', jobRef.id))),
+  ]);
+  const jobStops = [...linked, ...matches.flatMap(snapshot => snapshot.docs)].filter(doc => doc.exists).map(doc => doc.data())
+    .filter(stop => {
+      const linkedJobId = typeof stop.jobId === 'object' ? stop.jobId?.id : stop.jobId;
+      return !linkedJobId || linkedJobId === jobRef.id;
+    });
+  if (!jobStops.length) return Boolean(job.scheduledAt || job.scheduledDate);
+  return jobStops.some(stop => {
+    const kind = key(stop.serviceStopTypeUseCaseRawValue || stop.category || stop.type);
+    const status = key(stop.operationStatus || stop.status);
+    return !kind.includes('estimate')
+      && !['canceled', 'cancelled', 'skipped', 'deleted', 'finished', 'complete', 'completed', 'done'].includes(status)
+      && !stop.finishedAt && !stop.completedAt
+      && Boolean(stop.serviceDate || stop.scheduledAt || stop.scheduledDate || ['scheduled', 'inprogress'].includes(status));
+  });
+}
+
+async function approvalStatusUpdates(tx, target) {
+  const { job } = target;
+  const billing = key(job.billingStatus);
+  const operations = key(job.operationStatus);
+  if (!['', 'draft', 'estimate', 'estimatesent', 'estimatepending', 'accepted'].includes(billing)
+    || job.salesInvoiceId || job.invoiceDate || ['canceled', 'cancelled'].includes(operations)) return {};
+
+  const updates = billing === 'accepted' ? {} : { billingStatus: 'Accepted' };
+  if (['', 'draft', 'estimatepending', 'unscheduled'].includes(operations)) {
+    const status = await hasScheduledWork(tx, target) ? 'Scheduled' : 'Unscheduled';
+    if (operations !== key(status)) updates.operationStatus = status;
+  }
+  return updates;
+}
+
+function writeApprovalStatuses(tx, target, updates) {
+  const changes = Object.entries(updates).map(([field, after]) => ({
+    field, label: field === 'billingStatus' ? 'Billing Status' : 'Operation Status', before: target.job[field] || '—', after,
+  }));
+  if (changes.length) tx.update(target.jobRef, { ...updates, updatedAt: FieldValue.serverTimestamp() });
+  return changes;
+}
+
+function applyRecordedApproval(tx, target, updates, sourceId) {
+  const changes = writeApprovalStatuses(tx, target, updates);
+  if (changes.length) tx.set(target.jobRef.collection('history').doc('email_estimate_' + sourceId), {
+    changes: FieldValue.arrayUnion(...changes),
+  }, { merge: true });
+}
+
+function writeApproval(transaction, target, approval, sourceId, statusUpdates) {
   const { jobRef, planId, planName } = target;
   const id = 'email_estimate_' + sourceId;
   const details = approvalDetails(approval, sourceId);
   writeJobEstimate(transaction, target, approval.number, details);
+  const changes = writeApprovalStatuses(transaction, target, statusUpdates);
   transaction.set(jobRef.collection('history').doc(id), {
     id, eventType: 'Estimate Approved', title: 'QuickBooks estimate approved by email',
     description: `QuickBooks confirmed approval of estimate #${approval.number}${planId ? ' for ' + planName : ''}.`,
     date: FieldValue.serverTimestamp(), createdAt: FieldValue.serverTimestamp(),
     companyId: jobRef.parent.parent.id, jobId: jobRef.id, actorUserId: '',
-    actorUserName: 'Email QuickBooks Estimates', severity: 'success', changes: [],
+    actorUserName: 'Email QuickBooks Estimates', severity: 'success', changes,
     metadata: { ...approval, sourceId, ...(planId && { planId, planName }) },
   });
   return details;
@@ -186,10 +242,15 @@ function createEmailWorkflows(db, { bucket, inboundDomain, publicKey, gmailMailb
       if (!target) fail('not-found', 'Job plan not found.');
       const previous = target.number;
 
-      if (data.action === 'source') {
+      if (data.action === 'source' || data.action === 'applyApproval') {
         if (!target.approval?.sourceId) fail('not-found', planId ? 'This plan has no approval email.' : 'This job has no approval email.');
         const source = await tx.get(mailRef(companyId, target.approval.sourceId));
         if (!matchesEstimateTarget(source.data(), jobId, planId)) fail('not-found', 'Approval email not found.');
+        if (data.action === 'applyApproval') {
+          const updates = await approvalStatusUpdates(tx, target);
+          applyRecordedApproval(tx, target, updates, source.id);
+          return { updated: Object.keys(updates).length > 0 };
+        }
         const { from, subject, body, receivedAt } = source.data();
         return { from, subject, body, receivedAt };
       }
@@ -228,6 +289,7 @@ function createEmailWorkflows(db, { bucket, inboundDomain, publicKey, gmailMailb
         : (approvals.length === 1 ? approvals[0] : null);
       const source = found?.data();
       const alert = source ? await tx.get(company.collection('alerts').doc(quickBooksApprovalAlertId(found.id))) : null;
+      const updates = source ? await approvalStatusUpdates(tx, target) : {};
       const destination = { jobId, ...(planId && { planId }) };
       if (previous !== number && matchesEstimateTarget(oldLink?.data(), jobId, planId)) tx.delete(previousRef);
       if (nextRef) tx.set(nextRef, { number, ...destination });
@@ -235,7 +297,8 @@ function createEmailWorkflows(db, { bucket, inboundDomain, publicKey, gmailMailb
       if (source) {
         tx.update(found.ref, { status: 'accepted', ...destination, waitingNumber: FieldValue.delete() });
         writeQuickBooksApprovalAlert(tx, company, found.id, source.approval, jobId, alert.exists, target.planName);
-        if (!movedApproval) return { number, approval: writeApproval(tx, target, source.approval, found.id) };
+        if (!movedApproval) return { number, approval: writeApproval(tx, target, source.approval, found.id, updates) };
+        applyRecordedApproval(tx, target, updates, found.id);
       }
       const approval = movedApproval || null;
       writeJobEstimate(tx, target, number, approval);
@@ -266,12 +329,13 @@ function createEmailWorkflows(db, { bucket, inboundDomain, publicKey, gmailMailb
 
     const existing = target.approval;
     const replace = !existing || existing.approvedOn < approval.approvedOn;
+    const updates = replace ? await approvalStatusUpdates(tx, target) : {};
     tx.create(message, {
       ...source, type: 'quickBooksEstimates', status: replace ? 'accepted' : 'duplicate',
       approval, jobId, ...(planId && { planId }),
     });
     if (replace) {
-      writeApproval(tx, target, approval, message.id);
+      writeApproval(tx, target, approval, message.id, updates);
       writeQuickBooksApprovalAlert(tx, company, message.id, approval, jobId, false, target.planName);
     }
     const status = replace ? 'Approved estimate recorded on ' + (planId ? 'job plan' : 'job') : 'Approval already recorded';

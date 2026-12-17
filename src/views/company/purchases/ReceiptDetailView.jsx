@@ -213,6 +213,8 @@ const ReceiptDetailView = () => {
                     techId: data.techId || "",
                     techName: data.techName || data.tech || "",
                     emailReceiptSourceId: data.emailReceiptSourceId || "",
+                    creditDocument: data.creditDocument === true,
+                    hasReturns: data.hasReturns === true,
                 };
 
                 setReceipt(receiptData);
@@ -261,6 +263,11 @@ const ReceiptDetailView = () => {
                         notes: purchaseData.notes || "",
                         date: formattedPurchaseDate,
                         returned: !!purchaseData.returned,
+                        originalPurchaseId: purchaseData.originalPurchaseId || "",
+                        originalInvoiceNum: purchaseData.originalInvoiceNum || "",
+                        vendorReturnedQuantity: purchaseData.vendorReturnedQuantity || 0,
+                        receiptTotal: Number.isSafeInteger(purchaseData.originalPurchaseLineAmountCents)
+                            ? purchaseData.originalPurchaseLineAmountCents / 100 : total,
                         status: purchaseData.status || "",
                         total,
                     };
@@ -286,7 +293,7 @@ const ReceiptDetailView = () => {
     }
 
     const itemSummary = useMemo(() => {
-        const subtotal = purchaseList.reduce((total, item) => total + Number(item.total || 0), 0);
+        const subtotal = purchaseList.reduce((total, item) => total + Number(item.receiptTotal || 0), 0);
         const storedSubtotal = Number(receipt.costRaw || 0) / 100;
         const storedTax = Number(receipt.taxRaw || Math.max((receipt.costAfterTaxRaw || 0) - (receipt.costRaw || 0), 0)) / 100;
         const storedTotal = Number(receipt.costAfterTaxRaw || 0) / 100;
@@ -306,6 +313,7 @@ const ReceiptDetailView = () => {
         [purchaseList]
     );
     const allItemsReturned = purchaseList.length > 0 && returnedItemCount === purchaseList.length;
+    const linkedReturns = receipt.hasReturns || purchaseList.some(item => item.vendorReturnedQuantity > 0 || item.originalPurchaseId);
 
     const handleEditFieldChange = (field, value) => {
         setEditForm((prev) => ({
@@ -434,6 +442,7 @@ const ReceiptDetailView = () => {
     };
 
     const deleteJob = async () => {
+        if (linkedReturns) return;
         const confirmed = await appConfirm({
             title: "Delete Receipt",
             message: "Delete this receipt and all purchased items attached to it?",
@@ -470,7 +479,7 @@ const ReceiptDetailView = () => {
     };
 
     const markReceiptItemsReturned = async () => {
-        if (!recentlySelectedCompany || !receiptId || purchaseList.length === 0 || allItemsReturned) return;
+        if (!recentlySelectedCompany || !receiptId || purchaseList.length === 0 || allItemsReturned || linkedReturns) return;
 
         const confirmed = await appConfirm({
             title: "Mark Receipt Returned",
@@ -596,7 +605,7 @@ const ReceiptDetailView = () => {
         <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
             <div className="w-full space-y-6">
                 <WorkspaceHeader
-                    title={receipt.storeName || receipt.invoiceNum || "Receipt"}
+                    title={receipt.creditDocument ? `Credit Memo ${receipt.invoiceNum}` : receipt.storeName || receipt.invoiceNum || "Receipt"}
                     description={[receipt.invoiceNum ? `Invoice ${receipt.invoiceNum}` : "", receipt.date, receipt.techName].filter(Boolean).join(" - ") || "Review receipt totals, files, and linked purchased items."}
                     meta={allItemsReturned && <span className="workspace-status workspace-status-emerald">Returned</span>}
                     backLink={{ to: "/company/receipts", label: "Back to Receipts" }}
@@ -617,7 +626,7 @@ const ReceiptDetailView = () => {
                             <button
                                 type="button"
                                 onClick={markReceiptItemsReturned}
-                                disabled={updating || purchaseList.length === 0 || allItemsReturned}
+                                disabled={updating || purchaseList.length === 0 || allItemsReturned || linkedReturns}
                                 className="inline-flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                                 <FaUndo className="text-xs" />
@@ -655,7 +664,7 @@ const ReceiptDetailView = () => {
                             <button
                                 type="button"
                                 onClick={deleteJob}
-                                disabled={updating}
+                                disabled={updating || linkedReturns}
                                 className="inline-flex items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
                             >
                                 <FaTrash className="text-xs" />
@@ -697,6 +706,13 @@ const ReceiptDetailView = () => {
                                                             {item.name}
                                                         </Link>
                                                         {item.productId && <Link to={`/company/product-catalog/${item.productId}`} className="mt-1 block text-xs font-semibold text-blue-700 hover:underline">Product: {item.productName}</Link>}
+                                                        {item.originalPurchaseId && <Link to={`/company/purchased-items/detail/${item.originalPurchaseId}`}
+                                                            className="mt-1 block text-xs font-semibold text-blue-700 hover:underline">
+                                                            Original purchase {item.originalInvoiceNum}
+                                                        </Link>}
+                                                        {item.vendorReturnedQuantity > 0 && <span className="mt-1 block text-xs text-slate-600">
+                                                            {item.vendorReturnedQuantity} returned to vendor
+                                                        </span>}
                                                     </td>
                                                     <td className="whitespace-nowrap p-4">
                                                         {item.itemId ? (

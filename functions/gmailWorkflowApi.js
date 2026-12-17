@@ -8,7 +8,7 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const SEARCH = {
   quickBooksEstimates: 'from:quickbooks@notification.intuit.com subject:estimate subject:approved',
   alphaReceipts: 'from:awspoolsupply.com {subject:invoice subject:credit subject:return}',
-  murdockHqLeads: `from:${MURDOCK_HQ_LEAD_SENDER} subject:"New Lead"`,
+  murdockHqLeads: `from:${MURDOCK_HQ_LEAD_SENDER} {subject:"New Lead" subject:"New Contact Inquiry"}`,
 };
 
 function normalizeMailboxPolicy(value) {
