@@ -146,7 +146,7 @@ export default function MonthlyBillingReview({ chemicalOnly = false }) {
 
   return (
     <div className="min-h-screen bg-slate-50 px-3 py-5 text-slate-900 sm:px-4 lg:px-5">
-      <div className="mx-auto w-full max-w-7xl space-y-5">
+      <div className="w-full space-y-5">
         <WorkspaceHeader
           title={chemicalOnly ? 'Chemical Billing' : 'Monthly Billing Review'}
           eyebrow="Company finance"

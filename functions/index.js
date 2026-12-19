@@ -46,8 +46,28 @@ exports.syncCompanyGmailWorkflows = onSchedule({
   schedule: 'every 5 minutes', secrets: gmailSecrets, timeoutSeconds: 240, maxInstances: 1, concurrency: 1,
 }, gmailWorkflows.sync);
 
+const { createAlertInbox, signalAlertInbox } = require('./alertInbox');
+exports.manageAlertInbox = onCall(createAlertInbox(db));
 const iosAlertPush = require('./iosAlertPush').createIosAlertPush(db, admin.messaging());
-const { onDocumentCreated } = require('firebase-functions/v2/firestore');
+const { onDocumentCreated, onDocumentWritten } = require('firebase-functions/v2/firestore');
+const { syncAssignmentTodo, createLeadReviewAssigneeList } = require('./assignmentTodos');
+exports.onJobAdminAssignmentChanged = onDocumentWritten(
+  { document: 'companies/{companyId}/workOrders/{recordId}', retry: true },
+  event => syncAssignmentTodo(db, 'job', event)
+);
+exports.onLeadRepAssignmentChanged = onDocumentWritten(
+  { document: 'companies/{companyId}/leadPrivateNotes/{recordId}', retry: true },
+  event => syncAssignmentTodo(db, 'lead', event)
+);
+exports.listLeadReviewAssignees = onCall(createLeadReviewAssigneeList(db));
+exports.onCompanyAlertInboxChanged = onDocumentWritten(
+  { document: 'companies/{companyId}/alerts/{alertId}', retry: true },
+  event => signalAlertInbox(db, 'companies', event.params.companyId)
+);
+exports.onPersonalAlertInboxChanged = onDocumentWritten(
+  { document: 'users/{userId}/alerts/{alertId}', retry: true },
+  event => signalAlertInbox(db, 'users', event.params.userId)
+);
 exports.syncIosAlertDevice = onCall(iosAlertPush.syncDevice);
 exports.onPersonalAlertCreatedForIos = onDocumentCreated(
   { document: 'users/{userId}/alerts/{alertId}', retry: true },
@@ -488,6 +508,7 @@ exports.updatedContract = functions1.firestore
 
           await db.collection('companies').doc(previousValue.companyId).collection('alerts').doc(alertId).set({
             id: alertId,
+            source: 'legacyContract',
             route: 'Routes',
             hasItem: false,
             itemId: 'ItemId',
@@ -507,6 +528,7 @@ exports.updatedContract = functions1.firestore
 
           await db.collection('companies').doc(previousValue.companyId).collection('alerts').doc(alertId).set({
             id: alertId,
+            source: 'legacyContract',
             route: 'Routes',
             hasItem: false,
             itemId: 'ItemId',
@@ -621,6 +643,8 @@ exports.queueCollectionReminders = require('./collectionReminders').queueCollect
 exports.deliverCollectionReminder = require('./collectionReminders').deliverCollectionReminder;
 exports.createJobSalesInvoice = require('./jobBilling').createJobSalesInvoice;
 exports.manageJobEstimatePricing = onCall(require('./jobEstimatePricing').createJobEstimatePricing(db));
+exports.processJobVideo = require('firebase-functions/v2/storage').onObjectFinalized({ timeoutSeconds: 120, memory: '1GiB', concurrency: 2 },
+  require('./jobVideos').createJobVideoProcessor(db, (bucket) => admin.storage().bucket(bucket)));
 
 exports.ensureOwnTechnicianRoute = require("./technicianWork").ensureOwnTechnicianRoute;
 exports.updateRouteMileage = onCall(require("./routeMileage").createRouteMileage(db));
@@ -644,10 +668,12 @@ const partApprovalBilling = require('./partApprovalBilling');
 exports.ensurePartApprovalInvoice = partApprovalBilling.ensurePartApprovalInvoice;
 exports.syncPartApprovalPurchaseInvoice = partApprovalBilling.syncPartApprovalPurchaseInvoice;
 exports.rejectPartApproval = require('./partApprovalRejection').rejectPartApproval;
+exports.approveReconciledPurchase = require('./partApprovalRejection').approveReconciledPurchase;
 exports.recordPartOfflineBilling = partApprovalBilling.recordPartOfflineBilling;
 const jobStopMaterials = require('./jobStopMaterials');
 exports.recordJobStopMaterial = jobStopMaterials.recordJobStopMaterial;
 exports.reconcileJobMaterialPurchase = jobStopMaterials.reconcileJobMaterialPurchase;
+exports.reconcilePurchase = jobStopMaterials.reconcilePurchase;
 exports.reconcilePartApprovalInvoice = partApprovalBilling.reconcilePartApprovalInvoice;
 exports.reconcileShoppingItemInvoice = partApprovalBilling.reconcileShoppingItemInvoice;
 exports.syncPurchasedPartInvoice = partApprovalBilling.syncPurchasedPartInvoice;
@@ -661,6 +687,9 @@ exports.reviewStoppedPartBillingPlan = require('./recurringPartCharges').reviewS
 
 // New pool service signup, invoice approval, and first-service readiness.
 const serviceOnboarding = require('./serviceOnboarding');
+const agreementRoutingSetup = require('./agreementRoutingSetup');
+exports.savePredictedRouteAssignment = agreementRoutingSetup.savePredictedRouteAssignment;
+exports.onAcceptedAgreementRouting = agreementRoutingSetup.onAcceptedAgreementRouting;
 exports.manageServiceOnboarding = serviceOnboarding.manageServiceOnboarding;
 exports.onServiceOnboardingAgreementWritten = serviceOnboarding.onServiceOnboardingAgreementWritten;
 exports.onServiceOnboardingSubscriptionWritten = serviceOnboarding.onServiceOnboardingSubscriptionWritten;

@@ -1435,48 +1435,74 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                     </div>
                 </section>
 
-                <div className="grid min-h-[calc(100vh-13rem)] gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.65fr)]">
-                    <section
-                        aria-labelledby="leadPrivateNotesLabel"
-                        className="flex min-w-0 min-h-[32rem] flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm xl:min-h-[calc(100vh-13rem)]"
-                        onBlur={(event) => {
-                            if (canEditPrivateNotes && !event.currentTarget.contains(event.relatedTarget)) savePrivateNotes();
-                        }}
-                    >
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex flex-wrap items-center gap-2">
-                                {privateNotesLoadError
-                                    ? <h2 id="leadPrivateNotesLabel" className="text-lg font-bold text-slate-950">Company Private Notes</h2>
-                                    : <label id="leadPrivateNotesLabel" htmlFor="leadPrivateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>}
-                                <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-xs font-semibold text-amber-700">
-                                    Company only
-                                </span>
-                            </div>
-                            {canEditPrivateNotes && (
-                                <button
-                                    type="button"
-                                    onClick={savePrivateNotes}
-                                    disabled={savingPrivateNotes || !notesChanged}
-                                    className="rounded-md border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.65fr)]">
+                    <div className="min-w-0 space-y-6">
+                        {linkedCustomerId ? (
+                            <div className={panelClass}>
+                                <h3 className="text-lg font-semibold text-gray-800 mb-4">
+                                    Associated Customer
+                                </h3>
+                                <p className="text-gray-800 mb-3">{customerName || contactName || 'Linked customer'}</p>
+                                <Link
+                                    to={`/company/customers/details/${linkedCustomerId}`}
+                                    className={actionButtonClass}
                                 >
-                                    {savingPrivateNotes ? 'Saving...' : 'Save Notes'}
-                                </button>
-                            )}
-                        </div>
-                        {privateNotesLoadError ? <p role="alert" className="text-sm text-rose-700">{privateNotesLoadError}</p> : (
-                            <>
-                                {questionsError && !savedPrivateNotes?.hasLegacyIntakeAnswers && canEditPrivateNotes && <p role="status" className="mb-3 text-sm text-amber-800">Could not load intake questions. You can still add private notes.</p>}
-                                <LeadPrivateNotesField
-                                    id="leadPrivateNotes"
-                                    value={privateNotesDraft}
-                                    onChange={setPrivateNotesDraft}
-                                    templateQuestions={savedPrivateNotes?.hasLegacyIntakeAnswers ? undefined : questions}
-                                    readOnly={!canEditPrivateNotes}
-                                />
-                            </>
+                                    View Customer Profile
+                                </Link>
+                            </div>
+                        ) : (
+                            can('612') && can('10') && <LeadCustomerLink lead={lead} companyId={recentlySelectedCompany} onLinked={updates => setLead(current => ({...current, ...updates}))} />
                         )}
-                    </section>
-
+                        <LeadFollowUp leadId={lead.id} companyId={recentlySelectedCompany} canEdit={can("614")} />
+                        {can("614") && (
+                            <div className={panelClass}>
+                                <h3 className="text-lg font-semibold text-gray-800">Lead Stage</h3>
+                                <div className="mt-4 grid grid-cols-2 gap-2">
+                                    {LEAD_STAGE_OPTIONS.map((option) => {
+                                        const selected = status === option.value;
+                                        return (
+                                            <button
+                                                key={option.value}
+                                                type="button"
+                                                onClick={() => handleStatusChange(option.value)}
+                                                disabled={savingStatus}
+                                                className={[
+                                                    'min-h-[68px] rounded-md border px-3 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-60',
+                                                    selected
+                                                        ? leadStageButtonClasses[option.value]
+                                                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+                                                ].join(' ')}
+                                            >
+                                                <span className="block text-sm font-bold">{option.label}</span>
+                                                <span className="mt-1 block text-xs opacity-80">{option.helper}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                {showCancelReason || status === 'Cancelled' ? (
+                                    <div className="mt-4 rounded-md border border-rose-200 bg-rose-50 p-3">
+                                        <label className="block text-sm font-semibold text-rose-800">Lost / cancelled reason</label>
+                                        <textarea
+                                            value={cancelReasonDraft}
+                                            onChange={(event) => setCancelReasonDraft(event.target.value)}
+                                            rows={3}
+                                            className="mt-2 w-full rounded-md border border-rose-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-rose-400 focus:ring-2 focus:ring-rose-100"
+                                            placeholder="Price, timing, no response, wrong fit..."
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => handleStatusChange('Cancelled', { reason: cancelReasonDraft.trim() || 'No reason provided', skipCancellationDialog: true })}
+                                            disabled={savingStatus}
+                                            className="mt-2 w-full rounded-md bg-rose-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                        >
+                                            {savingStatus ? 'Saving...' : 'Save Cancelled Stage'}
+                                        </button>
+                                    </div>
+                                ) : null}
+                            </div>
+                        )}
+                        {renderWorkflowActions()}
+                    </div>
                     <div className="min-w-0 space-y-6">
                         <section className={panelClass}>
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -1591,78 +1617,6 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                             ]}
                         />
                     </div>
-                </div>
-
-                {!linkedCustomerId && can('612') && can('10') && <LeadCustomerLink lead={lead} companyId={recentlySelectedCompany} onLinked={updates => setLead(current => ({...current, ...updates}))} />}
-                <LeadFollowUp leadId={lead.id} companyId={recentlySelectedCompany} canEdit={can("614")} />
-
-                <div className="grid items-start gap-6 xl:grid-cols-2">
-                    <div className="space-y-6">
-                        {can("614") && (
-                            <div className={panelClass}>
-                                <h3 className="text-lg font-semibold text-gray-800">Lead Stage</h3>
-                                <div className="mt-4 grid grid-cols-2 gap-2">
-                                    {LEAD_STAGE_OPTIONS.map((option) => {
-                                        const selected = status === option.value;
-                                        return (
-                                            <button
-                                                key={option.value}
-                                                type="button"
-                                                onClick={() => handleStatusChange(option.value)}
-                                                disabled={savingStatus}
-                                                className={[
-                                                    'min-h-[68px] rounded-md border px-3 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-60',
-                                                    selected
-                                                        ? leadStageButtonClasses[option.value]
-                                                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
-                                                ].join(' ')}
-                                            >
-                                                <span className="block text-sm font-bold">{option.label}</span>
-                                                <span className="mt-1 block text-xs opacity-80">{option.helper}</span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                                {showCancelReason || status === 'Cancelled' ? (
-                                    <div className="mt-4 rounded-md border border-rose-200 bg-rose-50 p-3">
-                                        <label className="block text-sm font-semibold text-rose-800">Lost / cancelled reason</label>
-                                        <textarea
-                                            value={cancelReasonDraft}
-                                            onChange={(event) => setCancelReasonDraft(event.target.value)}
-                                            rows={3}
-                                            className="mt-2 w-full rounded-md border border-rose-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-rose-400 focus:ring-2 focus:ring-rose-100"
-                                            placeholder="Price, timing, no response, wrong fit..."
-                                        />
-                                        <button
-                                            type="button"
-                                            onClick={() => handleStatusChange('Cancelled', { reason: cancelReasonDraft.trim() || 'No reason provided', skipCancellationDialog: true })}
-                                            disabled={savingStatus}
-                                            className="mt-2 w-full rounded-md bg-rose-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
-                                        >
-                                            {savingStatus ? 'Saving...' : 'Save Cancelled Stage'}
-                                        </button>
-                                    </div>
-                                ) : null}
-                            </div>
-                        )}
-
-                        {linkedCustomerId && (
-                            <div className={panelClass}>
-                                <h3 className="text-lg font-semibold text-gray-800 mb-4">
-                                    Associated Customer
-                                </h3>
-                                <p className="text-gray-800 mb-3">{customerName || contactName || 'Linked customer'}</p>
-                                <Link
-                                    to={`/company/customers/details/${linkedCustomerId}`}
-                                    className={actionButtonClass}
-                                >
-                                    View Customer Profile
-                                </Link>
-                            </div>
-                        )}
-
-                    </div>
-                    {renderWorkflowActions()}
                 </div>
                         {hasPublicIntakeDetails && (
                             <div className={panelClass}>
@@ -1795,6 +1749,46 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                             </div>
                         )}
 
+                <section
+                    aria-labelledby="leadPrivateNotesLabel"
+                    className="flex min-w-0 min-h-[32rem] flex-col rounded-lg border border-amber-200 bg-amber-50 p-5 shadow-sm"
+                    onBlur={(event) => {
+                        if (canEditPrivateNotes && !event.currentTarget.contains(event.relatedTarget)) savePrivateNotes();
+                    }}
+                >
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                            {privateNotesLoadError
+                                ? <h2 id="leadPrivateNotesLabel" className="text-lg font-bold text-slate-950">Company Private Notes</h2>
+                                : <label id="leadPrivateNotesLabel" htmlFor="leadPrivateNotes" className="text-lg font-bold text-slate-950">Company Private Notes</label>}
+                            <span className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-xs font-semibold text-amber-700">
+                                Company only
+                            </span>
+                        </div>
+                        {canEditPrivateNotes && (
+                            <button
+                                type="button"
+                                onClick={savePrivateNotes}
+                                disabled={savingPrivateNotes || !notesChanged}
+                                className="rounded-md border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {savingPrivateNotes ? 'Saving...' : 'Save Notes'}
+                            </button>
+                        )}
+                    </div>
+                    {privateNotesLoadError ? <p role="alert" className="text-sm text-rose-700">{privateNotesLoadError}</p> : (
+                        <>
+                            {questionsError && !savedPrivateNotes?.hasLegacyIntakeAnswers && canEditPrivateNotes && <p role="status" className="mb-3 text-sm text-amber-800">Could not load intake questions. You can still add private notes.</p>}
+                            <LeadPrivateNotesField
+                                id="leadPrivateNotes"
+                                value={privateNotesDraft}
+                                onChange={setPrivateNotesDraft}
+                                templateQuestions={savedPrivateNotes?.hasLegacyIntakeAnswers ? undefined : questions}
+                                readOnly={!canEditPrivateNotes}
+                            />
+                        </>
+                    )}
+                </section>
             </div>
             <LeadCancellationDialog
                 lead={showCancelDialog ? lead : null}

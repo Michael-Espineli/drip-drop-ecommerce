@@ -30,6 +30,21 @@ export const getRepairRequestPhotoUrl = (photo) => {
   return photo?.imageURL || photo?.url || "";
 };
 
+export function repairRequestPhotoSnapshot(photos) {
+  const byUrl = new Map();
+  for (const photo of Array.isArray(photos) ? photos : []) {
+    const url = getRepairRequestPhotoUrl(photo);
+    const imageURL = typeof url === "string" ? url.trim() : "";
+    if (!/^https:\/\//i.test(imageURL) || byUrl.has(imageURL)) continue;
+    byUrl.set(imageURL, {
+      id: typeof photo.id === "string" && photo.id ? photo.id : `request-photo-${byUrl.size + 1}`,
+      description: typeof photo.description === "string" ? photo.description : "",
+      imageURL,
+    });
+  }
+  return [...byUrl.values()];
+}
+
 export const toRepairRequestStoredImageData = ({ imageURL, description = "" }) => (
   new DripDropStoredImage({
     id: "img_" + uuidv4(),

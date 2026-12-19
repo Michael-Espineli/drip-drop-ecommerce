@@ -167,3 +167,18 @@ test('unrelated stops, malformed selections and other technicians work are rejec
   await assert.rejects(call({}, 'tech'), /another technician/);
   assert.equal(db.records.get(job).operationStatus, 'In Progress');
 });
+
+test('closeout preserves actual quantities and stops material fulfillment for an unresolved approval variance', async () => {
+  const pipe = company + '/shoppingList/pipe';
+  const review = company + '/shoppingList/approval';
+  const { db, call } = fixture({
+    [pipe]: { jobId: 'job', status: 'Purchased', quantity: '5', installedQuantity: 2, actualUsageUnit: 'ft', actualUsageRecordedAt: earlier },
+    [review]: { jobId: 'job', status: 'Purchased', quantity: '5', installedQuantity: 7, actualUsageReviewRequired: true },
+  });
+  await assert.rejects(call({ productIds: ['pipe', 'approval'] }), /Review the actual quantity/);
+  assert.equal(db.records.get(pipe).status, 'Purchased');
+  await call({ productIds: ['pipe'], finishJob: false });
+  assert.equal(db.records.get(pipe).installedQuantity, 2);
+  assert.equal(db.records.get(pipe).actualUsageUnit, 'ft');
+  assert.equal(db.records.get(pipe).status, 'Installed');
+});

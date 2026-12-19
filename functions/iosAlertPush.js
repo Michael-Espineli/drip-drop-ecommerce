@@ -1,7 +1,8 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { FieldValue, Timestamp } = require('firebase-admin/firestore');
 const { HttpsError } = require('./appErrors');
-const { active, companyActor } = require('./companyActor');
+const { createAlertAudience } = require('./alertAudience');
+const { companyAlertState, currentAlertState } = require('./alertInbox');
 
 const minute = 60 * 1000;
 const day = 24 * 60 * minute;
@@ -78,40 +79,6 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
     return { ok: true };
   }
 
-  async function canReceiveCompanyAlert(companyId, uid, alert) {
-    try {
-      const actor = await companyActor(db, { get: ref => ref.get() }, companyId, uid, {}, { allowPlatformAdmin: false });
-      return !alert.managementOnly || actor.admin;
-    } catch (error) {
-      if (error.code === 'permission-denied' || error.code === 'invalid-argument') return false;
-      throw error;
-    }
-  }
-
-  async function companyRecipients(companyId, alert) {
-    const company = db.collection('companies').doc(companyId);
-    const snapshot = await company.get();
-    if (!snapshot.exists) return [];
-
-    const candidates = new Set([id(alert.recipientUserId), id(alert.assignedToUserId)].filter(Boolean));
-    if (!candidates.size && String(alert.targetScope).trim().toLowerCase() !== 'specific') {
-      const members = await company.collection('companyUsers').get();
-      for (const member of members.docs) {
-        const data = member.data();
-        const uid = id(data.userId || data.uid || data.authUserId || member.id);
-        if (uid && active(data)) candidates.add(uid);
-      }
-      const ownerId = id(snapshot.data().ownerId);
-      if (ownerId) candidates.add(ownerId);
-    }
-
-    const recipients = [];
-    await inBatches([...candidates], async uid => {
-      if (await canReceiveCompanyAlert(companyId, uid, alert)) recipients.push(uid);
-    });
-    return recipients;
-  }
-
   async function sendToDevice(device, key, route) {
     const registration = device.data();
     const ref = deliveries.doc(digest(`${key}:${device.id}:${route.recipientUserId}`));
@@ -165,15 +132,16 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
   async function deliver(alertSnapshot) {
     const [scope, ownerId, , alertId] = alertSnapshot.ref.path.split('/');
     const alert = alertSnapshot.data();
-    // Company workflow and manual alert copies can live in a personal inbox.
-    // Validate current company access before notifying a device about a copy.
-    const linkedCompanyId = id(alert.companyId || alert.recipientCompanyId);
-    if (scope === 'users' && linkedCompanyId && id(alert.notificationGroupId) &&
-        !await canReceiveCompanyAlert(linkedCompanyId, ownerId, alert)) return;
-
-    const recipients = scope === 'users' ? [ownerId] : await companyRecipients(ownerId, alert);
+    const audience = createAlertAudience(db);
+    const recipients = scope === 'users'
+      ? (await audience.forPersonal(ownerId, alert) ? [ownerId] : [])
+      : await audience.recipients(ownerId, alert);
     const key = notificationKey(alertSnapshot.ref, alert);
     await inBatches(recipients, async recipientUserId => {
+      if (scope === 'companies') {
+        const state = currentAlertState(alert, (await companyAlertState(db, ownerId, recipientUserId).doc(alertId).get()).data());
+        if (state && !allowsPush(state)) return;
+      }
       const registrations = await devices.where('userId', '==', recipientUserId).get();
       await inBatches(registrations.docs, device => sendToDevice(device, key, { scope, ownerId, alertId, recipientUserId }));
     });

@@ -106,7 +106,7 @@ const purchaseReadyShoppingStatusValues = [
     "Approved",
 ];
 
-const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) => {
+const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed, loadCompanyOverview = true }) => {
     const auth = getAuth();
     const { role, recentlySelectedCompany, user, dataBaseUser, companyUserAccess, companyRoleLoading, companyRoleLoaded, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
     const { pathname } = useLocation();
@@ -117,11 +117,11 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
     const [draftServiceAgreementCount, setDraftServiceAgreementCount] = useState(0);
     const [unfinishedStopsBadge, setUnfinishedStopsBadge] = useState(null);
     const userId = user?.uid;
-    const canCountDraftServiceAgreements = role === 'Company' && companyRoleLoaded &&
+    const canCountDraftServiceAgreements = loadCompanyOverview && role === 'Company' && companyRoleLoaded &&
         canShowCompanyNavigationItem(serviceAgreementsNavItem, {
             companyRoleLoaded, companyRoleLoading, hasCompanyPermission, featureFlagsLoaded, isFeatureEnabled,
         });
-    const canCountUnfinishedStops = role === 'Company' && companyRoleLoaded && !companyRoleLoading &&
+    const canCountUnfinishedStops = loadCompanyOverview && role === 'Company' && companyRoleLoaded && !companyRoleLoading &&
         unfinishedStopsPermissions.some(hasCompanyPermission);
     // Refresh after service stop navigation so returning from a stop picks up changes.
     const serviceStopPage = normalizedPathname.startsWith(SERVICE_STOPS_PATH.toLowerCase()) ? normalizedPathname : '';
@@ -222,7 +222,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
     }, [recentlySelectedCompany, userId, canCountDraftServiceAgreements]);
 
     useEffect(() => {
-        if (!recentlySelectedCompany || !user || !companyRoleLoaded || companyRoleLoading) {
+        if (!loadCompanyOverview || !recentlySelectedCompany || !user || !companyRoleLoaded || companyRoleLoading) {
             setCounts({ leads: 0, messages: 0, shopping: 0, legacyShopping: 0, repairRequests: 0, repairRequestSources: {}, partApprovals: 0, todoItems: 0, finishedJobs: 0, actionableJobs: 0, offeredWork: 0, equipmentMaintenance: 0 });
             return;
         }
@@ -484,7 +484,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed }) =
             unsubscribeMessages();
             unsubscribeTodos();
         };
-    }, [recentlySelectedCompany, user, dataBaseUser, companyRoleLoaded, companyRoleLoading, companyUserAccess, featureFlagsLoaded, isFeatureEnabled, hasCompanyPermission]);
+    }, [loadCompanyOverview, recentlySelectedCompany, user, dataBaseUser, companyRoleLoaded, companyRoleLoading, companyUserAccess, featureFlagsLoaded, isFeatureEnabled, hasCompanyPermission]);
 
     useEffect(() => {
         if (!recentlySelectedCompany || !userId || !canCountUnfinishedStops) {

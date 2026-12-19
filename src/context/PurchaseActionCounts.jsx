@@ -15,11 +15,11 @@ const PurchaseActionCounts = createContext({
 
 export const usePurchaseActionCounts = () => useContext(PurchaseActionCounts);
 
-export function PurchaseActionCountsProvider({ children }) {
+export function PurchaseActionCountsProvider({ children, loadCompanyOverview = true }) {
   const { role, recentlySelectedCompany, user, emailWorkflowFlags } = useContext(Context);
   const { can } = useCompanyPermissions();
   const uid = user?.uid;
-  const companyId = role === "Company" && uid && can("100") ? recentlySelectedCompany : "";
+  const companyId = loadCompanyOverview && role === "Company" && uid && can("100") ? recentlySelectedCompany : "";
   const receiptCompanyId = emailWorkflowFlags?.alphaReceipts === true ? companyId : "";
   const [receiptSnapshot, setReceiptSnapshot] = useState(null);
   const [purchaseSnapshot, setPurchaseSnapshot] = useState(null);

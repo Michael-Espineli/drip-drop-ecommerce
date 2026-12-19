@@ -54,6 +54,7 @@ import {
   todoIsMine,
   todoIsOpen,
   todoNeedsAttention,
+  todoRelatedRecordPath,
   todoUserIdSet,
 } from "../../../utils/models/TodoItem";
 
@@ -528,6 +529,7 @@ const TodoList = () => {
     visibleTodoItems.find((todo) => todo.id === selectedTodoId) || null
   ), [selectedTodoId, visibleTodoItems]);
   const canEditAssignment = Boolean(selectedTodo?.boardShared || todoAssignedByUser(selectedTodo || {}, user?.uid));
+  const linkedRecordPath = todoRelatedRecordPath(selectedTodo || {});
   const detailsModalOpen = Boolean(selectedTodo && editForm);
 
   const linkedTodoId = searchParams.get("todoId");
@@ -1631,9 +1633,13 @@ const TodoList = () => {
                         <div>Created by {selectedTodo.createdByName || "Company user"}</div>
                         <div>Created {formatShortDateTime(selectedTodo.createdAt)}</div>
                         <div>Updated {formatShortDateTime(selectedTodo.updatedAt)}</div>
-                      {selectedTodo.relatedEntity?.type && selectedTodo.relatedEntity?.id && (
-                        <div>{selectedTodo.relatedEntity.type}: {displayReferenceValue(selectedTodo.relatedEntity.label || "Open record", "Open record")}</div>
-                      )}
+                        {linkedRecordPath ? (
+                          <Link className="text-blue-700 hover:underline" to={linkedRecordPath}>
+                            Open {selectedTodo.relatedEntity.type}
+                          </Link>
+                        ) : selectedTodo.relatedEntity?.type && selectedTodo.relatedEntity?.id && (
+                          <div>{selectedTodo.relatedEntity.type}: {displayReferenceValue(selectedTodo.relatedEntity.label || "Open record", "Open record")}</div>
+                        )}
                     </div>
 
                     <form onSubmit={saveTodoEdit} className="space-y-4">

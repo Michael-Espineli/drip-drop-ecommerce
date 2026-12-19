@@ -11,8 +11,8 @@ import LeadSettings from './LeadSettings';
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext({}) }));
 jest.mock('../../../utils/config', () => ({ db: {}, functions: {} }));
 jest.mock('../../components/AddressAutocomplete', () => () => null);
-jest.mock('./LeadFollowUp', () => () => null);
-jest.mock('./LeadCustomerLink', () => () => null);
+jest.mock('./LeadFollowUp', () => () => <h3>Sales Follow-up</h3>);
+jest.mock('./LeadCustomerLink', () => () => <h3>Existing Customer</h3>);
 jest.mock('./LeadCancellationDialog', () => () => null);
 jest.mock('../sales/components/ServiceAgreementSendDialog', () => () => null);
 jest.mock('firebase/firestore', () => {
@@ -160,6 +160,23 @@ test('adds the template to an existing lead without replacing legacy notes or sa
     expect(payload).toHaveProperty('notes', answeredNotes);
     expect(payload).not.toHaveProperty('intakeAnswers');
     expect(payload).not.toHaveProperty('salesFollowUp');
+});
+
+test('lead detail puts workflow controls first and private notes after intake details', async () => {
+    documents[requestPath] = { ...lead, publicLeadIntake: { serviceType: 'Pool cleaning' } };
+    open('/company/leads/existing', ['610', '612', '614', '10']);
+    const notes = await screen.findByRole('region', { name: 'Company Private Notes' });
+    const sections = [
+        ...['Existing Customer', 'Sales Follow-up', 'Lead Stage', 'Linked Work'].map(name =>
+            screen.getByRole('heading', { name })
+        ),
+        screen.getByLabelText('Shared Description'),
+        screen.getByRole('heading', { name: 'Public Intake Details' }),
+        notes,
+    ];
+    sections.slice(1).forEach((section, index) => {
+        expect(sections[index].compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
 });
 
 test('legacy answers and notes appear in the same box for read-only staff', async () => {

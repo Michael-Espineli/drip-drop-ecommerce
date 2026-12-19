@@ -236,6 +236,29 @@ function validateDraft(input, { creditDocument = false, requiresReturns = false 
   return { number, date: new Date(date + 'T12:00:00Z'), subtotal, tax, total, lines, notes: clean(input.notes, 2000) };
 }
 
+function reviewIgnoredLines(input, sourceLines) {
+  if (input.ignoredLines === undefined) return [];
+  if (!Array.isArray(input.ignoredLines) || input.ignoredLines.length + (input.lines?.length || 0) > 120) {
+    fail('invalid-argument', 'Review no more than 120 line items at a time.');
+  }
+  const excluded = new Set();
+  const activeIndexes = new Set(Array.isArray(input.lines) ? input.lines.map(line => line?.sourceLineIndex) : []);
+  return input.ignoredLines.map(line => {
+    const index = line?.sourceLineIndex;
+    if (index !== undefined && index !== null) {
+      if (!Number.isInteger(index) || index < 0 || !sourceLines[index] || excluded.has(index) || activeIndexes.has(index)) {
+        fail('invalid-argument', 'Review the ignored lines before saving. A source line may only be included or ignored once.');
+      }
+      excluded.add(index);
+      const source = sourceLines[index];
+      return { sourceLineIndex: index, sku: clean(source.sku, 100), name: clean(source.name, 240),
+        quantity: clean(source.quantity, 30), amountCents: source.amountCents ?? null };
+    }
+    return { sourceLineIndex: null, sku: clean(line?.sku, 100), name: clean(line?.name, 240),
+      quantity: clean(line?.quantity, 30), amountCents: cents(line?.amount) };
+  });
+}
+
 function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, mailRef, isEnabled }) {
   return async (request) => {
     const input = request.data || {};
@@ -415,7 +438,15 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
       if (data.receiptId) return { receiptId: data.receiptId };
       if (data.status === 'ignored') fail('failed-precondition', 'Restore this receipt to reconciliation before saving it.');
       const creditDocument = data.draft.creditDocument === true || input.draft?.creditDocument === true;
-      const draft = validateDraft(input.draft, { creditDocument, requiresReturns: alphaNeedsCreditReview(data.draft) });
+      const ignoredLines = reviewIgnoredLines(input.draft || {}, data.draft.lines);
+      const ignoredIndexes = new Set(ignoredLines.map(line => line.sourceLineIndex));
+      const originalReturns = data.draft.lines.map((line, index) => ({ line, index }))
+        .filter(({ line }) => Number(line.quantity) < 0 || line.priceCents < 0 || line.amountCents < 0);
+      const ignoredAllSourceReturns = !creditDocument && originalReturns.length > 0
+        && originalReturns.every(({ index }) => ignoredIndexes.has(index));
+      const draft = validateDraft(input.draft, {
+        creditDocument, requiresReturns: alphaNeedsCreditReview(data.draft) && !ignoredAllSourceReturns,
+      });
       const hasReturns = draft.lines.some(line => line.returnPurchaseId);
       if (hasReturns && !mayManageAliases) fail('permission-denied', 'Purchase update permission is required to save returns.');
       const vendor = options.vendors.find((entry) => entry.id === input.vendorId);
@@ -503,6 +534,7 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
         source: 'alphaWaterEmailImport', rawVendorName: 'Alpha Water Systems, Inc.',
         emailReceiptSourceId: id, emailTechnicianAliasKey: aliasUsed,
         ...(hasReturns && { hasReturns, creditDocument }),
+        ...(ignoredLines.length && { ignoredEmailReceiptLines: ignoredLines }),
       });
       tx.set(invoiceKey, { receiptId });
       tx.update(source.ref, { status: 'saved', reviewQueue: false, receiptId, savedBy: actor.uid, savedAt: FieldValue.serverTimestamp() });

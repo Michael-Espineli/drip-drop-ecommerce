@@ -21,7 +21,7 @@ import {
     ClipboardDocumentListIcon,
     UserIcon,
 } from '@heroicons/react/24/outline';
-import { format } from 'date-fns';
+import { endOfDay, format, startOfDay, subDays } from 'date-fns';
 import { displayRepairRequestStatus } from '../../utils/models/RepairRequest';
 import { salesCollectionNames } from '../../utils/models/Sales';
 import { CUSTOMER_VISIBLE_AGREEMENT_STATUSES, isCustomerVisibleAgreement } from '../../utils/sales/customerAgreementVisibility';
@@ -89,6 +89,7 @@ const MyPool = () => {
     const { user } = useContext(Context);
     const [serviceLocations, setServiceLocations] = useState([]);
     const [selectedLocation, setSelectedLocation] = useState('all');
+    const [historyRange, setHistoryRange] = useState('last30Days');
 
     const [allData, setAllData] = useState({
         bodiesOfWater: [],
@@ -418,6 +419,8 @@ const MyPool = () => {
                                 stopDataRecords={displayData.stopData}
                                 bodiesOfWater={allData.bodiesOfWater}
                                 serviceLocations={serviceLocations}
+                                historyRange={historyRange}
+                                onHistoryRangeChange={setHistoryRange}
                                 unavailable={unavailableSections.includes('serviceStops') || unavailableSections.includes('stopData')}
                             />
                         </div>
@@ -745,8 +748,25 @@ const taskIsComplete = (task = {}) => {
     return ['finished', 'complete', 'completed', 'done'].includes(status) || task.completed === true || task.isComplete === true;
 };
 
-const ServiceHistoryWidget = ({ serviceStops, stopDataRecords, bodiesOfWater, serviceLocations, unavailable }) => {
-    const [showAllHistory, setShowAllHistory] = useState(false);
+const ServiceHistoryWidget = ({ serviceStops, stopDataRecords, bodiesOfWater, serviceLocations, historyRange, onHistoryRangeChange, unavailable }) => {
+    const [showAllStops, setShowAllStops] = useState(false);
+
+    const { historyStops, historyStopData } = useMemo(() => {
+        if (historyRange === 'all') return { historyStops: serviceStops, historyStopData: stopDataRecords };
+
+        const today = new Date();
+        const start = startOfDay(subDays(today, 29)).getTime();
+        const end = endOfDay(today).getTime();
+        const inRange = (value) => {
+            const timestamp = dateMillis(value);
+            return timestamp >= start && timestamp <= end;
+        };
+
+        return {
+            historyStops: serviceStops.filter(stop => inRange(getStopDateValue(stop))),
+            historyStopData: stopDataRecords.filter(record => inRange(getStopDataDateValue(record))),
+        };
+    }, [historyRange, serviceStops, stopDataRecords]);
 
     const bodyNameById = useMemo(() => new Map(
         bodiesOfWater.map(body => [body.id, body.name || body.type || 'Body of water'])
@@ -769,24 +789,24 @@ const ServiceHistoryWidget = ({ serviceStops, stopDataRecords, bodiesOfWater, se
     }, [stopDataRecords]);
 
     const stats = useMemo(() => {
-        const readingsCount = stopDataRecords.reduce((total, record) => total + arrayValue(record.readings).length, 0);
-        const dosagesCount = stopDataRecords.reduce((total, record) => total + arrayValue(record.dosages).length, 0);
-        const completedCount = serviceStops.filter(stop => (
+        const readingsCount = historyStopData.reduce((total, record) => total + arrayValue(record.readings).length, 0);
+        const dosagesCount = historyStopData.reduce((total, record) => total + arrayValue(record.dosages).length, 0);
+        const completedCount = historyStops.filter(stop => (
             ['finished', 'complete', 'completed', 'done'].includes(normalizedStatus(stop.operationStatus || stop.status))
         )).length;
-        const latestStop = serviceStops[0];
+        const latestStop = historyStops[0];
 
         return {
-            totalStops: serviceStops.length,
+            totalStops: historyStops.length,
             completedCount,
             readingsCount,
             dosagesCount,
             latestLabel: latestStop ? formatDate(getStopDateValue(latestStop)) : 'None',
         };
-    }, [serviceStops, stopDataRecords]);
+    }, [historyStops, historyStopData]);
 
-    const visibleStops = showAllHistory ? serviceStops : serviceStops.slice(0, 6);
-    const hiddenCount = Math.max(serviceStops.length - visibleStops.length, 0);
+    const visibleStops = showAllStops ? historyStops : historyStops.slice(0, 6);
+    const hiddenCount = historyStops.length - visibleStops.length;
 
     const getStopDataRecords = (stop) => {
         const seen = new Set();
@@ -801,18 +821,32 @@ const ServiceHistoryWidget = ({ serviceStops, stopDataRecords, bodiesOfWater, se
     if (unavailable) return <Widget title="Service History" icon={ClipboardDocumentListIcon}><p className="text-sm text-gray-600">Service history is temporarily unavailable.</p></Widget>;
 
     return (
-        <section className="bg-white rounded-lg shadow-md overflow-hidden">
+        <section aria-labelledby="service-history-title" className="bg-white rounded-lg shadow-md overflow-hidden">
             <div className="flex flex-col gap-3 border-b border-gray-100 p-4 md:flex-row md:items-center md:justify-between">
                 <div className="flex items-center gap-3">
                     <ClipboardDocumentListIcon className="h-6 w-6 text-gray-600" />
                     <div>
-                        <h2 className="text-xl font-bold text-gray-800">Service History</h2>
+                        <h2 id="service-history-title" className="text-xl font-bold text-gray-800">Service History</h2>
                         <p className="text-sm text-gray-500">Completed stops, technician notes, readings, dosages, and tasks.</p>
                     </div>
                 </div>
-                <span className="rounded-full border border-blue-100 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-                    {stats.totalStops} stop{stats.totalStops === 1 ? '' : 's'}
-                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                    <select
+                        aria-label="Service history date range"
+                        value={historyRange}
+                        onChange={(event) => {
+                            onHistoryRangeChange(event.target.value);
+                            setShowAllStops(false);
+                        }}
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700"
+                    >
+                        <option value="last30Days">Last 30 days</option>
+                        <option value="all">All time</option>
+                    </select>
+                    <span className="rounded-full border border-blue-100 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
+                        {stats.totalStops} stop{stats.totalStops === 1 ? '' : 's'}
+                    </span>
+                </div>
             </div>
 
             <div className="grid gap-3 border-b border-gray-100 bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -822,7 +856,7 @@ const ServiceHistoryWidget = ({ serviceStops, stopDataRecords, bodiesOfWater, se
                 <HistoryStat icon={DocumentTextIcon} label="Dosages" value={stats.dosagesCount} />
             </div>
 
-            {serviceStops.length > 0 ? (
+            {historyStops.length > 0 ? (
                 <>
                     <div className="divide-y divide-gray-100">
                         {visibleStops.map(stop => (
@@ -839,21 +873,21 @@ const ServiceHistoryWidget = ({ serviceStops, stopDataRecords, bodiesOfWater, se
                         <div className="border-t border-gray-100 bg-gray-50 p-4 text-center">
                             <button
                                 type="button"
-                                onClick={() => setShowAllHistory(true)}
+                                onClick={() => setShowAllStops(true)}
                                 className="inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
                             >
                                 Show {hiddenCount} more stop{hiddenCount === 1 ? '' : 's'}
                             </button>
                         </div>
                     )}
-                    {showAllHistory && serviceStops.length > 6 && (
+                    {showAllStops && historyStops.length > 6 && (
                         <div className="border-t border-gray-100 bg-gray-50 p-4 text-center">
                             <button
                                 type="button"
-                                onClick={() => setShowAllHistory(false)}
+                                onClick={() => setShowAllStops(false)}
                                 className="inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
                             >
-                                Show Recent Stops
+                                Show fewer stops
                             </button>
                         </div>
                     )}
@@ -861,8 +895,12 @@ const ServiceHistoryWidget = ({ serviceStops, stopDataRecords, bodiesOfWater, se
             ) : (
                 <div className="p-8 text-center">
                     <ClipboardDocumentListIcon className="mx-auto h-10 w-10 text-gray-300" />
-                    <p className="mt-3 font-semibold text-gray-800">No service history yet.</p>
-                    <p className="mt-1 text-sm text-gray-500">Completed service stops from connected companies will appear here.</p>
+                    <p className="mt-3 font-semibold text-gray-800">
+                        {serviceStops.length ? 'No completed stops in the last 30 days.' : 'No service history yet.'}
+                    </p>
+                    {!serviceStops.length && (
+                        <p className="mt-1 text-sm text-gray-500">Completed service stops from connected companies will appear here.</p>
+                    )}
                 </div>
             )}
         </section>

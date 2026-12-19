@@ -117,6 +117,61 @@ test("an already-saved invoice also returns to receipt reconciliation", async ()
   await waitFor(() => expect(screen.getByText("No emailed receipts to review.")).toBeInTheDocument());
 });
 
+test("explains a totals mismatch after removing a line and saves after recalculating", async () => {
+  emailReceiptRequest.mockImplementation(async (_, action) => ({
+    detail: { ...detail, lines: [...detail.lines, { name: "Extra part", quantity: "1", price: "2.00", amount: "2.00" }], subtotal: "10.00", total: "11.00" },
+    save: { receiptId: "saved-receipt" },
+    list: { drafts: [], cursor: "" },
+  }[action]));
+  openReview("/company/receipts/review/draft-1");
+  const save = await screen.findByRole("button", { name: "Save Receipt" });
+  fireEvent.click(screen.getByRole("button", { name: "Remove line 2" }));
+  expect(save).toBeDisabled();
+  expect(screen.getByText(/The line amounts and document totals differ/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Recalculate totals from lines" }));
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await screen.findByText("No emailed receipts to review.");
+  expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "save", expect.objectContaining({ draft: expect.objectContaining({ subtotal: "8.00", total: "9.00" }) }));
+});
+
+test("shows a save rejection beside the receipt controls", async () => {
+  emailReceiptRequest.mockImplementation(async (_, action) => {
+    if (action === "save") throw Object.assign(new Error("The return quantity exceeds the quantity remaining on the original purchase."), { code: "functions/failed-precondition" });
+    return detail;
+  });
+  openReview("/company/receipts/review/draft-1");
+  fireEvent.click(await screen.findByRole("button", { name: "Save Receipt" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The return quantity exceeds the quantity remaining on the original purchase.");
+  expect(screen.getByRole("button", { name: "Save Receipt" })).toBeEnabled();
+});
+
+test("restores an ignored return or saves the remaining lines without creating that return", async () => {
+  emailReceiptRequest.mockImplementation(async (_, action) => ({
+    detail: { ...detail, creditReview: true, mayReturn: true, subtotal: "6.00", total: "7.00",
+      lines: [...detail.lines, { name: "Returned part", sku: "PART-1", quantity: "-1", price: "2.00", amount: "-2.00" }] },
+    save: { receiptId: "saved-receipt" }, list: { drafts: [], cursor: "" }, returnCandidates: { candidates: [] },
+  }[action]));
+  openReview("/company/receipts/review/draft-1");
+  const save = await screen.findByRole("button", { name: "Save Receipt" });
+  expect(screen.getByText("Select the original purchase for return line 2.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Ignore line 2" }));
+  expect(screen.getByLabelText("Name for line 2")).toBeDisabled();
+  expect(screen.queryByText("Select the original purchase for return line 2.")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Restore line 2" }));
+  expect(screen.getByLabelText("Name for line 2")).toBeEnabled();
+  expect(save).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Ignore line 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Recalculate totals from lines" }));
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await screen.findByText("No emailed receipts to review.");
+  expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "save", expect.objectContaining({ draft: expect.objectContaining({
+    total: "9.00", lines: [expect.objectContaining({ sourceLineIndex: 0 })],
+    ignoredLines: [expect.objectContaining({ sourceLineIndex: 1, sku: "PART-1" })],
+  }) }));
+});
+
 test("links a credit memo line to the original purchase and submits only the returned quantity", async () => {
   emailReceiptRequest.mockImplementation(async (_, action) => ({
     detail: { ...detail, number: "CM5768", creditReview: true, creditDocument: true, mayReturn: true,
@@ -130,8 +185,15 @@ test("links a credit memo line to the original purchase and submits only the ret
   openReview("/company/receipts/review/draft-1");
   const save = await screen.findByRole("button", { name: "Save Credit Memo" });
   expect(save).toBeDisabled();
+  expect(screen.getByText("Select the original purchase for return line 1.")).toBeInTheDocument();
   expect(screen.getByLabelText("Quantity for line 1")).toHaveValue("2");
   expect(screen.queryByRole("combobox", { name: "Search vendor items for line 1" })).not.toBeInTheDocument();
+  await screen.findByRole("option", { name: /INV123.*5 available/ });
+  const invoicePicker = screen.getByRole("combobox", { name: "Original invoice for line 1" });
+  fireEvent.change(invoicePicker, { target: { value: "INV12" } });
+  fireEvent.click(await screen.findByRole("option", { name: "INV123", exact: true }));
+  expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "returnCandidates", expect.objectContaining({ invoicePrefix: "INV12" }));
+  await waitFor(() => expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "returnCandidates", expect.objectContaining({ invoice: "INV123" })));
   await screen.findByRole("option", { name: /INV123.*5 available/ });
   fireEvent.change(screen.getByRole("combobox", { name: "Original purchase for line 1" }), { target: { value: "original" } });
   fireEvent.click(save);

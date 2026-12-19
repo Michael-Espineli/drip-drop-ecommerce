@@ -1,3 +1,4 @@
+import useAlertInbox from '../../hooks/useAlertInbox';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   FaComments, FaExclamationTriangle, FaExternalLinkAlt, FaFlag, FaTools, FaUsers,
@@ -235,8 +236,9 @@ function Revenue({ revenue }) {
 }
 
 function CompanyAlerts({ companyId, companyName }) {
-  const alertsQuery = useMemo(() => companyId ? query(collection(db, 'companies', companyId, 'alerts'), limit(4)) : null, [companyId]);
-  const alerts = useDashboardSnapshot(alertsQuery);
+  const { alerts, loading, error } = useAlertInbox({
+    enabled: Boolean(companyId), companyId, platformPreview: true,
+  });
 
   return (
     <section className={`${panel} mt-6 p-4`}>
@@ -245,17 +247,17 @@ function CompanyAlerts({ companyId, companyName }) {
         {companyId && <Link to="/company/alerts" className="text-sm font-semibold text-slate-300 hover:text-slate-100">View All</Link>}
       </div>
       <div className="mt-3 space-y-2">
-        {alerts.value?.map((alert) => (
+        {alerts.map((alert) => (
           <Link key={alert.id} to="/company/alerts" className="block rounded-md border border-slate-800/60 bg-slate-900/40 px-3 py-2 hover:bg-slate-900/60">
             <p className="font-semibold text-[#efb12f]">{alert.name || alert.title}</p>
             {alert.description && <p className="mt-1 text-sm text-slate-300">{alert.description}</p>}
           </Link>
         ))}
-        {!alerts.value?.length && (
+        {!alerts.length && (
           <p className="text-sm text-slate-400">
             {(!companyId && 'No company selected.')
-              || (alerts.unavailable && 'Company alerts are unavailable.')
-              || (alerts.value ? 'No alerts found.' : 'Loading company alerts…')}
+              || (error && 'Company alerts are unavailable.')
+              || (loading ? 'Loading company alerts…' : 'No alerts found.')}
           </p>
         )}
       </div>

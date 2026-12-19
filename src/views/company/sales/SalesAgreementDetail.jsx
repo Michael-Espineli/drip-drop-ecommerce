@@ -1,4 +1,5 @@
 import ServiceOnboardingPanel from './components/ServiceOnboardingPanel';
+import PredictedRouteAssignment from './components/PredictedRouteAssignment';
 import { ChemicalBillingLink } from './components/BillingReviewLinks';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { capJobDiscountCents } from '../../../utils/jobTemplateDiscount';
@@ -1691,6 +1692,8 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
     [agreement]
   );
   const agreementIsJobEstimate = detailMode === 'estimate' || isJobEstimateAgreement(agreement || {});
+  const managedJobBillingPath = agreement?.managedJobEstimate && agreement.jobId
+    ? `/company/jobs/detail/${encodeURIComponent(agreement.jobId)}/billing` : '';
   const emailSettingsUserId = user?.uid;
   const emailSettingsCompanyId = !agreementIsJobEstimate && emailSettingsUserId && canSendServiceAgreements && !companyMismatch
     ? agreement?.companyId
@@ -1907,6 +1910,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
   ];
   const canSend = Boolean(
     agreement &&
+    !managedJobBillingPath &&
     user &&
     canSendServiceAgreements &&
     !companyMismatch &&
@@ -2020,6 +2024,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
 
   const canMarkAccepted = Boolean(
     agreement &&
+    !managedJobBillingPath &&
     user &&
     !companyMismatch &&
     !markingAccepted &&
@@ -3037,7 +3042,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                 <h1 className="text-3xl font-bold text-slate-950">
                   {agreement?.title || documentLabel}
                 </h1>
-                <FeatureInfoButton title="How Sending Works" align="left">
+                {!managedJobBillingPath && <FeatureInfoButton title="How Sending Works" align="left">
                   {agreementIsJobEstimate ? (
                     <>
                       <p>
@@ -3061,10 +3066,10 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                       </p>
                     </>
                   )}
-                </FeatureInfoButton>
+                </FeatureInfoButton>}
               </div>
               <p className="mt-2 max-w-3xl text-sm text-slate-600">
-                {agreementIsJobEstimate
+                {managedJobBillingPath ? 'Use Job Billing to send the estimate for customer approval and review invoicing.' : agreementIsJobEstimate
                   ? 'Review the customer estimate, plan options, and selected/default plan before sending or accepting.'
                   : 'Review the snapshot before emailing the customer.'}
               </p>
@@ -3072,6 +3077,10 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
 
             <div className="flex flex-col gap-3 lg:items-end">
               <div className="flex flex-wrap gap-2 lg:justify-end">
+                {managedJobBillingPath && !companyMismatch && <Link to={managedJobBillingPath}
+                  className="inline-flex items-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-blue-700">
+                  Open Job Billing
+                </Link>}
                 {!agreementIsJobEstimate && !companyMismatch && <ChemicalBillingLink />}
                 <ShareItemButton
                   type="serviceAgreement"
@@ -3126,7 +3135,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                     {creatingRenewal ? 'Creating...' : 'Offer New Agreement'}
                   </button>
                 )}
-                {(canUseCompanyEmail || companyEmailStatus === 'checking') && (
+                {!managedJobBillingPath && (canUseCompanyEmail || companyEmailStatus === 'checking') && (
                   <span className="inline-flex" title={sendEmailButtonTitle}>
                     <button
                       type="button"
@@ -3139,7 +3148,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                     </button>
                   </span>
                 )}
-                <button
+                {!managedJobBillingPath && <button
                   type="button"
                   onClick={openAcceptanceModal}
                   disabled={!canMarkAccepted}
@@ -3147,7 +3156,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                 >
                   <FaUserCheck className="text-xs" />
                   Mark Accepted
-                </button>
+                </button>}
                 {isRecurringAgreement && !hasRecurringRouteSetup && (
                   <Link
                     to={recurringSetupUrl}
@@ -3165,7 +3174,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                     Schedule Route
                   </Link>
                 )}
-                <button
+                {!managedJobBillingPath && <button
                   type="button"
                   onClick={openEditor}
                   disabled={!agreement || companyMismatch || savingEdit || !canEditServiceAgreements}
@@ -3174,7 +3183,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                 >
                   <FaEdit className="text-xs" />
                   Edit
-                </button>
+                </button>}
               </div>
 
               {isFeatureEnabled?.('feature_flag_022') && !companyMismatch && can('404') && isAccepted && (
@@ -3476,6 +3485,16 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                     </div>
                   </dl>
 
+                  <PredictedRouteAssignment
+                    agreement={agreement}
+                    canManage={!companyMismatch && !hasRecurringRouteSetup && !serviceOnHold &&
+                      can(UPDATE_SERVICE_AGREEMENTS_PERMISSION_ID) && can('242') && (can('234') || can('244')) &&
+                      ['draft', 'sent', 'revised', 'accepted'].includes(normalizeStatus(agreement.status)) &&
+                      new Set([agreement.serviceLocationId, ...(agreement.serviceLocationIds || [])].filter(Boolean)).size === 1 &&
+                      ['weekly', 'biweekly', 'everyotherweek'].includes(normalizeStatus(agreement.serviceCadence)) &&
+                      Number(agreement.serviceCadenceCount || 1) === 1}
+                  />
+
                   {!isAccepted && !hasRecurringRouteSetup && (
                     <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                       Accept the recurring service agreement before scheduling its route.
@@ -3681,11 +3700,12 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                   </dl>
                 ) : (
                   <p className="mt-4 text-sm text-slate-500">
-                    Mark accepted when the homeowner approves outside the portal, or after the customer portal records acceptance directly.
+                    {managedJobBillingPath ? 'The homeowner can approve this estimate from their review link.'
+                      : 'Mark accepted when the homeowner approves outside the portal, or after the customer portal records acceptance directly.'}
                   </p>
                 )}
 
-                <button
+                {!managedJobBillingPath && <button
                   type="button"
                   onClick={openAcceptanceModal}
                   disabled={!canMarkAccepted}
@@ -3693,7 +3713,7 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
                 >
                   <FaUserCheck className="text-xs" />
                   Mark Accepted
-                </button>
+                </button>}
               </section>
 
               <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">

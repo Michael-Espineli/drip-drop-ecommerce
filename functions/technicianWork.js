@@ -6,7 +6,18 @@ exports.ensureOwnTechnicianRoute=onCall({timeoutSeconds:120},require('./ownTechn
 const work=require('./technicianWorkWorkflow').createTechnicianWorkWorkflow(db);
 const execution=require('./technicianExecution').createTechnicianExecution(db);
 const routeWork=require('./routeWork').createRouteWork(db);
-exports.manageRouteWork=onCall({timeoutSeconds:120},request=>routeWork.command(request));
+exports.manageRouteWork = onCall({ timeoutSeconds: 120 }, async request => {
+  const result = await routeWork.command(request);
+  const stopId = result.reopenedStopId || result.originalStopId;
+  if (!stopId) return result;
+  try {
+    const payroll = await agreedPayroll.reconcileStop(result.companyId, stopId);
+    return { ...result, payroll };
+  } catch (error) {
+    console.error('Visit change saved; stop payroll trigger will retry reconciliation.', error.message);
+    return { ...result, payrollPending: true };
+  }
+});
 exports.manageTechnicianWork=onCall({timeoutSeconds:120},request=>work.command(request));
 exports.scheduleTechnicianWork=onCall({timeoutSeconds:120},request=>execution.schedule(request));
 const {onDocumentWritten}=require('firebase-functions/v2/firestore');

@@ -2,13 +2,13 @@ import { displayReferenceValue } from '../../utils/displayReferences';
 import { jobStatusClass } from '../../utils/statusPresentation';
 import WorkspaceSectionHeader from '../../components/workspace/WorkspaceSectionHeader';
 import WorkspaceHeader from '../../components/workspace/WorkspaceHeader';
+import useAlertInbox from '../../hooks/useAlertInbox';
 import useCompanyRepairRequests from '../../hooks/useCompanyRepairRequests';
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
     collection,
     getDocs,
-    onSnapshot,
     orderBy,
     query,
     where,
@@ -65,7 +65,6 @@ import {
     alertIsUnread,
     alertNeedsAttention,
     compareAlertsFresh,
-    normalizeAlertNotification,
 } from '../../utils/models/AlertNotification';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
@@ -1426,7 +1425,6 @@ const Dashboard = () => {
     const [serviceStops, setServiceStops] = useState([]);
     const [equipmentList, setEquipmentList] = useState([]);
     const [visibleTodoItems, setTodoItems] = useState([]);
-    const [alertNotifications, setAlertNotifications] = useState([]);
 
     const todoListEnabled = featureFlagsLoaded && isFeatureEnabled(TODO_LIST_FEATURE_FLAG_ID) && hasCompanyPermission?.(TODO_LIST_PERMISSION_ID);
     const alertsEnabled = featureFlagsLoaded && isFeatureEnabled(ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID);
@@ -1555,33 +1553,10 @@ const Dashboard = () => {
         });
     }, [companyUserAccess?.companyUserDocId, companyUserAccess?.companyUserId, recentlySelectedCompany, todoListEnabled, user?.uid]);
 
-    useEffect(() => {
-        if (!recentlySelectedCompany || !featureFlagsLoaded) {
-            setAlertNotifications([]);
-            return undefined;
-        }
-
-        const unsubscribers = [];
-
-        if (alertsEnabled) {
-            unsubscribers.push(onSnapshot(
-                collection(db, "companies", recentlySelectedCompany, "alerts"),
-                (snapshot) => {
-                    setAlertNotifications(snapshot.docs.map(normalizeAlertNotification));
-                },
-                (error) => {
-                    console.error("Error loading dashboard alerts:", error);
-                    setAlertNotifications([]);
-                }
-            ));
-        } else {
-            setAlertNotifications([]);
-        }
-
-        return () => {
-            unsubscribers.forEach((unsubscribe) => unsubscribe());
-        };
-    }, [alertsEnabled, featureFlagsLoaded, recentlySelectedCompany]);
+    const { alerts: alertNotifications } = useAlertInbox({
+        enabled: Boolean(recentlySelectedCompany && featureFlagsLoaded && alertsEnabled),
+        companyId: recentlySelectedCompany,
+    });
 
     const customers = useMemo(() => allCustomers.filter((customer) => customer.active === true), [allCustomers]);
     const customersById = useMemo(() => new Map(customers.map((customer) => [customer.id, customer])), [customers]);

@@ -362,6 +362,8 @@ test("interrupted range approval closes progress, retains completed updates, and
 });
 
 const backfillCompany = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
+const backfillUser = { uid: "owner", email: "michaelespineli@murdockpoolservice.com", emailVerified: true };
+const openBackfillPayroll = () => openPayroll({ recentlySelectedCompany: backfillCompany, user: backfillUser });
 const payableStop = {
   stopId: "one", title: "Pool visit", serviceDate: "2026-11-05", technicianName: "Alex", customerName: "Oak house",
   version: "preview-version", blockedReason: "", selectedTaskIds: [],
@@ -370,6 +372,17 @@ const payableStop = {
 };
 const recorded = { ...payableStop, finishedTaskCount: 1, status: "recorded", errorMessages: [],
   pay: { ...payableStop.pay, lineItems: [{ id: "recorded-pay", totalAmountCents: 6200, title: "Recorded payroll line" }] } };
+
+test.each([
+  ["another verified administrator", { ...backfillUser, email: "manager@example.test" }, backfillCompany],
+  ["the designated account with an unverified email", { ...backfillUser, emailVerified: false }, backfillCompany],
+  ["the designated account at another company", backfillUser, "other-company"],
+])("stop payroll is hidden for %s", async (_description, user, recentlySelectedCompany) => {
+  await openPayroll({ recentlySelectedCompany, user, companyOwnerId: user.uid });
+  expect(screen.queryByRole("heading", { name: "Finish Unfinished Stops and Generate Payroll" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Preview Payroll" })).not.toBeInTheDocument();
+  expect(technicianWorkflow).not.toHaveBeenCalled();
+});
 
 test("stop payroll previews, confirms only selected work, then reloads actual payroll results", async () => {
   sessionStorage.clear();
@@ -383,7 +396,9 @@ test("stop payroll previews, confirms only selected work, then reloads actual pa
     if (options.action === "status") return { runId: options.runId, pending: false, items: [recorded] };
     throw new Error("Unexpected workflow call");
   });
-  await openPayroll({ recentlySelectedCompany: backfillCompany });
+  await openBackfillPayroll();
+  const banner = screen.getByRole("region", { name: "Finish Unfinished Stops and Generate Payroll" });
+  expect(banner).toHaveTextContent("Only the verified account michaelespineli@murdockpoolservice.com can see and use this tool.");
   fireEvent.click(screen.getByRole("button", { name: "Preview Payroll" }));
   await screen.findByText("A service photo is required.");
   expect(screen.getByRole("checkbox", { name: "Confirm stop Pine yard" })).toBeDisabled();
@@ -428,7 +443,7 @@ test.each([false, true])("selecting all eligible stops submits bounded batches (
     throw Object.assign(new Error("Run was not created"), { code: "functions/not-found" });
   });
 
-  await openPayroll({ recentlySelectedCompany: backfillCompany });
+  await openBackfillPayroll();
   fireEvent.click(screen.getByRole("button", { name: "Preview Payroll" }));
   fireEvent.click(await screen.findByRole("button", { name: "Select first 40 stops" }));
   expect(screen.getByText("40 of 42 eligible stops selected")).toBeInTheDocument();
@@ -487,7 +502,7 @@ test("reviewing a saved no-pay result edits the finished stop and clears the iss
   });
 
   try {
-    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    await openBackfillPayroll();
     const review = await screen.findByRole("button", { name: "Review payroll issues" });
     expect(screen.getByRole("button", { name: "Line Items" }).compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(review);
@@ -526,7 +541,7 @@ test.each([
 ])("stop payroll checks preview and edit permissions independently", async (ready, permissions, notice, disabled) => {
   mockPermissionsReady = ready;
   mockCan.mockImplementation(id => permissions.includes(id));
-  await openPayroll({ recentlySelectedCompany: backfillCompany });
+  await openBackfillPayroll();
   expect(screen.getByText(notice)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Preview Payroll" }).disabled).toBe(disabled);
 });
@@ -543,7 +558,7 @@ test("a saved stop payroll run can recover and retry a failed payroll step", asy
       ...recorded, pay: null, status: "failed", errorMessages: ["payroll: transient failure"],
     }] };
   });
-  await openPayroll({ recentlySelectedCompany: backfillCompany });
+  await openBackfillPayroll();
   fireEvent.click(await screen.findByRole("button", { name: "Review payroll issues" }));
   expect(await screen.findByText("payroll: transient failure")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Retry Payroll" }));
@@ -580,7 +595,7 @@ test("an offer-controlled no-pay stop can be overridden without the rate catalog
     return { runId, pending: false, items: [first, second] };
   });
   try {
-    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    await openBackfillPayroll();
     expect(await screen.findByText("2 items need review")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Review payroll issues" }));
     const dialog = () => within(screen.getByRole("dialog", { name: "Payroll review" }));
@@ -622,7 +637,7 @@ test("a history-reset receipt explains the cutoff after live pay data loads", as
   const pay = { lineItems: [], conflictLineItemIds: [], skippedHistoricalWork: true, historyResetAtMillis: Date.parse("2026-11-27T19:14:42Z") };
   technicianWorkflow.mockImplementation(async (_name, { runId }) => ({ runId, pending: false, items: [{ ...recorded, status: "noPay", pay }] }));
   try {
-    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    await openBackfillPayroll();
     fireEvent.click(await screen.findByRole("button", { name: "Review payroll issues" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Payroll review" }));
     expect(await dialog.findByText(/labor-history reset on Nov 27, 2026, 11:14 AM PST/)).toBeInTheDocument();
@@ -655,7 +670,7 @@ test("closed-history reviews can be cleared individually or across runs and stay
     return { runId, pending: false, items: runs[runId].map(item => ({ ...item, closedHistoryReviewCleared: cleared.has(item.stopId) })) };
   });
   try {
-    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    await openBackfillPayroll();
     expect(await screen.findByText("4 items need review")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Review payroll issues" }));
     const dialog = () => within(screen.getByRole("dialog", { name: "Payroll review" }));
@@ -712,7 +727,7 @@ test("recalculate all checks the eligible queue and keeps the results visible wh
     return { generatedLineItemCount: 1 };
   });
   try {
-    await openPayroll({ recentlySelectedCompany: backfillCompany });
+    await openBackfillPayroll();
     fireEvent.click(await screen.findByRole("button", { name: "Review payroll issues" }));
     const panel = await screen.findByRole("dialog", { name: "Payroll review" });
     const dialog = within(panel);

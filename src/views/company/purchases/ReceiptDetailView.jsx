@@ -215,6 +215,7 @@ const ReceiptDetailView = () => {
                     emailReceiptSourceId: data.emailReceiptSourceId || "",
                     creditDocument: data.creditDocument === true,
                     hasReturns: data.hasReturns === true,
+                    ignoredEmailReceiptLines: data.ignoredEmailReceiptLines || [],
                 };
 
                 setReceipt(receiptData);
@@ -678,6 +679,17 @@ const ReceiptDetailView = () => {
                     <div className="space-y-6 lg:col-span-3">
                         <div className="rounded-lg bg-white p-6 shadow-lg">
                             <h3 className="text-xl font-bold mb-4 text-gray-800">Items</h3>
+                            {receipt.ignoredEmailReceiptLines?.length > 0 && <details className="mb-4 rounded-md border border-slate-200 p-3 text-sm">
+                                <summary className="cursor-pointer font-semibold text-slate-800">
+                                    Ignored email lines ({receipt.ignoredEmailReceiptLines.length})
+                                </summary>
+                                <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-700">
+                                    {receipt.ignoredEmailReceiptLines.map((line, index) => <li key={line.sourceLineIndex ?? "added-" + index}>
+                                        {[line.sku, line.name || "Line item", line.quantity && "Qty " + line.quantity,
+                                            line.amountCents != null && formatCurrency(line.amountCents / 100)].filter(Boolean).join(" · ")}
+                                    </li>)}
+                                </ul>
+                            </details>}
 
                             {purchaseList.length > 0 ? (
                                 <div className="overflow-x-auto">

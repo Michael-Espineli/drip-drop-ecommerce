@@ -1,5 +1,5 @@
 import React from 'react';
-import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter,useLocation} from 'react-router-dom';
 import {getDoc,getDocs,setDoc,updateDoc,writeBatch,onSnapshot} from 'firebase/firestore';
 import {httpsCallable} from 'firebase/functions';
@@ -97,6 +97,7 @@ test('manual company checks explain no match and recover from a failed check',as
 
 test('My Pool keeps connected pool and equipment visible when repair and service history fail, and retries them',async()=>{
  let historyUnavailable=true;
+ const serviceDate=new Date();
  getDocs.mockImplementation(async q=>{
   if(['homeownerRepairRequests','homeownerServiceStops'].includes(q.path) && historyUnavailable) throw new Error('The query requires an index');
   const rows={
@@ -104,7 +105,7 @@ test('My Pool keeps connected pool and equipment visible when repair and service
    homeownerBodiesOfWater:[{id:'pool',name:'Backyard Pool',serviceLocationId:'site'}],
    homeownerEquipment:[{id:'pump',name:'Pool pump',serviceLocationId:'site',bodyOfWaterId:'pool'},{id:'filter',name:'Pool filter',serviceLocationId:'site',bodyOfWaterId:'pool'}],
    homeownerRepairRequests:[{id:'repair',description:'Inspect pump noise',status:'pending'}],
-   homeownerServiceStops:[{id:'visit',status:'Finished',serviceDate:{toDate:()=>new Date('2026-10-01T12:00:00Z')},notes:'Cleaned the pool',serviceLocationId:'site',bodyOfWaterId:'pool'}],
+   homeownerServiceStops:[{id:'visit',status:'Finished',serviceDate:{toDate:()=>serviceDate},notes:'Cleaned the pool',serviceLocationId:'site',bodyOfWaterId:'pool'}],
   };
   return snapshot(rows[q.path] || []);
  });
@@ -120,6 +121,42 @@ test('My Pool keeps connected pool and equipment visible when repair and service
  await screen.findByText('Inspect pump noise');
  await screen.findAllByText('Cleaned the pool');
  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('My Pool defaults service history to the last 30 days and lets clients view all time', async () => {
+ const today = new Date();
+ const recentDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29);
+ const olderDate = new Date(recentDate.getTime() - 1);
+ const rows = {
+  homeownerServiceLocations: [{id:'site',nickName:'House'}],
+  homeownerServiceStops: [
+   {id:'recent',status:'Finished',serviceDate:{toDate:()=>recentDate},notes:'Recent pool visit',serviceLocationId:'site'},
+   {id:'older',status:'Finished',serviceDate:{toDate:()=>olderDate},notes:'Older pool visit',serviceLocationId:'site'},
+  ],
+  stopData: [
+   {id:'recent-data',serviceStopId:'recent',date:recentDate,readings:[{name:'pH'}]},
+   {id:'older-data',serviceStopId:'older',date:olderDate,readings:[{name:'Chlorine'}]},
+  ],
+ };
+ getDocs.mockImplementation(async q => snapshot(rows[q.path] || []));
+
+ mount(<MyPool/>,'/client/my-pool');
+ const history = within(await screen.findByRole('region', {name:'Service History'}));
+ const dateRange = history.getByRole('combobox', {name:'Service history date range'});
+ await history.findByText('Recent pool visit');
+ expect(dateRange).toHaveDisplayValue('Last 30 days');
+ expect(history.queryByText('Older pool visit')).not.toBeInTheDocument();
+ expect(history.getByText('1 stop')).toBeInTheDocument();
+ const readings = within(history.getByText('Readings', {selector:'div'}).parentElement);
+ expect(readings.getByText('1')).toBeInTheDocument();
+
+ fireEvent.change(dateRange, {target:{value:'all'}});
+ expect(history.getByText('Older pool visit')).toBeInTheDocument();
+ expect(history.getByText('2 stops')).toBeInTheDocument();
+ expect(readings.getByText('2')).toBeInTheDocument();
+
+ fireEvent.change(dateRange, {target:{value:'last30Days'}});
+ expect(history.queryByText('Older pool visit')).not.toBeInTheDocument();
 });
 
 test('My Pool displays a retry when pool data cannot load instead of suggesting a connected customer has no pools',async()=>{

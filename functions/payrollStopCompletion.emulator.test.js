@@ -30,13 +30,14 @@ const serviceDate = new Date("2026-10-27T07:00:00Z");
 const clockIn = new Date("2026-10-27T17:00:00Z");
 const clockOut = new Date("2026-10-27T17:30:00Z");
 const range = { startDate: "2026-10-27", endDate: "2026-10-27" };
+const restrictedEmail = "michaelespineli@murdockpoolservice.com";
 
-async function client() {
+async function client(email) {
   const app = initializeApp({ apiKey: "demo-key", appId: "payroll-demo", projectId }, randomUUID());
   clients.push(app);
   const auth = getAuth(app);
   connectAuthEmulator(auth, `http://${authHost}`, { disableWarnings: true });
-  const { user } = await createUserWithEmailAndPassword(auth, `${app.name}@example.test`, "local-test-password");
+  const { user } = await createUserWithEmailAndPassword(auth, email || `${app.name}@example.test`, "local-test-password");
   const [, firestorePort] = firestoreHost.split(":");
   const [, functionsPort] = functionsHost.split(":");
   const firestore = getFirestore(app);
@@ -44,7 +45,12 @@ async function client() {
   const functions = getFunctions(app);
   connectFunctionsEmulator(functions, "127.0.0.1", Number(functionsPort));
   const invoke = httpsCallable(functions, "managePayrollStopCompletion");
-  return { uid: user.uid, firestore, call: async (action, data = {}) => (await invoke({ companyId: COMPANY_ID, action, ...data })).data };
+  return { user, uid: user.uid, firestore, call: async (action, data = {}) => (await invoke({ companyId: COMPANY_ID, action, ...data })).data };
+}
+
+async function verifyEmail({ user }) {
+  await sandbox.auth().updateUser(user.uid, { emailVerified: true });
+  await user.getIdToken(true);
 }
 
 async function until(check, label) {
@@ -60,10 +66,33 @@ async function until(check, label) {
 const comparablePay = line => [line.technicianId, line.completedDate?.toMillis?.() ?? line.completedDateMillis,
   line.rateAmountCents, line.quantity, line.quantityUnit, line.totalAmountCents, line.calculationStatus];
 
+test("only the verified designated account can access stop payroll", { skip: !enabled, timeout: 30000 }, async () => {
+  const [owner, manager] = await Promise.all([client(restrictedEmail), client()]);
+  try {
+    const company = db.collection("companies").doc(COMPANY_ID);
+    const batch = db.batch();
+    batch.set(company, { ownerId: owner.uid, timeZone: "America/Los_Angeles" });
+    batch.set(company.collection("roles").doc("pay-manager"), { permissionIdList: ["240", "244", "420", "424"] });
+    batch.set(db.doc(`users/${manager.uid}/userAccess/${COMPANY_ID}`), { roleId: "pay-manager", status: "Active" });
+    await batch.commit();
+
+    await assert.rejects(owner.call("preview", range), { code: "functions/permission-denied" });
+    await Promise.all([verifyEmail(owner), verifyEmail(manager)]);
+    for (const action of ["preview", "finish", "status", "retry", "clearClosedHistory", "overridePay"]) {
+      await assert.rejects(manager.call(action, range), error =>
+        error.code === "functions/permission-denied" && /designated account/.test(error.message));
+    }
+    assert.deepEqual((await owner.call("preview", range)).items, []);
+  } finally {
+    await Promise.all([owner, manager].map(({ uid }) => sandbox.auth().deleteUser(uid)));
+  }
+});
+
 test("real callable and mobile completion trigger agree on actual pay and route progress for test stops", { skip: !enabled, timeout: 90000 }, async () => {
   const reset = await fetch(`http://${firestoreHost}/emulator/v1/projects/${projectId}/databases/(default)/documents`, { method: "DELETE" });
   assert.ok(reset.ok, "reset the dedicated Firestore demo before seeding");
-  const [owner, tech, viewer] = await Promise.all([client(), client(), client()]);
+  const [owner, tech] = await Promise.all([client(restrictedEmail), client()]);
+  await verifyEmail(owner);
   const company = db.collection("companies").doc(COMPANY_ID);
   const stops = company.collection("serviceStops");
   const batch = db.batch();
@@ -73,9 +102,7 @@ test("real callable and mobile completion trigger agree on actual pay and route 
     serviceStopCategorySettings: { Job: { sendEmailOnFinish: true, requirePhotoOnFinish: true } } });
   put("paySettings/main", { routePaySource: "serviceStopAndCompletedTasks", taskPaySource: "technicianRate" });
   put("roles/field-tech", { name: "Technician", permissionIdList: [] });
-  put("roles/pay-viewer", { name: "Payroll Viewer", permissionIdList: ["240", "420"] });
   batch.set(db.doc(`users/${tech.uid}/userAccess/${COMPANY_ID}`), { roleId: "field-tech", status: "Active" });
-  batch.set(db.doc(`users/${viewer.uid}/userAccess/${COMPANY_ID}`), { roleId: "pay-viewer", status: "Active" });
   put("companyUsers/tech", { userId: tech.uid, userName: "Field tech" });
   put("companyPayTypes/pools", { name: "Pool service", defaultRateType: "perBodyOfWater" });
   put("companyPayTypes/extra", { name: "Additional service", defaultRateType: "flatPerTask" });
@@ -136,7 +163,7 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   await mobileBatch.commit();
   await until(async () => (await company.collection("serviceStopCompletionWork").doc("mobile").get()).data()?.status === "completed", "native completion");
 
-  const parked = await viewer.call("preview", range);
+  const parked = await owner.call("preview", range);
   assert.deepEqual(parked.items.map(row => row.stopId).sort(), ["bulk", "hourly", "linked", "onboarding", "photo", "unpaid"]);
   assert.match(parked.items.find(row => row.stopId === "photo").blockedReason, /photo/i);
   assert.match(parked.items.find(row => row.stopId === "onboarding").blockedReason, /release/i);
@@ -155,7 +182,6 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   assert.deepEqual(selected.find(row => row.stopId === "unpaid").pay.lineItems, []);
   const pick = row => ({ stopId: row.stopId, version: row.version, taskIds: row.selectedTaskIds });
   const payload = { ...range, runId: "bulk-test", stops: selected.map(pick), sendServiceReport: true };
-  await assert.rejects(viewer.call("finish", payload), error => error.code === "functions/permission-denied");
   await stops.doc("bulk").collection("tasks").doc("perform").update({ description: "Checked during preview" });
   await assert.rejects(owner.call("finish", payload), error => error.code === "functions/failed-precondition");
   assert.equal((await stops.doc("hourly").get()).data().operationStatus, "Scheduled");
@@ -163,7 +189,7 @@ test("real callable and mobile completion trigger agree on actual pay and route 
     { stopId: "linked", taskIds: ["linked-copy"] }] });
   payload.stops = fresh.items.filter(row => !row.blockedReason).map(pick);
   await owner.call("finish", payload);
-  const status = () => viewer.call("status", { runId: payload.runId });
+  const status = () => owner.call("status", { runId: payload.runId });
   const result = await until(async () => { const run = await status(); return !run.pending && run; }, "bulk payroll results");
   const row = id => result.items.find(item => item.stopId === id);
   assert.equal(row("bulk").status, "recorded");
@@ -210,7 +236,6 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   assert.equal((await stops.doc("bulk").get()).data().completedAt.toMillis(), finishedStop.completedAt.toMillis());
   assert.equal((await ledger("bulk")).size, 1);
   const override = { runId: payload.runId, stopId: "hourly", amountCents: 4200, reason: "Verified hourly earnings for this visit" };
-  await assert.rejects(viewer.call("overridePay", override), error => error.code === "functions/permission-denied");
   await assert.rejects(owner.call("overridePay", { ...override, stopId: "bulk" }), error => error.code === "functions/failed-precondition");
   const attempts = await Promise.all([owner.call("overridePay", override), owner.call("overridePay", override)]);
   assert.equal(attempts[0].lineId, attempts[1].lineId);
@@ -239,7 +264,7 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   const historicRun = "historic-test";
   await owner.call("finish", { ...range, runId: historicRun, stops: historicPreview.map(pick) });
   const historicResult = await until(async () => {
-    const result = await viewer.call("status", { runId: historicRun });
+    const result = await owner.call("status", { runId: historicRun });
     return !result.pending && result.items[0];
   }, "historical stop payroll result");
   assert.equal(historicResult.status, "noPay");
@@ -248,13 +273,12 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   assert.equal((await ledger("historical")).size, 0);
 
   const clear = stopIds => ({ runId: historicRun, stopIds });
-  await assert.rejects(viewer.call("clearClosedHistory", clear(["historical"])), error => error.code === "functions/permission-denied");
   await assert.rejects(owner.call("clearClosedHistory", clear(["bulk"])), error => error.code === "functions/not-found");
   for (const stopId of historicalIds) {
     assert.deepEqual(await owner.call("clearClosedHistory", clear([stopId])), { clearedStopIds: [stopId] });
   }
   assert.deepEqual(await owner.call("clearClosedHistory", clear(historicalIds)), { clearedStopIds: historicalIds });
-  const reviewed = await viewer.call("status", { runId: historicRun });
+  const reviewed = await owner.call("status", { runId: historicRun });
   assert.ok(reviewed.items.every(item => item.closedHistoryReviewCleared && item.pay.skippedHistoricalWork));
   const saved = (await company.collection("payrollStopCompletionRuns").doc(historicRun).get()).data().clearedClosedHistory;
   assert.deepEqual(Object.keys(saved).sort(), historicalIds);

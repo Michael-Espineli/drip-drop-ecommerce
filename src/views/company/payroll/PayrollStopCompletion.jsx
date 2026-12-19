@@ -157,7 +157,7 @@ function StopLabel({ item }) {
 }
 
 export default function PayrollStopCompletion({
-  companyId, startDate, endDate, onStartDateChange, onEndDateChange, permissionsReady, canPreview, canFinish, canManagePay,
+  companyId, authorizedEmail, startDate, endDate, onStartDateChange, onEndDateChange, permissionsReady, canPreview, canFinish, canManagePay,
   otherAction, onPayrollProcessed,
 }) {
   const [preview, setPreview] = useState(null);
@@ -357,6 +357,7 @@ export default function PayrollStopCompletion({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 id="stop-payroll-heading" className="text-base font-bold text-slate-950">Finish Unfinished Stops and Generate Payroll</h2>
+          <p className="mt-1 break-words text-sm font-semibold text-slate-800">Only the verified account {authorizedEmail} can see and use this tool.</p>
           <p className="mt-1 text-sm text-slate-700">Preview the pay for a service date range, then confirm the stops and tasks that were performed. Customer emails are disabled.</p>
         </div>
         <div className="flex flex-wrap items-end gap-2">

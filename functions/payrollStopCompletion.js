@@ -5,6 +5,7 @@ const { assertServiceOnboardingReady } = require("./serviceOnboardingGate");
 const { isTaskPayLine } = require("./payrollCalculation");
 
 const COMPANY_ID = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
+const AUTHORIZED_EMAIL = "michaelespineli@murdockpoolservice.com";
 const SOURCE = "payroll_bulk_completion";
 const MAX_STOPS = 40;
 const MAX_SCAN = 1000;
@@ -62,7 +63,11 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
 
   async function authorize(transaction, { auth }, companyId, edit = false) {
     if (companyId !== COMPANY_ID) fail("permission-denied", "This payroll action is available for Murdock Pool Service.");
-    const actor = await companyActor(db, transaction, companyId, auth?.uid, auth?.token);
+    if (!auth?.uid) fail("unauthenticated", "Sign in first.");
+    if (auth.token?.email_verified !== true || String(auth.token.email || "").toLowerCase() !== AUTHORIZED_EMAIL) {
+      fail("permission-denied", "This payroll action is restricted to the designated account.");
+    }
+    const actor = await companyActor(db, transaction, companyId, auth.uid, auth.token);
     if (!can(actor, "240") || !can(actor, "420") || edit && !can(actor, "244")) {
       fail("permission-denied", edit ? "View Payroll, View Service Stops, and Edit Service Stops access are required." : "View Payroll and View Service Stops access are required.");
     }
@@ -70,6 +75,9 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
   }
 
   function execution(stop, zone, now) {
+    const previous = stop.reopenedVisit;
+    if (previous && date(previous.endTime)) return { operationStatus: "Finished", completedAt: date(previous.endTime),
+      endTime: date(previous.endTime), duration: Number(previous.duration) || 0 };
     const serviceDay = dateKey(stop.serviceDate, zone);
     const start = date(stop.startTime);
     const recordedMinutes = Number(stop.actualDuration);

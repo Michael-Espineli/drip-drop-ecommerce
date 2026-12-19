@@ -5,12 +5,13 @@ const { loadPayrollBodyOfWaterScope } = require("./payrollBodyOfWaterScope");
 const { loadRouteStopPayRule } = require("./routeStopPay");
 const { employeePayBasis, isEmployee, scheduleRef } = require("./employeePayroll");
 const { date: workDate } = require("./routeState");
+const { actualEnd, reopenPatch } = require("./serviceStopTransitions");
 const { resetStateRef, skipPayrollSettingsResetEvent } = require("./companyBillingResetState");
 
 const data = (snap) => snap.exists ? { ...snap.data(), id: snap.id } : null;
 const rows = (snap) => snap.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
 const id = (value) => String(typeof value === "object" ? value?.id || "" : value || "").trim();
-const payKeys = ["status", "operationStatus", "techId", "tech", "workerId", "workerName", "workerType", "serviceDate", "completedAt", "finishedAt", "endTime",
+const payKeys = ["status", "operationStatus", "techId", "tech", "workerId", "workerName", "workerType", "serviceDate", "startTime", "startedAt", "completedAt", "finishedAt", "endTime",
   "jobId", "jobTaskId", "workOrderTaskId", "serviceStopId", "typeId", "type", "payTypeId", "payTypeName", "payWorkTypeId", "workTypeId",
   "contractedRate", "manualPayOverrideCents", "manualPayOverrideNotes", "payrollMode", "payrollStackBehavior", "payQuantity",
   "recurringServiceStopId", "recurringStopId", "serviceStopTypeUseCaseRawValue", "category", "otherCompany", "laborContractId", "contractedCompanyId",
@@ -30,6 +31,8 @@ const comparable = value => {
 };
 const equal = (a, b) => JSON.stringify(comparable(a)) === JSON.stringify(comparable(b));
 const BULK_FINISH_SOURCE = "payroll_setup_bulk_finish";
+const visitStatus = stop => String(stop?.operationStatus || stop?.status || "").trim().toLowerCase();
+const visitFinished = stop => ["finished", "completed", "complete", "done"].includes(visitStatus(stop));
 
 function summarizeStopPay(lines, result) {
   return {
@@ -180,7 +183,7 @@ function createPayrollWorkflow(db, options = {}) {
       let stop = data(stopSnap);
       if (!matchesScopes(stop || { id: stopId }, scopes)) return { skippedUnchangedScope: true };
       const resetAt = workDate(resetState.data()?.laborHistoryResetAt);
-      const completionDate = workDate(stop?.completedAt || stop?.finishedAt || stop?.endTime || stop?.serviceDate || stopSnap.createTime);
+      const completionDate = workDate(stop?.endTime || stop?.completedAt || stop?.finishedAt || stop?.serviceDate || stopSnap.createTime);
       const isHistorical = resetAt && completionDate && completionDate <= resetAt &&
         [stop?.operationStatus, stop?.status].some(status => ["finished", "completed", "complete", "done"].includes(String(status || "").toLowerCase()));
       const paySnap = await transaction.get(companyRef.collection("technicianPayLineItems").where("serviceStopId", "==", stopId));
@@ -301,6 +304,7 @@ function createPayrollWorkflow(db, options = {}) {
       const matches = new Map([...a.docs, ...b.docs].map((doc) => [doc.id, doc]));
       matches.forEach((doc) => {
         const existing = doc.data();
+        if (existing.movedToServiceStopId) return;
         const updates = detached ? { status: "Deleted", payrollSourceDetached: true } : operationalTask(Object.fromEntries(payKeys.filter((key) => !["serviceStopId", "jobId", "jobTaskId", "workOrderTaskId", "workerId", "workerName", "workerType", "operationStatus", "serviceDate"].includes(key) && task[key] !== undefined).map((key) => [key, task[key]])));
         if (!detached && task.workerId) Object.assign(updates, { workerId: task.workerId, workerName: task.workerName || "", workerType: task.workerType || existing.workerType || "Not Assigned",
           workerAssignmentMode: task.workerAssignmentMode === "task" || task.workerId !== id(stop.data().techId || stop.data().technicianId) ? "task" : "stop" });
@@ -337,11 +341,34 @@ function createPayrollWorkflow(db, options = {}) {
     const before = event.data?.before?.exists ? event.data.before.data() : null;
     const after = event.data?.after?.exists ? event.data.after.data() : null;
     if (!changed(before, after)) return;
+    if (before && after && visitStatus(before) !== visitStatus(after)) {
+      await preserveLegacyVisitHistory(event.params.companyId, event.params.serviceStopId, before, after);
+    }
     await syncStopAssignment(event.params.companyId, event.params.serviceStopId, before, after);
     if (after?.manualFinishSource === BULK_FINISH_SOURCE) {
       return refreshQueue.enqueue(event.params.companyId, event.id, [{ kind: "stop", stopId: event.params.serviceStopId }]);
     }
     await reconcileStop(event.params.companyId, event.params.serviceStopId);
+  }
+  async function preserveLegacyVisitHistory(companyId, stopId, before, after) {
+    const reopening = visitFinished(before) && visitStatus(after) === "not finished" && !after.reopenedVisit;
+    const finishing = visitStatus(before) === "not finished" && visitFinished(after) && (before.reopenedVisit || actualEnd(before));
+    if (!reopening && !finishing) return;
+    const stopRef = company(companyId).collection("serviceStops").doc(stopId);
+    await db.runTransaction(async transaction => {
+      const current = data(await transaction.get(stopRef));
+      if (!current || current.followUpServiceStopId || current.agreementServiceHold || current.customerDeactivatedAt ||
+          (current.assignmentRevision || 0) !== (after.assignmentRevision || 0) || current.techId !== after.techId ||
+          !equal(current.serviceDate, after.serviceDate)) return;
+      if (reopening && visitStatus(current) === "not finished" && !current.reopenedVisit) {
+        transaction.update(stopRef, reopenPatch({ ...current, endTime: actualEnd(before) || workDate(before.serviceDate) }, new Date()));
+      } else if (finishing && visitFinished(current)) {
+        const previous = current.reopenedVisit || before.reopenedVisit || reopenPatch(before, new Date()).reopenedVisit;
+        const endTime = previous.endTime;
+        const patch = { reopenedVisit: previous, endTime, completedAt: endTime, finishedAt: endTime, duration: previous.duration };
+        if (Object.entries(patch).some(([key, value]) => !equal(current[key], value))) transaction.update(stopRef, patch);
+      }
+    });
   }
   async function onStopTaskWrite(event) {
     const before = event.data?.before?.exists ? event.data.before.data() : null;

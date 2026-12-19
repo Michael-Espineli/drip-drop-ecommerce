@@ -3,7 +3,7 @@ const { documentId, fail } = require('./companyActor');
 const { hash, key, millis, invoiceDue } = require('./billingMath');
 const { agreementServiceHeld, customerBillingEnabled } = require('./agreementServiceState');
 const { assertCustomerBillingResetIdle } = require('./companyBillingResetState');
-const { REAL_EMAILS_FEATURE_FLAG_ID, getCompanyCustomerEmailBlock } = require('./emailDelivery');
+const { REAL_EMAILS_FEATURE_FLAG_ID, VARIABLE_AUTOPAY_EMAIL_FLAG_ID, getCompanyCustomerEmailBlock } = require('./emailDelivery');
 
 const noticeMs = 10 * 86400000;
 const consentVersion = 'variable-chemical-autopay-v1';
@@ -29,19 +29,23 @@ function lineIsChemical(line = {}) {
 }
 
 async function signupAvailable(db, reader, agreement) {
-  if (agreement.onboardingBilling?.collectionMethod === 'invoice' || agreement.status !== 'accepted' || agreementServiceHeld(agreement)) return false;
+  if (!require('./onboardingPolicy').isNewOnboarding(agreement) ||
+    agreement.onboardingBilling?.collectionMethod === 'invoice' || agreement.status !== 'accepted' || agreementServiceHeld(agreement)) return false;
   const { hasSeparateBilling, chemicalTerms } = require('./recurringChemicalCharges');
   if (!hasSeparateBilling(agreement.acceptedSnapshot?.chemicalTerms || chemicalTerms(agreement))) return false;
   const [policy, usage] = await Promise.all([reader.get(policies(db).doc(agreement.companyId)),
     reader.get(db.collection('chemicalBillingPolicies').doc(agreement.companyId))]);
   if (policy.data()?.variableAutopayEnabled !== true || usage.data()?.enabled !== true) return false;
-  return !isProduction() || await customerEmailReady(db, reader, agreement.companyId);
+  const subscriptionId = agreement.billingSubscriptionId || `sbs_${agreement.id}`;
+  const subscription = (await reader.get(db.collection('salesBillingSubscriptions').doc(subscriptionId))).data();
+  if (subscription?.onboardingPaymentMethodId || subscription?.stripeSubscriptionId || subscription?.manualBillingLastInvoiceId) return false;
+  return !isProduction() || await customerEmailReady(db, reader, agreement.companyId, VARIABLE_AUTOPAY_EMAIL_FLAG_ID);
 }
 
-async function customerEmailReady(db, reader, companyId) {
+async function customerEmailReady(db, reader, companyId, flagId) {
   if (process.env.FORCE_TEST_EMAIL_DELIVERY === 'true' || !process.env.SEND_GRID_API_KEY?.startsWith('SG.')) return false;
   const [flag, settings] = await Promise.all([
-    reader.get(db.collection('featureFlags').doc(REAL_EMAILS_FEATURE_FLAG_ID)),
+    reader.get(db.collection('featureFlags').doc(flagId)),
     reader.get(db.collection('companies').doc(companyId).collection('settings').doc('emailConfiguration')),
   ]);
   return flag.data()?.enabled === true && !getCompanyCustomerEmailBlock(settings.data());
@@ -202,7 +206,9 @@ function createChemicalInvoiceReview(db, { now = () => new Date(), sendInvoice, 
       const invoice = (await tx.get(ref)).data(), review = invoice?.chemicalInvoiceReview;
       if (review?.status !== 'ready') return null;
       if (closed(invoice) || invoiceDue(invoice) <= 0 || invoice.paymentProcessing) return null;
-      if (isProduction() && !await customerEmailReady(db, tx, invoice.companyId)) {
+      // Keep regular chemical invoices on the standard customer email setting.
+      const emailFlag = review.authorizationId ? VARIABLE_AUTOPAY_EMAIL_FLAG_ID : REAL_EMAILS_FEATURE_FLAG_ID;
+      if (isProduction() && !await customerEmailReady(db, tx, invoice.companyId, emailFlag)) {
         fail('failed-precondition', 'Enable customer email and verify the company sender before sending from Chemical Billing.');
       }
       require('./chemicalDeliveryBilling').assertDeliveryReady(invoice);

@@ -66,6 +66,52 @@ test('iOS atomic Finish batch succeeds for assigned technician, editor, and owne
     assert.equal((await db.doc(prefix + 'serviceStopCompletionWork/' + id).get()).data().status, 'queued');
   }
 });
+
+test('started visit schedule and server-owned correction history cannot be rewritten by a client', async () => {
+  const id = await stop();
+  const path = prefix + 'serviceStops/' + id;
+  await db.doc(path).update({ startTime: date, jobId: 'job' });
+  await denied(updateDoc(doc(owner, path), { serviceDate: new Date(date.getTime() + 86400000) }));
+  await denied(updateDoc(doc(owner, path), { techId: 'different' }));
+  await denied(updateDoc(doc(owner, path), { followUpServiceStopId: 'fabricated' }));
+  await denied(updateDoc(doc(owner, path), { reopenedVisit: { endTime: date, duration: 1500 } }));
+  await updateDoc(doc(owner, path), { description: 'Updated instructions' });
+});
+
+test('older mobile clients can re-finish a corrected visit and cannot reopen a follow-up source', async () => {
+  const id = await stop();
+  await db.doc(prefix + 'serviceStops/' + id).update({ reopenedVisit: { endTime: date, duration: 30 } });
+  await completion(tech, id, 'tech', { stopPatch: { endTime: new Date(date.getTime() + 86400000), duration: 1470 } });
+  await updateDoc(doc(owner, prefix + 'serviceStops/' + id), { operationStatus: 'Not Finished' });
+  await db.doc(prefix + 'serviceStops/' + id).update({ operationStatus: 'Finished', followUpServiceStopId: 'next-visit' });
+  await denied(updateDoc(doc(owner, prefix + 'serviceStops/' + id), { operationStatus: 'Not Finished' }));
+});
+
+test('the follow-up transaction moves tasks and preserves original execution in Firestore', async () => {
+  const { createRouteWork } = require('./routeWork');
+  const id = await stop();
+  const path = prefix + 'serviceStops/' + id;
+  const jobId = `job-${id}`;
+  const end = new Date(date.getTime() + 1800000);
+  await db.doc(path).update({ jobId, payrollAgreement: null, startTime: date, duration: 20, estimatedDuration: 20 });
+  await db.doc(prefix + 'companyUsers/tech').set({ userId: 'tech', userName: 'Technician', status: 'Active' });
+  await db.doc(prefix + 'workOrders/' + jobId).set({ serviceStopIds: [id] });
+  await db.doc(path + '/tasks/done').set({ status: 'Finished', completedAt: end });
+  await db.doc(path + '/tasks/remainder').set({ status: 'Scheduled', name: 'Remaining work', workerId: 'tech' });
+  const result = await createRouteWork(db, () => new Date(end.getTime() + 60000)).command({ auth: { uid: 'owner' }, data: {
+    action: 'followUp', companyId: 'company', requestId: `follow-${id}`, serviceDateKey: '2026-11-06', timeZone: 'UTC',
+    techId: 'tech', stops: [{ id, techId: 'tech', serviceDateMillis: date.getTime(), assignmentRevision: 0 }], endTimeMillis: end.getTime(),
+  } });
+  const destination = prefix + 'serviceStops/' + result.followUpStopId;
+  const [original, followUp, done, oldRemaining, newRemaining] = await Promise.all([path, destination, path + '/tasks/done',
+    path + '/tasks/remainder', destination + '/tasks/remainder'].map(ref => db.doc(ref).get()));
+  assert.equal(original.data().endTime.toMillis(), end.getTime());
+  assert.equal(original.data().duration, 30);
+  assert.equal(followUp.data().followUpOfServiceStopId, id);
+  assert.equal(done.data().status, 'Finished');
+  assert.equal(oldRemaining.exists, false);
+  assert.equal(newRemaining.data().status, 'Scheduled');
+});
 test('failed Finish is atomic and cannot cross worker, company, or revoked membership', async () => {
   for (const [store, uid, assigned] of [[tech, 'tech', 'other'], [revoked, 'revoked', 'tech'], [outsider, 'outsider', 'tech']]) {
     const id = await stop(assigned);

@@ -67,6 +67,32 @@ async function approve(agreementId, auth = customer) {
   return acceptSalesServiceAgreement.run(signature(agreementId), { auth });
 }
 
+test('pricing summarizes the saved draft and keeps the accepted estimate separate from recorded charges', async () => {
+  const f = seed(updating);
+  const draft = await f.run('summary');
+  assert.equal(draft.originalEstimate.subtotalAmountCents, 16000);
+  assert.deepEqual(draft.originalEstimate.lines.map(line => [line.name, line.totalAmountCents]), [
+    ['Repair labor', 12000], ['Union fitting', 4000],
+  ]);
+  const { agreementId } = await f.run('prepare');
+  markSent(agreementId);
+  await approve(agreementId);
+  dataStore.set(job, { estimateTotalCents: 100, estimateLineItems: [] }, { merge: true });
+  const accepted = await f.run('summary');
+  assert.equal(accepted.originalAgreementId, agreementId);
+  assert.deepEqual(accepted.originalEstimate, draft.originalEstimate);
+  assert.equal(accepted.totalCents, 0);
+});
+
+test('an inconsistent draft stays readable for correction before sending', async () => {
+  const f = seed(fixed);
+  dataStore.set(job, { estimateTotalCents: 100 }, { merge: true });
+  const summary = await f.run('summary');
+  assert.equal(summary.originalTotalCents, 100);
+  assert.equal(summary.originalEstimate, undefined);
+  await assert.rejects(f.run('prepare'), /billing total does not match/);
+});
+
 test('fixed pricing is frozen while the technician records actual stock and extra parts', async () => {
   const f = seed(fixed);
   const { agreementId } = await f.run('prepare');

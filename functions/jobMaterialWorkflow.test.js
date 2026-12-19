@@ -159,3 +159,75 @@ test('an oversized receipt line must be split before it can be charged to the jo
   assert.equal(f.read(purchases + 'bulk').jobId, undefined);
   assert.equal(f.read(shopping + item.id).purchasedItem, undefined);
 });
+
+test('one stop save records actual feet and counts without replacing the purchase or estimate', async () => {
+  const f = fixture({
+    [shopping + 'pvc']: { jobId: 'job', name: 'PVC', quantity: '5', quantityUnit: 'feet', purchasedItem: 'pvc' },
+    [purchases + 'pvc']: { quantityString: '5', quantityUnit: 'feet', price: 800 },
+    [shopping + 'couplers']: { jobId: 'job', name: 'Couplers', quantity: '10', purchasedItem: 'couplers' },
+    [purchases + 'couplers']: { quantityString: '10', quantity: 12, price: 1200 },
+    [shopping + 'elbows']: { jobId: 'job', name: 'Elbows', quantity: '5', plannedUnitPriceCents: 450 },
+  });
+  const save = {
+    action: 'recordUsage', requestId: 'visit-materials',
+    entries: [
+      { shoppingItemId: 'pvc', quantity: 2, unit: 'ft', complete: true },
+      { shoppingItemId: 'couplers', quantity: 7, unit: 'each', complete: true },
+      { shoppingItemId: 'elbows', quantity: 7, unit: 'count', complete: true },
+    ],
+  };
+  await assert.rejects(f.record(save, { uid: 'other' }), { code: 'permission-denied' });
+  assert.deepEqual(await f.record(save), { recordedCount: 3, reviewCount: 0 });
+  const pvc = f.read(shopping + 'pvc');
+  assert.deepEqual([pvc.quantity, pvc.actualUsagePurchasedQuantity, pvc.installedQuantity, pvc.actualUsageUnit], ['5', 5, 2, 'ft']);
+  assert.equal(pvc.actualUsagePurchasedUnit, 'ft');
+  assert.equal(pvc.serviceStopId, 'stop');
+  const couplers = f.read(shopping + 'couplers');
+  assert.deepEqual([couplers.actualUsagePlannedQuantity, couplers.actualUsagePurchasedQuantity, couplers.installedQuantity], [10, 10, 7]);
+  const elbows = f.read(shopping + 'elbows');
+  assert.deepEqual([elbows.status, elbows.quantity, elbows.installedQuantity, elbows.plannedUnitPriceCents], ['Installed', '5', 7, 450]);
+  assert.equal(f.read(purchases + 'pvc').quantityString, '5');
+  assert.equal(f.read(purchases + 'couplers').price, 1200);
+  assert.deepEqual(await f.record({ ...save, entries: [...save.entries].reverse() }), { recordedCount: 3, reviewCount: 0 });
+  assert.equal(f.read(shopping + 'elbows').installedQuantity, 7);
+  await assert.rejects(f.record({ ...save, entries: [{ ...save.entries[0], quantity: 3 }] }), { code: 'already-exists' });
+});
+
+test('a failed batch writes nothing and open usage carries forward to the next visit', async () => {
+  const path = shopping + 'pvc';
+  const f = fixture({
+    [path]: { jobId: 'job', name: 'PVC', quantity: '5', status: 'Purchased', serviceStopId: 'stop' },
+    [company + '/serviceStops/second']: { jobId: 'job', techId: 'tech' },
+  });
+  const entry = { shoppingItemId: 'pvc', quantity: 1.5, unit: 'ft', complete: false };
+  const save = { action: 'recordUsage', requestId: 'first-visit', entries: [entry] };
+  await assert.rejects(f.record({ ...save, entries: [entry, { ...entry, shoppingItemId: 'missing' }] }), { code: 'failed-precondition' });
+  assert.equal(f.read(path).installedQuantity, undefined);
+  await f.record(save);
+  assert.equal(f.read(path).status, 'Purchased');
+  const second = { ...save, requestId: 'second-visit', serviceStopId: 'second' };
+  await assert.rejects(f.record({ ...second, entries: [{ ...entry, unit: 'each' }] }), /already has usage recorded in ft/);
+  await f.record({ ...second, entries: [{ ...entry, quantity: 0.5, complete: true }] });
+  assert.equal(f.read(path).installedQuantity, 2);
+  assert.equal(f.read(path).serviceStopId, 'second');
+  assert.equal(f.read(path).status, 'Installed');
+});
+
+test('actual use that differs from a separate part approval is recorded for review', async () => {
+  const path = shopping + 'approved-part';
+  const f = fixture({
+    [path]: { jobId: 'job', partApprovalRequestId: 'approval', status: 'Purchased', quantity: '5' },
+    [approval]: { companyId, shoppingListItemId: 'approved-part', status: 'approved', approvedPricingSnapshot: { quantity: 5 } },
+  });
+  const save = { action: 'recordUsage', entries: [{ shoppingItemId: 'approved-part', unit: 'each', quantity: 2, complete: true }] };
+  assert.equal((await f.record({ ...save, requestId: 'partly-used' })).reviewCount, 1);
+  assert.equal(f.read(path).installedQuantity, 2);
+  assert.equal(f.read(path).actualUsageReviewRequired, true);
+  assert.equal(f.read(path).status, 'Purchased');
+  assert.equal(f.read(approval).installedAt, undefined);
+  await assert.rejects(f.record({ action: 'install', shoppingItemId: 'approved-part' }), /Review the actual quantity/);
+  const complete = await f.record({ ...save, requestId: 'rest-used', entries: [{ ...save.entries[0], quantity: 3 }] });
+  assert.equal(complete.reviewCount, 0);
+  assert.equal(f.read(path).actualUsageReviewRequired, false);
+  assert.equal(f.read(approval).installedQuantity, 5);
+});

@@ -25,11 +25,15 @@ function committedPurchase(purchase) {
 async function returnCandidates(tx, items, vendorId, input) {
   const sku = clean(input.sku, 100);
   const invoice = clean(input.invoice, 100);
-  if (!sku && !invoice) return [];
-  const value = invoice || sku;
+  const prefix = clean(input.invoicePrefix, 100);
+  if ((!sku && !invoice && !prefix) || (prefix && prefix.length < 2)) return [];
+  const value = invoice || prefix || sku;
   const terms = [...new Set([value, value.toUpperCase(), value.toLowerCase()])];
-  const snapshots = await Promise.all((invoice ? ['invoiceNum', 'invoiceNumber'] : ['sku'])
-    .map(field => tx.get(items.where(field, 'in', terms).limit(100))));
+  const fields = invoice || prefix ? ['invoiceNum', 'invoiceNumber'] : ['sku'];
+  const queries = fields.flatMap(field => prefix
+    ? terms.map(term => items.where(field, '>=', term).where(field, '<=', term + '\uf8ff'))
+    : [items.where(field, 'in', terms)]);
+  const snapshots = await Promise.all(queries.map(query => tx.get(query.limit(100))));
   const candidates = new Map();
   for (const snapshot of snapshots) {
     for (const doc of snapshot.docs) {
@@ -44,7 +48,13 @@ async function returnCandidates(tx, items, vendorId, input) {
       });
     }
   }
-  return [...candidates.values()].sort((a, b) => b.date.localeCompare(a.date) || a.invoice.localeCompare(b.invoice)).slice(0, 40);
+  const sorted = [...candidates.values()].sort((a, b) => b.date.localeCompare(a.date) || a.invoice.localeCompare(b.invoice));
+  if (!prefix) return sorted.slice(0, 40);
+  const invoices = new Map();
+  for (const candidate of sorted) {
+    if (candidate.invoice && !invoices.has(candidate.invoice)) invoices.set(candidate.invoice, candidate);
+  }
+  return [...invoices.values()].slice(0, 40);
 }
 
 async function prepareReturns(tx, items, vendorId, lines, date) {

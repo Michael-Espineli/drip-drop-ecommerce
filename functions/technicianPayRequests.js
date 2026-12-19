@@ -32,8 +32,20 @@ function createTechnicianPayRequests(db,now=()=>new Date()) {
     if(type==='payCorrection') { source=record(await t.get(c.collection('technicianPayLineItems').doc(id(d.payLineItemId)))); if(!source || source.technicianId!==technicianId) fail('permission-denied','Choose one of your earned-pay items.'); }
     const status=d.action==='propose'?'Counteroffered':'Pending';
     t.set(ref,{id:ref.id,companyId,technicianId,technicianName:d.action==='propose'?String(d.technicianName || technicianId):a.name,type,status,amountCents:amount,counterAmountCents:d.action==='propose'?amount:null,payTypeId:payType?.id || '',payTypeName:payType?.name || '',payBasis:d.payBasis || 'manualAdjustment',rateType:d.rateType || 'manual',effectiveStartDate:type==='rateChange'?date(d.effectiveStartMillis):null,payLineItemId:source?.id || '',reason:String(d.reason).trim(),createdAt:now(),updatedAt:now(),createdByUserId:uid,history:[{action:d.action,actorId:uid,at:now(),amountCents:amount}]});
-    const recipient=d.action==='propose'?technicianId:a.company.ownerId;
-    if(recipient) t.set(db.collection('users').doc(recipient).collection('alerts').doc('pay_request_'+ref.id),{source:'payChangeRequest',recipientUserId:recipient,companyId,title:d.action==='propose'?'New pay proposal':'New pay request',message:d.action==='propose'?'Review your proposed rate schedule.':a.name+' submitted a pay request.',status:'Unread',read:false,createdAt:now(),date:now(),route:d.action==='propose'?'/company/my-pay?tab=requests':'/company/payroll?tab=requests'});
+    const alertId = 'pay_request_' + ref.id;
+    const alert = { source: 'payChangeRequest', sourceId: alertId, companyId, status: 'Unread', read: false,
+      createdAt: now(), date: now() };
+    if (d.action === 'propose') {
+      t.set(db.collection('users').doc(technicianId).collection('alerts').doc(alertId), {
+        ...alert, recipientUserId: technicianId, title: 'New pay proposal', message: 'Review your proposed rate schedule.',
+        route: '/company/my-pay?tab=requests',
+      });
+    } else {
+      t.set(c.collection('alerts').doc(alertId), {
+        ...alert, title: 'New pay request', message: a.name + ' submitted a pay request.',
+        route: '/company/payroll?tab=requests',
+      });
+    }
     return {requestId:ref.id,status};
    }
    if(!existing) fail('not-found','Pay request not found.');

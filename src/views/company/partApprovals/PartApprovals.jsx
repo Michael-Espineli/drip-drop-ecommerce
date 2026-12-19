@@ -782,6 +782,26 @@ const CompanyPartApprovals = () => {
       }
       return;
     }
+    if (approval.sourceRecordType === 'purchaseReconciliation' && normalizedNextStatus === 'approved') {
+      setWorkflowActionId(`status-${approval.id}`);
+      try {
+        await httpsCallable(functions, 'approveReconciledPurchase')({
+          companyId: recentlySelectedCompany, approvalId: approval.id, note,
+        });
+        toast.success('Part approved. The receipt is already linked.');
+        setStatusApproval(null);
+      } catch (error) {
+        toast.error(userFacingErrorMessage(error, error.message || 'Unable to record approval.'));
+      } finally {
+        setWorkflowActionId('');
+      }
+      return;
+    }
+    if (approval.sourceRecordType === 'purchaseReconciliation' && normalizedNextStatus === 'pending' &&
+        normalizeStatus(approval.approvalStatus || approval.status) !== 'pending') {
+      toast.error('This purchase already has an approval response. Review the linked purchase to change its assignment.');
+      return;
+    }
     const nowDate = new Date();
     const now = Timestamp.fromDate(nowDate);
     const actor = userDisplayName(user);

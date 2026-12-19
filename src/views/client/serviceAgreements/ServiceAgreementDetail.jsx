@@ -790,8 +790,8 @@ const ServiceAgreementDetail = () => {
   const customerEmail = agreement?.email || user?.email || 'Not provided';
   const {
     recurringServiceStopId,
-    recurringRouteId,
     started: recurringSetupReady,
+    routeReady: recurringRouteReady,
     visible: showRecurringSetupStatus,
     updatedAt: recurringSetupUpdatedAt,
     label: recurringSetupStatusLabel,
@@ -1355,7 +1355,7 @@ const ServiceAgreementDetail = () => {
                 <Field label="Recurring Stop" value={recurringServiceStopId ? 'Created' : 'Waiting'} />
                 <Field
                   label="Route"
-                  value={recurringRouteId ? 'Assigned' : recurringSetupReady ? 'In route planning' : 'Waiting'}
+                  value={recurringRouteReady ? 'Assigned' : recurringSetupReady ? 'In route planning' : 'Waiting'}
                 />
                 <Field label="Last Updated" value={formatDate(recurringSetupUpdatedAt)} />
               </dl>

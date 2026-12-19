@@ -2,6 +2,9 @@ const admin = require('firebase-admin');
 const { onCall } = require('firebase-functions/v2/https');
 const { companyActor, can, documentId, fail, key } = require('./companyActor');
 
+const { createPurchaseReconciliation } = require('./purchaseReconciliation');
+const { recordJobStopActualUsage, materialUnit } = require('./jobStopActualUsage');
+
 const recordId = value => typeof value === 'string' ? value : value?.id || '';
 const jobIdOf = row => recordId(row.jobId) || recordId(row.workOrderId) || recordId(row.assignedJobId);
 const purchaseRecorded = row => Boolean(row.purchasedItem || row.purchasedItemId || row.datePurchased || row.purchasedAt)
@@ -10,6 +13,7 @@ const purchaseRecorded = row => Boolean(row.purchasedItem || row.purchasedItemId
 function createJobStopMaterials(db, now = () => new Date()) {
   return async function record(request) {
     const data = request.data || {};
+    if (data.action === 'recordUsage') return recordJobStopActualUsage(db, request, now);
     const companyId = documentId(data.companyId, 'Company');
     const serviceStopId = documentId(data.serviceStopId, 'Service stop');
     const usePlanned = data.action === 'usePlanned';
@@ -71,6 +75,12 @@ function createJobStopMaterials(db, now = () => new Date()) {
         if (item.shoppingListActive === false || item.planWorkspaceOnly || item.returned) {
           fail('failed-precondition', 'This material is unavailable for this job.');
         }
+        if (usePlanned && item.actualUsageRecordedAt) {
+          fail('failed-precondition', 'Use the current materials form to add to the recorded quantity.');
+        }
+        if (!usePlanned && item.actualUsageReviewRequired) {
+          fail('failed-precondition', 'Review the actual quantity against the customer approval before completing this part.');
+        }
         if (!usePlanned && !purchaseRecorded(item)) {
           fail('failed-precondition', 'Mark this material purchased before recording installation.');
         }
@@ -81,7 +91,8 @@ function createJobStopMaterials(db, now = () => new Date()) {
           fail('failed-precondition', 'This material needs a valid customer approval before installation.');
         }
         const count = Number(item.quantity ?? item.quantityString);
-        const installedQuantity = usePlanned ? Math.round((previouslyUsed + quantity) * 1e6) / 1e6 : count;
+        const installedQuantity = usePlanned ? Math.round((previouslyUsed + quantity) * 1e6) / 1e6
+          : previouslyUsed > 0 ? previouslyUsed : count;
         if (usePlanned && (!Number.isFinite(count) || installedQuantity > count || installedQuantity <= previouslyUsed)) {
           fail('failed-precondition', 'Enter a quantity within the remaining units. Record additional units as an extra part.');
         }
@@ -112,6 +123,7 @@ function createJobStopMaterials(db, now = () => new Date()) {
           subCategory: productId ? 'Product' : 'Part', name, productId, genericItemId: productId,
           description: String(data.note || '').trim().slice(0, 1000),
           quantity: String(quantity), installedQuantity: quantity, materialUsageOnly: true,
+          actualUsageUnit: materialUnit(data.unit) || 'each',
           customerId, customerName: stop.customerName || job.customerName || '', serviceLocationId,
           shoppingListActive: true, autoInvoiceOnInstall: false, invoiced: false,
           prepKeys: [`job:${jobId}`, `serviceStop:${serviceStopId}`, customerId && `customer:${customerId}`, serviceLocationId && `serviceLocation:${serviceLocationId}`].filter(Boolean),
@@ -123,73 +135,9 @@ function createJobStopMaterials(db, now = () => new Date()) {
   };
 }
 
-function createJobPurchaseReconciliation(db, now = () => new Date()) {
-  return async function connect(request) {
-    const data = request.data || {};
-    const companyId = documentId(data.companyId, 'Company');
-    const itemId = documentId(data.shoppingItemId, 'Shopping item');
-    const purchaseId = documentId(data.purchasedItemId, 'Purchase');
-    return db.runTransaction(async tx => {
-      const actor = await companyActor(db, tx, companyId, request.auth?.uid, request.auth?.token);
-      if (!can(actor, '104')) fail('permission-denied', 'Purchase editing permission is required.');
-      const company = db.collection('companies').doc(companyId);
-      const [itemSnap, purchaseSnap] = await Promise.all([
-        tx.get(company.collection('shoppingList').doc(itemId)),
-        tx.get(company.collection('purchasedItems').doc(purchaseId)),
-      ]);
-      if (!itemSnap.exists || !purchaseSnap.exists) fail('not-found', 'The shopping item or purchase was removed.');
-      const item = itemSnap.data(), purchase = purchaseSnap.data();
-      const jobId = documentId(jobIdOf(item), 'Job');
-      const jobSnap = await tx.get(company.collection('workOrders').doc(jobId));
-      if (!jobSnap.exists) fail('not-found', 'This material is no longer linked to a job.');
-      const existingPurchase = item.purchasedItem || item.purchasedItemId;
-      if (existingPurchase && existingPurchase !== purchaseId || purchase.shoppingListItemId && purchase.shoppingListItemId !== itemId ||
-          jobIdOf(purchase) && jobIdOf(purchase) !== jobId || purchase.returned || purchase.personalPurchase ||
-          purchase.customerId && item.customerId && purchase.customerId !== item.customerId) {
-        fail('failed-precondition', 'Review or unlink the existing purchase assignment before matching this line.');
-      }
-      if (item.shoppingListActive === false || item.planWorkspaceOnly || item.returned) {
-        fail('failed-precondition', 'This material is not available for purchase reconciliation.');
-      }
-      const purchasedQuantity = Number(purchase.quantityString ?? purchase.quantity ?? 1);
-      const usedQuantity = Number(item.installedQuantity ?? item.quantity);
-      if (item.materialUsageOnly && Number.isFinite(usedQuantity) && Math.abs(usedQuantity - purchasedQuantity) > 0.000001) {
-        fail('failed-precondition', 'Split the purchase line to match the quantity used at this stop.');
-      }
-      const timestamp = now(), purchasedAt = item.datePurchased || purchase.date || purchase.datePurchased || purchase.purchaseDate;
-      const lineSubtotal = Math.round(Number(purchase.price) * purchasedQuantity);
-      const receipt = purchase.receiptId ? await tx.get(company.collection('receipts').doc(documentId(purchase.receiptId, 'Receipt'))) : null;
-      const receiptData = receipt?.data() || {};
-      const receiptSubtotal = Number(receiptData.cost);
-      const receiptTax = Number(receiptData.tax ?? (Number(receiptData.costAfterTax) - receiptSubtotal));
-      const lineTotal = purchase.totalAfterTax ?? purchase.receiptLineTotalCents ??
-        (Number.isFinite(lineSubtotal) && receiptSubtotal > 0 && Number.isFinite(receiptTax)
-          ? lineSubtotal + Math.round(lineSubtotal / receiptSubtotal * receiptTax) : null);
-      const status = item.installedAt || key(item.status) === 'installed' ? 'Installed'
-        : key(item.status) === 'delivered' ? 'Delivered' : 'Purchased';
-      const jobName = item.jobName || jobSnap.data().internalId || '';
-      const covered = item.invoiced === true && item.materialUsageOnly !== true && Boolean(item.salesInvoiceId || item.invoiceId);
-      tx.set(itemSnap.ref, { purchasedItem: purchaseId, status,
-        ...(purchasedAt ? { datePurchased: purchasedAt } : {}),
-        needsAction: status === 'Purchased', updatedAt: timestamp }, { merge: true });
-      tx.set(purchaseSnap.ref, {
-        shoppingListItemId: itemId, jobId, workOrderId: jobId, assignedJobId: jobId, jobName, assignedToJob: true,
-        assignmentStatus: 'assignedToJob', billingOwner: 'job', status: covered ? 'Invoiced' : 'Connected to Job',
-        jobBillingStatus: covered ? 'invoiced' : 'handledByJob',
-        ...(item.customerId ? { customerId: item.customerId, customerName: item.customerName || '' } : {}),
-        ...(item.serviceLocationId ? { serviceLocationId: item.serviceLocationId } : {}),
-        ...(item.materialUsageOnly ? { materialUsageOnly: true, jobBillable: false } : {}),
-        ...(lineTotal != null && Number.isSafeInteger(Math.round(Number(lineTotal))) ? { receiptLineTotalCents: Math.round(Number(lineTotal)) } : {}),
-        ...(covered ? { invoiced: true, salesInvoiceId: item.salesInvoiceId || item.invoiceId, invoiceId: item.salesInvoiceId || item.invoiceId,
-          invoiceRef: item.salesInvoiceId || item.invoiceId, invoiceType: 'salesInvoice', invoiceStatus: item.invoiceStatus || 'open' } : {}),
-        updatedAt: timestamp,
-      }, { merge: true });
-      return { id: itemId, jobId, jobName, status, purchaseStatus: covered ? 'Invoiced' : 'Connected to Job' };
-    });
-  };
-}
-
 exports.createJobStopMaterials = createJobStopMaterials;
 exports.recordJobStopMaterial = onCall({ cors: true }, request => createJobStopMaterials(admin.firestore())(request));
+const createJobPurchaseReconciliation = (db, now) => createPurchaseReconciliation(db, now, { requireJob: true });
 exports.createJobPurchaseReconciliation = createJobPurchaseReconciliation;
 exports.reconcileJobMaterialPurchase = onCall({ cors: true }, request => createJobPurchaseReconciliation(admin.firestore())(request));
+exports.reconcilePurchase = onCall({ cors: true }, request => createPurchaseReconciliation(admin.firestore())(request));

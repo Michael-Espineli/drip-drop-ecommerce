@@ -106,7 +106,9 @@ export const calculatePayLines = ({ companyId, settings = {}, serviceStop = {}, 
     settings = { ...settings, ...agreement.settings };
   }
   settings = normalizePaySources(settings);
-  const on = dateValue(serviceStop.serviceDate) || dateValue(date) || new Date();
+  const completion = dateValue(serviceStop.reopenedVisit?.endTime || serviceStop.endTime || serviceStop.completedAt || serviceStop.finishedAt);
+  const performed = dateValue(serviceStop.startTime || serviceStop.startedAt) || completion;
+  const on = (mode === "actual" && performed) || dateValue(serviceStop.serviceDate) || dateValue(date) || new Date();
   const types = new Map(workTypes.map(type => [type.id, type]));
   const stopPayId = payId(serviceStop) || (types.has(serviceStop.typeId) ? serviceStop.typeId : "")
     || (serviceStop.defaultWorkTypeIds || [])[0] || "";
@@ -140,7 +142,7 @@ export const calculatePayLines = ({ companyId, settings = {}, serviceStop = {}, 
       customerId: serviceStop.customerId || null, customerName: serviceStop.customerName || null,
       serviceLocationId: serviceStop.serviceLocationId || null, serviceLocationAddress: serviceStop.address?.streetAddress || null,
       serviceStopTypeName: serviceStop.type || null, serviceStopCategory: serviceStop.category || (serviceStop.jobId ? "Job" : "Route"),
-      completedDate: dateValue(record.completedAt || record.finishedAt || record.endTime) || on, calculatedAt: new Date(),
+      completedDate: completion || on, calculatedAt: new Date(),
       rateId: null, rateAmountCents: 0, rateType: "manual", payBasis: "serviceStop",
       quantity: 1, quantityUnit: "each", totalAmountCents: 0, calculationStatus: "calculated", notes: null,
       locationPayAdjustment: null,
@@ -185,7 +187,7 @@ export const calculatePayLines = ({ companyId, settings = {}, serviceStop = {}, 
     line.rateId = rate.id; line.rateAmountCents = amount(rate.amountCents); line.rateType = rate.rateType; line.payBasis = basis;
     if (rate.rateType === "hourly") {
       const estimated = serviceStop.estimatedMinutes ?? serviceStop.estimatedDuration ?? serviceStop.duration;
-      line.quantity = Number(mode === "preview" ? estimated : serviceStop.duration);
+      line.quantity = Number(mode === "preview" ? estimated : serviceStop.reopenedVisit?.duration ?? serviceStop.duration);
       line.quantityUnit = "minutes";
       if (!Number.isFinite(line.quantity) || line.quantity <= 0) return review("Record work minutes before calculating hourly pay.");
       line.totalAmountCents = Math.round(line.rateAmountCents * line.quantity / 60);
@@ -297,7 +299,10 @@ export const reconcilePayLines = ({ generated = [], existing = [], relatedTaskHi
         || old.source === "serviceStop" && old.payTypeId === line.payTypeId && !line.additionalPayExplicit)));
     if (previous) {
       desiredIds.add(previous.id);
-      if (!frozen(previous) && (previous.technicianId !== line.technicianId || previous.totalAmountCents !== line.totalAmountCents || previous.payTypeId !== line.payTypeId)) conflicts.push(previous.id);
+      const previousDate = dateValue(previous.completedDate);
+      const nextDate = dateValue(line.completedDate);
+      if (!frozen(previous) && (previous.technicianId !== line.technicianId || previous.totalAmountCents !== line.totalAmountCents ||
+          previous.payTypeId !== line.payTypeId || previousDate && nextDate && previousDate.getTime() !== nextDate.getTime())) conflicts.push(previous.id);
       return;
     }
     // A previously finalized task earning may have represented the original visit payment.

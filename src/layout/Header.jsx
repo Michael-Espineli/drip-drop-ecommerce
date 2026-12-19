@@ -4,13 +4,13 @@ import { Context } from "../context/AuthContext";
 import { ChatBubbleLeftRightIcon } from "@heroicons/react/24/outline";
 import { FaClipboardList, FaMoon, FaSun, FaUserPlus } from "react-icons/fa";
 import { MdNotificationsActive } from "react-icons/md";
-import { collection, getDocs, onSnapshot } from "firebase/firestore";
+import { collection, getDocs } from "firebase/firestore";
 import CompanyCommandSearch from "./CompanyCommandSearch";
 import StartChatModal from "../views/components/chat/StartChatModal";
 import { useTheme } from "../context/ThemeContext";
 import { db } from "../utils/config";
 import { isChatUnreadFor, listenVisibleChats } from "../utils/chatMessaging";
-import { COMPANY_WIDE_MESSAGES_PERMISSION_ID, MANAGE_CUSTOMER_BILLING_PERMISSION_ID } from "../utils/companyPermissions";
+import { COMPANY_WIDE_MESSAGES_PERMISSION_ID } from "../utils/companyPermissions";
 import {
     getCustomerTagOptions,
     getEffectiveCustomerRegionAccess,
@@ -18,11 +18,9 @@ import {
 } from "../utils/customerTags";
 import {
     ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID,
-    alertBelongsToCompany,
     alertNeedsAttention,
-    attachAlertNotificationSource,
-    mergeAlertNotifications,
 } from "../utils/models/AlertNotification";
+import useAlertInbox from "../hooks/useAlertInbox";
 import { CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
 
 const HeaderBadge = ({ count }) => {
@@ -35,9 +33,8 @@ const HeaderBadge = ({ count }) => {
     );
 };
 
-const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed }) => {
+const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed, loadCompanyOverview = true }) => {
     const [isStartChatOpen, setIsStartChatOpen] = useState(false);
-    const [alertCount, setAlertCount] = useState(0);
     const [messageCount, setMessageCount] = useState(0);
     const [customerRegionOptions, setCustomerRegionOptions] = useState([]);
     const [isRegionLoading, setIsRegionLoading] = useState(false);
@@ -69,8 +66,11 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed }) => {
     const alertsEnabled = (accountType === 'Client' || isCompanyShell)
         && featureFlagsLoaded
         && isFeatureEnabled(ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID);
-    const canViewBillingAlerts = Boolean(isCompanyShell && companyRoleLoaded && !companyRoleLoading &&
-        hasCompanyPermission?.(MANAGE_CUSTOMER_BILLING_PERMISSION_ID));
+    const { alerts } = useAlertInbox({
+        enabled: Boolean(alertsEnabled && loadCompanyOverview),
+        companyId: isCompanyShell ? recentlySelectedCompany : "",
+    });
+    const alertCount = alerts.filter(alertNeedsAttention).length;
     const messagingEnabled = featureFlagsLoaded && isFeatureEnabled("feature_flag_001");
     const customerAreaFilteringEnabled = accountType === 'Company'
         && recentlySelectedCompany
@@ -91,69 +91,6 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed }) => {
         : customerRegionAccess.source === "role"
             ? "All role areas"
             : "All assigned";
-
-    useEffect(() => {
-        if (!alertsEnabled || !user?.uid) {
-            setAlertCount(0);
-            return undefined;
-        }
-
-        const companyId = isCompanyShell ? recentlySelectedCompany : "";
-        const alertSources = { company: [], personal: [] };
-
-        const updateAlertCount = (scope, nextAlerts) => {
-            alertSources[scope] = nextAlerts;
-            const activeCount = mergeAlertNotifications([
-                ...alertSources.personal,
-                ...alertSources.company,
-            ])
-                .filter((alert) => alertBelongsToCompany(alert, companyId))
-                .filter((alert) => !['monthlyBillingReview', 'chemicalInvoiceReview'].includes(alert.source) || canViewBillingAlerts)
-                .filter(alertNeedsAttention)
-                .length;
-
-            setAlertCount(activeCount);
-        };
-
-        let unsubscribeCompanyAlerts = () => {};
-        let unsubscribePersonalAlerts = () => {};
-
-        if (companyId) {
-            unsubscribeCompanyAlerts = onSnapshot(
-                collection(db, "companies", companyId, "alerts"),
-                (snapshot) => {
-                    updateAlertCount(
-                        "company",
-                        snapshot.docs.map((alertDoc) => attachAlertNotificationSource(alertDoc, "company"))
-                    );
-                },
-                (error) => {
-                    console.error("Error loading header company alert count:", error);
-                    updateAlertCount("company", []);
-                }
-            );
-        }
-
-        unsubscribePersonalAlerts = onSnapshot(
-            collection(db, "users", user.uid, "alerts"),
-            (snapshot) => {
-                const personalAlerts = snapshot.docs
-                    .map((alertDoc) => attachAlertNotificationSource(alertDoc, "personal"))
-                    .filter((alert) => alertBelongsToCompany(alert, companyId));
-
-                updateAlertCount("personal", personalAlerts);
-            },
-            (error) => {
-                console.error("Error loading header personal alert count:", error);
-                updateAlertCount("personal", []);
-            }
-        );
-
-        return () => {
-            unsubscribeCompanyAlerts();
-            unsubscribePersonalAlerts();
-        };
-    }, [alertsEnabled, canViewBillingAlerts, isCompanyShell, recentlySelectedCompany, user]);
 
     useEffect(() => {
         const companyId = isCompanyShell ? recentlySelectedCompany : "";
@@ -204,7 +141,7 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed }) => {
     useEffect(() => {
         let isActive = true;
 
-        if (!customerAreaAccessReady || companyRoleLoading) {
+        if (!customerAreaAccessReady || companyRoleLoading || (!loadCompanyOverview && customerRegionAccess.fullAccess)) {
             setCustomerRegionOptions([]);
             setIsRegionLoading(false);
             return () => {
@@ -265,6 +202,7 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed }) => {
         customerRegionAccess,
         selectedCustomerRegionTag,
         setSelectedCustomerRegionTag,
+        loadCompanyOverview,
     ]);
 
     // Do not render the header for Admin or if the account type is not set

@@ -1138,93 +1138,59 @@ const normalizeAlertEntity = (entity = {}) => {
   });
 };
 
-const alertCompanyUserId = (companyUser = {}, fallbackId = "") => (
-  cleanAlertString(companyUser.userId || companyUser.uid || companyUser.authUserId || fallbackId)
-);
-
-const normalizeAlertRecipients = (companyUserDocs = [], requestedUserIds = []) => {
-  const requested = new Set(requestedUserIds.map(cleanAlertString).filter(Boolean));
-  const recipients = [];
-  const seenUserIds = new Set();
-
-  companyUserDocs.forEach((companyUserDoc) => {
-    const companyUser = companyUserDoc.data() || {};
-    const userId = alertCompanyUserId(companyUser, companyUserDoc.id);
-    const possibleIds = [
-      userId,
-      companyUserDoc.id,
-      cleanAlertString(companyUser.id),
-      cleanAlertString(companyUser.uid),
-      cleanAlertString(companyUser.authUserId),
-    ].filter(Boolean);
-
-    if (!possibleIds.some((id) => requested.has(id)) || !userId || seenUserIds.has(userId)) return;
-
-    seenUserIds.add(userId);
-    recipients.push({
-      userId,
-      companyUserDocId: companyUserDoc.id,
-      name: getAdminListUserName(companyUser) || userId,
-    });
-  });
-
-  return recipients;
-};
-
 exports.createCompanyAlertNotification = functions.https.onCall(async (data, context) => {
   const payload = getCallablePayload(data);
-  const authContext = await getVerifiedCallableAuth(payload, context);
-  const authUserId = authContext?.uid;
+  const auth = await getVerifiedCallableAuth(payload, context);
+  if (!auth?.uid) throw new HttpsError("unauthenticated", "Sign in to create alerts.");
 
-  if (!authUserId) {
-    throw new HttpsError("unauthenticated", "You must be signed in to create notifications.");
-  }
-
+  const { alertId: validId, alertRecord, createAlertAudience } = require('../alertAudience');
   const firestore = getFirestore();
-  const companyId = cleanAlertString(payload.companyId);
+  const audience = createAlertAudience(firestore);
+  const companyId = validId(cleanAlertString(payload.companyId));
   const title = cleanAlertString(payload.title || payload.name);
   const message = cleanAlertString(payload.message || payload.description);
-  const targetScope = cleanAlertString(payload.targetScope || "team").toLowerCase() === "specific"
-    ? "specific"
-    : "team";
-
-  if (!companyId || !title) {
-    throw new HttpsError("invalid-argument", "companyId and title are required.");
+  const targetScope = cleanAlertString(payload.targetScope || "team").toLowerCase();
+  if (!companyId || !title || title.length > 160 || message.length > 4000 ||
+      !["team", "role", "specific"].includes(targetScope)) {
+    throw new HttpsError("invalid-argument", "Enter a title, message, and valid audience.");
   }
 
-  const hasAccess = await userCanAccessCompany(firestore, authUserId, companyId);
-  if (!hasAccess) {
-    throw new HttpsError("permission-denied", "You do not have access to this company.");
-  }
-
-  const companyRef = firestore.collection("companies").doc(companyId);
-  const [companySnap, companyUsersSnap] = await Promise.all([
-    companyRef.get(),
-    companyRef.collection("companyUsers").get(),
-  ]);
-
-  if (!companySnap.exists) {
-    throw new HttpsError("not-found", "Company not found.");
-  }
-
-  const requestedUserIds = [
+  const sender = await audience.actorFor(companyId, auth.uid);
+  if (!sender?.admin) throw new HttpsError("permission-denied", "Company admin access is required to send alerts.");
+  const company = firestore.doc(`companies/${companyId}`);
+  const recipientRoleId = targetScope === "role" ? validId(payload.recipientRoleId) : "";
+  const recipientUserIds = targetScope === "specific" ? [...new Set([
     ...(Array.isArray(payload.recipientUserIds) ? payload.recipientUserIds : []),
-    payload.recipientUserId,
-    payload.assignedToUserId,
-  ].map(cleanAlertString).filter(Boolean);
-  const recipients = normalizeAlertRecipients(companyUsersSnap.docs, requestedUserIds);
-
-  if (targetScope === "specific" && recipients.length === 0) {
-    throw new HttpsError("invalid-argument", "Choose at least one valid company user recipient.");
+    payload.recipientUserId, payload.assignedToUserId,
+  ].map(validId).filter(Boolean))] : [];
+  if (targetScope === "specific" && (!recipientUserIds.length || recipientUserIds.length > 100)) {
+    throw new HttpsError("invalid-argument", "Choose one to 100 company users.");
+  }
+  if (targetScope === "role") {
+    const role = recipientRoleId && (await company.collection("roles").doc(recipientRoleId).get()).data();
+    if (!Array.isArray(role?.permissionIdList)) throw new HttpsError("invalid-argument", "Choose an existing company role.");
   }
 
   const relatedEntity = normalizeAlertEntity(payload.relatedEntity || {});
+  if (relatedEntity?.companyId && relatedEntity.companyId !== companyId) {
+    throw new HttpsError("invalid-argument", "Choose a record from this company.");
+  }
+  const record = relatedEntity && alertRecord({ relatedEntity });
+  if (relatedEntity && (!record.permission || !record.id)) {
+    throw new HttpsError("invalid-argument", "Choose a supported linked record or leave it blank.");
+  }
+
+  if (record && !await audience.canReadLinkedRecord(sender, record)) {
+    throw new HttpsError("permission-denied", "The linked record is outside your company access.");
+  }
+
+  const alertId = validId(cleanAlertString(payload.id || payload.alertId || `alert_${uuidv4()}`));
+  if (!alertId) throw new HttpsError("invalid-argument", "Invalid alert ID.");
   const scheduledFor = parseAlertTimestamp(payload.scheduledFor);
-  const alertId = cleanAlertString(payload.id || payload.alertId || `alert_${uuidv4()}`);
-  const route = cleanAlertString(payload.route || "/company/alerts");
-  const severity = cleanAlertString(payload.severity || "info").toLowerCase();
+  if (payload.scheduledFor && !scheduledFor) throw new HttpsError("invalid-argument", "Choose a valid scheduled time.");
   const now = admin.firestore.FieldValue.serverTimestamp();
-  const baseAlert = removeUndefinedDeep({
+  const severity = cleanAlertString(payload.severity).toLowerCase();
+  const alert = {
     id: alertId,
     companyId,
     recipientCompanyId: companyId,
@@ -1234,79 +1200,37 @@ exports.createCompanyAlertNotification = functions.https.onCall(async (data, con
     description: message,
     status: "unread",
     read: false,
-    severity,
-    type: cleanAlertString(payload.type || "manual_notification"),
-    source: cleanAlertString(payload.source || "alerts"),
+    severity: ["info", "warning", "critical", "success"].includes(severity) ? severity : "info",
+    type: "manual_notification",
+    source: "alerts",
     sourceId: alertId,
-    route,
-    category: cleanAlertString(payload.category || relatedEntity?.type || "alerts"),
+    route: "/company/alerts",
+    category: relatedEntity?.type || "alerts",
     hasItem: Boolean(relatedEntity),
     itemId: relatedEntity?.id || "",
     itemName: relatedEntity?.label || "",
     targetScope,
-    deliveryTargets: Array.isArray(payload.deliveryTargets) && payload.deliveryTargets.length
-      ? payload.deliveryTargets
-      : ["web", "ios"],
-    channels: {
-      dashboard: payload.channels?.dashboard !== false,
-      ios: payload.channels?.ios !== false,
-      push: payload.channels?.push !== false,
-    },
+    recipientUserIds,
+    recipientRoleId,
+    manualAudienceConfigured: true,
+    deliveryTargets: ["web", "ios"],
+    channels: { dashboard: true, ios: true, push: true },
     scheduledFor,
     relatedEntity,
-    createdByUserId: authUserId,
-    createdByName: cleanAlertString(payload.createdByName || authContext.token?.name || authContext.token?.email || "Company user"),
+    createdByUserId: auth.uid,
+    createdByName: sender.name,
     createdAt: now,
     updatedAt: now,
     date: now,
-  });
+  };
 
-  const batch = firestore.batch();
-  const createdAlertIds = [];
-
-  if (targetScope === "specific") {
-    recipients.forEach((recipient) => {
-      const personalAlertId = recipients.length === 1 ? alertId : `${alertId}_${recipient.userId}`;
-      batch.set(
-        firestore.collection("users").doc(recipient.userId).collection("alerts").doc(personalAlertId),
-        {
-          ...baseAlert,
-          id: personalAlertId,
-          targetScope: "specific",
-          recipientUserId: recipient.userId,
-          assignedToUserId: recipient.userId,
-          assignedToCompanyUserDocId: recipient.companyUserDocId,
-          assignedToName: recipient.name,
-          notificationGroupId: alertId,
-        },
-        { merge: true }
-      );
-      createdAlertIds.push(personalAlertId);
-    });
-  } else {
-    batch.set(
-      companyRef.collection("alerts").doc(alertId),
-      {
-        ...baseAlert,
-        targetScope: "team",
-        assignedToUserId: "",
-        assignedToCompanyUserDocId: "",
-        assignedToName: "",
-      },
-      { merge: true }
-    );
-    createdAlertIds.push(alertId);
+  const recipients = await audience.recipients(companyId, alert);
+  if (recipients.length === 0 || (targetScope === "specific" && recipients.length !== recipientUserIds.length)) {
+    throw new HttpsError("invalid-argument", "Choose active recipients who can access the linked record.");
   }
 
-  await batch.commit();
-
-  return {
-    status: 200,
-    alertId,
-    createdAlertIds,
-    recipientCount: targetScope === "specific" ? recipients.length : 0,
-    scope: targetScope,
-  };
+  await company.collection("alerts").doc(alertId).create(alert);
+  return { status: 200, alertId, createdAlertIds: [alertId], recipientCount: recipients.length, scope: targetScope };
 });
 
 const MAX_LINKED_SERVICE_HISTORY_RECORDS = 104;
@@ -1890,7 +1814,7 @@ function normalizeRecurringStopTypeFieldsForFunction(source, contextLabel) {
 }
 
 // Build to replace createFirstRecurringServiceStop
-exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (data, context) => {
+async function createFirstRecurringServiceStop(data, agreementSetup) {
   console.log("createFirstRecurringServiceStop2 (refactored, seed 4 weeks)");
   let companyId = "";
   let rssData = null;
@@ -2382,7 +2306,9 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
           transaction.get(settingsRef),
           transaction.get(rssSettingsRef),
         ]);
-        const routeData = route?.data();
+        const setup = agreementSetup ? await agreementSetup(transaction) : null;
+        if (setup?.newRoute && route?.exists) throw new HttpsError("aborted", "The predicted route changed during service setup.");
+        const routeData = route?.data() || setup?.newRoute;
         if (routeRef && (!routeData || routeData.day !== rssData.day ||
             ![rssData.techId, receivedData.technicianDocumentId].includes(routeData.techId) ||
             (routeData.companyId && routeData.companyId !== companyId))) {
@@ -2405,13 +2331,18 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
         const stop = { ...rssData, internalId: `RSS${nextRssId}` };
         let seedWrites = 0;
         const result = await seed((ref, fields) => {
-          if (checklist && ++seedWrites > (destinationRouteId ? 498 : 499)) {
+          const extraWrites = agreementSetup ? 2 : 0;
+          if ((checklist || agreementSetup) && ++seedWrites > (destinationRouteId ? 498 : 499) - extraWrites) {
             throw new HttpsError("failed-precondition", "There are too many tasks for the initial visits. Choose a smaller checklist.");
           }
           transaction.set(ref, fields, { merge: true });
         }, settings, stop);
-        if (routeRef) transaction.set(routeRef, appendPlannedRouteStop(routeData, stop), { merge: true });
+        if (routeRef) transaction.set(routeRef, {
+          ...setup?.newRoute,
+          ...appendPlannedRouteStop(routeData, stop),
+        }, { merge: true });
         transaction.set(rssSettingsRef, { increment: nextRssId }, { merge: true });
+        setup?.linkAgreement();
         return result;
       });
       if (checklist && !destinationRouteId && receivedData.syncRoute !== false) {
@@ -2445,7 +2376,10 @@ exports.createFirstRecurringServiceStop2 = recurringCallable("create", async (da
       error?.message || "Unable to create first recurring service stop."
     );
   }
-});
+}
+
+exports.createFirstRecurringServiceStop2 = recurringCallable("create", data => createFirstRecurringServiceStop(data));
+exports.seedAgreementRecurringStop = createFirstRecurringServiceStop;
 // exports.createFirstRecurringServiceStop2 = functions.https.onCall(async (data, context) => {
 //   console.log("createFirstRecurringServiceStop2 (refactored, seed 4 weeks)");
 
@@ -3820,8 +3754,12 @@ exports.respondToCustomerPartApproval = onCall({ cors: ADMIN_CALLABLE_CORS_ORIGI
   const existingShoppingSnap = companyId && existingShoppingListItemId
     ? await batch.get(firestore.collection("companies").doc(companyId).collection("shoppingList").doc(existingShoppingListItemId)) : null;
   const existingShopping = existingShoppingSnap?.data() || {};
-  if (action === "rejected") {
-    require('../partApprovalRejection').assertPartCanBeRejected(approval, existingShopping);
+  const rejection = require('../partApprovalRejection');
+  const reconciledPurchaseRef = companyId
+    ? await rejection.pendingReconciledPurchase(batch, firestore.collection("companies").doc(companyId), approvalSnap, existingShoppingSnap)
+    : null;
+  if (action === "rejected" && !reconciledPurchaseRef) {
+    rejection.assertPartCanBeRejected(approval, existingShopping);
     if (companyId && existingShoppingListItemId) {
       const linkedPurchase = await batch.get(firestore.collection("companies").doc(companyId)
         .collection("purchasedItems").where("shoppingListItemId", "==", existingShoppingListItemId).limit(1));
@@ -3848,7 +3786,8 @@ exports.respondToCustomerPartApproval = onCall({ cors: ADMIN_CALLABLE_CORS_ORIGI
   const nextBillPlan = action === "approved" && paymentPreference === "nextBill"
     ? await require('../recurringPartCharges').selectSubscription(batch, firestore, approval, String(payload.nextBillSubscriptionId || "")) : null;
   const autoInvoiceOnInstall = companyData.shoppingItemInstallInvoiceAutomationEnabled === true;
-  const nextShoppingStatus = "Need to Purchase";
+  const reconciledPurchase = Boolean(reconciledPurchaseRef);
+  const nextShoppingStatus = reconciledPurchase ? "Purchased" : "Need to Purchase";
   const nextApprovalStatus = action;
   const responseHistoryItem = {
     id: `cpa_hist_${uuidv4()}`,
@@ -3920,7 +3859,11 @@ exports.respondToCustomerPartApproval = onCall({ cors: ADMIN_CALLABLE_CORS_ORIGI
     respondedByUserId: verifiedAuth.uid,
     respondedByUserName: customerName,
     respondedByEmail: verifiedAuth.token?.email || approval.customerEmail || "",
-    fulfillmentStatus: action === "approved" ? "approvedAwaitingPurchase" : "rejected",
+    fulfillmentStatus: action === "approved" ? reconciledPurchase ? "purchased" : "approvedAwaitingPurchase" : "rejected",
+    ...(action === "approved" && reconciledPurchase ? {
+      purchasedItem: existingShopping.purchasedItem, shoppingListItemStatus: "Purchased",
+      ...(existingShopping.datePurchased ? { datePurchased: existingShopping.datePurchased } : {}),
+    } : {}),
     shoppingListItemId,
     shoppingListPath: shoppingListItemId && companyId ? `companies/${companyId}/shoppingList/${shoppingListItemId}` : "",
     shoppingListGeneratedAt: generatedShoppingListItemId ? now : approval.shoppingListGeneratedAt || null,
@@ -4032,6 +3975,12 @@ exports.respondToCustomerPartApproval = onCall({ cors: ADMIN_CALLABLE_CORS_ORIGI
       shoppingPayload.needsAction = !["delivered", "installed", "invoiced"].includes(String(shoppingPayload.status || "").toLowerCase());
     }
 
+    if (reconciledPurchaseRef) {
+      shoppingPayload.shoppingListActive = true;
+      shoppingPayload.fulfillmentStatus = "purchased";
+      batch.update(reconciledPurchaseRef, { status: "Connected to Part Approval", updatedAt: now });
+    }
+
     if (generatedShoppingListItemId) {
       shoppingPayload.datePurchased = null;
       shoppingPayload.createdAt = now;
@@ -4045,6 +3994,7 @@ exports.respondToCustomerPartApproval = onCall({ cors: ADMIN_CALLABLE_CORS_ORIGI
       .collection("shoppingList")
       .doc(existingShoppingListItemId);
 
+    rejection.releaseRejectedPurchase(batch, reconciledPurchaseRef, now);
     batch.delete(existingShoppingRef);
   }
 

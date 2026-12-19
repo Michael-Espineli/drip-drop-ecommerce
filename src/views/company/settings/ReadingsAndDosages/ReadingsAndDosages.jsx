@@ -1,8 +1,10 @@
 import { userFacingErrorMessage } from '../../../../utils/permissionErrors';
-import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { Link, useSearchParams } from 'react-router-dom';
-import { FaArrowLeft, FaExternalLinkAlt, FaPencilAlt, FaPlus, FaRegListAlt, FaSave, FaSearch, FaTimes, FaTrashAlt } from 'react-icons/fa';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { FaExternalLinkAlt, FaPencilAlt, FaPlus, FaSave, FaSearch, FaTimes, FaTrashAlt } from 'react-icons/fa';
+import WorkspaceHeader from '../../../../components/workspace/WorkspaceHeader';
+import { workspaceButtonClass } from '../../../../components/workspace/workspaceStyles';
 import { db } from '../../../../utils/config';
 import {
     collection,
@@ -314,26 +316,27 @@ const SelectInput = (props) => (
 
 const ReadingsAndDosages = () => {
     const { recentlySelectedCompany } = useContext(Context);
+    const { key: routeKey, state: routeState } = useLocation();
+    const navigate = useNavigate();
     const [searchParams, setSearchParams] = useSearchParams();
-    const tabParam = searchParams.get('tab');
-    const queryTab = tabParam === 'Dosages' || tabParam === 'Readings' ? tabParam : null;
-    const queryTemplateId = searchParams.get('template') || '';
+    const activeTab = searchParams.get('tab') === 'Dosages' ? 'Dosages' : 'Readings';
+    const templateType = activeTab === 'Readings' ? 'Reading' : 'Dosage';
+    const queryTemplateId = searchParams.get('template');
+    const mode = routeState?.templateMode || (queryTemplateId ? 'detail' : 'list');
+    const listLink = { to: `?tab=${activeTab}`, label: `Back to ${activeTab}` };
 
-    const [activeTab, setActiveTab] = useState(queryTab || 'Readings');
     const [readings, setReadings] = useState([]);
     const [dosages, setDosages] = useState([]);
     const [databaseItems, setDatabaseItems] = useState([]);
     const [universalReadings, setUniversalReadings] = useState([]);
     const [universalDosages, setUniversalDosages] = useState([]);
-    const [selectedTemplateId, setSelectedTemplateId] = useState(null);
-    const [mode, setMode] = useState('list');
     const [searchTerm, setSearchTerm] = useState('');
     const [databaseItemSearchTerm, setDatabaseItemSearchTerm] = useState('');
     const [databaseItemsLoaded, setDatabaseItemsLoaded] = useState(false);
     const [databaseItemsLoading, setDatabaseItemsLoading] = useState(false);
     const [databaseItemPickerOpen, setDatabaseItemPickerOpen] = useState(false);
     const [universalSearchTerm, setUniversalSearchTerm] = useState('');
-    const [form, setForm] = useState(emptyReadingForm);
+    const [draft, setDraft] = useState(null);
     const [amountInput, setAmountInput] = useState('');
     const [loading, setLoading] = useState(true);
 
@@ -422,18 +425,25 @@ const ReadingsAndDosages = () => {
     }, []);
 
     useEffect(() => {
-        setMode('list');
-        setSelectedTemplateId(null);
         setAmountInput('');
         setDatabaseItemSearchTerm('');
         setDatabaseItemPickerOpen(false);
         setUniversalSearchTerm('');
-        setForm(formForType(activeTab));
-    }, [activeTab]);
+        setDraft(null);
+    }, [routeKey]);
 
     const activeTemplates = activeTab === 'Readings' ? readings : dosages;
     const activeUniversalTemplates = activeTab === 'Readings' ? universalReadings : universalDosages;
-    const selectedTemplate = activeTemplates.find((template) => template.id === selectedTemplateId) || null;
+    const selectedTemplate = queryTemplateId && activeTemplates.find((template) =>
+        template.id === queryTemplateId || template[templateIdKeyFor(activeTab)] === queryTemplateId
+    );
+    const initialForm = selectedTemplate ? formFromTemplate(activeTab, selectedTemplate) : formForType(activeTab);
+    if (mode === 'form' && !queryTemplateId) {
+        initialForm.order = activeTemplates.reduce(
+            (highestOrder, template) => Math.max(highestOrder, normalizeNumber(template.order)), 0
+        ) + 1;
+    }
+    const form = draft?.routeKey === routeKey ? draft.values : initialForm;
     const activeTemplateUniversalIds = useMemo(() => {
         return new Set(
             activeTemplates.flatMap((template) => [
@@ -469,30 +479,6 @@ const ReadingsAndDosages = () => {
                 .includes(term);
         });
     }, [activeTab, activeTemplateUniversalIds, activeUniversalTemplates, universalSearchTerm]);
-
-    useEffect(() => {
-        if (queryTab && queryTab !== activeTab) {
-            setActiveTab(queryTab);
-        }
-    }, [activeTab, queryTab]);
-
-    useEffect(() => {
-        if (!queryTemplateId) return;
-
-        const targetTemplate = activeTemplates.find((template) =>
-            template.id === queryTemplateId || template[templateIdKeyFor(activeTab)] === queryTemplateId
-        );
-
-        if (!targetTemplate) return;
-        if (selectedTemplateId === targetTemplate.id && mode !== 'list') return;
-
-        setSelectedTemplateId(targetTemplate.id);
-        setAmountInput('');
-        setDatabaseItemSearchTerm('');
-        setDatabaseItemPickerOpen(false);
-        setForm(formFromTemplate(activeTab, targetTemplate));
-        setMode('detail');
-    }, [activeTab, activeTemplates, mode, queryTemplateId, selectedTemplateId]);
 
     const databaseItemById = useMemo(
         () => new Map(databaseItems.map((item) => [item.id, item])),
@@ -532,13 +518,20 @@ const ReadingsAndDosages = () => {
             item.sku ? `SKU ${item.sku}` : '',
         ].filter(Boolean).join(' | ');
 
+    const updateDraft = (update) => {
+        setDraft((current) => ({
+            routeKey,
+            values: update(current?.routeKey === routeKey ? current.values : initialForm),
+        }));
+    };
+
     const updateForm = (field, value) => {
-        setForm((current) => ({ ...current, [field]: value }));
+        updateDraft((current) => ({ ...current, [field]: value }));
     };
 
     const updateLinkedItemIds = (nextIds) => {
         const normalizedIds = normalizeLinkedItemIds(nextIds);
-        setForm((current) => ({
+        updateDraft((current) => ({
             ...current,
             linkedItemId: normalizedIds[0] || '',
             linkedItemIds: normalizedIds,
@@ -554,59 +547,56 @@ const ReadingsAndDosages = () => {
         );
     };
 
-    const updateRouteForTab = (tab, templateId = '') => {
+    const updateRouteForTab = (tab, templateId = '', options) => {
         const nextParams = { tab };
         if (templateId) nextParams.template = templateId;
-        setSearchParams(nextParams);
+        setSearchParams(nextParams, options);
     };
 
-    const changeActiveTab = (tab) => {
-        updateRouteForTab(tab);
-        setActiveTab(tab);
-    };
-
-    const loadDatabaseItems = useCallback(async () => {
-        if (!recentlySelectedCompany || databaseItemsLoaded || databaseItemsLoading) return;
-
-        setDatabaseItemsLoading(true);
-        try {
-            const snapshot = await getDocs(query(
-                collection(db, 'companies', recentlySelectedCompany, 'settings', 'dataBase', 'dataBase'),
-                orderBy('name')
-            ));
-            setDatabaseItems(
-                snapshot.docs.map((itemDoc) => ({ ...itemDoc.data(), id: itemDoc.id })).filter(item => !isMergedCatalogRecord(item))
-            );
-            setDatabaseItemsLoaded(true);
-        } catch (error) {
-            console.error('Could not fetch database products:', error);
-            toast.error(userFacingErrorMessage(error, 'Could not load database products.'));
-        } finally {
-            setDatabaseItemsLoading(false);
-        }
-    }, [databaseItemsLoaded, databaseItemsLoading, recentlySelectedCompany]);
+    const needsDatabaseItems = activeTab === 'Dosages' && (
+        databaseItemPickerOpen
+        || (mode === 'detail' && selectedTemplateLinkedItemIds.length > 0)
+        || (mode === 'form' && selectedLinkedItemIds.length > 0)
+    );
 
     useEffect(() => {
-        if (activeTab === 'Dosages' && mode === 'detail' && selectedTemplateLinkedItemIds.length) {
-            loadDatabaseItems();
+        if (!recentlySelectedCompany || !needsDatabaseItems || databaseItemsLoaded) {
+            setDatabaseItemsLoading(false);
+            return undefined;
         }
-    }, [activeTab, loadDatabaseItems, mode, selectedTemplateLinkedItemIds.length]);
+
+        let cancelled = false;
+        setDatabaseItemsLoading(true);
+        getDocs(query(
+            collection(db, 'companies', recentlySelectedCompany, 'settings', 'dataBase', 'dataBase'),
+            orderBy('name')
+        )).then((snapshot) => {
+            if (cancelled) return;
+            setDatabaseItems(snapshot.docs
+                .map((itemDoc) => ({ ...itemDoc.data(), id: itemDoc.id }))
+                .filter((item) => !isMergedCatalogRecord(item)));
+            setDatabaseItemsLoaded(true);
+        }).catch((error) => {
+            if (cancelled) return;
+            console.error('Could not fetch database products:', error);
+            toast.error(userFacingErrorMessage(error, 'Could not load database products.'));
+        }).finally(() => {
+            if (!cancelled) setDatabaseItemsLoading(false);
+        });
+
+        return () => { cancelled = true; };
+    }, [databaseItemsLoaded, databaseItemPickerOpen, needsDatabaseItems, recentlySelectedCompany]);
 
     const openDatabaseItemPicker = () => {
         setDatabaseItemSearchTerm('');
-        if (mode === 'detail' && selectedTemplate) {
-            setForm(formFromTemplate(activeTab, selectedTemplate));
-        }
+        if (mode === 'detail') setDraft(null);
         setDatabaseItemPickerOpen(true);
-        loadDatabaseItems();
     };
 
     const closeDatabaseItemPicker = () => {
         setDatabaseItemPickerOpen(false);
         setDatabaseItemSearchTerm('');
-        if (mode === 'detail' && selectedTemplate) {
-            setForm(formFromTemplate(activeTab, selectedTemplate));
-        }
+        if (mode === 'detail') setDraft(null);
     };
 
     const saveLinkedDatabaseItems = async () => {
@@ -638,65 +628,24 @@ const ReadingsAndDosages = () => {
     };
 
     const openCreate = () => {
-        const nextOrder = activeTemplates.reduce((highestOrder, template) => {
-            return Math.max(highestOrder, normalizeNumber(template.order, 0));
-        }, 0) + 1;
-
-        updateRouteForTab(activeTab);
-        setSelectedTemplateId(null);
-        setAmountInput('');
-        setDatabaseItemSearchTerm('');
-        setDatabaseItemPickerOpen(false);
-        setForm({
-            ...formForType(activeTab),
-            order: nextOrder,
-        });
-        setMode('form');
+        updateRouteForTab(activeTab, '', { state: { templateMode: 'form' } });
     };
 
     const openUniversalPicker = () => {
-        updateRouteForTab(activeTab);
-        setSelectedTemplateId(null);
-        setAmountInput('');
-        setDatabaseItemSearchTerm('');
-        setDatabaseItemPickerOpen(false);
-        setUniversalSearchTerm('');
-        setForm(formForType(activeTab));
-        setMode('universal');
+        updateRouteForTab(activeTab, '', { state: { templateMode: 'universal' } });
     };
 
     const openEdit = (template) => {
-        updateRouteForTab(activeTab, template.id);
-        setSelectedTemplateId(template.id);
-        setAmountInput('');
-        setDatabaseItemSearchTerm('');
-        setDatabaseItemPickerOpen(false);
-        setForm(formFromTemplate(activeTab, template));
-        setMode('form');
+        updateRouteForTab(activeTab, template.id, { state: { templateMode: 'form' } });
     };
 
     const openDetail = (template) => {
         updateRouteForTab(activeTab, template.id);
-        setSelectedTemplateId(template.id);
-        setAmountInput('');
-        setDatabaseItemSearchTerm('');
-        setDatabaseItemPickerOpen(false);
-        setForm(formFromTemplate(activeTab, template));
-        setMode('detail');
-    };
-
-    const backToList = () => {
-        updateRouteForTab(activeTab);
-        setMode('list');
-        setSelectedTemplateId(null);
-        setAmountInput('');
-        setDatabaseItemSearchTerm('');
-        setDatabaseItemPickerOpen(false);
-        setForm(formForType(activeTab));
     };
 
     const saveTemplate = async (event) => {
         event.preventDefault();
+        if (queryTemplateId && !selectedTemplate) return;
 
         if (!recentlySelectedCompany) {
             toast.error('No company selected.');
@@ -724,9 +673,7 @@ const ReadingsAndDosages = () => {
                 { merge: true }
             );
             toast.success(selectedTemplate ? 'Template updated.' : 'Template created.', { id: toastId });
-            setSelectedTemplateId(templateId);
-            setMode('detail');
-            setAmountInput('');
+            updateRouteForTab(activeTab, templateId, { replace: true });
         } catch (error) {
             console.error('Failed to save template:', error);
             toast.error(userFacingErrorMessage(error, 'Could not save template.'), { id: toastId });
@@ -757,7 +704,6 @@ const ReadingsAndDosages = () => {
             );
             toast.success('Amount added.', { id: toastId });
             setAmountInput('');
-            setForm((current) => ({ ...current, amount: formatAmountList(nextAmounts) }));
         } catch (error) {
             console.error('Failed to add amount:', error);
             toast.error(userFacingErrorMessage(error, 'Could not add amount.'), { id: toastId });
@@ -776,7 +722,6 @@ const ReadingsAndDosages = () => {
                 { amount: nextAmounts }
             );
             toast.success('Amount removed.', { id: toastId });
-            setForm((current) => ({ ...current, amount: formatAmountList(nextAmounts) }));
         } catch (error) {
             console.error('Failed to remove amount:', error);
             toast.error(userFacingErrorMessage(error, 'Could not remove amount.'), { id: toastId });
@@ -799,7 +744,7 @@ const ReadingsAndDosages = () => {
         try {
             await deleteDoc(doc(db, 'companies', recentlySelectedCompany, collectionPathFor(activeTab), template.id));
             toast.success('Template deleted.', { id: toastId });
-            backToList();
+            updateRouteForTab(activeTab, '', { replace: true });
         } catch (error) {
             console.error('Failed to delete template:', error);
             toast.error(userFacingErrorMessage(error, 'Could not delete template.'), { id: toastId });
@@ -826,8 +771,7 @@ const ReadingsAndDosages = () => {
                 { merge: false }
             );
             toast.success('Universal template added to company.', { id: toastId });
-            setSelectedTemplateId(templateId);
-            setMode('detail');
+            updateRouteForTab(activeTab, templateId, { replace: true });
         } catch (error) {
             console.error('Failed to add universal template:', error);
             toast.error(userFacingErrorMessage(error, 'Could not add universal template.'), { id: toastId });
@@ -869,19 +813,50 @@ const ReadingsAndDosages = () => {
         </>
     );
 
+    const renderSuggestedCost = () => {
+        const linkedUnitCosts = selectedLinkedItemIds
+            .map((itemId) => getDatabaseItemUnitCostCents(databaseItemById.get(itemId)))
+            .filter((cost) => cost > 0);
+        const suggestedCostCents = linkedUnitCosts.length
+            ? Math.round(linkedUnitCosts.reduce((total, cost) => total + cost, 0) / linkedUnitCosts.length)
+            : 0;
+        const suggestedCostRange = linkedUnitCosts.length > 1
+            ? `${formatCurrency(Math.min(...linkedUnitCosts) / 100)} – ${formatCurrency(Math.max(...linkedUnitCosts) / 100)}`
+            : '';
+
+        return (
+            <div id="dosage-suggested-cost" className="mt-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2" aria-live="polite">
+                <p className="text-sm font-semibold text-emerald-900">
+                    Suggested Cost <span className="ml-1">{suggestedCostCents ? formatCurrency(suggestedCostCents / 100) : '—'}</span>
+                </p>
+                <p className="mt-1 text-xs text-emerald-800">
+                    {suggestedCostCents
+                        ? `Average unit cost from ${linkedUnitCosts.length} linked database product${linkedUnitCosts.length === 1 ? '' : 's'}${suggestedCostRange ? `, range ${suggestedCostRange}` : ''}.`
+                        : databaseItemsLoading
+                            ? 'Loading linked item costs…'
+                            : 'Link database products with unit costs to see a suggested cost.'}
+                </p>
+            </div>
+        );
+    };
+
     const renderDosageFields = () => (
         <>
-            <Field label="Cost">
-                <TextInput
-                    type="text"
-                    value={form.cost}
-                    onChange={(event) => {
-                        updateForm('cost', event.target.value);
-                        updateForm('rate', event.target.value);
-                    }}
-                    placeholder="5.00"
-                />
-            </Field>
+            <div>
+                <Field label="Cost">
+                    <TextInput
+                        type="text"
+                        value={form.cost}
+                        onChange={(event) => {
+                            updateForm('cost', event.target.value);
+                            updateForm('rate', event.target.value);
+                        }}
+                        placeholder="5.00"
+                        aria-describedby="dosage-suggested-cost"
+                    />
+                </Field>
+                {renderSuggestedCost()}
+            </div>
 
             <Field label="Customer price per dosage unit">
                 <TextInput
@@ -1029,104 +1004,110 @@ const ReadingsAndDosages = () => {
         </div>
     );
 
+    const templateStatus = (
+        <div className="rounded-lg border border-gray-200 bg-white p-6 text-center text-gray-500">
+            {loading ? 'Loading template…' : 'Template not found.'}
+        </div>
+    );
+
     const renderForm = () => (
-        <form onSubmit={saveTemplate} className="bg-white border border-gray-200 rounded-lg shadow-sm">
-            <div className="flex flex-col gap-3 border-b border-gray-200 px-5 py-4 md:flex-row md:items-center md:justify-between">
-                <div>
-                    <p className="text-sm font-semibold text-blue-600">{selectedTemplate ? 'Edit template' : 'Create template'}</p>
-                    <h2 className="text-xl font-bold text-gray-900">
-                        {selectedTemplate ? selectedTemplate.name : `New ${activeTab === 'Readings' ? 'Reading' : 'Dosage'}`}
-                    </h2>
+        <form onSubmit={saveTemplate} className="space-y-4">
+            <WorkspaceHeader
+                title={queryTemplateId ? `Edit ${selectedTemplate?.name || templateType}` : `New ${templateType}`}
+                actions={(
+                    <>
+                        {selectedTemplate && (
+                            <button type="button" onClick={() => deleteTemplate(selectedTemplate)} className={workspaceButtonClass({ tone: 'rose' })}>
+                                <FaTrashAlt /> Delete
+                            </button>
+                        )}
+                        <button type="button" onClick={() => navigate(-1)} className={workspaceButtonClass({ tone: 'slate' })}>
+                            Cancel
+                        </button>
+                        {(!queryTemplateId || selectedTemplate) && (
+                            <button type="submit" className={workspaceButtonClass()}>
+                                <FaSave /> Save Template
+                            </button>
+                        )}
+                    </>
+                )}
+            />
+
+            {queryTemplateId && !selectedTemplate ? templateStatus : (
+                <div className="grid grid-cols-1 gap-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm md:grid-cols-2 xl:grid-cols-3">
+                    <Field label="Name">
+                        <TextInput
+                            type="text"
+                            value={form.name}
+                            onChange={(event) => updateForm('name', event.target.value)}
+                            placeholder={activeTab === 'Readings' ? 'Bromine' : 'Phosphates Down'}
+                            required
+                        />
+                    </Field>
+
+                    <Field label="Unit of Measure">
+                        <TextInput
+                            type="text"
+                            value={form.UOM}
+                            onChange={(event) => updateForm('UOM', event.target.value)}
+                            placeholder={activeTab === 'Readings' ? 'ppm' : 'oz'}
+                        />
+                    </Field>
+
+                    <Field label="Chemical Type">
+                        <TextInput
+                            type="text"
+                            value={form.chemType}
+                            onChange={(event) => updateForm('chemType', event.target.value)}
+                            placeholder="Defaults to template name"
+                        />
+                    </Field>
+
+                    <Field label="Order">
+                        <TextInput
+                            type="number"
+                            step="1"
+                            value={form.order}
+                            onChange={(event) => updateForm('order', event.target.value)}
+                        />
+                    </Field>
+
+                    {activeTab === 'Readings' ? renderReadingFields() : renderDosageFields()}
+
+                    <Field label="Preset Amounts" className="md:col-span-2 xl:col-span-3">
+                        <TextInput
+                            type="text"
+                            value={form.amount}
+                            onChange={(event) => updateForm('amount', event.target.value)}
+                            placeholder="Comma separated, for example: 0, 1, 2, 3"
+                        />
+                    </Field>
+
+                    <label className="flex items-center gap-2 text-sm font-semibold text-gray-700">
+                        <input
+                            type="checkbox"
+                            checked={form.editable}
+                            onChange={(event) => updateForm('editable', event.target.checked)}
+                            className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        Editable in field apps
+                    </label>
                 </div>
-
-                <div className="flex flex-wrap gap-2">
-                    <Button onClick={backToList} className="border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">
-                        <FaArrowLeft /> Back
-                    </Button>
-                    {selectedTemplate && (
-                        <Button onClick={() => deleteTemplate(selectedTemplate)} className="border border-red-200 bg-red-50 text-red-700 hover:bg-red-100">
-                            <FaTrashAlt /> Delete
-                        </Button>
-                    )}
-                    <Button type="submit" className="bg-blue-600 text-white hover:bg-blue-700">
-                        <FaSave /> Save Template
-                    </Button>
-                </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-2 xl:grid-cols-3">
-                <Field label="Name">
-                    <TextInput
-                        type="text"
-                        value={form.name}
-                        onChange={(event) => updateForm('name', event.target.value)}
-                        placeholder={activeTab === 'Readings' ? 'Bromine' : 'Phosphates Down'}
-                        required
-                    />
-                </Field>
-
-                <Field label="Unit of Measure">
-                    <TextInput
-                        type="text"
-                        value={form.UOM}
-                        onChange={(event) => updateForm('UOM', event.target.value)}
-                        placeholder={activeTab === 'Readings' ? 'ppm' : 'oz'}
-                    />
-                </Field>
-
-                <Field label="Chemical Type">
-                    <TextInput
-                        type="text"
-                        value={form.chemType}
-                        onChange={(event) => updateForm('chemType', event.target.value)}
-                        placeholder="Defaults to template name"
-                    />
-                </Field>
-
-                <Field label="Order">
-                    <TextInput
-                        type="number"
-                        step="1"
-                        value={form.order}
-                        onChange={(event) => updateForm('order', event.target.value)}
-                    />
-                </Field>
-
-                {activeTab === 'Readings' ? renderReadingFields() : renderDosageFields()}
-
-                <Field label="Preset Amounts" className="md:col-span-2 xl:col-span-3">
-                    <TextInput
-                        type="text"
-                        value={form.amount}
-                        onChange={(event) => updateForm('amount', event.target.value)}
-                        placeholder="Comma separated, for example: 0, 1, 2, 3"
-                    />
-                </Field>
-
-                <label className="flex items-center gap-2 text-sm font-semibold text-gray-700">
-                    <input
-                        type="checkbox"
-                        checked={form.editable}
-                        onChange={(event) => updateForm('editable', event.target.checked)}
-                        className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    Editable in field apps
-                </label>
-            </div>
+            )}
         </form>
     );
 
     const renderDetail = () => {
         if (!selectedTemplate) {
             return (
-                <div className="rounded-lg border border-gray-200 bg-white p-6 text-center text-gray-500">
-                    Template not found.
-                </div>
+                <>
+                    <WorkspaceHeader title={`${templateType} Template`} backLink={listLink} />
+                    {templateStatus}
+                </>
             );
         }
 
-        const detailLinkedItemIds = selectedTemplateLinkedItemIds;
-        const detailLinkedItems = detailLinkedItemIds.map((itemId) => {
+        const detailLinkedItems = selectedTemplateLinkedItemIds.map((itemId) => {
             const item = databaseItemById.get(itemId);
             return {
                 itemId,
@@ -1134,13 +1115,6 @@ const ReadingsAndDosages = () => {
                 unitCostCents: getDatabaseItemUnitCostCents(item),
             };
         });
-        const linkedItemsWithUnitCosts = detailLinkedItems.filter(({ unitCostCents }) => unitCostCents > 0);
-        const suggestedCostCents = linkedItemsWithUnitCosts.length
-            ? Math.round(linkedItemsWithUnitCosts.reduce((total, { unitCostCents }) => total + unitCostCents, 0) / linkedItemsWithUnitCosts.length)
-            : 0;
-        const suggestedCostRange = linkedItemsWithUnitCosts.length > 1
-            ? `${formatCurrency(Math.min(...linkedItemsWithUnitCosts.map(({ unitCostCents }) => unitCostCents)) / 100)} - ${formatCurrency(Math.max(...linkedItemsWithUnitCosts.map(({ unitCostCents }) => unitCostCents)) / 100)}`
-            : '';
         const missingLinkedItemsCount = detailLinkedItems.filter(({ item }) => !item).length;
         const templateCost = firstNonEmpty(
             selectedTemplate.cost,
@@ -1152,29 +1126,17 @@ const ReadingsAndDosages = () => {
 
         return (
             <div className="space-y-4">
+                <WorkspaceHeader
+                    title={selectedTemplate.name || 'Unnamed template'}
+                    eyebrow={`${templateType} template`}
+                    backLink={listLink}
+                    actions={(
+                        <button type="button" onClick={() => openEdit(selectedTemplate)} className={workspaceButtonClass()}>
+                            <FaPencilAlt /> Edit
+                        </button>
+                    )}
+                />
                 <div className="bg-white border border-gray-200 rounded-lg shadow-sm">
-                    <div className="border-b border-gray-200 px-5 py-4">
-                        <div className="mb-4 flex justify-start">
-                            <Button onClick={backToList} className="border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">
-                                <FaArrowLeft /> Back
-                            </Button>
-                        </div>
-
-                        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                            <div>
-                                <p className="text-sm font-semibold text-blue-600">{activeTab === 'Readings' ? 'Reading template' : 'Dosage template'}</p>
-                                <h2 className="text-2xl font-bold text-gray-900">{selectedTemplate.name || 'Unnamed template'}</h2>
-
-                            </div>
-
-                            <div className="flex flex-wrap gap-2">
-                                <Button onClick={() => openEdit(selectedTemplate)} className="bg-blue-600 text-white hover:bg-blue-700">
-                                    <FaPencilAlt /> Edit
-                                </Button>
-                            </div>
-                        </div>
-                    </div>
-
                     <div className="grid grid-cols-1 gap-4 p-5 text-sm md:grid-cols-2 xl:grid-cols-4">
                         <div>
                             <p className="font-bold text-gray-500">Unit</p>
@@ -1231,7 +1193,7 @@ const ReadingsAndDosages = () => {
                     <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
                         <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
                             <div>
-                                <h3 className="text-lg font-bold text-slate-950">Linked Database Products</h3>
+                                <h2 className="text-lg font-bold text-slate-950">Linked Database Products</h2>
                                 <p className="mt-1 text-sm text-slate-500">Chemical purchases linked here are compared against dosage usage in waste reports.</p>
                             </div>
                             <div className="flex flex-wrap gap-2">
@@ -1248,21 +1210,7 @@ const ReadingsAndDosages = () => {
                         </div>
 
                         <div className="p-5">
-                            <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
-                                <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">Suggested Cost</p>
-                                <p className="mt-1 text-2xl font-bold text-emerald-950">
-                                    {suggestedCostCents ? formatCurrency(suggestedCostCents / 100) : 'No cost data'}
-                                </p>
-                                <p className="mt-1 text-sm text-emerald-800">
-                                    {suggestedCostCents
-                                        ? `Average unit cost from ${linkedItemsWithUnitCosts.length} linked database product${linkedItemsWithUnitCosts.length === 1 ? '' : 's'}${suggestedCostRange ? `, range ${suggestedCostRange}` : ''}.`
-                                        : databaseItemsLoading
-                                            ? 'Loading linked item costs...'
-                                            : 'Link database products with unit costs to produce a suggested cost.'}
-                                </p>
-                            </div>
-
-                            {detailLinkedItemIds.length ? (
+                            {detailLinkedItems.length ? (
                                 <div className="grid gap-2 md:grid-cols-2">
                                     {detailLinkedItems.map(({ itemId, item, unitCostCents }) => {
                                         return (
@@ -1301,7 +1249,7 @@ const ReadingsAndDosages = () => {
 
                 <div className="bg-white border border-gray-200 rounded-lg shadow-sm">
                     <div className="border-b border-gray-200 px-5 py-4">
-                        <h3 className="text-lg font-bold text-gray-900">Preset Amounts</h3>
+                        <h2 className="text-lg font-bold text-gray-900">Preset Amounts</h2>
                     </div>
 
                     <div className="p-5">
@@ -1349,84 +1297,77 @@ const ReadingsAndDosages = () => {
     };
 
     const renderUniversalPicker = () => (
-        <div className="bg-white border border-gray-200 rounded-lg shadow-sm">
-            <div className="flex flex-col gap-3 border-b border-gray-200 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
-                <div>
-                    <p className="text-sm font-semibold text-blue-600">Universal catalog</p>
-                    <h2 className="text-xl font-bold text-gray-900">
-                        Add {activeTab === 'Readings' ? 'Reading' : 'Dosage'} From Universal
-                    </h2>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                    <Button onClick={backToList} className="border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">
-                        <FaArrowLeft /> Back
-                    </Button>
-                    <Button onClick={openCreate} className="bg-blue-600 text-white hover:bg-blue-700">
+        <>
+            <WorkspaceHeader
+                title={`Add ${templateType} From Universal`}
+                backLink={listLink}
+                actions={(
+                    <button type="button" onClick={openCreate} className={workspaceButtonClass()}>
                         <FaPlus /> Create Custom
-                    </Button>
+                    </button>
+                )}
+            />
+            <div className="bg-white border border-gray-200 rounded-lg shadow-sm">
+                <div className="border-b border-gray-200 px-5 py-4">
+                    <div className="relative w-full lg:max-w-md">
+                        <FaSearch className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                        <TextInput
+                            type="text"
+                            value={universalSearchTerm}
+                            onChange={(event) => setUniversalSearchTerm(event.target.value)}
+                            placeholder="Search universal templates..."
+                            className="pl-9"
+                        />
+                    </div>
                 </div>
-            </div>
 
-            <div className="border-b border-gray-200 px-5 py-4">
-                <div className="relative w-full lg:max-w-md">
-                    <FaSearch className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                    <TextInput
-                        type="text"
-                        value={universalSearchTerm}
-                        onChange={(event) => setUniversalSearchTerm(event.target.value)}
-                        placeholder="Search universal templates..."
-                        className="pl-9"
-                    />
-                </div>
-            </div>
-
-            <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200 text-sm">
-                    <thead className="bg-gray-50">
-                        <tr>
-                            <th className="px-5 py-3 text-left font-bold text-gray-600">Name</th>
-                            <th className="px-5 py-3 text-left font-bold text-gray-600">Unit</th>
-                            <th className="px-5 py-3 text-left font-bold text-gray-600">Type</th>
-                            <th className="px-5 py-3 text-left font-bold text-gray-600">Presets</th>
-                            <th className="px-5 py-3 text-left font-bold text-gray-600">Default</th>
-                            <th className="px-5 py-3 text-right font-bold text-gray-600">Action</th>
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200 bg-white">
-                        {availableUniversalTemplates.map((template) => (
-                            <tr key={template.id} className="hover:bg-blue-50/50">
-                                <td className="px-5 py-3">
-                                    <p className="font-bold text-gray-900">{template.name || 'Unnamed template'}</p>
-
-                                </td>
-                                <td className="px-5 py-3 text-gray-700">{template.UOM || '-'}</td>
-                                <td className="px-5 py-3 text-gray-700">{template.chemType || '-'}</td>
-                                <td className="px-5 py-3 text-gray-700">{template.amount?.length || 0}</td>
-                                <td className="px-5 py-3 text-gray-700">
-                                    {template.defaultForNewCompanies === true ? 'Yes' : 'No'}
-                                </td>
-                                <td className="px-5 py-3">
-                                    <div className="flex justify-end">
-                                        <Button onClick={() => addUniversalTemplate(template)} className="bg-blue-600 text-white hover:bg-blue-700">
-                                            <FaPlus /> Add
-                                        </Button>
-                                    </div>
-                                </td>
-                            </tr>
-                        ))}
-
-                        {availableUniversalTemplates.length === 0 && (
+                <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200 text-sm">
+                        <thead className="bg-gray-50">
                             <tr>
-                                <td colSpan={6} className="px-5 py-12 text-center text-gray-500">
-                                    No available universal {activeTab.toLowerCase()} found.
-                                </td>
+                                <th className="px-5 py-3 text-left font-bold text-gray-600">Name</th>
+                                <th className="px-5 py-3 text-left font-bold text-gray-600">Unit</th>
+                                <th className="px-5 py-3 text-left font-bold text-gray-600">Type</th>
+                                <th className="px-5 py-3 text-left font-bold text-gray-600">Presets</th>
+                                <th className="px-5 py-3 text-left font-bold text-gray-600">Default</th>
+                                <th className="px-5 py-3 text-right font-bold text-gray-600">Action</th>
                             </tr>
-                        )}
-                    </tbody>
-                </table>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200 bg-white">
+                            {availableUniversalTemplates.map((template) => (
+                                <tr key={template.id} className="hover:bg-blue-50/50">
+                                    <td className="px-5 py-3">
+                                        <p className="font-bold text-gray-900">{template.name || 'Unnamed template'}</p>
+
+                                    </td>
+                                    <td className="px-5 py-3 text-gray-700">{template.UOM || '-'}</td>
+                                    <td className="px-5 py-3 text-gray-700">{template.chemType || '-'}</td>
+                                    <td className="px-5 py-3 text-gray-700">{template.amount?.length || 0}</td>
+                                    <td className="px-5 py-3 text-gray-700">
+                                        {template.defaultForNewCompanies === true ? 'Yes' : 'No'}
+                                    </td>
+                                    <td className="px-5 py-3">
+                                        <div className="flex justify-end">
+                                            <Button onClick={() => addUniversalTemplate(template)} className="bg-blue-600 text-white hover:bg-blue-700">
+                                                <FaPlus /> Add
+                                            </Button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            ))}
+
+                            {availableUniversalTemplates.length === 0 && (
+                                <tr>
+                                    <td colSpan={6} className="px-5 py-12 text-center text-gray-500">
+                                        No available universal {activeTab.toLowerCase()} found.
+                                    </td>
+                                </tr>
+                            )}
+                        </tbody>
+                    </table>
+                </div>
             </div>
-        </div>
+        </>
     );
 
     const renderList = () => {
@@ -1551,41 +1492,34 @@ const ReadingsAndDosages = () => {
     return (
         <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
             <div className="w-full space-y-6">
-                <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                        <div className="flex flex-col gap-2">
-                            <p className="inline-flex w-fit items-center gap-2 rounded-md bg-blue-50 px-3 py-1 text-sm font-bold text-blue-700">
-                                <FaRegListAlt /> Company Settings
-                            </p>
-                            <h1 className="text-3xl font-bold text-slate-950">Readings & Dosages</h1>
-                            <p className="max-w-3xl text-sm text-slate-600">
-                                Manage reading thresholds, dosage presets, and chemical purchase links for reporting.
-                            </p>
-                        </div>
-
-                        <div className="inline-flex w-fit rounded-lg border border-slate-200 bg-white p-1 shadow-sm">
-                            {['Readings', 'Dosages'].map((tab) => (
-                                <button
-                                    key={tab}
-                                    type="button"
-                                    onClick={() => changeActiveTab(tab)}
-                                    className={`rounded-md px-4 py-2 text-sm font-bold transition ${
-                                        activeTab === tab
-                                            ? 'bg-blue-600 text-white shadow-sm'
-                                            : 'text-slate-600 hover:bg-slate-100'
-                                    }`}
-                                >
-                                    {tab}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                </section>
-
+                {mode === 'list' && (
+                    <>
+                        <WorkspaceHeader
+                            title="Readings & Dosages"
+                            backLink={{ to: '/company/settings', label: 'Back to Settings' }}
+                            description="Manage reading thresholds, dosage presets, and chemical purchase links for reporting."
+                            actions={(
+                                <div className="mr-auto flex flex-wrap gap-2" role="group" aria-label="Template type">
+                                    {['Readings', 'Dosages'].map((tab) => (
+                                        <button
+                                            key={tab}
+                                            type="button"
+                                            onClick={() => updateRouteForTab(tab)}
+                                            aria-pressed={activeTab === tab}
+                                            className={workspaceButtonClass({ tone: activeTab === tab ? 'blue' : 'slate', active: activeTab === tab })}
+                                        >
+                                            {tab}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        />
+                        {renderList()}
+                    </>
+                )}
                 {mode === 'form' && renderForm()}
                 {mode === 'detail' && renderDetail()}
                 {mode === 'universal' && renderUniversalPicker()}
-                {mode === 'list' && renderList()}
                 {databaseItemPickerOpen && renderDatabaseItemPickerModal()}
             </div>
         </div>

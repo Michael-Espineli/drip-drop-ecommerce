@@ -23,11 +23,12 @@ export function agreementServiceSetup(agreement = {}, subscription = {}) {
     visible,
     pending: visible && !routeReady,
     started,
+    routeReady,
     recurringServiceStopId,
     recurringRouteId,
-    label: started ? 'Recurring service setup started' : 'Waiting on company setup',
-    message: started
-      ? `${companyName} created your recurring service stop${routeReady ? ' and added it to a recurring route.' : '. Route planning is still in progress.'}`
+    label: routeReady ? 'Recurring service scheduled' : started ? 'Recurring service setup started' : 'Waiting on company setup',
+    message: routeReady ? `${companyName} assigned your recurring service to a route.` : started
+      ? `${companyName} set up your recurring service stop. Route planning is still in progress.`
       : `${companyName} is setting up your recurring service stop and route.`,
     updatedAt: agreement.operationsSetupUpdatedAt || subscription.operationsSetupUpdatedAt ||
       agreement.recurringServiceStopCreatedAt || subscription.recurringServiceStopCreatedAt ||

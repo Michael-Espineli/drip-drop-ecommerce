@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { getDocs, onSnapshot } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
 import { Context } from '../context/AuthContext';
 import { ThemeProvider } from '../context/ThemeContext';
 import { getFilteredDocsCount, getServerCount, listenForForegroundRefresh } from '../utils/firestoreCounts';
@@ -9,9 +10,11 @@ import MainLayout from './MainLayout';
 
 jest.mock('../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../utils/config', () => ({ db: {} }));
+jest.mock('firebase/functions', () => ({ httpsCallable: jest.fn() }));
 jest.mock('firebase/auth', () => ({ getAuth: jest.fn(), signOut: jest.fn() }));
 jest.mock('firebase/firestore', () => ({
   collection: (_, ...parts) => parts.join('/'),
+  doc: (_, ...segments) => segments.join("/"),
   getDocs: jest.fn(),
   onSnapshot: jest.fn(),
   query: (path) => path,
@@ -29,15 +32,16 @@ beforeEach(() => {
   jest.clearAllMocks();
   getDocs.mockResolvedValue({ docs: [] });
   onSnapshot.mockImplementation(() => () => {});
+  httpsCallable.mockReturnValue(jest.fn().mockResolvedValue({ data: { alerts: [] } }));
   getFilteredDocsCount.mockResolvedValue(0);
   getServerCount.mockResolvedValue(0);
   listenForForegroundRefresh.mockImplementation(() => () => {});
 });
 
 test.each([
-  ['Company', '/company/dashboard', '/company/alerts', ['companies/company-1/alerts', 'users/user-1/alerts']],
-  ['Client', '/client/dashboard', '/client/notifications', []],
-])('%s notifications open from the header without a duplicate sidebar link', async (accountType, start, destination, alertsPaths) => {
+  ['Company', '/company/dashboard', '/company/alerts', 'company-1'],
+  ['Client', '/client/dashboard', '/client/notifications', null],
+])('%s notifications open from the header without a duplicate sidebar link', async (accountType, start, destination, alertCompanyId) => {
   const context = {
     accountType,
     role: accountType,
@@ -67,7 +71,10 @@ test.each([
 
   const link = screen.getByRole('link', { name: 'Notifications' });
   expect(link).toHaveAttribute('href', destination);
-  expect(onSnapshot.mock.calls.map(([path]) => path).filter((path) => path.endsWith('/alerts'))).toEqual(alertsPaths);
+  expect(onSnapshot.mock.calls.map(([path]) => path).filter((path) => path.endsWith('/alerts'))).toEqual([]);
+  if (alertCompanyId) expect(httpsCallable.mock.results[0].value).toHaveBeenCalledWith({
+    action: 'list', companyId: alertCompanyId, platformPreview: false,
+  });
   fireEvent.click(link);
   expect(await screen.findByRole('heading', { name: 'Notifications page' })).toBeInTheDocument();
 });

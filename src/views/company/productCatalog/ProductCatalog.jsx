@@ -14,7 +14,7 @@ import { catalogDuplicatesPath } from "./catalogMergeRecords";
 import { DetailRow, SummaryRow } from "./CatalogDetailRows";
 import WorkspaceHeader from "../../../components/workspace/WorkspaceHeader";
 import { workspaceButtonClass } from "../../../components/workspace/workspaceStyles";
-import ProductAvailabilityFields, { ProductActiveField } from "./ProductAvailabilityFields";
+import ProductAvailabilityFields, { ProductStatusFields } from "./ProductAvailabilityFields";
 import ProductBulkAvailability from "./ProductBulkAvailability";
 import ProductCatalogFilters, { DEFAULT_PRODUCT_SORT } from "./ProductCatalogFilters";
 import ProductDeleteDialog from "./ProductDeleteDialog";
@@ -50,6 +50,11 @@ const PRODUCT_SELECT_FIELDS = [
   { field: "category", label: "Category", options: CATEGORY_OPTIONS },
   { field: "subCategory", label: "Subcategory", options: SUBCATEGORY_OPTIONS },
   { field: "UOM", label: "UOM", options: UOM_OPTIONS },
+];
+
+const PRODUCT_AMOUNT_FIELDS = [
+  { field: "uomAmount", label: "UOM Amount" },
+  { field: "amount", label: "Amount" },
 ];
 
 const PRODUCT_FORM_DEFAULTS = {
@@ -472,6 +477,8 @@ const ProductCatalog = () => {
       category: product.category || PRODUCT_FORM_DEFAULTS.category,
       subCategory: product.subCategory || PRODUCT_FORM_DEFAULTS.subCategory,
       UOM: product.UOM || PRODUCT_FORM_DEFAULTS.UOM,
+      uomAmount: String(product.uomAmount ?? ""),
+      amount: String(product.amount ?? ""),
       sku: product.sku || "",
       sellPrice: dollarsFromCents(getProductSellPriceCents(product)),
       defaultCost: dollarsFromCents(getProductDefaultCostCents(product)),
@@ -552,10 +559,24 @@ const ProductCatalog = () => {
       toast.error("Enter a valid unit cost of zero or more.");
       return;
     }
+
+    const amountPatch = {};
+    for (const { field, label } of PRODUCT_AMOUNT_FIELDS) {
+      const input = form[field];
+      if (input === String(editingProduct[field] ?? "")) continue;
+
+      const amount = input === "" ? null : Number(input);
+      if (amount !== null && (!Number.isFinite(amount) || amount < 0)) {
+        toast.error(`Enter a valid ${label.toLowerCase()} of zero or more.`);
+        return;
+      }
+      amountPatch[field] = amount;
+    }
+
     setSaving(true);
     try {
       const now = new Date();
-      const productPatch = productPatchFromForm(form, editingProduct.id, now);
+      const productPatch = { ...productPatchFromForm(form, editingProduct.id, now), ...amountPatch };
       const batch = writeBatch(db);
       batch.update(productCatalogDocRef(db, recentlySelectedCompany, editingProduct.id), productPatch);
 
@@ -701,6 +722,21 @@ const ProductCatalog = () => {
                   );
                 })}
 
+                {editing && PRODUCT_AMOUNT_FIELDS.map(({ field, label }) => (
+                  <label key={field} className="block text-sm font-semibold text-slate-700">
+                    {label}
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={form[field]}
+                      onChange={(event) => updateForm({ [field]: event.target.value })}
+                      disabled={busy}
+                      className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    />
+                  </label>
+                ))}
+
                 <label className="block text-sm font-semibold text-slate-700">
                   SKU
                   <input
@@ -731,26 +767,12 @@ const ProductCatalog = () => {
                 <input type="number" min="0" step="0.01" value={form.defaultCost} onChange={(event) => updateForm({ defaultCost: event.target.value })} className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" placeholder="0.00" />
                 <span className="mt-1 block text-xs font-normal text-slate-500">Used when no vendor item is connected. A connected vendor supplies the product cost; the sell price stays separate.</span>
               </label>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="flex items-start gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={form.billable}
-                    onChange={(event) => updateForm({ billable: event.target.checked })}
-                    className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>
-                    <span className="block font-bold text-slate-900">Billable</span>
-                    <span className="mt-1 block text-xs text-slate-500">Available for invoice pricing.</span>
-                  </span>
-                </label>
-              </div>
-              {editing && <ProductActiveField value={form} onChange={updateForm} disabled={busy} />}
+              <ProductStatusFields value={form} onChange={updateForm} disabled={busy} showActive={editing} />
               <ProductAvailabilityFields
                 value={form}
                 onChange={updateForm}
                 disabled={busy}
-                showDelivery={isFeatureEnabled?.('feature_flag_022')}
+                showDelivery={editing || isFeatureEnabled?.('feature_flag_022')}
                 showActive={!editing}
                 stacked={editing}
               />

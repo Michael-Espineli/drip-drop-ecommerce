@@ -35,7 +35,86 @@ test("a new customer with no preference record gets a report through the existin
   assert.equal(messages[0].to, "mespineli@dripdrop-poolapp.com");
   assert.equal(messages[0].replyTo, "office@example.test");
   assert.equal(messages[0].dynamicTemplateData.intendedCustomerEmail, "customer@example.test");
+  assert.deepEqual(messages[0].dynamicTemplateData.photoUrls, []);
+  assert.deepEqual(messages[0].dynamicTemplateData.stopData.tasks, []);
 });
+
+test("the report includes the names and customer-facing statuses of the current stop's tasks", async () => {
+  const tasks = `${company}/serviceStops/stop/tasks`;
+  fixture({
+    [`${tasks}/basket`]: { name: "Empty skimmer basket", status: "Finished", workerId: "tech", notes: "Internal note" },
+    [`${tasks}/deck`]: { title: "Rinse pool deck", operationStatus: "Skipped" },
+    [`${tasks}/unnamed`]: { name: " ", status: "Finished" },
+    [`${company}/serviceStops/other/tasks/filter`]: { name: "Clean filter", status: "Finished" },
+  });
+
+  assert.equal((await send()).account, "Successfully Sent");
+  assert.deepEqual(messages[0].dynamicTemplateData.stopData.tasks, [
+    { name: "Empty skimmer basket", status: "Completed" },
+    { name: "Rinse pool deck", status: "Skipped" },
+  ]);
+});
+
+test("blank visit details are omitted and zero measurements still appear", async () => {
+  fixture({ [`${company}/stopData/data`]: {
+    serviceStopId: "stop",
+    readings: [null, { name: "pH", amount: " " }, { name: "Combined Chlorine", amount: 0, UOM: "ppm" }],
+    dosages: [{ name: "Liquid Chlorine" }],
+    observation: [" ", null],
+    equipmentMeasurements: [{ equipmentId: "filter" }, { equipmentId: "pump", revolutionsPerMinute: 0 }],
+  } });
+
+  assert.equal((await send()).account, "Successfully Sent");
+  const { readings, dosages, observation, equipmentMeasurements } = messages[0].dynamicTemplateData.stopData;
+  assert.deepEqual(readings.map(({ name, amount }) => ({ name, amount })), [{ name: "Combined Chlorine", amount: 0 }]);
+  assert.deepEqual(dosages, []);
+  assert.deepEqual(observation, []);
+  assert.deepEqual(equipmentMeasurements.map(({ equipmentId, revolutionsPerMinute }) => ({ equipmentId, revolutionsPerMinute })), [
+    { equipmentId: "pump", revolutionsPerMinute: "0" },
+  ]);
+});
+
+test("the report uses the stop's first usable photo inline and numbers the remaining photos", async () => {
+  const mobileUrl = "https://firebasestorage.googleapis.com/v0/b/test-bucket/o/stop%2Fphoto.jpeg?alt=media&token=test-token";
+  fixture();
+  db.set(`${company}/serviceStops/stop`, {
+    photoUrls: [
+      null,
+      { imageUrl: "gs://test-bucket/photo.jpeg" },
+      { id: "mobile", imageURL: mobileUrl, description: "e4270900-9b7f-4b52-8c04-6382e5ec34a0.jpeg" },
+      { id: "web", imageUrl: " ", url: "https://example.test/equipment.jpg", description: " Pump after service " },
+      " https://example.test/pool.jpg ",
+      { imageUrl: mobileUrl },
+    ],
+    photos: ["https://example.test/legacy-duplicate.jpg"],
+  }, { merge: true });
+
+  assert.equal((await send()).account, "Successfully Sent");
+  assert.deepEqual(messages[0].dynamicTemplateData.photoUrls, [
+    { id: "mobile", imageUrl: mobileUrl, description: "" },
+    { id: "web", imageUrl: "https://example.test/equipment.jpg", description: "Pump after service", additionalPhotoNumber: 2 },
+    { id: "", imageUrl: "https://example.test/pool.jpg", description: "", additionalPhotoNumber: 3 },
+  ]);
+});
+
+test("a photo-required report accepts legacy stop photos and skips sending if no usable photo exists", async () => {
+  fixture({ [settings]: {
+    ...verifiedInbox,
+    emailIsOn: true,
+    serviceStopCategorySettings: { Route: { sendEmailOnFinish: true, requirePhotoOnFinish: true } },
+  } });
+  db.set(`${company}/serviceStops/stop`, { photoUrls: [{ imageURL: " " }, { url: "https://" }] }, { merge: true });
+  const missing = await send();
+  assert.equal(missing.status, 400);
+  assert.match(missing.error, /A photo is required/);
+  assert.equal(messages.length, 0);
+
+  const legacyUrl = "https://example.test/legacy.jpg";
+  db.set(`${company}/serviceStops/stop`, { photos: [{ downloadURL: legacyUrl }] }, { merge: true });
+  assert.equal((await send()).account, "Successfully Sent");
+  assert.deepEqual(messages[0].dynamicTemplateData.photoUrls, [{ id: "", imageUrl: legacyUrl, description: "" }]);
+});
+
 test("service reports use the verified company sender and configured reply inbox", async (t) => {
   const previous = process.env.SEND_GRID_COMPANY_FROM_EMAILS;
   t.after(() => {
@@ -49,6 +128,7 @@ test("service reports use the verified company sender and configured reply inbox
   assert.equal(messages[0].from, "dispatch@example.test");
   assert.equal(messages[0].replyTo, "dispatch@example.test");
   assert.equal(messages[0].to, "mespineli@dripdrop-poolapp.com");
+  assert.equal(messages[0].dynamicTemplateData.contactUrl, "mailto:dispatch@example.test");
 });
 test("an old enabled flag or a mismatched reply address never allows a report to send", async () => {
   for (const verifiedReplyToEmail of ["", "previous@example.test"]) {

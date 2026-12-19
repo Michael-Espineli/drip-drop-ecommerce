@@ -1,6 +1,7 @@
 import React from "react";
 
 const activeField = { key: "active", label: "Active", description: "Shown in catalog pickers." };
+const billableField = { key: "billable", label: "Billable", description: "Available for invoice pricing." };
 const fields = [
   { key: "availableForJobs", label: "Jobs", description: "Selectable for job materials and work orders." },
   { key: "availableForPartApproval", label: "Part Approval Sales", description: "Sell directly to customers without a job." },
@@ -8,10 +9,11 @@ const fields = [
 ];
 const deliveryField = { key: "availableForDelivery", label: "Available for Delivery", description: "Allow this product on chemical delivery requests." };
 
-function AvailabilityField({ field, value, onChange, disabled }) {
+function AvailabilityField({ field, value, onChange, disabled, row = false }) {
   const { key, label, description } = field;
+  const surface = row ? "px-3 py-2.5" : "rounded-md border border-slate-200 bg-slate-50 p-2";
   return (
-    <label className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 p-2 text-sm text-slate-700">
+    <label className={`flex items-start gap-2 text-sm text-slate-700 ${surface}`}>
       <input
         type="checkbox"
         checked={value?.[key] ?? true}
@@ -28,8 +30,13 @@ function AvailabilityField({ field, value, onChange, disabled }) {
   );
 }
 
-export function ProductActiveField(props) {
-  return <AvailabilityField {...props} field={activeField} />;
+export function ProductStatusFields({ showActive, ...props }) {
+  return (
+    <div role="group" aria-label="Product status" className={`grid gap-2 ${showActive ? "grid-cols-2" : "sm:grid-cols-2"}`}>
+      <AvailabilityField {...props} field={billableField} />
+      {showActive && <AvailabilityField {...props} field={activeField} />}
+    </div>
+  );
 }
 
 export default function ProductAvailabilityFields({ value, onChange, className, disabled, showDelivery, showActive = true, stacked = false }) {
@@ -38,9 +45,9 @@ export default function ProductAvailabilityFields({ value, onChange, className, 
   return (
     <fieldset className={className} disabled={disabled}>
       <legend className="mb-2 text-sm font-bold text-slate-900">Availability</legend>
-      <div className={stacked ? "flex flex-col gap-2" : "grid gap-2 sm:grid-cols-2"}>
+      <div className={stacked ? "divide-y divide-slate-200 rounded-md border border-slate-200" : "grid gap-2 sm:grid-cols-2"}>
         {options.map((field) => (
-          <AvailabilityField key={field.key} field={field} value={value} onChange={onChange} />
+          <AvailabilityField key={field.key} field={field} value={value} onChange={onChange} row={stacked} />
         ))}
       </div>
     </fieldset>

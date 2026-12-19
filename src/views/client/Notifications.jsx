@@ -1,21 +1,13 @@
 import { displayReferenceValue } from '../../utils/displayReferences';
 import WorkspaceHeader from '../../components/workspace/WorkspaceHeader';
-import React, { useContext, useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import {
-  collection,
-  doc,
-  onSnapshot,
-  serverTimestamp,
-  updateDoc,
-} from "firebase/firestore";
 import {
   BellIcon,
   CheckCircleIcon,
   NoSymbolIcon,
 } from "@heroicons/react/24/outline";
-import { db } from "../../utils/config";
-import { Context } from "../../context/AuthContext";
+import useAlertInbox, { alertInboxCommand, refreshAlertInbox } from "../../hooks/useAlertInbox";
 import {
   ALERT_STATUS,
   alertDisplayTime,
@@ -24,7 +16,6 @@ import {
   alertIsUnread,
   alertNeedsAttention,
   compareAlertsFresh,
-  normalizeAlertNotification,
 } from "../../utils/models/AlertNotification";
 import { formatShortDateTime } from "../../utils/models/TodoItem";
 import {
@@ -75,35 +66,10 @@ const alertHref = (alert) => {
 };
 
 const Notifications = () => {
-  const { user } = useContext(Context);
-  const [alerts, setAlerts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { alerts, loading, error } = useAlertInbox();
   const [filter, setFilter] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
-
-  useEffect(() => {
-    if (!user?.uid) {
-      setAlerts([]);
-      setLoading(false);
-      return undefined;
-    }
-
-    setLoading(true);
-    const alertsRef = collection(db, "users", user.uid, "alerts");
-    const unsubscribe = onSnapshot(
-      alertsRef,
-      (snapshot) => {
-        setAlerts(snapshot.docs.map(normalizeAlertNotification));
-        setLoading(false);
-      },
-      (error) => {
-        console.error("Error loading client notifications:", error);
-        setLoading(false);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [user]);
+  const [updateError, setUpdateError] = useState(false);
 
   const stats = useMemo(() => ({
     active: alerts.filter(alertNeedsAttention).length,
@@ -132,15 +98,13 @@ const Notifications = () => {
   }, [alerts, filter, searchTerm]);
 
   const updateAlertStatus = async (alert, status) => {
-    if (!user?.uid || !alert?.id) return;
-
-    await updateDoc(doc(db, "users", user.uid, "alerts", alert.id), {
-      status,
-      read: status === ALERT_STATUS.read,
-      readAt: status === ALERT_STATUS.read ? serverTimestamp() : null,
-      archivedAt: status === ALERT_STATUS.archived ? serverTimestamp() : null,
-      updatedAt: serverTimestamp(),
-    });
+    setUpdateError(false);
+    try {
+      await alertInboxCommand({ action: "updateStatus", scope: "personal", alertId: alert.id, status });
+      refreshAlertInbox();
+    } catch {
+      setUpdateError(true);
+    }
   };
 
   if (loading) {
@@ -150,6 +114,7 @@ const Notifications = () => {
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-6 text-slate-900">
       <div className="mx-auto w-full max-w-5xl space-y-5">
+        {(error || updateError) && <p role="alert">{error ? "Could not load notifications." : "Could not update this notification."}</p>}
         <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>

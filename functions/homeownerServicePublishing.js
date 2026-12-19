@@ -13,6 +13,16 @@ const measurements = items => (Array.isArray(items) ? items : []).map(item => ({
   UOM: clean(item.UOM || item.uom || item.unit || item.units)
 }));
 const photos = items => (Array.isArray(items) ? items : []).map(item => typeof item === 'string' ? item : item?.imageURL || item?.url || item?.downloadURL).filter(value => typeof value === 'string' && /^https:\/\//.test(value));
+const publicServiceStopTask = snapshot => {
+  const task = snapshot.data();
+  const status = clean(task.status || task.operationStatus);
+  return {
+    id: snapshot.id,
+    name: clean(task.name || task.title || task.taskName),
+    status,
+    completed: ['finished', 'complete', 'completed', 'done'].includes(key(status))
+  };
+};
 const dateValue = value => value?.toDate?.() || (value instanceof Date ? value : typeof value === 'string' ? new Date(value) : null);
 const owner = (value, uid) => [value?.userId, value?.homeownerId, value?.customerUserId].includes(uid);
 function createHomeownerServicePublishing(db, now = () => new Date()) {
@@ -98,12 +108,7 @@ function createHomeownerServicePublishing(db, now = () => new Date()) {
         status: cancelled ? 'Cancelled' : completed ? 'Finished' : 'Scheduled',
         operationStatus: cancelled ? 'Cancelled' : completed ? 'Finished' : 'Not Finished',
         completedAt: completed ? stop.completedAt || stop.finishedAt || stop.endTime || stop.serviceDate || now() : null,
-        tasks: tasks.docs.map(t => ({
-          id: t.id,
-          name: clean(t.data().name || t.data().title || t.data().taskName),
-          status: clean(t.data().status || t.data().operationStatus),
-          completed: ['finished', 'complete', 'completed', 'done'].includes(key(t.data().status || t.data().operationStatus))
-        })),
+        tasks: tasks.docs.map(publicServiceStopTask),
         updatedAt: now()
       };
       if (locationRef && !homeSite.exists) tx.set(locationRef, {
@@ -188,3 +193,4 @@ exports.publishHomeownerRelationship = onDocumentWritten('customerCompanyRelatio
 
 exports.publicMeasurements = measurements;
 exports.publicPhotos = photos;
+exports.publicServiceStopTask = publicServiceStopTask;

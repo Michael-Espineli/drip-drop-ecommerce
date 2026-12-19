@@ -5,7 +5,6 @@ const { createSalesAgreementNotifications } = require('./salesAgreementNotificat
 
 const path = 'salesAgreements/agreement';
 const companyAlertPath = 'companies/company/alerts/sales_agreement_accepted_agreement';
-const personalPath = user => `users/${user}/alerts/sales_agreement_accepted_agreement_${user}`;
 const accepted = {
   companyId: 'company', companyName: 'Pool Company', customerId: 'customer',
   customerUserId: 'home', customerName: 'Home Owner', acceptedByUserId: 'home',
@@ -25,7 +24,7 @@ function fixture(agreement = {}, records = {}) {
 }
 
 for (const source of ['customerPortal', 'emailLink']) {
-  test(`${source} acceptance creates company/operations/owner alerts linked to the agreement`, async () => {
+  test(`${source} acceptance creates one company alert linked to the agreement`, async () => {
     const f = fixture({ acceptedSource: source });
     await f.run();
     const alert = f.db.records.get(companyAlertPath);
@@ -35,8 +34,7 @@ for (const source of ['customerPortal', 'emailLink']) {
     assert.match(alert.message, /Home Owner accepted Weekly pool care/);
     assert.match(alert.message, /Billing choice: Invoice/);
     assert.equal(alert.relatedEntity.id, 'agreement');
-    for (const user of ['manager', 'owner']) assert.equal(f.db.records.get(personalPath(user)).recipientUserId, user);
-    assert.equal(f.db.records.has(personalPath('tech')), false);
+    assert.deepEqual([...f.db.records.keys()].filter(p => p.includes('/alerts/')), [companyAlertPath]);
     assert.ok(f.db.records.get(path).companyAcceptanceAlertCreatedAt);
   });
 }
@@ -84,58 +82,24 @@ test('duplicate and concurrent events preserve read/archived notifications and o
   await Promise.all([f.run(), f.run()]);
   const createdAt = f.db.records.get(companyAlertPath).createdAt;
   f.db.set(companyAlertPath, { status: 'read', read: true }, { merge: true });
-  f.db.set(personalPath('owner'), { status: 'archived', read: true }, { merge: true });
   f.db.set(path, { companyAcceptanceAlertCreatedAt: null }, { merge: true });
   await f.run();
   assert.equal(f.db.records.get(companyAlertPath).status, 'read');
   assert.equal(f.db.records.get(companyAlertPath).createdAt, createdAt);
-  assert.equal(f.db.records.get(personalPath('owner')).status, 'archived');
-  assert.equal([...f.db.records.keys()].filter(p => p.includes('/alerts/')).length, 3);
+  assert.deepEqual([...f.db.records.keys()].filter(p => p.includes('/alerts/')), [companyAlertPath]);
 });
 
-test('failed fan-out leaves the marker unset and a retry fills only missing destinations', async () => {
-  const f = fixture(), original = f.db.runTransaction.bind(f.db);
-  let calls = 0;
-  f.db.runTransaction = async callback => {
-    calls += 1;
-    if (calls === 2) throw Error('temporary outage');
-    return original(callback);
-  };
-  await assert.rejects(f.run(), /temporary outage/);
+test('a failed marker write can retry without altering the company alert', async () => {
+  const f = fixture();
+  const event = f.event();
+  event.after.ref.set = async () => { throw Error('temporary outage'); };
+  await assert.rejects(f.worker.onAgreementWritten(event, { params: { agreementId: 'agreement' } }), /temporary outage/);
   assert.ok(f.db.records.has(companyAlertPath));
   assert.equal(f.db.records.get(path).companyAcceptanceAlertCreatedAt, undefined);
   f.db.set(companyAlertPath, { status: 'read', read: true }, { merge: true });
   await f.run();
   assert.equal(f.db.records.get(companyAlertPath).status, 'read');
-  assert.ok(f.db.records.has(personalPath('owner')));
   assert.ok(f.db.records.get(path).companyAcceptanceAlertCreatedAt);
-});
-
-test('active recipient selection deduplicates users and excludes conflicting inactive flags', async () => {
-  const f = fixture({}, {
-    'companies/company/companyUsers/another-manager': { userId: 'manager', roleName: 'Manager' },
-    'companies/company/companyUsers/revoked': { userId: 'revoked', roleName: 'Manager', status: 'Active', userStatus: 'Revoked' },
-    'companies/company/companyUsers/inactive': { userId: 'inactive', roleName: 'Office', active: false },
-  });
-  await f.run();
-  assert.equal([...f.db.records.keys()].filter(p => p.includes('/alerts/')).length, 3);
-  assert.equal(f.db.records.has(personalPath('revoked')), false);
-  assert.equal(f.db.records.has(personalPath('inactive')), false);
-});
-
-test('companies with no users still receive a company alert and owner copy', async () => {
-  const f = fixture();
-  f.db.records.delete('companies/company/companyUsers/manager-doc');
-  f.db.records.delete('companies/company/companyUsers/tech-doc');
-  await f.run();
-  assert.ok(f.db.records.has(companyAlertPath));
-  assert.ok(f.db.records.has(personalPath('owner')));
-});
-
-test('an owner already in companyUsers receives only one personal copy', async () => {
-  const f = fixture({}, { 'companies/company/companyUsers/owner-doc': { userId: 'owner', roleName: 'Owner' } });
-  await f.run();
-  assert.equal([...f.db.records.keys()].filter(p => p.startsWith('users/owner/alerts/')).length, 1);
 });
 
 test('one-time estimates retain acceptance alerts without recurring-setup notifications', async () => {
@@ -156,9 +120,9 @@ test('the existing customer setup notification remains linked and is safe on ret
   assert.equal(f.db.records.get(alertPath).status, 'read');
 });
 
-test('the shared company writer retains arbitrary repair payloads and returns unique recipient IDs', async () => {
+test('the shared company writer retains repair payloads without writing personal copies', async () => {
   const f = fixture();
-  const result = await f.worker.writeCompanyWorkflowAlert({ companyId: 'company', alertId: 'repair', payload: { source: 'repairRequests', route: '/company/repair-requests/detail/repair', status: 'unread' } });
-  assert.deepEqual(result, ['manager', 'owner']);
+  await f.worker.writeCompanyWorkflowAlert({ companyId: 'company', alertId: 'repair', payload: { source: 'repairRequests', route: '/company/repair-requests/detail/repair', status: 'unread' } });
+  assert.deepEqual([...f.db.records.keys()].filter(p => p.includes('/alerts/')), ['companies/company/alerts/repair']);
   assert.equal(f.db.records.get('companies/company/alerts/repair').source, 'repairRequests');
 });

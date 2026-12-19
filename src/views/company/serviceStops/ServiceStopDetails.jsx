@@ -1,20 +1,27 @@
+import JobStopMaterialUsage from "./JobStopMaterialUsage";
+import ServiceStopTodos from "./ServiceStopTodos";
+import { TODO_LIST_FEATURE_FLAG_ID } from "../../../utils/models/TodoItem";
 import { printSurveyReport } from "../../../components/fieldSurvey/SurveyReport";
 import { surveyReportData } from "../../../components/fieldSurvey/surveyReportData";
 import FieldSurveyDetails from "../../../components/fieldSurvey/FieldSurveyDetails";
 import { displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
+import { hasServiceStopStarted, moveRouteStops } from '../../../utils/routeMoves';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
+import { JobVisitBillableTime } from '../jobs/JobEstimatePricing';
 import React, { useState, useEffect, useContext, useMemo, useCallback } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
     doc,
     getDoc,
+    documentId,
     collection,
     getDocs,
     query,
     where,
     setDoc,
     updateDoc,
+    runTransaction,
     writeBatch,
     Timestamp,
     orderBy,
@@ -50,6 +57,7 @@ import {
     FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
     SEND_SERVICE_AGREEMENTS_PERMISSION_ID,
     SERVICE_AGREEMENTS_PERMISSION_ID,
+    TODO_LIST_PERMISSION_ID,
 } from "../../../utils/companyPermissions";
 import {
     SERVICE_STOP_TYPE_USE_CASES,
@@ -1054,6 +1062,10 @@ const ServiceStopDetails = () => {
         description: "",
     });
     const [savingEdit, setSavingEdit] = useState(false);
+    const [visitAction, setVisitAction] = useState("");
+    const [visitReason, setVisitReason] = useState("");
+    const [visitEndTime, setVisitEndTime] = useState("");
+    const [visitRevision, setVisitRevision] = useState(0);
     const [showManualStopData, setShowManualStopData] = useState(false);
     const [finishingStop, setFinishingStop] = useState(false);
     const [showFinishConfirm, setShowFinishConfirm] = useState(false);
@@ -1064,6 +1076,8 @@ const ServiceStopDetails = () => {
     const [partApprovals, setPartApprovals] = useState([]);
     const [serviceStopShoppingItems, setServiceStopShoppingItems] = useState([]);
     const [extraMaterial, setExtraMaterial] = useState(null);
+
+    const [materialsVersion, setMaterialsVersion] = useState(0);
     const [loadingPartWorkflow, setLoadingPartWorkflow] = useState(false);
     const [showPartApprovalModal, setShowPartApprovalModal] = useState(false);
     const [partWorkflowActionId, setPartWorkflowActionId] = useState("");
@@ -1132,6 +1146,8 @@ const ServiceStopDetails = () => {
                     const mappedStopData = ServiceStop.fromFirestore(docSnap);
                     const stopData = {
                         ...mappedStopData,
+                        ...Object.fromEntries(["assignmentRevision", "startedAt", "finishedAt", "completedAt", "actualTime", "reopenedVisit",
+                            "followUpServiceStopId", "followUpOfServiceStopId", "workOrderId"].map(key => [key, rawStopData[key]])),
                         category: rawStopData.category || "",
                         serviceStopCategory: rawStopData.serviceStopCategory || "",
                         serviceStopTypeCategory: rawStopData.serviceStopTypeCategory || "",
@@ -1323,7 +1339,7 @@ const ServiceStopDetails = () => {
         };
 
         fetchServiceStopDetails();
-    }, [recentlySelectedCompany, serviceStopId]);
+    }, [recentlySelectedCompany, serviceStopId, visitRevision]);
 
     useEffect(() => {
         if (!serviceStop) return;
@@ -1395,6 +1411,7 @@ const ServiceStopDetails = () => {
         };
     }, [recentlySelectedCompany]);
 
+    const canReadStopApprovals = can("108");
     const loadPartWorkflow = useCallback(async () => {
         if (!recentlySelectedCompany || !serviceStopId) {
             setPartApprovals([]);
@@ -1406,20 +1423,21 @@ const ServiceStopDetails = () => {
             setLoadingPartWorkflow(true);
             const shoppingCollection = collection(db, "companies", recentlySelectedCompany, "shoppingList");
             const jobId = serviceStop?.jobId?.id || serviceStop?.jobId;
-            const [shoppingByStopSnap, shoppingByScheduledStopSnap, shoppingByJobSnap, approvalSnap] = await Promise.all([
+            const [shoppingByStopSnap, shoppingByScheduledStopSnap, shoppingByJobSnap] = await Promise.all([
                 getDocs(query(shoppingCollection, where("serviceStopId", "==", serviceStopId))),
                 getDocs(query(shoppingCollection, where("scheduledServiceStopId", "==", serviceStopId))),
                 jobId ? getDocs(query(shoppingCollection, where("jobId", "==", jobId))) : null,
-                getDocs(query(collection(db, "customerPartApprovals"), where("companyId", "==", recentlySelectedCompany))),
             ]);
 
             const shoppingItemsById = new Map();
             [shoppingByStopSnap, shoppingByScheduledStopSnap, shoppingByJobSnap].filter(Boolean).forEach((snapshot) => {
                 snapshot.docs.forEach((itemDoc) => {
                     const data = itemDoc.data() || {};
-                    const allocatedStop = data.serviceStopId || data.scheduledServiceStopId;
+                    const stopReference = data.serviceStopId || data.scheduledServiceStopId;
+                    const allocatedStop = stopReference?.id || stopReference;
                     if (data.planWorkspaceOnly || data.shoppingListActive === false || data.returned ||
-                        (snapshot === shoppingByJobSnap && allocatedStop && allocatedStop !== serviceStopId)) return;
+                        (snapshot === shoppingByJobSnap && allocatedStop && allocatedStop !== serviceStopId &&
+                            (!Number(data.installedQuantity) || data.installedAt || data.status === "Installed"))) return;
                     shoppingItemsById.set(itemDoc.id, {
                         id: itemDoc.id,
                         ...data,
@@ -1431,13 +1449,37 @@ const ServiceStopDetails = () => {
             const shoppingItems = Array.from(shoppingItemsById.values()).sort((left, right) =>
                 String(left.name || "").localeCompare(String(right.name || ""))
             );
+            setServiceStopShoppingItems(shoppingItems);
+            if (!canReadStopApprovals) {
+                setPartApprovals([]);
+                return;
+            }
+
             const shoppingApprovalIds = new Set(
                 shoppingItems
-                    .flatMap((item) => [item.partApprovalRequestId, item.approvalRequestId])
-                    .filter(Boolean)
+                    .flatMap((item) => [item.partApprovalRequestId, item.approvalRequestId, item.customerApprovalRequestId])
+                    .map((value) => value?.id || value)
+                    .filter((value) => typeof value === "string" && value && !value.includes("/"))
             );
 
-            const approvalsForStop = approvalSnap.docs
+            const approvalCollection = collection(db, "customerPartApprovals");
+            const companyFilter = where("companyId", "==", recentlySelectedCompany);
+            const loadApprovals = (filter) => getDocs(query(approvalCollection, companyFilter, filter));
+            const approvalReads = [
+                loadApprovals(where("serviceStopId", "==", serviceStopId)),
+                loadApprovals(where("scheduledServiceStopId", "==", serviceStopId)),
+            ];
+            if (serviceStop?.serviceLocationId) {
+                approvalReads.push(loadApprovals(where("serviceLocationId", "==", serviceStop.serviceLocationId)));
+            }
+            const approvalIds = Array.from(shoppingApprovalIds);
+            for (let index = 0; index < approvalIds.length; index += 30) {
+                approvalReads.push(loadApprovals(where(documentId(), "in", approvalIds.slice(index, index + 30))));
+            }
+            const approvalDocs = new Map((await Promise.all(approvalReads))
+                .flatMap((snapshot) => snapshot.docs.map((approval) => [approval.id, approval])));
+
+            const approvalsForStop = Array.from(approvalDocs.values())
                 .map((approvalDoc) => ({ id: approvalDoc.id, ...(approvalDoc.data() || {}) }))
                 .filter((approval) => {
                     const approvalStopIds = [
@@ -1461,7 +1503,6 @@ const ServiceStopDetails = () => {
                     return (rightDate?.getTime() || 0) - (leftDate?.getTime() || 0);
                 });
 
-            setServiceStopShoppingItems(shoppingItems);
             setPartApprovals(approvalsForStop);
         } catch (error) {
             console.error("Failed to load part approval workflow:", error);
@@ -1469,7 +1510,7 @@ const ServiceStopDetails = () => {
         } finally {
             setLoadingPartWorkflow(false);
         }
-    }, [recentlySelectedCompany, serviceStop?.jobId, serviceStop?.serviceDate, serviceStop?.serviceLocationId, serviceStopId]);
+    }, [canReadStopApprovals, recentlySelectedCompany, serviceStop?.jobId, serviceStop?.serviceDate, serviceStop?.serviceLocationId, serviceStopId]);
 
     useEffect(() => {
         if (!serviceStop) return;
@@ -1662,6 +1703,9 @@ const ServiceStopDetails = () => {
     }, [serviceLocation, serviceStop, serviceStopAddressText]);
     const serviceStopBucket = useMemo(() => getServiceStopBucket(serviceStop), [serviceStop]);
     const serviceStopDeleteLocked = isServiceStopFinished(serviceStop);
+    const stopHasStarted = hasServiceStopStarted(serviceStop);
+    const isJobVisit = Boolean(serviceStop?.jobId?.id || serviceStop?.jobId || serviceStop?.workOrderId);
+    const visitHasEnd = Boolean(serviceStop?.endTime || serviceStop?.completedAt || serviceStop?.finishedAt || serviceStop?.reopenedVisit?.endTime);
     const isServiceAgreementEstimate = serviceStopBucket.id === SERVICE_STOP_TYPE_USE_CASES.serviceAgreementEstimate;
     const fieldSurvey = serviceStop?.fieldSurvey || null;
     const canViewServiceAgreement = featureFlagsLoaded && isFeatureEnabled("feature_flag_004") && (
@@ -2653,6 +2697,7 @@ const ServiceStopDetails = () => {
 
     const toggleEditEnabled = (nextValue) => {
         setEditEnabled(nextValue);
+        setVisitAction("");
         if (!nextValue) {
             setShowDeleteConfirm(false);
             setEditForm({
@@ -2660,6 +2705,31 @@ const ServiceStopDetails = () => {
                 techId: serviceStop?.techId || "",
                 description: serviceStop?.description || "",
             });
+        }
+    };
+
+    const changeJobVisit = async (event) => {
+        event.preventDefault();
+        if (!requirePermission("244", "manage service stops") || savingEdit) return;
+        const serviceDate = parseDateInput(editForm.serviceDate);
+        if (visitAction !== "reopenStop" && (!serviceDate || !editForm.techId)) {
+            toast.error("Choose the new date and technician.");
+            return;
+        }
+        setSavingEdit(true);
+        try {
+            const result = await moveRouteStops({ companyId: recentlySelectedCompany, stops: [serviceStop], action: visitAction,
+                techId: editForm.techId, serviceDate, reason: visitReason, endTime: visitEndTime });
+            toggleEditEnabled(false);
+            setVisitRevision(value => value + 1);
+            const message = result.followUpStopId ? "Follow-up scheduled." : result.reopenedStopId ? "Service stop reopened." : "Start reset and stop moved.";
+            const payrollStatus = result.payrollPending ? " Payroll reconciliation is pending."
+                : result.payroll?.conflictLineItemIds?.length ? " Review the protected pay in Payroll." : "";
+            toast.success(message + payrollStatus);
+        } catch (error) {
+            toast.error(userFacingErrorMessage(error, "The visit change could not be saved."));
+        } finally {
+            setSavingEdit(false);
         }
     };
 
@@ -2682,60 +2752,25 @@ const ServiceStopDetails = () => {
 
         const techChanged = selectedTechnician.userId !== serviceStop.techId;
         const dateChanged = !sameDay(nextServiceDate, serviceStop.serviceDate);
+        if (stopHasStarted && (techChanged || dateChanged)) {
+            toast.error("Use the visit actions to reschedule started work.");
+            return;
+        }
         const description = editForm.description || "";
         const updatedAt = new Date();
 
         try {
             setSavingEdit(true);
-            const batch = writeBatch(db);
             const serviceStopRef = doc(db, "companies", recentlySelectedCompany, "serviceStops", serviceStopId);
-
-            batch.update(serviceStopRef, {
-                serviceDate: Timestamp.fromDate(nextServiceDate),
-                techId: selectedTechnician.userId,
-                tech: selectedTechnician.userName,
+            if (dateChanged || techChanged) {
+                await moveRouteStops({ companyId: recentlySelectedCompany, stops: [serviceStop], techId: selectedTechnician.userId, serviceDate: nextServiceDate });
+            }
+            await updateDoc(serviceStopRef, {
                 description,
                 updatedAt: Timestamp.fromDate(updatedAt),
             });
-
-            if (techChanged) {
-                taskList
-                    .filter((task) => task.id && task.status !== "Finished")
-                    .forEach((task) => {
-                        batch.update(
-                            doc(db, "companies", recentlySelectedCompany, "serviceStops", serviceStopId, "tasks", task.id),
-                            {
-                                workerId: selectedTechnician.userId,
-                                workerName: selectedTechnician.userName,
-                                workerType: selectedTechnician.workerType || task.workerType || "",
-                                updatedAt: Timestamp.fromDate(updatedAt),
-                            }
-                        );
-                    });
-            }
-
-            await batch.commit();
-
             if (dateChanged || techChanged) {
-                const syncs = [
-                    syncActiveRouteForServiceStops({
-                        date: serviceStop.serviceDate,
-                        techId: serviceStop.techId,
-                        techName: serviceStop.tech,
-                    }),
-                ];
-
-                if (dateChanged || serviceStop.techId !== selectedTechnician.userId) {
-                    syncs.push(
-                        syncActiveRouteForServiceStops({
-                            date: nextServiceDate,
-                            techId: selectedTechnician.userId,
-                            techName: selectedTechnician.userName,
-                        })
-                    );
-                }
-
-                await Promise.all(syncs);
+                setVisitRevision(value => value + 1);
             }
 
             setServiceStop((current) => ({
@@ -2751,21 +2786,6 @@ const ServiceStopDetails = () => {
                 workerName: selectedTechnician.userName,
             }));
 
-            if (techChanged) {
-                setTaskList((current) =>
-                    current.map((task) =>
-                        task.status === "Finished"
-                            ? task
-                            : {
-                                ...task,
-                                workerId: selectedTechnician.userId,
-                                workerName: selectedTechnician.userName,
-                                workerType: selectedTechnician.workerType || task.workerType || "",
-                            }
-                    )
-                );
-            }
-
             toast.success("Service stop updated");
         } catch (error) {
             console.error("Failed to update service stop:", error);
@@ -2775,7 +2795,7 @@ const ServiceStopDetails = () => {
         }
     };
 
-    const unfinishedManualFinishTasks = taskList.filter((task) => task.status !== "Finished");
+    const unfinishedManualFinishTasks = taskList.filter((task) => task.status !== "Finished" && !task.movedToServiceStopId);
     const selectedManualFinishTaskCount = manualFinishTaskIds.filter((taskId) =>
         unfinishedManualFinishTasks.some((task) => task.id === taskId)
     ).length;
@@ -2924,10 +2944,22 @@ const ServiceStopDetails = () => {
 
         try {
             setFinishingStop(true);
-            const completedAt = new Date();
-            const fallbackDuration = Number(serviceStop.estimatedDuration || serviceStop.duration || 0);
-            const startAt = getDateValue(serviceStop.startTime) || new Date(completedAt.getTime() - fallbackDuration * 60000);
-            const duration = minutesBetween(startAt, completedAt) || fallbackDuration;
+            const stopRef = doc(db, "companies", recentlySelectedCompany, "serviceStops", serviceStopId);
+            const verifyCurrentStop = snapshot => {
+                const current = snapshot.data();
+                if (!snapshot.exists() || (current.assignmentRevision || 0) !== (serviceStop.assignmentRevision || 0) ||
+                    current.techId !== serviceStop.techId || getDateValue(current.serviceDate)?.getTime() !== getDateValue(serviceStop.serviceDate)?.getTime() ||
+                    isFinishedStatus(current.operationStatus) || current.followUpServiceStopId) {
+                    throw new Error("This visit changed. Refresh it before finishing.");
+                }
+            };
+            verifyCurrentStop(await getDoc(stopRef));
+            const previousEnd = getDateValue(serviceStop.reopenedVisit?.endTime || serviceStop.endTime || serviceStop.completedAt || serviceStop.finishedAt);
+            const completedAt = previousEnd || new Date();
+            const startAt = getDateValue(serviceStop.startTime || serviceStop.startedAt);
+            const savedDuration = serviceStop.reopenedVisit?.duration ?? serviceStop.duration;
+            const duration = previousEnd && savedDuration != null && Number.isFinite(Number(savedDuration))
+                ? Number(savedDuration) : minutesBetween(startAt, completedAt);
             let nextTasks = [...taskList];
 
             for (const { task, completionContext } of taskPlans) {
@@ -2989,7 +3021,7 @@ const ServiceStopDetails = () => {
 
             const stopUpdates = {
                 operationStatus: "Finished",
-                startTime: Timestamp.fromDate(startAt),
+                ...(startAt && { startTime: Timestamp.fromDate(startAt) }),
                 endTime: Timestamp.fromDate(completedAt),
                 finishedAt: Timestamp.fromDate(completedAt),
                 completedAt: Timestamp.fromDate(completedAt),
@@ -2997,10 +3029,13 @@ const ServiceStopDetails = () => {
                 manuallyFinished: true,
                 manualFinishSource: "admin_web",
                 completedByUserId: activeCompanyUserId,
-                updatedAt: Timestamp.fromDate(completedAt),
+                updatedAt: serverTimestamp(),
             };
 
-            await updateDoc(doc(db, "companies", recentlySelectedCompany, "serviceStops", serviceStopId), stopUpdates);
+            await runTransaction(db, async transaction => {
+                verifyCurrentStop(await transaction.get(stopRef));
+                transaction.update(stopRef, stopUpdates);
+            });
 
             const nextStop = {
                 ...serviceStop,
@@ -3032,12 +3067,14 @@ const ServiceStopDetails = () => {
             }
 
             try {
-                const sendServiceReportOnFinish = httpsCallable(functions, "sendServiceReportOnFinish");
-                await sendServiceReportOnFinish({
-                    companyId: recentlySelectedCompany,
-                    serviceStopId,
-                    serviceReportBaseUrl: typeof window !== "undefined" ? window.location.origin : "",
-                });
+                if (!previousEnd) {
+                    const sendServiceReportOnFinish = httpsCallable(functions, "sendServiceReportOnFinish");
+                    await sendServiceReportOnFinish({
+                        companyId: recentlySelectedCompany,
+                        serviceStopId,
+                        serviceReportBaseUrl: typeof window !== "undefined" ? window.location.origin : "",
+                    });
+                }
             } catch (emailError) {
                 console.warn("Service stop finished, but the service report callable failed:", emailError);
             }
@@ -3094,33 +3131,6 @@ const ServiceStopDetails = () => {
             addToRecurringServiceStop: false,
         });
         setNewTaskEquipmentMapping(emptyDatabaseEquipmentMapping());
-    };
-
-    const statusForTasks = (tasks = []) => {
-        if (!tasks.length) return serviceStop?.operationStatus || "Not Finished";
-        const finishedCount = tasks.filter((task) => task.status === "Finished").length;
-        if (finishedCount === tasks.length) return "Finished";
-        if (finishedCount > 0) return "In Progress";
-        return "Not Finished";
-    };
-
-    const updateServiceStopStatusFromTasks = async (tasks = []) => {
-        if (!recentlySelectedCompany || !serviceStopId || !serviceStop) return serviceStop?.operationStatus || "";
-
-        const nextStatus = statusForTasks(tasks);
-        if (!nextStatus || nextStatus === serviceStop.operationStatus) return nextStatus;
-
-        await updateDoc(
-            doc(db, "companies", recentlySelectedCompany, "serviceStops", serviceStopId),
-            { operationStatus: nextStatus }
-        );
-
-        setServiceStop((prev) => ({
-            ...prev,
-            operationStatus: nextStatus,
-        }));
-
-        return nextStatus;
     };
 
     const actorName = () => (
@@ -3263,20 +3273,25 @@ const ServiceStopDetails = () => {
     };
 
     const recordStopMaterial = async (data) => {
-        if (!canManagePartWorkflow || partWorkflowActionId) return;
+        if (!canManagePartWorkflow || partWorkflowActionId) return false;
         setPartWorkflowActionId(data.shoppingItemId ? `deliver-${data.shoppingItemId}` : "use-extra");
         try {
-            await httpsCallable(functions, "recordJobStopMaterial")({
+            const response = await httpsCallable(functions, "recordJobStopMaterial")({
                 ...(await getCallableAuthPayload()),
                 companyId: recentlySelectedCompany,
                 serviceStopId,
                 ...data,
             });
             if (data.action === "useExtra") setExtraMaterial(null);
-            toast.success(data.action === "install" ? "Part marked installed." : "Extra part recorded.");
+            setMaterialsVersion((version) => version + 1);
+            if (response?.data?.reviewCount) toast.success("Usage saved. Review quantities that differ from customer approvals.");
+            else if (data.action === "recordUsage") toast.success(`Usage saved for ${data.entries.length} ${data.entries.length === 1 ? "part" : "parts"}.`);
+            else toast.success(data.action === "install" ? "Part marked installed." : "Part usage recorded.");
             await loadPartWorkflow();
+            return true;
         } catch (error) {
-            toast.error(userFacingErrorMessage(error, "Could not record this material."));
+            toast.error(userFacingErrorMessage(error, error.message || "Could not record this material."));
+            return false;
         } finally {
             setPartWorkflowActionId("");
         }
@@ -3603,9 +3618,6 @@ const ServiceStopDetails = () => {
             }
 
             const nextTasks = [createdTask, ...taskList];
-            if (can("244")) {
-                await updateServiceStopStatusFromTasks(nextTasks);
-            }
             setTaskList(nextTasks);
             toast.success("Task added");
             setShowAddTask(false);
@@ -3680,7 +3692,6 @@ const ServiceStopDetails = () => {
             const nextTasks = taskList.map((item) =>
                 item.id === task.id ? syncedFinishedTask : item
             );
-            await updateServiceStopStatusFromTasks(nextTasks);
             setTaskList(nextTasks);
 
             toast.success("Task marked finished");
@@ -4125,6 +4136,12 @@ const ServiceStopDetails = () => {
                                     Edit
                                 </button>
                             )}
+                            {(serviceStop.followUpServiceStopId || serviceStop.followUpOfServiceStopId) && (
+                                <Link className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold"
+                                    to={`/company/serviceStops/detail/${serviceStop.followUpServiceStopId || serviceStop.followUpOfServiceStopId}`}>
+                                    {serviceStop.followUpServiceStopId ? "Open Follow-Up" : "Open Original Visit"}
+                                </Link>
+                            )}
                             <ShareItemButton
                                 type="serviceStop"
                                 recordId={serviceStopId}
@@ -4257,6 +4274,14 @@ const ServiceStopDetails = () => {
                                 <Field label="Description" value={serviceStop.description || "None"} />
                             </div>
 
+                            {!isServiceStopFinished(serviceStop) &&
+                                !["skipped", "canceled", "cancelled"].includes(String(serviceStop.operationStatus || "").toLowerCase()) &&
+                                featureFlagsLoaded &&
+                                isFeatureEnabled(TODO_LIST_FEATURE_FLAG_ID) && can(TODO_LIST_PERMISSION_ID) && (
+                                    <ServiceStopTodos key={`${recentlySelectedCompany}/${user?.uid}/${serviceStopId}/${serviceStop.customerId}/${serviceStop.serviceLocationId}`}
+                                        customerId={serviceStop.customerId} serviceLocationId={serviceStop.serviceLocationId} />
+                            )}
+
                             {!isServiceAgreementEstimate && (
                                 <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
                                     <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Technician Service Notes</h3>
@@ -4290,6 +4315,13 @@ const ServiceStopDetails = () => {
                                 )}
                             </div>
 
+                            {serviceStop.jobId && canManagePartWorkflow && (
+                                <div className="mt-4">
+                                    <JobVisitBillableTime key={`${recentlySelectedCompany}/${serviceStopId}`}
+                                        companyId={recentlySelectedCompany} serviceStopId={serviceStopId}
+                                        materialsVersion={materialsVersion} />
+                                </div>
+                            )}
                             {loadingPartWorkflow ? (
                                 <div className="mt-5 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-500">
                                     Loading part approvals and shopping items...
@@ -4386,6 +4418,11 @@ const ServiceStopDetails = () => {
                                                 <label className="text-sm font-semibold">Quantity used
                                                     <input required type="number" min="0.001" max="100000" step="any" className="block w-full rounded-md border px-2 py-1" value={extraMaterial.quantity} onChange={(event) => setExtraMaterial({ ...extraMaterial, quantity: event.target.value })} />
                                                 </label>
+                                                <label className="text-sm font-semibold">Unit
+                                                    <select className="block w-full rounded-md border px-2 py-1" value={extraMaterial.unit} onChange={(event) => setExtraMaterial({ ...extraMaterial, unit: event.target.value })}>
+                                                        <option value="each">Each</option><option value="ft">Feet</option>
+                                                    </select>
+                                                </label>
                                                 <label className="text-sm font-semibold">Note
                                                     <input maxLength={1000} className="block w-full rounded-md border px-2 py-1" value={extraMaterial.note} onChange={(event) => setExtraMaterial({ ...extraMaterial, note: event.target.value })} />
                                                 </label>
@@ -4395,14 +4432,25 @@ const ServiceStopDetails = () => {
                                                 </div>
                                             </form>
                                         ) : (
-                                            <button type="button" className="mb-3 text-sm font-semibold text-blue-700" onClick={() => setExtraMaterial({ requestId: uuidv4(), name: "", quantity: "1", note: "" })}>Record extra part used</button>
+                                            <button type="button" className="mb-3 text-sm font-semibold text-blue-700" onClick={() => setExtraMaterial({ requestId: uuidv4(), name: "", quantity: "1", unit: "each", note: "" })}>Record extra part used</button>
                                         ))}
+                                        {serviceStop.jobId && (
+                                            <JobStopMaterialUsage
+                                                key={serviceStopId}
+                                                items={serviceStopShoppingItems.filter((item) => item.jobId || item.workOrderId || item.assignedJobId)}
+                                                canRecord={canManagePartWorkflow}
+                                                saving={Boolean(partWorkflowActionId)}
+                                                onSave={recordStopMaterial}
+                                            />
+                                        )}
                                         {serviceStopShoppingItems.length ? (
                                             <div className="space-y-3">
-                                                {serviceStopShoppingItems.map((item) => {
+                                                {serviceStopShoppingItems.filter((item) => !serviceStop.jobId || !(item.jobId || item.workOrderId || item.assignedJobId)).map((item) => {
                                                     const jobMaterial = Boolean(item.jobId || item.workOrderId || item.assignedJobId);
                                                     const delivered = jobMaterial ? Boolean(item.installedAt) || item.status === "Installed" : isShoppingItemDelivered(item);
                                                     const readyToInstall = !jobMaterial || Boolean(item.datePurchased || item.purchasedAt || item.purchasedItem) || ["Purchased", "Delivered"].includes(item.status);
+                                                    const usedQuantity = Number(item.installedQuantity || 0);
+                                                    const allocatedStop = item.serviceStopId || item.scheduledServiceStopId;
                                                     const actionId = `deliver-${item.id}`;
 
                                                     return (
@@ -4424,6 +4472,7 @@ const ServiceStopDetails = () => {
                                                                             <p className="mt-1 text-sm text-slate-600">
                                                                                 Qty {item.quantity || "1"} · {centsCurrency(partApprovalTotalPriceCents(item))}
                                                                             </p>
+                                                                            {usedQuantity > 0 && <p className="text-sm text-slate-600">Used {usedQuantity}</p>}
                                                                         </div>
                                                                         <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${delivered ? "bg-emerald-100 text-emerald-800" : "bg-blue-100 text-blue-800"}`}>
                                                                             {item.status || "Ready"}
@@ -4436,7 +4485,8 @@ const ServiceStopDetails = () => {
                                                                 </div>
                                                             </div>
 
-                                                            {canManagePartWorkflow && !delivered && readyToInstall && (
+                                                            {canManagePartWorkflow && !delivered && readyToInstall &&
+                                                                (!jobMaterial || !allocatedStop || allocatedStop === serviceStopId) && (
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => jobMaterial
@@ -5376,7 +5426,7 @@ const ServiceStopDetails = () => {
                                                         </span>
                                                     </div>
 
-                                                    {editEnabled && task.status !== "Finished" && can("244") && (
+                                                    {editEnabled && task.status !== "Finished" && !task.movedToServiceStopId && can("244") && (
                                                         <div className="mt-3">
                                                             <button
                                                                 type="button"
@@ -5503,7 +5553,50 @@ const ServiceStopDetails = () => {
                         </div>
 
                         <div className="max-h-[calc(100vh-10rem)] overflow-y-auto px-5 py-5">
-                            {can("244") && (
+                            {can("244") && visitAction && (
+                                <form onSubmit={changeJobVisit} className="space-y-4">
+                                    <h4 className="font-semibold text-slate-900">{visitAction === "resetAndMove" ? "Reset and Move" : visitAction === "followUp" ? "Move Remaining Work" : "Reopen Service Stop"}</h4>
+                                    <p className="text-sm text-slate-600">{visitAction === "resetAndMove"
+                                        ? "Use this if the technician started the timer by mistake and performed no work. The reason will be saved with the move."
+                                        : visitAction === "followUp"
+                                            ? "The original visit keeps its work time and completed tasks. Remaining tasks will go to the new visit."
+                                            : "Reopen this visit for corrections. The original work time will be used when you finish it again. Payroll will be reviewed against the reopened status."}</p>
+                                    {visitAction !== "reopenStop" && (
+                                        <div className="grid gap-4 sm:grid-cols-2">
+                                            <label className="text-sm font-semibold">New Service Date
+                                                <input type="date" required value={editForm.serviceDate} disabled={savingEdit}
+                                                    onChange={event => handleEditFieldChange("serviceDate", event.target.value)} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+                                            </label>
+                                            <label className="text-sm font-semibold">Technician
+                                                <select required value={editForm.techId} disabled={savingEdit} onChange={event => handleEditFieldChange("techId", event.target.value)}
+                                                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2">
+                                                    <option value="">Select technician</option>
+                                                    {companyUsers.map(user => <option key={user.userId} value={user.userId}>{user.label}</option>)}
+                                                </select>
+                                            </label>
+                                        </div>
+                                    )}
+                                    {visitAction === "resetAndMove" && (
+                                        <label className="block text-sm font-semibold">Reason for reset
+                                            <textarea required maxLength={500} disabled={savingEdit} value={visitReason} onChange={event => setVisitReason(event.target.value)}
+                                                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" />
+                                        </label>
+                                    )}
+                                    {visitAction === "followUp" && !visitHasEnd && (
+                                        <label className="block text-sm font-semibold">Actual work ended
+                                            <input type="datetime-local" required disabled={savingEdit} value={visitEndTime} onChange={event => setVisitEndTime(event.target.value)}
+                                                className="mt-1 block rounded-md border border-slate-300 px-3 py-2" />
+                                        </label>
+                                    )}
+                                    <div className="flex justify-end gap-2">
+                                        <button type="button" disabled={savingEdit} onClick={() => toggleEditEnabled(true)} className="rounded-md border px-4 py-2 text-sm font-semibold">Back</button>
+                                        <button type="submit" disabled={savingEdit} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                                            {savingEdit ? "Saving..." : visitAction === "resetAndMove" ? "Reset and Move" : visitAction === "followUp" ? "Schedule Follow-Up" : "Reopen Stop"}
+                                        </button>
+                                    </div>
+                                </form>
+                            )}
+                            {can("244") && !visitAction && (
                                 <form onSubmit={saveServiceStopEdits} className="space-y-4">
                                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                         <div>
@@ -5513,6 +5606,7 @@ const ServiceStopDetails = () => {
                                             <input
                                                 type="date"
                                                 value={editForm.serviceDate}
+                                                disabled={savingEdit || stopHasStarted}
                                                 onChange={(event) => handleEditFieldChange("serviceDate", event.target.value)}
                                                 className="w-full rounded-md border border-slate-300 px-3 py-2"
                                             />
@@ -5531,7 +5625,7 @@ const ServiceStopDetails = () => {
                                                 getOptionLabel={(option) => option.label}
                                                 isSearchable
                                                 isClearable
-                                                isDisabled={savingEdit}
+                                                isDisabled={savingEdit || stopHasStarted}
                                                 placeholder="Search technicians..."
                                                 noOptionsMessage={() => "No technicians found"}
                                                 menuPortalTarget={typeof document !== "undefined" ? document.body : null}
@@ -5566,7 +5660,21 @@ const ServiceStopDetails = () => {
                                 </form>
                             )}
 
-                            <div className={`${can("244") ? "mt-5 border-t border-slate-200 pt-5" : ""} grid grid-cols-1 gap-3 sm:grid-cols-2`}>
+                            {!visitAction && <div className={`${can("244") ? "mt-5 border-t border-slate-200 pt-5" : ""} grid grid-cols-1 gap-3 sm:grid-cols-2`}>
+                                {can("244") && stopHasStarted && isJobVisit && !serviceStop.followUpServiceStopId && (
+                                    <>
+                                        {!visitHasEnd && !isFinishedStatus(serviceStop.operationStatus) && (
+                                            <button type="button" onClick={() => { setVisitAction("resetAndMove"); setVisitReason(""); }}
+                                                className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold">Reset and Move</button>
+                                        )}
+                                        <button type="button" onClick={() => { setVisitAction("followUp"); setVisitEndTime(""); }}
+                                            className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold">Move Remaining Work</button>
+                                    </>
+                                )}
+                                {can("244") && serviceStopDeleteLocked && !serviceStop.followUpServiceStopId && (
+                                    <button type="button" onClick={() => setVisitAction("reopenStop")}
+                                        className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold">Reopen Stop</button>
+                                )}
                                 {can("244") && (
                                     <button
                                         type="button"
@@ -5589,7 +5697,7 @@ const ServiceStopDetails = () => {
                                         Delete Service Stop
                                     </button>
                                 )}
-                            </div>
+                            </div>}
                         </div>
                     </div>
                 </div>

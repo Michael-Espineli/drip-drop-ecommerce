@@ -162,6 +162,27 @@ export const todoIsDone = (todo = {}) => (
 
 export const todoIsOpen = (todo = {}) => !todoIsDone(todo);
 
+export function todoMatchesServiceStop(todo, { customerId, serviceLocationId }) {
+  const status = String(todo.status || "").trim().toLowerCase();
+  if (["done", "archived", "finished", "complete", "completed"].includes(status)) return false;
+
+  const related = todo.relatedEntity;
+  const type = related?.type?.toLowerCase();
+  if (related?.id && ["servicelocation", "servicelocations"].includes(type)) {
+    return related.id === serviceLocationId;
+  }
+  const relatedCustomer = ["customer", "customers"].includes(type) ? related.id : "";
+  return Boolean(customerId && (relatedCustomer || todo.linkedCustomerId || todo.customerId) === customerId);
+}
+
+export function todoRelatedRecordPath({ relatedEntity } = {}) {
+  if (!relatedEntity?.id) return "";
+  const id = encodeURIComponent(relatedEntity.id);
+  if (relatedEntity.type === "job") return `/company/jobs/detail/${id}`;
+  if (relatedEntity.type === "lead") return `/company/leads/${id}`;
+  return "";
+}
+
 const normalizeTodoUserId = (value) => String(value || "").trim();
 
 export const todoUserIdSet = (values = []) => {

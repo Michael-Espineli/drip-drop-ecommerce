@@ -66,6 +66,13 @@ test('company clients cannot set or bypass a first-payment routing hold directly
   await denied(updateDoc(doc(owner, prefix + 'recurringServiceStop/routable'), {serviceLocationId: 'pending'}));
   await setDoc(doc(owner, prefix + 'recurringServiceStop/unassigned'), {customerId: 'new', serviceLocationId: 'pending'});
 });
+test('the predicted route and its processing status can only be written by the server', async () => {
+  await seeded;
+  const predictedRouteAssignment = { day: 'Monday', technicianId: 'tech' };
+  await denied(updateDoc(doc(owner, 'salesAgreements/agreement'), { predictedRouteAssignment }));
+  await denied(updateDoc(doc(owner, 'salesAgreements/agreement'), { routingSetupIssue: 'forged' }));
+  await denied(setDoc(doc(owner, 'salesAgreements/forged-prediction'), { companyId: 'company', customerId: 'new', status: 'draft', predictedRouteAssignment }));
+});
 after(async () => {
   for (const {app, store} of clients) {await terminate(store); await deleteApp(app);}
   await admin.app().delete();

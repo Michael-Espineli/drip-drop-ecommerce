@@ -19,6 +19,10 @@ import {
 const blankLine = { vendorItemId: "", returnPurchaseId: "", sku: "", name: "", description: "", quantity: "1", uom: "", price: "", amount: "", lotSerial: "", taxable: false };
 const positive = value => String(value ?? "").trim().replace(/^\((.*)\)$/, "$1").replace(/^[−-]/, "");
 const negative = value => positive(value) ? "-" + positive(value) : "";
+const moneyCents = value => {
+  const normalized = String(value ?? "").trim().replace(/^\((.*)\)$/, "-$1").replaceAll("−", "-").replace(/[$,\s]/g, "");
+  return /^-?\d{1,9}(?:\.\d{1,2})?$/.test(normalized) ? Math.round(Number(normalized) * 100) : null;
+};
 const editableLine = (line = {}, creditDocument = false) => {
   const isReturn = creditDocument || hasAlphaReturnLine(line);
   return {
@@ -167,6 +171,7 @@ function ReceiptDraft({ companyId, id }) {
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [saveError, setSaveError] = useState("");
   const attachmentUrls = useRef([]);
   const mounted = useRef(false);
   const navigate = useNavigate();
@@ -180,7 +185,8 @@ function ReceiptDraft({ companyId, id }) {
       const creditTotal = value => result.creditDocument ? negative(value) : value;
       setDraft({
         number: result.number, date: result.date, subtotal: creditTotal(result.subtotal), tax: creditTotal(result.tax), total: creditTotal(result.total),
-        lines: result.lines.map(line => editableLine(line, result.creditDocument)), notes: result.poValue ? "Alpha Water PO # " + result.poValue : "", confirmTotals: false,
+        lines: result.lines.map((line, sourceLineIndex) => editableLine({ ...line, sourceLineIndex }, result.creditDocument)),
+        notes: result.poValue ? "Alpha Water PO # " + result.poValue : "", confirmTotals: false,
         creditDocument: result.creditDocument === true,
       });
       setVendorId(result.vendorId);
@@ -220,7 +226,7 @@ function ReceiptDraft({ companyId, id }) {
   }
 
   function useLineTotals() {
-    const totals = lineItemTotals(draft.lines, draft.tax);
+    const totals = lineItemTotals(includedLines, draft.tax);
     if (!totals) {
       setNotice("Enter a valid amount on each line and a tax amount before recalculating totals.");
       return;
@@ -281,19 +287,25 @@ function ReceiptDraft({ companyId, id }) {
 
   async function save(event) {
     event.preventDefault();
-    if (saving || moving || attachmentBusy || catalogBusy || !data.maySave || missingReturn || (creditReview && !data.mayReturn)) return;
+    if (saving || moving || attachmentBusy || catalogBusy || saveBlockers.length) return;
     setSaving(true);
-    setError("");
+    setSaveError("");
     try {
       const result = await emailReceiptRequest(companyId, "save", {
-        id, draft: { ...draft, lines: draft.lines.map(({ clientId, invoicePrice, invoiceLotSerial, ...line }) => line) },
+        id, draft: {
+          ...draft,
+          lines: includedLines.map(({ clientId, invoicePrice, invoiceLotSerial, ignored, ...line }) => line),
+          ignoredLines: ignoredLines.map(({ sourceLineIndex, sku, name, quantity, amount }) => ({ sourceLineIndex: sourceLineIndex ?? null, sku, name, quantity, amount })),
+        },
         vendorId, techId, remember, confirmNoTechnician: noTechnician,
       });
       refreshReceiptReviewCount();
       toast.success(result.duplicate ? "This document already has a saved receipt." : creditReview ? "Receipt and returns saved." : "Receipt saved.");
       navigate(receiptReviewPath, { replace: true });
     } catch (problem) {
-      setError(userFacingErrorMessage(problem, "Could not save the emailed receipt."));
+      const code = problem?.code?.replace(/^functions\//, "");
+      const actionable = ["failed-precondition", "invalid-argument", "already-exists", "not-found"].includes(code);
+      setSaveError(userFacingErrorMessage(problem, actionable && problem.message ? problem.message : "Could not save the emailed receipt. Try again."));
     } finally {
       setSaving(false);
     }
@@ -314,9 +326,50 @@ function ReceiptDraft({ companyId, id }) {
     }
   }
 
-  const creditReview = draft && (data.creditReview || hasAlphaCreditAmounts(draft, draft.lines));
-  const missingReturn = draft && (draft.lines.some(line => hasAlphaReturnLine(line) && !line.returnPurchaseId)
-    || (creditReview && !draft.lines.some(line => line.returnPurchaseId)));
+  const includedLines = draft?.lines.filter(line => !line.ignored) || [];
+  const ignoredLines = draft?.lines.filter(line => line.ignored) || [];
+  const ignoredSourceIndexes = new Set(ignoredLines.map(line => line.sourceLineIndex));
+  const sourceReturns = data?.lines.flatMap((line, index) => hasAlphaReturnLine(line) ? [index] : []) || [];
+  const ignoredAllSourceReturns = !draft?.creditDocument && sourceReturns.length > 0
+    && sourceReturns.every(index => ignoredSourceIndexes.has(index));
+  const creditReview = draft && ((data.creditReview && !ignoredAllSourceReturns) || hasAlphaCreditAmounts(draft, includedLines));
+  const saveBlockers = [];
+  if (draft) {
+    if (!data.maySave) saveBlockers.push("Receipt creation permission is required to save this document.");
+    if (creditReview && !data.mayReturn) saveBlockers.push("Purchase update permission is required to save returns.");
+    if (!draft.number.trim() || !draft.date) saveBlockers.push("Enter the document number and date.");
+    if (!vendorId) saveBlockers.push("Select a vendor.");
+    if (data.poValue && !techId && !noTechnician) saveBlockers.push("Select a technician or check Save without assigning a technician.");
+    if (!includedLines.length) saveBlockers.push("Include at least one line item before saving.");
+    const missingOriginal = [];
+    const incompleteLines = [];
+    let lineTotal = 0;
+    let lineMismatch = false;
+    draft.lines.forEach((line, index) => {
+      if (line.ignored) return;
+      if (hasAlphaReturnLine(line) && !line.returnPurchaseId) missingOriginal.push(index + 1);
+      const quantity = String(line.quantity).trim();
+      const price = moneyCents(line.price);
+      const amount = moneyCents(line.amount);
+      if (!line.name.trim() || !/^-?\d{1,8}(?:\.\d{1,6})?$/.test(quantity) || Number(quantity) === 0 || price === null || amount === null) {
+        incompleteLines.push(index + 1);
+      } else {
+        lineTotal += amount;
+        lineMismatch ||= Math.abs(Math.round(Number(quantity) * price) - amount) > 1;
+      }
+    });
+    if (incompleteLines.length) saveBlockers.push(`Check the name, quantity, unit price and amount on ${incompleteLines.length === 1 ? "line" : "lines"} ${incompleteLines.join(", ")}.`);
+    if (missingOriginal.length) saveBlockers.push(`Select the original purchase for return ${missingOriginal.length === 1 ? "line" : "lines"} ${missingOriginal.join(", ")}.`);
+    else if (creditReview && includedLines.length && !includedLines.some(line => line.returnPurchaseId)) {
+      saveBlockers.push("This document includes a credit or return. Add a return line and match it to the original purchase.");
+    }
+    const [subtotal, tax, total] = [draft.subtotal, draft.tax, draft.total].map(moneyCents);
+    if ([subtotal, tax, total].includes(null)) saveBlockers.push("Enter a valid subtotal, tax and total.");
+    else if (draft.creditDocument && [subtotal, tax, total].some(value => value > 0)) saveBlockers.push("Enter credit memo totals as negative amounts.");
+    else if (includedLines.length && !incompleteLines.length && !draft.confirmTotals && (lineMismatch || lineTotal !== subtotal || subtotal + tax !== total)) {
+      saveBlockers.push("The line amounts and document totals differ. Recalculate totals from lines or verify the difference before saving.");
+    }
+  }
   const readOnly = saving || moving || catalogBusy || !data?.maySave;
   const sourceEmail = data && (
     <SourceEmail data={data} attachments={attachments} attachmentBusy={attachmentBusy || catalogBusy || saving || moving}
@@ -353,7 +406,7 @@ function ReceiptDraft({ companyId, id }) {
           {creditReview && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
               <h2 className="font-semibold">{draft.creditDocument ? "Credit Memo" : "Returns on this invoice"}</h2>
-              <p>{data.mayReturn ? "Match each return line to the original purchased item. Enter the quantity credited by Alpha Water."
+              <p>{data.mayReturn ? "Match each included return line to the original purchased item. Enter the quantity credited by Alpha Water."
                 : "A user with purchase update permission can match and save the returns."}</p>
             </div>
           )}
@@ -437,14 +490,19 @@ function ReceiptDraft({ companyId, id }) {
                   onRemove={clientId => setDraft(previous => ({
                     ...previous, confirmTotals: false, lines: previous.lines.filter(line => line.clientId !== clientId),
                   }))} />
+                {saveError && <p role="alert" className="mt-4 rounded-md bg-red-50 p-3 text-sm text-red-800">{saveError}</p>}
+                {saveBlockers.length > 0 && <div id="receipt-save-blockers" role="status" className="mt-4 rounded-md bg-amber-50 p-3 text-sm text-amber-950">
+                  <p className="font-semibold">Before saving</p>
+                  <ul className="list-disc pl-5">{saveBlockers.map(message => <li key={message}>{message}</li>)}</ul>
+                </div>}
                 <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4">
                   <button type="button" className={emailReceiptButton} onClick={useLineTotals}>Recalculate totals from lines</button>
                   <label className="flex items-center gap-2 text-sm">
                     <input type="checkbox" checked={draft.confirmTotals} onChange={(event) => field("confirmTotals", event.target.checked)} />
                     I verified any differences in the invoice totals
                   </label>
-                  {missingReturn && <p className="text-sm text-amber-900">Match each return to its original purchase before saving.</p>}
-                  <button className={`sm:ml-auto ${emailReceiptPrimary}`} disabled={attachmentBusy || catalogBusy || missingReturn || (creditReview && !data.mayReturn)}
+                  <button className={`sm:ml-auto ${emailReceiptPrimary}`} disabled={attachmentBusy || catalogBusy || saveBlockers.length > 0}
+                    aria-describedby={saveBlockers.length ? "receipt-save-blockers" : undefined}
                     type="submit">{saving ? "Saving…" : draft.creditDocument ? "Save Credit Memo" : "Save Receipt"}</button>
                 </div>
               </fieldset>

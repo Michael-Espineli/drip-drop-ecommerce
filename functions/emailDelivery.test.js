@@ -5,13 +5,13 @@ const { MemoryFirestore } = require("./testSupport/memoryFirestore");
 admin.initializeApp({ projectId: "demo-email-delivery" });
 const db = new MemoryFirestore({});
 admin.firestore().collection = (...args) => db.collection(...args);
-const { resolveCompanyEmailHeaders, resolveEmailDeliveryRecipient, resolveCompanyEmailDeliveryRecipient } = require("./emailDelivery");
+const { VARIABLE_AUTOPAY_EMAIL_FLAG_ID, resolveCompanyEmailHeaders, resolveEmailDeliveryRecipient, resolveCompanyEmailDeliveryRecipient } = require("./emailDelivery");
 process.env.SEND_GRID_API_KEY = "SG.test.test";
 process.env.SEND_GRID_COMPANY_USER_INVITE_TEMPLATE_ID = "test-company-invite";
 const sgMail = require("@sendgrid/mail");
 const messages = [];
 sgMail.send = async message => { messages.push(message); return [{}]; };
-const { getPublicServiceAgreement, getServiceAgreementEmailStatus, sendServiceAgreementEmail, sendCompanyUserInviteEmailInternal, sendInvoiceEmail } = require("./sendGrid/general");
+const { getPublicServiceAgreement, getServiceAgreementEmailStatus, sendServiceAgreementEmail, sendCompanyUserInviteEmailInternal, sendInvoiceEmail, sendSalesInvoiceEmailForAutomation } = require("./sendGrid/general");
 const { createCompanyEmailVerification } = require("./companyEmailVerification");
 
 test("only the company's verified mailbox can override the platform sender", (t) => {
@@ -68,6 +68,49 @@ test("customer delivery responds to flag changes without a cached live mode", as
   assert.equal((await resolveEmailDeliveryRecipient("client@example.test")).actualTo, "client@example.test");
   db.set("featureFlags/feature_flag_012", { enabled: false });
   assert.equal((await resolveEmailDeliveryRecipient("client@example.test")).actualTo, "mespineli@dripdrop-poolapp.com");
+});
+test('the production notice flag delivers itemized opted-in bills and leaves ordinary customer email in test mode', async t => {
+  const previous = process.env.GCLOUD_PROJECT;
+  process.env.GCLOUD_PROJECT = 'the-pool-app-3e652';
+  const firestore = admin.firestore();
+  const originalTransaction = firestore.runTransaction;
+  firestore.runTransaction = db.runTransaction.bind(db);
+  t.after(() => {
+    if (previous === undefined) delete process.env.GCLOUD_PROJECT;
+    else process.env.GCLOUD_PROJECT = previous;
+    firestore.runTransaction = originalTransaction;
+    db.records.clear();
+  });
+  const email = 'billing@pool.test';
+  db.set('companies/pool', { name: 'Pool Company' });
+  db.set('companies/pool/settings/emailConfiguration', { emailIsOn: true, verifiedReplyToEmail: email, replyToEmail: email, sendGridVerifiedEmail: email });
+  db.set('featureFlags/feature_flag_012', { enabled: false });
+  db.set(`featureFlags/${VARIABLE_AUTOPAY_EMAIL_FLAG_ID}`, { enabled: true });
+  const invoice = { companyId: 'pool', status: 'draft', email: 'customer@example.test', currency: 'usd',
+    customerPresentation: 'totalOnly', totalAmountCents: 14000, amountDueCents: 14000,
+    lineItems: [{ name: 'Pool service', quantity: 1, totalAmountCents: 12500 }, { name: 'Extra chlorine', quantity: 2, totalAmountCents: 1500 }],
+    automationDeliveryKey: 'reservation', chemicalInvoiceReview: { status: 'notifying', collection: 'variable',
+      authorizationId: 'seti_opted_in', deliveryKey: 'reservation', chargeAt: new Date('2027-01-12T16:00:00Z'), timeZone: 'America/Los_Angeles' } };
+  const task = { companyId: 'pool', invoiceId: 'bill', invoiceBaseUrl: 'https://dripdrop-poolapp.com',
+    automationDeliveryKey: 'reservation', chemicalReviewDelivery: true, requireCustomerDelivery: true };
+  db.set('salesInvoices/bill', invoice);
+  const before = messages.length;
+  const notice = await sendSalesInvoiceEmailForAutomation(task);
+  assert.equal(notice.testMode, false);
+  assert.equal(notice.realEmailsFeatureFlagId, VARIABLE_AUTOPAY_EMAIL_FLAG_ID);
+  assert.equal(messages.at(-1).to, 'customer@example.test');
+  assert.match(messages.at(-1).text, /January 12, 2027/);
+  assert.match(messages.at(-1).text, /Extra chlorine × 2: \$15\.00/);
+  assert.equal(messages.length, before + 1);
+  assert.equal((await resolveEmailDeliveryRecipient('regular@example.test')).testMode, true);
+
+  db.set('salesInvoices/bill', { ...invoice, customerPresentation: 'itemized',
+    chemicalInvoiceReview: { ...invoice.chemicalInvoiceReview, collection: 'manual', authorizationId: '' } });
+  await assert.rejects(sendSalesInvoiceEmailForAutomation(task), { code: 'failed-precondition' });
+  db.set(`featureFlags/${VARIABLE_AUTOPAY_EMAIL_FLAG_ID}`, { enabled: false });
+  db.set('salesInvoices/bill', invoice);
+  await assert.rejects(sendSalesInvoiceEmailForAutomation(task), { code: 'failed-precondition' });
+  assert.equal(messages.length, before + 1);
 });
 test("agreement senders can check company email availability without reading the settings", async () => {
   const companyId = "agreement-company";

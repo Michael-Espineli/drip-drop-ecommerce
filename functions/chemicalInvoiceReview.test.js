@@ -6,6 +6,7 @@ const { createSavedCustomerPayments } = require('./savedCustomerPayments');
 const { createManualRecurringBilling } = require('./manualRecurringBilling');
 const { authorizationHash } = require('./serviceOnboarding');
 const { hash } = require('./billingMath');
+const { REAL_EMAILS_FEATURE_FLAG_ID, VARIABLE_AUTOPAY_EMAIL_FLAG_ID } = require('./emailDelivery');
 
 const day = 86400000;
 const start = new Date('2026-12-16T18:00:00Z');
@@ -91,7 +92,7 @@ test('the enrolled plan generates a draft even for its base service bill', async
   assert.equal(invoice.chemicalInvoiceReview.plannedAmountCents, 12500);
 });
 
-test('production signup and chemical invoice delivery require live email and a verified sender', async t => {
+test('production signup and opted-in invoices use their own email setting and still require a verified sender', async t => {
   const environment = { GCLOUD_PROJECT: 'the-pool-app-3e652', SEND_GRID_API_KEY: 'SG.example',
     FORCE_TEST_EMAIL_DELIVERY: 'false', SALES_INVOICE_BASE_URL: '', APP_BASE_URL: '' };
   for (const [key, value] of Object.entries(environment)) {
@@ -102,6 +103,8 @@ test('production signup and chemical invoice delivery require live email and a v
   const f = fixture();
   const isAvailable = () => signupAvailable(f.db, { get: ref => ref.get() }, agreement);
   f.db.set('chemicalBillingPolicies/company', { enabled: true });
+  const plan = f.db.records.get('salesBillingSubscriptions/plan');
+  f.db.set('salesBillingSubscriptions/plan', { ...plan, onboardingPaymentMethodId: '' });
   assert.equal(await isAvailable(), false);
 
   const manual = { ...f.bill, chemicalInvoiceReview: makeReview({ policy: f.policy, baseCents: 12500, extraCents: 1500, totalCents: 14000 }) };
@@ -112,24 +115,46 @@ test('production signup and chemical invoice delivery require live email and a v
     assert.equal((await f.db.doc(`salesInvoices/${id}`).get()).data().chemicalInvoiceReview.status, 'pendingReview');
   }
 
-  f.db.set('featureFlags/feature_flag_012', { enabled: true });
-  assert.equal(await isAvailable(), false);
   const email = 'settings@example.test';
-  f.db.set('companies/company/settings/emailConfiguration', { emailIsOn: true, verifiedReplyToEmail: email,
-    replyToEmail: email, sendGridVerifiedEmail: email });
+  const settings = { emailIsOn: true, verifiedReplyToEmail: email, replyToEmail: email, sendGridVerifiedEmail: email };
+  f.db.set('companies/company/settings/emailConfiguration', settings);
+  f.db.set(`featureFlags/${REAL_EMAILS_FEATURE_FLAG_ID}`, { enabled: true });
+  assert.equal(await isAvailable(), false);
+  f.db.set(`featureFlags/${REAL_EMAILS_FEATURE_FLAG_ID}`, { enabled: false });
+  f.db.set(`featureFlags/${VARIABLE_AUTOPAY_EMAIL_FLAG_ID}`, { enabled: true });
+  f.db.set('companies/company/settings/emailConfiguration', { ...settings, sendGridVerifiedEmail: '' });
+  assert.equal(await isAvailable(), false);
+  f.db.set('companies/company/settings/emailConfiguration', settings);
   assert.equal(await isAvailable(), true);
+  f.db.set('salesBillingSubscriptions/plan', plan);
+  assert.equal(await isAvailable(), false);
+  f.db.set('salesBillingSubscriptions/plan', { ...plan, onboardingPaymentMethodId: '' });
   process.env.FORCE_TEST_EMAIL_DELIVERY = 'true';
   assert.equal(await isAvailable(), false);
   process.env.FORCE_TEST_EMAIL_DELIVERY = 'false';
 
   const ready = fixture();
-  ready.db.set('featureFlags/feature_flag_012', { enabled: true });
-  ready.db.set('companies/company/settings/emailConfiguration', f.db.records.get('companies/company/settings/emailConfiguration'));
+  ready.db.set(`featureFlags/${REAL_EMAILS_FEATURE_FLAG_ID}`, { enabled: false });
+  ready.db.set(`featureFlags/${VARIABLE_AUTOPAY_EMAIL_FLAG_ID}`, { enabled: true });
+  ready.db.set('companies/company/settings/emailConfiguration', settings);
+  ready.db.set('salesInvoices/manual', manual);
   await ready.worker.run();
   assert.equal(ready.notices.length, 1);
   assert.equal(ready.notices[0].task.invoiceBaseUrl, 'https://dripdrop-poolapp.com');
   assert.equal(ready.notices[0].task.requireCustomerDelivery, true);
   assert.equal((await ready.ref.get()).data().chemicalInvoiceReview.status, 'scheduled');
+  assert.equal((await ready.db.doc('salesInvoices/manual').get()).data().chemicalInvoiceReview.status, 'pendingReview');
+
+  const above = fixture(13000);
+  above.db.set(`featureFlags/${VARIABLE_AUTOPAY_EMAIL_FLAG_ID}`, { enabled: true });
+  above.db.set('companies/company/settings/emailConfiguration', settings);
+  await above.worker.manageInvoice({ auth: owner, data: { companyId: 'company', invoiceId: 'bill', action: 'sendManual' } });
+  await above.worker.run();
+  assert.equal(above.notices.length, 1);
+  const review = (await above.ref.get()).data().chemicalInvoiceReview;
+  assert.equal(review.status, 'sent');
+  assert.equal(review.chargeAt, null);
+  assert.equal(above.intents.size, 0);
 });
 
 test('the platform stores the homeowner limit only after their Stripe signup completes', async () => {

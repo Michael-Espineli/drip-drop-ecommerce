@@ -1,5 +1,5 @@
 import React, { act } from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
 import { getDocs, getDoc, getCountFromServer, query, where, setDoc, runTransaction } from "firebase/firestore";
@@ -75,7 +75,7 @@ const generate = async () => {
   return screen.findByRole("button", { name: "Inspect" });
 };
 
-test("Needs Approval scopes the line items and count to pending and calculated statuses", async () => {
+test("Calculated and Needs Review are separate filters, and Needs Approval includes pending and calculated items", async () => {
   const items = [
     line("Pending visit", { calculationStatus: "pending" }),
     line("Calculated visit", { calculationStatus: "calculated" }),
@@ -83,10 +83,13 @@ test("Needs Approval scopes the line items and count to pending and calculated s
     line("Approved visit"),
     line("Paid visit", { calculationStatus: "paid" }),
     line("Voided visit", { calculationStatus: "voided" }),
+    line("Adjusted visit", { calculationStatus: "adjusted" }),
   ];
   const matchingItems = () => {
     const [, ...constraints] = query.mock.calls.filter(([ref]) => ref.endsWith("technicianPayLineItems")).at(-1);
-    const [, operator, status] = constraints.find(constraint => constraint?.[0] === "calculationStatus");
+    const statusConstraint = constraints.find(constraint => constraint?.[0] === "calculationStatus");
+    if (!statusConstraint) return items;
+    const [, operator, status] = statusConstraint;
     return items.filter(item => operator === "in" ? status.includes(item.calculationStatus) : status === item.calculationStatus);
   };
   const initial = getDocs.getMockImplementation();
@@ -94,10 +97,29 @@ test("Needs Approval scopes the line items and count to pending and calculated s
   getCountFromServer.mockImplementation(async () => ({ data: () => ({ count: matchingItems().length }) }));
   renderPayroll("/company/payroll?tab=lineItems");
   expect(await screen.findByText("Missing rate")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Status"), { target: { value: "all" } });
+  await screen.findByText("Voided visit");
+  const lineTable = within(screen.getByRole("table"));
+  for (const [label, tone] of [
+    ["Pending", "blue"], ["Calculated", "blue"], ["Needs Review", "amber"], ["Approved", "cyan"],
+    ["Paid", "emerald"], ["Voided", "rose"], ["Adjusted", "violet"],
+  ]) {
+    expect(lineTable.getByText(label)).toHaveClass(`workspace-status-${tone}`);
+  }
+  fireEvent.change(screen.getByLabelText("Status"), { target: { value: "calculated" } });
+  await waitFor(() => expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2));
+  expect(screen.getByRole("row", { name: /Calculated visit/ })).toBeInTheDocument();
+  expect(where).toHaveBeenCalledWith("calculationStatus", "==", "calculated");
+  expect(screen.getByText("Page 1 of 1")).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("Status"), { target: { value: "needsReview" } });
+  expect(await screen.findByText("Missing rate")).toBeInTheDocument();
+  expect(screen.queryByText("Calculated visit")).not.toBeInTheDocument();
+
   fireEvent.change(screen.getByLabelText("Status"), { target: { value: "needsApproval" } });
   expect(await screen.findByText("Pending visit")).toBeInTheDocument();
   expect(screen.getByText("Calculated visit")).toBeInTheDocument();
-  for (const label of ["Missing rate", "Approved visit", "Paid visit", "Voided visit"]) {
+  for (const label of ["Missing rate", "Approved visit", "Paid visit", "Voided visit", "Adjusted visit"]) {
     expect(screen.queryByText(label)).not.toBeInTheDocument();
   }
   expect(where).toHaveBeenCalledWith("calculationStatus", "in", ["pending", "calculated"]);
@@ -390,15 +412,17 @@ test("statement history opens directly and filters paid statements by the overla
   fireEvent.change(screen.getByLabelText("Pay period through"), { target: { value: "2025-10-31" } });
   expect(await screen.findByText("PS-SPANS-BOUNDARY")).toBeInTheDocument();
   expect(screen.getByText("PS-LEGACY-PAID")).toBeInTheDocument();
+  const legacyRow = within(screen.getByRole("row", { name: /PS-LEGACY-PAID/ }));
+  expect(legacyRow.getByText("Paid")).toHaveClass("workspace-status-emerald");
   expect(screen.getByRole("columnheader", { name: "Period" })).toHaveAttribute("aria-sort", "descending");
   for (const reference of ["PS-NOVEMBER", "PS-SEPTEMBER", "PS-OPEN"]) {
     expect(screen.queryByText(reference)).not.toBeInTheDocument();
   }
   expect(statementQueries().at(-1)).toEqual([["startDate", "<", november], ["endDate", ">=", october]]);
   expect(screen.queryByRole("button", { name: /Generate Previews|Mark Paid|Approve/ })).not.toBeInTheDocument();
-  fireEvent.click(within(screen.getByRole("row", { name: /PS-LEGACY-PAID/ })).getByRole("button", { name: "Inspect" }));
+  fireEvent.click(legacyRow.getByRole("button", { name: "Inspect" }));
   const detail = await screen.findByRole("dialog", { name: "PS-LEGACY-PAID" });
-  expect(within(detail).getByText("Paid")).toBeInTheDocument();
+  expect(within(detail).getByText("Paid")).toHaveClass("workspace-status-emerald");
   expect(within(detail).queryByRole("button", { name: /Approve|Mark Paid/ })).not.toBeInTheDocument();
   const notes = within(await within(detail).findByRole("region", { name: "Statement Notes" }));
   expect(notes.getByText("Reviewed with Alex")).toBeInTheDocument();

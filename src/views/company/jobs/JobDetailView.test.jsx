@@ -39,7 +39,9 @@ jest.mock("../../../utils/workCompletionEffects", () => ({ runWorkCompletionEffe
 jest.mock("firebase/firestore", () => {
   const ref = (first, ...parts) => [typeof first === "string" ? first : "", ...parts].filter(Boolean).join("/");
   const makeWriter = () => ({
-    update: (ref, data) => mockBatchWrites.push({ type: "update", ref, data }),
+    update: (ref, data, value) => mockBatchWrites.push({
+      type: "update", ref, data: data instanceof FieldPath ? { [data.parts.join(".")]: value } : data,
+    }),
     set: (ref, data) => mockBatchWrites.push({ type: "set", ref, data }),
     delete: (ref) => mockBatchWrites.push({ type: "delete", ref }),
     commit: async () => {
@@ -49,11 +51,14 @@ jest.mock("firebase/firestore", () => {
     },
   });
   const getDoc = jest.fn();
+  class FieldPath {
+    constructor(...parts) { this.parts = parts; }
+  }
   return {
     collection: ref, doc: ref,
     query: (path, ...constraints) => ({ path: path.path || path, constraints: [...(path.constraints || []), ...constraints] }),
     where: (...args) => args, orderBy: jest.fn(),
-    getDoc, getDocs: jest.fn(), updateDoc: jest.fn(), setDoc: jest.fn(), deleteDoc: jest.fn(),
+    getDoc, getDocs: jest.fn(), updateDoc: jest.fn(), setDoc: jest.fn(), deleteDoc: jest.fn(), FieldPath,
     onSnapshot: jest.fn(),
     serverTimestamp: () => "server-time", Timestamp: { fromDate: (date) => date, now: () => new Date() },
     arrayUnion: jest.fn(), arrayRemove: jest.fn(),
@@ -265,6 +270,178 @@ beforeEach(() => {
   });
   appConfirm.mockResolvedValue(false);
   appPrompt.mockResolvedValue(null);
+});
+
+test("the job's common replacement parts show catalog status and can link an existing product", async () => {
+  mockPermissions.push("60", "64", "850");
+  const modelId = "pump-model";
+  const equipment = {
+    name: "Main pool pump", universalEquipmentId: modelId,
+    replacementPartProductIds: { [modelId]: { housing: "old-housing-product" } },
+  };
+  const equipmentPath = "companies/company-1/equipment/old-pump";
+  const partPath = `universal/equipment/equipment/${modelId}/parts`;
+  const productPath = "companies/company-1/settings/genericItems/genericItems";
+  const parts = {
+    housing: { name: "Housing gasket", sku: "G-100" },
+    seal: { name: "Shaft seal", sku: "S-100" },
+    basket: { name: "Pump basket", sku: "B-100" },
+  };
+  const products = {
+    "old-housing-product": { name: "Former gasket", mergedIntoProductId: "gasket" },
+    gasket: { name: "Gasket product", sku: "G-100" },
+    seal: { name: "Seal product", sku: " s-100 " },
+    "other-basket": { name: "Pump basket", sku: "B-200" },
+  };
+  const previousGetDoc = getDoc.getMockImplementation();
+  const previousGetDocs = getDocs.getMockImplementation();
+  getDoc.mockImplementation(async (path) => {
+    if (path === equipmentPath) return snapshot("old-pump", equipment);
+    const id = path.split("/").pop();
+    if (path.startsWith(`${partPath}/`)) return snapshot(id, parts[id]);
+    if (path.startsWith(`${productPath}/`)) return snapshot(id, products[id]);
+    return previousGetDoc(path);
+  });
+  getDocs.mockImplementation(async (ref) => {
+    const path = ref.path || ref;
+    const rows = path === partPath ? parts : path === productPath ? products : null;
+    return rows ? { docs: Object.entries(rows).map(([id, record]) => snapshot(id, record)) } : previousGetDocs(ref);
+  });
+  mockBatchCommit = (writes) => {
+    const link = writes.find(({ ref }) => ref === equipmentPath);
+    if (link) equipment.replacementPartProductIds[modelId].seal = link.data[`replacementPartProductIds.${modelId}.seal`];
+  };
+
+  await openJob("/company/jobs/detail/job-1/create-plans");
+  const section = await screen.findByRole("region", { name: "Common replacement parts" });
+  const row = (name) => within(within(section).getByText(name).closest("li"));
+  await within(section).findByText(equipment.name);
+  expect(row("Housing gasket").getByText("Linked")).toBeInTheDocument();
+  expect(row("Housing gasket").getByText("Gasket product")).toBeInTheDocument();
+  expect(row("Shaft seal").getByText("Available to link")).toBeInTheDocument();
+  expect(row("Pump basket").getByText("Needs a product")).toBeInTheDocument();
+  expect(mockBatchWrites).toHaveLength(0);
+
+  fireEvent.click(row("Shaft seal").getByRole("button", { name: "Link product for Shaft seal" }));
+  await waitFor(() => expect(row("Shaft seal").getByText("Linked")).toBeInTheDocument());
+  expect(mockBatchWrites).toEqual([{
+    type: "update", ref: equipmentPath, data: { [`replacementPartProductIds.${modelId}.seal`]: "seal" },
+  }]);
+});
+
+test("managed Billing keeps the saved estimate and QuickBooks field available when approval email fails", async () => {
+  mockJob.jobEstimatePricing = { mode: "updating" };
+  mockJob.estimateLineItems = [{ id: "seal", name: "Pump seal", quantity: 2, unitAmountCents: 5000 }];
+  mockJob.estimateSubtotalCents = 10000;
+  mockJob.estimateDiscountCents = 1000;
+  mockJob.estimateTaxAmountCents = 900;
+  mockJob.estimateTotalCents = 9900;
+  let agreementId = "";
+  mockWorkspaceCall.mockImplementation(async ({ action }) => {
+    if (action === "prepare") {
+      agreementId = "job-estimate";
+      return { data: { agreementId } };
+    }
+    if (action === "summary") return { data: { mode: "updating", originalTotalCents: 9900,
+      canManage: true, pendingAgreementId: agreementId, pendingStatus: agreementId ? "draft" : "" } };
+    throw Object.assign(new Error("Verify your sender with SendGrid in Email Configuration before sending customer emails."),
+      { code: "functions/failed-precondition" });
+  });
+  await openJob("/company/jobs/detail/job-1/billing", { customerBillingEnabled: true });
+  const recap = screen.getByRole("region", { name: "Estimate recap" });
+  expect(within(recap).getByText(/Pump seal/)).toBeVisible();
+  expect(within(recap).getByText("-$10.00")).toBeVisible();
+  expect(within(recap).getByText("$9.00")).toBeVisible();
+  expect(within(recap).getByText("$99.00")).toBeVisible();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Send estimate for approval" }));
+  const pricing = screen.getByRole("region", { name: "Job pricing" });
+  const error = await within(pricing).findByRole("alert");
+  expect(error).toHaveTextContent("Verify your sender with SendGrid");
+  expect(within(error).getByRole("link", { name: "Verify company sender" })).toHaveAttribute("href", "/Company/EmailConfiguration");
+  expect(within(recap).getByRole("link", { name: "Open DripDrop estimate" })).toHaveAttribute("href", "/company/sales/agreements/job-estimate");
+
+  const quickBooks = screen.getByRole("region", { name: "QuickBooks estimate link" });
+  fireEvent.click(within(quickBooks).getByRole("button", { name: "Add QuickBooks link" }));
+  const input = within(quickBooks).getByLabelText("QuickBooks estimate URL");
+  const save = within(quickBooks).getByRole("button", { name: "Save QuickBooks link" });
+  fireEvent.change(input, { target: { value: "https://qbo.intuit.com.example.org/estimate" } });
+  fireEvent.click(save);
+  expect(within(quickBooks).getByRole("alert")).toHaveTextContent("Copy the full HTTPS estimate link");
+
+  const url = "https://qbo.intuit.com/app/estimate?txnId=123";
+  fireEvent.change(input, { target: { value: url } });
+  fireEvent.click(save);
+  expect(await within(quickBooks).findByRole("link", { name: "Open in QuickBooks" })).toHaveAttribute("href", url);
+  expect(updateDoc).toHaveBeenCalledWith("companies/company-1/workOrders/job-1", { quickBooksEstimateUrl: url });
+  expect(within(pricing).queryByRole("button", { name: "Resend approval email" })).not.toBeInTheDocument();
+  expect(within(recap).getByRole("link", { name: "Open DripDrop estimate" })).toHaveAttribute("href", "/company/sales/agreements/job-estimate");
+});
+
+test.each(["fixed", "updating"])("Billing off allows a %s estimate preview and linking QuickBooks before approval", async (mode) => {
+  mockJob.jobEstimatePricing = { mode };
+  mockJob.description = "Repair the pool pump.";
+  mockJob.estimateLineItems = [{ id: "seal", name: "Pump seal", quantity: 1, unitAmountCents: 5000 }];
+  mockJob.estimateTotalCents = 5000;
+  mockWorkspaceCall.mockResolvedValue({ data: { mode, canManage: true, originalTotalCents: 5000 } });
+  await openJob("/company/jobs/detail/job-1/billing", { customerBillingEnabled: false });
+
+  const pricing = screen.getByRole("region", { name: "Job pricing" });
+  const quickBooks = screen.getByRole("region", { name: "QuickBooks estimate link" });
+  expect(quickBooks.compareDocumentPosition(pricing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Send estimate for approval" })).not.toBeInTheDocument();
+  fireEvent.click(within(pricing).getByRole("button", { name: "Preview DripDrop estimate" }));
+  const preview = await screen.findByRole("dialog", { name: "DripDrop estimate preview" });
+  expect(within(preview).getByText("Repair the pool pump.")).toBeVisible();
+  expect(within(preview).getByText(/Pump seal/)).toBeVisible();
+  fireEvent.click(within(preview).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "DripDrop estimate preview" })).not.toBeInTheDocument());
+
+  fireEvent.click(within(quickBooks).getByRole("button", { name: "Add QuickBooks link" }));
+  const url = "https://qbo.intuit.com/app/estimate?txnId=123";
+  fireEvent.change(within(quickBooks).getByLabelText("QuickBooks estimate URL"), { target: { value: url } });
+  fireEvent.click(within(quickBooks).getByRole("button", { name: "Save QuickBooks link" }));
+  expect(await within(quickBooks).findByRole("link", { name: "Open in QuickBooks" })).toHaveAttribute("href", url);
+  expect(mockWorkspaceCall.mock.calls.map(([request]) => request.action)).toEqual(["summary"]);
+  expect(mockJob.billingStatus).toBe("Draft");
+});
+
+test("a job linked to QuickBooks keeps legacy estimates available without offering a DripDrop invoice", async () => {
+  mockJob.operationStatus = "Finished";
+  mockJob.quickBooksEstimateUrl = "https://qbo.intuit.com/app/estimate?txnId=123";
+  await openJob("/company/jobs/detail/job-1/billing", { customerBillingEnabled: true, isFeatureEnabled: () => true });
+  expect(screen.getByRole("button", { name: "Download Estimate" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Open in QuickBooks" })).toHaveAttribute("href", mockJob.quickBooksEstimateUrl);
+  openActions();
+  expect(screen.queryByRole("menuitem", { name: "Email Invoice" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Convert to Invoice" })).not.toBeInTheDocument();
+});
+
+test("fixed-price Billing links an inbox number and reflects an incoming QuickBooks approval", async () => {
+  mockPermissions.push("20", "404");
+  mockJob.jobEstimatePricing = { mode: "fixed" };
+  mockJob.estimateTotalCents = 12500;
+  let jobSnapshot;
+  const normalSnapshot = onSnapshot.getMockImplementation();
+  onSnapshot.mockImplementation((ref, callback, ...rest) => {
+    if (ref === "companies/company-1/workOrders/job-1") jobSnapshot = callback;
+    return normalSnapshot(ref, callback, ...rest);
+  });
+  mockWorkspaceCall.mockImplementation(async ({ action, number }) => ({ data: action === "summary"
+    ? { mode: "fixed", originalTotalCents: 12500, canManage: true }
+    : action === "source" ? { subject: "Estimate #1850 approved" } : { number, approval: null } }));
+  await openJob("/company/jobs/detail/job-1/billing", { customerBillingEnabled: false, emailWorkflowFlags: { quickBooksEstimates: true } });
+  const estimate = await screen.findByRole("region", { name: "Job-wide estimate number" });
+  fireEvent.change(within(estimate).getByRole("textbox"), { target: { value: "1850" } });
+  fireEvent.click(within(estimate).getByRole("button", { name: "Save number" }));
+  expect(await within(estimate).findByText("Waiting for the QuickBooks approval email.")).toBeVisible();
+  expect(mockWorkspaceCall).toHaveBeenCalledWith(expect.objectContaining({ action: "saveNumber", jobId: "job-1", number: "1850" }));
+  act(() => jobSnapshot(snapshot("job-1", { ...mockJob, billingStatus: "Accepted", operationStatus: "Unscheduled",
+    emailQuickBooksEstimateNumber: "1850", emailQuickBooksApproval: { sourceId: "qa-approval", status: "accepted", approvedOn: "2026-12-18" } })));
+  expect(await within(estimate).findByText(/Accepted via QuickBooks email/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Send estimate for approval" })).not.toBeInTheDocument();
+  fireEvent.click(within(estimate).getByRole("button", { name: "View source email" }));
+  expect(await within(estimate).findByText("Estimate #1850 approved")).toBeVisible();
 });
 
 test("Billing saves and opens emailed estimates for the selected plan rows", async () => {

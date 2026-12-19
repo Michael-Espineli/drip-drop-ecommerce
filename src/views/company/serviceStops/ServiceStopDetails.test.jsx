@@ -1,23 +1,26 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { getDoc, getDocs, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import { getDoc, getDocs, runTransaction, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { Context } from '../../../context/AuthContext';
 import { runWorkCompletionEffects } from '../../../utils/workCompletionEffects';
 import { fetchStopDataForServiceStop } from '../../../utils/stopData';
+import { listenCompanyTodos } from '../../../utils/companyTodoAccess';
 import ServiceStopDetails from './ServiceStopDetails';
 import toast from 'react-hot-toast';
 
 let mockPermissions;
 let mockRouteFailure;
 const mockBatchUpdate = jest.fn();
+const mockTransactionUpdate = jest.fn();
 const mockCommit = jest.fn();
 const mockSendReport = jest.fn();
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
-jest.mock('../../../utils/config', () => ({ db: {}, functions: {}, storage: {} }));
+jest.mock('../../../utils/config', () => ({ db: {}, functions: {}, storage: {}, auth: { currentUser: { getIdToken: async () => 'operator' } } }));
 jest.mock('../../../utils/workCompletionEffects', () => ({ runWorkCompletionEffects: jest.fn(async () => ({})) }));
 jest.mock('../../../utils/stopData', () => ({ fetchStopDataForServiceStop: jest.fn() }));
+jest.mock('../../../utils/companyTodoAccess', () => ({ listenCompanyTodos: jest.fn() }));
 jest.mock('../../../hooks/useCompanyPermissions', () => () => ({
   can: (id) => mockPermissions.includes(String(id)),
   requirePermission: (id) => mockPermissions.includes(String(id)),
@@ -32,9 +35,10 @@ jest.mock('firebase/firestore', () => {
   return {
     doc: (first, ...parts) => parts.length ? ref(first, ...parts) : { path: ref(first, 'new-task'), id: 'new-task' },
     collection: ref, query: (path, ...constraints) => ({ path, constraints }), where: (...args) => args,
-    orderBy: jest.fn(), getDoc: jest.fn(), getDocs: jest.fn(), updateDoc: jest.fn(), setDoc: jest.fn(), addDoc: jest.fn(),
+    documentId: () => "__name__", orderBy: jest.fn(), getDoc: jest.fn(), getDocs: jest.fn(), updateDoc: jest.fn(), setDoc: jest.fn(), addDoc: jest.fn(),
     Timestamp: class { static fromDate(value) { return value; } }, serverTimestamp: () => 'server-time', arrayUnion: jest.fn(),
     writeBatch: jest.fn(() => ({ update: mockBatchUpdate, commit: mockCommit })),
+    runTransaction: jest.fn(),
   };
 });
 
@@ -53,6 +57,7 @@ beforeEach(() => {
   mockPermissions = ['244', '24'];
   mockRouteFailure = false;
   updateDoc.mockResolvedValue(undefined);
+  runTransaction.mockImplementation((_, work) => work({ get: getDoc, update: mockTransactionUpdate }));
   mockCommit.mockResolvedValue(undefined);
   mockSendReport.mockResolvedValue({ data: {} });
   httpsCallable.mockImplementation(() => mockSendReport);
@@ -72,12 +77,12 @@ beforeEach(() => {
   });
 });
 
-const renderStop = (enabledFlags = [], state) => {
+const renderStop = (enabledFlags = [], state, userId = 'admin') => {
   render(
     <MemoryRouter initialEntries={[{ pathname: '/company/serviceStops/detail/visit', state }]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Context.Provider value={{
         recentlySelectedCompany: 'company',
-        user: { uid: 'admin' },
+        user: { uid: userId },
         companyUserAccess: null,
         featureFlagsLoaded: true,
         isFeatureEnabled: (id) => enabledFlags.includes(id),
@@ -92,6 +97,94 @@ const renderStop = (enabledFlags = [], state) => {
     </MemoryRouter>
   );
 };
+
+test('shows open customer and location to-dos on the current stop and links to the original tasks', async () => {
+  mockPermissions = ['24', '312'];
+  getDoc.mockImplementation(async path => snapshot('visit', path.endsWith('/serviceStops/visit')
+    ? { ...stop, customerId: 'customer', serviceLocationId: 'location' }
+    : null));
+  const customerTodo = { title: 'Check the gate latch', relatedEntity: { type: 'customer', id: 'customer' } };
+  const locationTodo = { title: 'Check the filter', relatedEntity: { type: 'serviceLocation', id: 'location' } };
+  const unsubscribe = jest.fn();
+  listenCompanyTodos.mockImplementation(({ onTodos }) => {
+    onTodos([
+      snapshot('gate', customerTodo), snapshot('filter', locationTodo),
+      snapshot('legacy', { title: 'Bring a brush', linkedCustomerId: 'customer' }),
+      snapshot('done', { ...customerTodo, title: 'Already done', status: 'Finished' }),
+      snapshot('elsewhere', { ...locationTodo, title: 'Other property', relatedEntity: { ...locationTodo.relatedEntity, id: 'elsewhere' } }),
+    ]);
+    return unsubscribe;
+  });
+  renderStop(['feature_flag_010'], undefined, 'alex');
+  const followUps = within(await screen.findByRole('region', { name: 'Follow-up to-dos' }));
+  expect(followUps.getByRole('link', { name: 'Check the gate latch' })).toHaveAttribute('href', '/company/todo-list?todoId=gate');
+  expect(followUps.getByRole('link', { name: 'Check the filter' })).toBeInTheDocument();
+  expect(followUps.getByRole('link', { name: 'Bring a brush' })).toBeInTheDocument();
+  expect(followUps.queryByText('Already done')).not.toBeInTheDocument();
+  expect(followUps.queryByText('Other property')).not.toBeInTheDocument();
+  const { onTodos, userId } = listenCompanyTodos.mock.calls[0][0];
+  expect(userId).toBe('alex');
+  act(() => onTodos([snapshot('gate', { ...customerTodo, status: 'done' })]));
+  expect(screen.queryByRole('region', { name: 'Follow-up to-dos' })).not.toBeInTheDocument();
+});
+
+test.each(['fixed', 'updating'])('the assigned tech can record materials on a %s job', async (mode) => {
+  mockPermissions = ['24'];
+  const material = jest.fn(async () => ({ data: {} }));
+  let minutes = null;
+  const pricing = jest.fn(async (request) => {
+    if (request.action === 'time') minutes = request.minutes;
+    return { data: { mode, minutes } };
+  });
+  httpsCallable.mockImplementation((_, name) => name === 'recordJobStopMaterial' ? material : pricing);
+  const readDocs = getDocs.getMockImplementation();
+  getDocs.mockImplementation(async (ref) => {
+    if ((ref.path || ref).endsWith('/shoppingList')) {
+      return { docs: [
+        snapshot('planned', { jobId: 'job', name: 'PVC pipe', quantity: '5' }),
+        snapshot('couplers', { jobId: 'job', name: 'Couplers', quantity: '10' }),
+        snapshot('elbows', { jobId: 'job', name: 'Elbows', quantity: '5' }),
+        ...Array.from({ length: 125 }, (_, index) => snapshot('spare-' + index, {
+          jobId: 'job', name: 'Spare part ' + index.toString().padStart(3, '0'), quantity: '1',
+        })),
+      ] };
+    }
+    return readDocs(ref);
+  });
+
+  renderStop([], undefined, 'alex');
+  fireEvent.change(await screen.findByLabelText('Quantity used for PVC pipe'), { target: { value: '2' } });
+  fireEvent.change(screen.getByLabelText('Unit for PVC pipe'), { target: { value: 'ft' } });
+  expect(screen.getByRole('button', { name: 'Show more parts' })).toBeInTheDocument();
+  expect(screen.queryByLabelText('Quantity used for Spare part 124')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find job materials' }), { target: { value: 'Spare part 124' } });
+  expect(screen.getByLabelText('Quantity used for Spare part 124')).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find job materials' }), { target: { value: 'elbow' } });
+  expect(screen.queryByLabelText('Quantity used for PVC pipe')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Quantity used for Elbows'), { target: { value: '7' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save 2 parts' }));
+  await waitFor(() => expect(material).toHaveBeenCalledWith(expect.objectContaining({
+    action: 'recordUsage', serviceStopId: 'visit', requestId: expect.any(String),
+    entries: [
+      { shoppingItemId: 'planned', quantity: 2, unit: 'ft', complete: true },
+      { shoppingItemId: 'elbows', quantity: 7, unit: 'each', complete: true },
+    ],
+  })));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save usage' })).toBeDisabled());
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Record extra part used' }));
+  fireEvent.change(screen.getByLabelText('Part name'), { target: { value: 'Elbow' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save part used' }));
+  await waitFor(() => expect(material).toHaveBeenCalledWith(expect.objectContaining({ action: 'useExtra', name: 'Elbow', quantity: 1 })));
+
+  if (mode === 'updating') {
+    fireEvent.change(await screen.findByLabelText('Billable minutes'), { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm billable time' }));
+    expect(await screen.findByText(/60 minutes confirmed/)).toBeInTheDocument();
+  } else {
+    expect(screen.queryByLabelText('Billable minutes')).not.toBeInTheDocument();
+  }
+});
 
 test.each([false, true])('saved tester strip photo visibility matches flag 18 (%s)', async (enabled) => {
   getDoc.mockImplementation(async (path) => snapshot(
@@ -187,23 +280,67 @@ test('the unfinished list can open the existing admin controls and retain its so
 });
 
 test('Admin Edit searches technician names and saves the user ID rather than the membership ID', async () => {
+  const move = jest.fn().mockResolvedValue({ data: { status: 200 } });
+  httpsCallable.mockImplementation((_, name) => name === 'manageRouteWork' ? move : mockSendReport);
   const dialog = await openStop();
   const input = within(dialog).getByRole('combobox', { name: 'Technician' });
   fireEvent.change(input, { target: { value: 'Blair' } });
   fireEvent.click(await screen.findByText('Blair Chen'));
   fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
-  await waitFor(() => expect(mockBatchUpdate).toHaveBeenCalledWith('companies/company/serviceStops/visit', expect.objectContaining({ techId: 'blair', tech: 'Blair Chen' })));
-  expect(writeBatch).toHaveBeenCalled();
+  await waitFor(() => expect(move).toHaveBeenCalledWith(expect.objectContaining({ action: 'oneTime', techId: 'blair', stops: [expect.objectContaining({ id: 'visit', techId: 'alex' })] })));
+});
+
+test('Reset and Move confirms the reason and sends the started visit to the route command', async () => {
+  const move = jest.fn().mockResolvedValue({ data: { status: 200 } });
+  httpsCallable.mockImplementation((_, name) => name === 'manageRouteWork' ? move : mockSendReport);
+  getDoc.mockImplementation(async path => snapshot(path.split('/').pop(), path.endsWith('/serviceStops/visit') ? {
+    ...stop, startTime: new Date('2026-10-28T18:15:00Z'), assignmentRevision: 2,
+  } : null));
+  const dialog = await openStop();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Reset and Move' }));
+  fireEvent.change(within(dialog).getByLabelText('New Service Date'), { target: { value: '2026-10-30' } });
+  fireEvent.change(within(dialog).getByLabelText('Reason for reset'), { target: { value: 'Started from the wrong visit' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Reset and Move' }));
+  await waitFor(() => expect(move).toHaveBeenCalledWith(expect.objectContaining({ action: 'resetAndMove', serviceDateKey: '2026-10-30',
+    reason: 'Started from the wrong visit', stops: [expect.objectContaining({ id: 'visit', assignmentRevision: 2 })] })));
+});
+
+test('moving remaining work sends an explicit stop time when the original timer is open', async () => {
+  const move = jest.fn().mockResolvedValue({ data: { status: 200, followUpStopId: 'follow-up' } });
+  httpsCallable.mockImplementation((_, name) => name === 'manageRouteWork' ? move : mockSendReport);
+  getDoc.mockImplementation(async path => snapshot(path.split('/').pop(), path.endsWith('/serviceStops/visit') ? {
+    ...stop, startTime: new Date('2026-10-28T18:15:00Z'),
+  } : null));
+  const dialog = await openStop();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Move Remaining Work' }));
+  fireEvent.change(within(dialog).getByLabelText('New Service Date'), { target: { value: '2026-10-30' } });
+  const finish = '2026-10-28T15:45';
+  fireEvent.change(within(dialog).getByLabelText('Actual work ended'), { target: { value: finish } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Schedule Follow-Up' }));
+  await waitFor(() => expect(move).toHaveBeenCalledWith(expect.objectContaining({ action: 'followUp', serviceDateKey: '2026-10-30',
+    endTimeMillis: new Date(finish).getTime() })));
 });
 
 test('Keep job open finishes the selected stop tasks without deriving job completion', async () => {
   const dialog = await openFinishStop();
   expect(within(dialog).getByRole('radio', { name: /^Keep job open/ })).toBeChecked();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Finish Stop', exact: true }));
-  await waitFor(() => expect(updateDoc).toHaveBeenCalledWith('companies/company/serviceStops/visit', expect.objectContaining({ operationStatus: 'Finished', completedByUserId: 'admin' })));
+  await waitFor(() => expect(mockTransactionUpdate).toHaveBeenCalledWith('companies/company/serviceStops/visit', expect.objectContaining({ operationStatus: 'Finished', completedByUserId: 'admin' })));
   expect(runWorkCompletionEffects).toHaveBeenCalledWith(expect.objectContaining({ syncJobStatus: false }));
   expect(screen.queryByTestId('job-destination')).not.toBeInTheDocument();
   expect(updateDoc).not.toHaveBeenCalledWith('companies/company/workOrders/job', expect.objectContaining({ operationStatus: 'Finished' }));
+});
+
+test.each(['reopen history', 'legacy finish fields'])('finishing a stop with %s preserves its original recorded duration and avoids a second report', async shape => {
+  const endTime = new Date('2026-10-28T18:30:00Z');
+  getDoc.mockImplementation(async path => snapshot(path.split('/').pop(), path.endsWith('/serviceStops/visit') ? {
+    ...stop, startTime: new Date('2026-10-28T18:00:00Z'), ...(shape === 'reopen history' ? { reopenedVisit: { endTime, duration: 30 } } : { endTime, duration: 30 }),
+  } : null));
+  const dialog = await openFinishStop();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Finish Stop', exact: true }));
+  await waitFor(() => expect(mockTransactionUpdate).toHaveBeenCalledWith('companies/company/serviceStops/visit',
+    expect.objectContaining({ operationStatus: 'Finished', endTime, duration: 30 })));
+  expect(httpsCallable).not.toHaveBeenCalledWith({}, 'sendServiceReportOnFinish');
 });
 
 test.each([

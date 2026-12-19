@@ -114,10 +114,28 @@ function createTechnicianWorkWorkflow(db, now = () => new Date()) {
     const bonus = incentive.type === 'flat' ? cents(incentive.amountCents) : incentive.type === 'percentage' ? Math.round(total(lines)*Number(incentive.percentage || 0)/100) : 0;
     return { lines, baseCents:total(lines), incentiveCents:Math.max(0,bonus), totalCents:total(lines)+Math.max(0,bonus), needsReview:lines.some(v=>v.calculationStatus==='needsReview') };
   }
+  function writeWorkOfferAlert(transaction, company, { alertId, offerId, recipientId, title, message, category }) {
+    const createdAt = now();
+    const alert = {
+      id: alertId, companyId: company.id, source: 'workOffer', sourceId: alertId, category,
+      title, message, relatedEntity: { type: 'workOffer', id: offerId }, route: '/company/offered-work',
+      status: 'unread', read: false, createdAt, date: createdAt,
+    };
+    transaction.set(company.collection('alerts').doc(alertId), { ...alert, managementOnly: true });
+    if (recipientId) {
+      transaction.set(db.collection('users').doc(recipientId).collection('alerts').doc(alertId), {
+        ...alert, recipientUserId: recipientId, notificationGroupId: alertId,
+      });
+    }
+  }
+
   async function notify(t,c,offer,claim,mode,ownerId) {
     if (mode !== 'notify') return;
-    if (ownerId) t.set(db.collection('users').doc(ownerId).collection('alerts').doc('coverage_'+offer.id+'_'+claim.id),{source:'workOffer',title:'Route coverage assigned',message:claim.workerName+' accepted '+offer.title,recipientUserId:ownerId,companyId:c.id,status:'Unread',read:false,createdAt:now(),date:now(),route:'/company/offeredWork'});
-    t.set(c.collection('alerts').doc('coverage_'+offer.id+'_'+claim.id), { id:'coverage_'+offer.id+'_'+claim.id, source:'workOffer', category:'Route Coverage', title:'Route coverage assigned', message:claim.workerName+' accepted '+offer.title, relatedEntity:{type:'workOffer',id:offer.id}, route:'/company/offeredWork', status:'Unread', read:false, date:now(), createdAt:now(), managementOnly:true });
+    writeWorkOfferAlert(t, c, {
+      alertId: 'coverage_' + offer.id + '_' + claim.id,
+      offerId: offer.id, recipientId: ownerId, title: 'Route coverage assigned', category: 'Route Coverage',
+      message: claim.workerName + ' accepted ' + offer.title,
+    });
   }
   async function prepareAssignment(t,c,offer,claim) {
     const stops = (await Promise.all(claim.stopIds.map(value=>t.get(c.collection('serviceStops').doc(value))))).map(record);
@@ -360,9 +378,12 @@ function createTechnicianWorkWorkflow(db, now = () => new Date()) {
         const remaining=list(offer.remainingStopIds).filter(value=>!releasedStopIds.includes(value));
         const status=remaining.length?'Posted':active.length?offer.status:'Rejected';
         t.set(ref,{claims:next,status,remainingStopIds:remaining,withdrawnStopIds:unique([...list(offer.withdrawnStopIds),...releasedStopIds]),withdrawalHistory:[...list(offer.withdrawalHistory),audit],...(!active.length?{rejectionReason:reason,rejectedAt:now(),rejectedByUserId:uid}:{}),updatedAt:now()},{merge:true});
-        const target=offer.createdByUserId || actor.company.ownerId;
-        if (target && target!==uid) t.set(db.collection('users').doc(target).collection('alerts').doc('offer_return_'+stable(offerId+'_'+claim.id)),{source:'workOffer',title:'Accepted work returned',message:claim.workerName+' returned '+(offer.title || 'offered work')+': '+reason,recipientUserId:target,companyId,status:'Unread',read:false,createdAt:now(),date:now(),route:'/company/offered-work'});
-        t.set(c.collection('alerts').doc('offer_return_'+stable(offerId+'_'+claim.id)),{source:'workOffer',title:'Accepted work returned',message:claim.workerName+' returned '+(offer.title || 'offered work')+': '+reason,relatedEntity:{type:'workOffer',id:offerId},managementOnly:true,status:'Unread',read:false,createdAt:now(),date:now(),route:'/company/offered-work'});
+        const target = offer.createdByUserId || actor.company.ownerId;
+        writeWorkOfferAlert(t, c, {
+          alertId: 'offer_return_' + stable(offerId + '_' + claim.id),
+          offerId, recipientId: target === uid ? '' : target, title: 'Accepted work returned', category: 'Work Offer',
+          message: claim.workerName + ' returned ' + (offer.title || 'offered work') + ': ' + reason,
+        });
         return {offerId,claimId:claim.id,status:'Rejected'};
       }
       if (action === 'delete') {

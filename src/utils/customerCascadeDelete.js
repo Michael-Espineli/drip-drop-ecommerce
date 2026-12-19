@@ -7,6 +7,7 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
+import { alertInboxCommand } from "../hooks/useAlertInbox";
 import { salesCollectionNames } from "./models/Sales";
 
 const MAX_WRITES_PER_BATCH = 450;
@@ -114,13 +115,6 @@ const otherReferenceTargets = [
     collectionName: "todoItems",
     field: "relatedEntity.id",
     label: "Customer todo links",
-    shouldDelete: (data) => data.relatedEntity?.type === "customer",
-  },
-  {
-    scope: "company",
-    collectionName: "alerts",
-    field: "relatedEntity.id",
-    label: "Customer alert links",
     shouldDelete: (data) => data.relatedEntity?.type === "customer",
   },
   {
@@ -236,10 +230,11 @@ export const previewCustomerCascadeDelete = async ({ db, companyId, customerId }
     return { targets: [], contacts: 0, totalReferences: 0 };
   }
 
-  const [targetResults, contactsSnapshot, attachmentsSnapshot] = await Promise.all([
+  const [targetResults, contactsSnapshot, attachmentsSnapshot, alertLinks] = await Promise.all([
     getDeleteTargetDocs(db, companyId, customerId),
     getCustomerContacts(db, companyId, customerId),
     getDocs(collection(db, "companies", companyId, "customers", customerId, "attachments")),
+    alertInboxCommand({ action: "countCustomerLinks", companyId, customerId }),
   ]);
   const targets = targetResults
     .map(({ target, docs }) => ({
@@ -248,6 +243,7 @@ export const previewCustomerCascadeDelete = async ({ db, companyId, customerId }
       count: docs.length,
     }))
     .filter((item) => item.count > 0);
+  if (alertLinks.count) targets.push({ label: "Customer alert links", collectionName: "alerts", count: alertLinks.count });
   if (attachmentsSnapshot.size) {
     targets.push({ label: "Attachment links", collectionName: "attachments", count: attachmentsSnapshot.size });
   }
@@ -336,6 +332,8 @@ export const deleteCustomerCascade = async ({ db, companyId, customerId }) => {
   }
 
   deletedSubcollectionDocs += await deleteSubcollections(writer, customerSnapshot, ["attachments"]);
+  const { count: alertLinks } = await alertInboxCommand({ action: "deleteCustomerLinks", companyId, customerId });
+  if (alertLinks) targetCounts.push({ label: "Customer alert links", count: alertLinks });
   await writer.delete(customerRef);
   const writeCount = await writer.commit();
   const deletedTargetDocs = targetCounts.reduce((total, item) => total + item.count, 0);

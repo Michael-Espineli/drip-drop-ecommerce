@@ -1,0 +1,49 @@
+{
+  "subject": "Clearwater Pool Care | Weekly Service Report",
+  "preHeader": "Your December 18 pool service summary and photos.",
+  "customer": "Jamie Rivera",
+  "technician": "Alex Morgan",
+  "companyName": "Clearwater Pool Care",
+  "companyPhone": "(619) 555-0148",
+  "companyEmail": "service@example.com",
+  "contactUrl": "mailto:service@example.com",
+  "supportUrl": "https://dripdrop-poolapp.com/contact",
+  "legalUrl": "https://dripdrop-poolapp.com/termsOfService",
+  "address01": "123 Sample Lane",
+  "address02": "",
+  "city": "San Diego",
+  "state": "CA",
+  "zip": "92101",
+  "serviceDate": "12/18/2026",
+  "serviceTime": "10:15 AM",
+  "primaryCustomerUrl": "https://dripdrop-poolapp.com/client/my-pool",
+  "shouldShowClaimAccountLink": false,
+  "photoUrls": [
+    {
+      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/d7/Backyard_Las_Vegas_Pool.jpg",
+      "description": "Pool after service"
+    },
+    {
+      "imageUrl": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d7/Residential_pool%2C_Escambia_County_Florida_August_2021_01.jpg/960px-Residential_pool%2C_Escambia_County_Florida_August_2021_01.jpg",
+      "description": "Additional pool photo",
+      "additionalPhotoNumber": 2
+    }
+  ],
+  "stopData": {
+    "tasks": [
+      { "name": "Skim the pool surface", "status": "Completed" },
+      { "name": "Empty the skimmer basket", "status": "Completed" },
+      { "name": "Rinse the pool deck", "status": "Skipped" }
+    ],
+    "readings": [
+      { "name": "Free Chlorine", "amount": "3.0", "UOM": "ppm" },
+      { "name": "pH", "amount": "7.4", "UOM": "" },
+      { "name": "Total Alkalinity", "amount": "90", "UOM": "ppm" }
+    ],
+    "dosages": [
+      { "name": "Liquid Chlorine", "amount": "32", "UOM": "fl oz" }
+    ],
+    "observation": ["Water was clear and the pool was circulating normally."],
+    "equipmentMeasurements": []
+  }
+}

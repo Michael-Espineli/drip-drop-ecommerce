@@ -146,3 +146,39 @@ test("an open purchase detail reflects the invoice when it is issued", async () 
   expect(screen.getByText("Invoice: open")).toBeInTheDocument();
   expect(screen.queryByText("Invoice Draft", { exact: true })).not.toBeInTheDocument();
 });
+
+test("the name column takes the saved database column width and the database item opens from quick actions", async () => {
+  const widthsKey = "dripDrop.purchaseList.columnWidths";
+  window.localStorage.setItem(widthsKey, JSON.stringify({ name: 250, itemId: 170, category: 155 }));
+  getDocs.mockImplementation(async (path) => ({
+    docs: path === "companies/company-1/purchasedItems" ? [
+      snapshot("purchase-1", { name: "Replacement basket", itemId: "item-1" }),
+    ] : [],
+  }));
+
+  render(
+    <MemoryRouter initialEntries={["/company/purchased-items"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <Context.Provider value={{ recentlySelectedCompany: "company-1" }}>
+        <Routes>
+          <Route path="/company/purchased-items" element={<PurchaseListView />} />
+          <Route path="/company/items/detail/item-1" element={<h1>Database item detail</h1>} />
+        </Routes>
+      </Context.Provider>
+    </MemoryRouter>
+  );
+
+  const row = within(await screen.findByRole("row", { name: /Replacement basket/ }));
+  expect(screen.queryByRole("columnheader", { name: /database item/i })).not.toBeInTheDocument();
+  expect(row.queryByRole("link", { name: "Open" })).not.toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: /^Name\b/ })).toHaveStyle({ width: "420px" });
+  const savedWidths = JSON.parse(window.localStorage.getItem(widthsKey));
+  expect(savedWidths).toMatchObject({ name: 420, category: 155 });
+  expect(savedWidths).not.toHaveProperty("itemId");
+
+  fireEvent.click(screen.getByRole("button", { name: "Reset widths" }));
+  expect(screen.getByRole("columnheader", { name: /^Name\b/ })).toHaveStyle({ width: "380px" });
+
+  fireEvent.click(row.getByRole("button", { name: "Open quick actions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open database item" }));
+  expect(screen.getByRole("heading", { name: "Database item detail" })).toBeInTheDocument();
+});

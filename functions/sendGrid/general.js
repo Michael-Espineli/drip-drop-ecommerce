@@ -13,11 +13,12 @@ const { title } = require("process");
 
 const sgMail = require("@sendgrid/mail");
 const { ensureCustomerAccountInvite } = require("../customerAccountInvites");
-const { linkedId } = require("../homeownerServicePublishing");
+const { linkedId, publicServiceStopTask } = require("../homeownerServicePublishing");
 const { hasDraftTaskCharges, draftTaskChargeMessage } = require("../jobScopePricing");
 const { parseCustomerPresentation, supportsTotalOnly } = require("../invoicePresentation");
 const { documentId } = require("../companyActor");
 const {
+    VARIABLE_AUTOPAY_EMAIL_FLAG_ID,
     getCompanyCustomerEmailBlock,
     getCompanyContactEmail,
     getVerifiedCompanyReplyTo,
@@ -2149,7 +2150,7 @@ const sendSalesInvoiceEmailCore = async ({
         throw new HttpsError('failed-precondition', 'Send this invoice from the Chemical Billing review.');
     }
 
-    const presentation = parseCustomerPresentation(customerPresentation) ??
+    const presentation = scheduledNotice ? "itemized" : parseCustomerPresentation(customerPresentation) ??
         (invoice.customerPresentation === "totalOnly" ? "totalOnly" : "itemized");
     require('../chemicalDeliveryBilling').assertDeliveryReady(invoice);
     if (presentation === "totalOnly" && !supportsTotalOnly(invoice)) {
@@ -2222,7 +2223,10 @@ const sendSalesInvoiceEmailCore = async ({
         actionUrl: invoiceUrl,
         baseUrl: invoiceBaseUrl,
     });
-    const emailDelivery = await resolveEmailDeliveryRecipient(invoice.email);
+    const useVariableAutopayEmail = reviewSending && Boolean(chemicalState.authorizationId) &&
+        (process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT) === 'the-pool-app-3e652';
+    const emailDelivery = await resolveEmailDeliveryRecipient(invoice.email,
+        useVariableAutopayEmail ? VARIABLE_AUTOPAY_EMAIL_FLAG_ID : undefined);
     const fixtureNotice = scheduledNotice && emailDelivery.testMode &&
         (process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT) === 'the-pool-app-dev' &&
         process.env.FORCE_TEST_EMAIL_DELIVERY === 'true' && companyData.devVariableAutopayFixture === true &&
@@ -2425,7 +2429,6 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
         }
 
         const serviceStopData = serviceStopDoc.data();
-        console.log("Service Stop data:", serviceStopData);
 
         // If this service stop belongs to a main company, use that for stopData.
         // Otherwise fall back to companyId.
@@ -2605,24 +2608,43 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
         const normalizePhotoUrls = (photoUrls) => {
             if (!Array.isArray(photoUrls)) return [];
 
-            return photoUrls.map((photo) => ({
-                id: photo.id || "",
-                description: photo.description || "",
-                // Swift model uses imageURL, but your email template used imageUrl.
-                imageUrl: photo.imageUrl || photo.imageURL || ""
-            }));
+            const normalized = [];
+            const seenUrls = new Set();
+            for (const photo of photoUrls) {
+                const candidates = typeof photo === "string" ? [photo] : [
+                    photo?.imageUrl, photo?.imageURL, photo?.url, photo?.downloadURL, photo?.photoUrl
+                ];
+                const imageUrl = candidates
+                    .map((value) => typeof value === "string" ? value.trim() : "")
+                    .find((value) => /^https:\/\/[^\s]+$/i.test(value) && URL.canParse(value));
+                if (!imageUrl || seenUrls.has(imageUrl)) continue;
+
+                seenUrls.add(imageUrl);
+                const description = typeof photo?.description === "string" ? photo.description.trim() : "";
+                // Both mobile apps use the upload filename when there is no customer-facing caption.
+                const isUploadFilename = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.jpe?g$/i.test(description);
+                normalized.push({
+                    id: photo?.id || "",
+                    description: isUploadFilename ? "" : description,
+                    imageUrl,
+                    ...(normalized.length ? { additionalPhotoNumber: normalized.length + 1 } : {})
+                });
+            }
+            return normalized;
         };
+
+        const hasReportValue = (value) => typeof value === "string" ? value.trim() !== "" : Number.isFinite(value);
 
         const normalizeReadings = (readings) => {
             if (!Array.isArray(readings)) return [];
 
-            return readings.map((reading) => ({
+            return readings.filter((reading) => hasReportValue(reading?.amount)).map((reading) => ({
                 id: reading.id || "",
                 templateId: reading.templateId || "",
                 universalTemplateId: reading.universalTemplateId || "",
                 dosageType: reading.dosageType || "",
                 name: reading.name || "",
-                amount: reading.amount || "",
+                amount: reading.amount,
                 UOM: reading.UOM || "",
                 bodyOfWaterId: reading.bodyOfWaterId || ""
             }));
@@ -2631,12 +2653,12 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
         const normalizeDosages = (dosages) => {
             if (!Array.isArray(dosages)) return [];
 
-            return dosages.map((dosage) => ({
+            return dosages.filter((dosage) => hasReportValue(dosage?.amount)).map((dosage) => ({
                 id: dosage.id || "",
                 templateId: dosage.templateId || "",
                 universalTemplateId: dosage.universalTemplateId || "",
                 name: dosage.name || "",
-                amount: dosage.amount || "",
+                amount: dosage.amount,
                 UOM: dosage.UOM || "",
                 rate: dosage.rate || "",
                 linkedItem: dosage.linkedItem || "",
@@ -2647,23 +2669,22 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
         const normalizeEquipmentMeasurements = (equipmentMeasurements) => {
             if (!Array.isArray(equipmentMeasurements)) return [];
 
-            return equipmentMeasurements.map((measurement) => ({
+            return equipmentMeasurements.filter((measurement) => [
+                measurement?.status, measurement?.poundForcePerSquareInch, measurement?.revolutionsPerMinute
+            ].some(hasReportValue)).map((measurement) => ({
                 id: measurement.id || "",
                 equipmentId: measurement.equipmentId || "",
                 date: formatDate(measurement.date),
                 status: measurement.status || "",
                 poundForcePerSquareInch:
-                    measurement.poundForcePerSquareInch === undefined || measurement.poundForcePerSquareInch === null
-                        ? ""
-                        : String(measurement.poundForcePerSquareInch),
+                    hasReportValue(measurement.poundForcePerSquareInch) ? String(measurement.poundForcePerSquareInch) : "",
                 revolutionsPerMinute:
-                    measurement.revolutionsPerMinute === undefined || measurement.revolutionsPerMinute === null
-                        ? ""
-                        : String(measurement.revolutionsPerMinute)
+                    hasReportValue(measurement.revolutionsPerMinute) ? String(measurement.revolutionsPerMinute) : ""
             }));
         };
 
-        const photoUrls = normalizePhotoUrls(serviceStopData.photoUrls);
+        const attachedPhotos = normalizePhotoUrls(serviceStopData.photoUrls);
+        const photoUrls = attachedPhotos.length ? attachedPhotos : normalizePhotoUrls(serviceStopData.photos);
         if (categoryEmailSetting.requirePhotoOnFinish && photoUrls.length === 0) {
             console.log("Photo Required For Service Stop Category", categoryEmailSetting.category);
             return {
@@ -2673,13 +2694,21 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
             };
         }
 
+        const taskSnapshot = await serviceStopRef.collection("tasks").get();
+        const tasks = taskSnapshot.docs.map(publicServiceStopTask)
+            .filter((task) => task.name)
+            .map(({ name, status, completed }) => ({ name, status: completed ? "Completed" : status || "Not recorded" }));
+
         const emailStopData = {
             id: stopData.id || serviceStopId,
             date: formatDate(stopData.date),
             serviceStopId: stopData.serviceStopId || serviceStopId,
+            tasks,
             readings: normalizeReadings(stopData.readings),
             dosages: normalizeDosages(stopData.dosages),
-            observation: Array.isArray(stopData.observation) ? stopData.observation : [],
+            observation: Array.isArray(stopData.observation)
+                ? stopData.observation.map((note) => typeof note === "string" ? note.trim() : "").filter(Boolean)
+                : [],
             bodyOfWaterId: stopData.bodyOfWaterId || "",
             customerId: stopData.customerId || serviceStopData.customerId || "",
             serviceLocationId: stopData.serviceLocationId || serviceStopData.serviceLocationId || "",
@@ -2700,6 +2729,11 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
             technicianId: serviceStopData.techId || "",
 
             companyName: companyName,
+            companyPhone: companyData.phoneNumber || companyData.phone || "",
+            companyEmail: headers.replyTo,
+            supportUrl: process.env.SUPPORT_URL || "https://dripdrop-poolapp.com/contact",
+            contactUrl: `mailto:${headers.replyTo}`,
+            legalUrl: process.env.LEGAL_URL || "https://dripdrop-poolapp.com/termsOfService",
             serviceStopCategory: categoryEmailSetting.category,
             category: categoryEmailSetting.category,
             emailSubject: categoryEmailSetting.emailSubject || "",
@@ -2719,7 +2753,7 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
             serviceTime: formatTime(serviceStopData.endTime || serviceStopData.startTime || serviceStopData.serviceDate),
             serviceDate: formatDate(serviceStopData.serviceDate),
 
-            photoUrls: photoUrls
+            photoUrls
         }, emailDelivery);
         const msg = {
 
@@ -2728,8 +2762,6 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
             templateId: categoryEmailSetting.sendGridTemplateId || DEFAULT_SERVICE_STOP_REPORT_TEMPLATE_ID,
             dynamicTemplateData: serviceReportTemplateData
         };
-
-        console.log("Msg data:", JSON.stringify(msg.dynamicTemplateData, null, 2));
 
         await sgMail.send(msg);
 

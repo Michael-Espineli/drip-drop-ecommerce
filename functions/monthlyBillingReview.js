@@ -249,7 +249,7 @@ function createMonthlyBillingReview(db, clock = () => new Date()) {
       tx.set(ref, { companyId, source: alertSource, sourceId: report.month, title, name: title, message, description: message, findingKeys,
         severity: 'warning', managementOnly: true, deliveryTargets: ['web'], route: `${reviewPath}?month=${report.month}`, updatedAt: now,
         ...(!existing ? { createdAt: now } : {}),
-        ...(!existing || existing.resolvedAt || addedFinding ? { status: 'unread', read: false, readAt: null, archivedAt: null, resolvedAt: null } : {}),
+        ...(!existing || existing.resolvedAt || addedFinding ? { status: 'unread', read: false, readAt: null, archivedAt: null, resolvedAt: null, reopenedAt: now } : {}),
       }, { merge: true });
     });
   }

@@ -29,6 +29,13 @@ export const generateJSON = (inputJSON) => {
     chartSections: report.chartSections || [], chartRange: report.chartRange,
   });
 };
+export const workbookJSON = (sheetsJSON) => {
+  const book = XLSX.utils.book_new();
+  for (const { name, rows } of JSON.parse(sheetsJSON)) {
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name);
+  }
+  return XLSX.write(book, { type: 'base64', bookType: 'xlsx' });
+};
 export const exportJSON = (inputJSON, type, groupId = '') => {
   const { options, sources } = JSON.parse(inputJSON);
   let report = generateReport(options, sources);

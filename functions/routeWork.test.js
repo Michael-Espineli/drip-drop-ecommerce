@@ -99,3 +99,153 @@ test('unrelated technicians and historical routes do not limit a small move',asy
   }
   await f.call();assert.equal(f.read('serviceStops/stop').techId,'target');
 });
+
+const startTime = new Date('2026-10-27T17:00:00Z');
+const actualEnd = new Date('2026-10-27T17:30:00Z');
+const visit = 'serviceStops/stop';
+function startedJob(extra = {}) {
+  const f = fixture({ [p+'workOrders/job']: { serviceStopIds: ['stop'] }, ...extra });
+  f.db.set(p+visit, { recurringServiceStopId: '', startTime, estimatedDuration: 20, duration: 20 }, { merge: true });
+  return f;
+}
+
+test('Reset and Move clears an accidental start, keeps the same visit and moves routes and inherited tasks atomically', async () => {
+  const f = startedJob();
+  const request = { action: 'resetAndMove', reason: 'Timer tapped by mistake' };
+  const result = await f.call(request);
+  assert.deepEqual(result.movedStopIds, ['stop']);
+  const stop = f.read(visit);
+  assert.equal(stop.startTime, null);
+  assert.equal(stop.endTime, null);
+  assert.equal(stop.duration, 0);
+  assert.equal(stop.estimatedDuration, 20);
+  assert.equal(stop.manualPayOverrideCents, 1200);
+  assert.equal(stop.techId, 'target');
+  assert.equal(f.read(visit+'/tasks/task').workerId, 'target');
+  assert.deepEqual(f.read('activeRoutes/source').serviceStopsIds, []);
+  const history = f.read('routeMoveRequests/request');
+  assert.equal(history.reason, request.reason);
+  assert.deepEqual(history.before[0].startTime, startTime);
+  assert.equal((await f.call(request)).alreadyApplied, true);
+});
+
+test('Reset and Move rejects task, reading, clock and payroll evidence without changing the visit', async () => {
+  const request = { action: 'resetAndMove', reason: 'Accidental start' };
+  for (const record of [
+    { [p+visit+'/tasks/finished']: { status: 'Finished' } },
+    { [p+'stopData/readings']: { serviceStopId: 'stop', readings: [{ value: 7 }] } },
+    { [p+'workLogs/log']: { serviceStopId: 'stop', startTime } },
+    { [p+'technicianPayLineItems/paid']: { serviceStopId: 'stop', calculationStatus: 'paid' } },
+  ]) {
+    const f = startedJob(record);
+    const before = new Map(f.db.records);
+    await assert.rejects(f.call(request), error => error.code === 'failed-precondition');
+    assert.deepEqual(f.db.records, before);
+  }
+  const concurrent = startedJob();
+  concurrent.db.beforeCommit = () => concurrent.db.set(p+visit+'/tasks/done', { status: 'Finished' });
+  await assert.rejects(concurrent.call(request), error => error.code === 'failed-precondition');
+  assert.equal(concurrent.read(visit).techId, 'source');
+});
+
+test('Follow-up closes the original with actual time and transfers only the remaining tasks and their job links', async () => {
+  const f = startedJob({
+    [p+visit+'/tasks/done']: { status: 'Finished', workerId: 'source', completedAt: actualEnd },
+    [p+visit+'/tasks/partial']: { status: 'In Progress', workerId: 'source', jobTaskId: 'partial', actualTime: 12, startTime, estimatedTime: 45 },
+    [p+'workOrders/job/tasks/partial']: { status: 'In Progress', serviceStopId: { id: 'stop' }, workerId: 'source', actualTime: 12 },
+  });
+  const request = { action: 'followUp', endTimeMillis: actualEnd.getTime() };
+  const { followUpStopId, movedTaskCount } = await f.call(request);
+  assert.equal(movedTaskCount, 2);
+  const original = f.read(visit), followUp = f.read('serviceStops/'+followUpStopId);
+  assert.deepEqual(original.startTime, startTime);
+  assert.deepEqual(original.endTime, actualEnd);
+  assert.equal(original.operationStatus, 'Finished');
+  assert.equal(original.duration, 30);
+  assert.equal(original.techId, 'source');
+  assert.equal(original.followUpServiceStopId, followUpStopId);
+  assert.equal(followUp.followUpOfServiceStopId, 'stop');
+  assert.equal(followUp.techId, 'target');
+  assert.equal(followUp.startTime, null);
+  assert.equal(followUp.duration, 0);
+  assert.equal(followUp.manualPayOverrideCents, undefined);
+  assert.equal(f.read(visit+'/tasks/done').status, 'Finished');
+  assert.equal(f.read(visit+'/tasks/task'), undefined);
+  assert.equal(f.read(visit+'/tasks/partial').actualTime, 12);
+  assert.equal(f.read(visit+'/tasks/partial').movedToServiceStopId, followUpStopId);
+  assert.equal(f.read('serviceStops/'+followUpStopId+'/tasks/partial').actualTime, undefined);
+  assert.equal(f.read('workOrders/job/tasks/partial').serviceStopId.id, followUpStopId);
+  assert.deepEqual(f.read('activeRoutes/source').serviceStopsIds, ['stop']);
+  assert.deepEqual(f.read('activeRoutes/com_ar_20261028_target').serviceStopsIds, [followUpStopId]);
+  assert.deepEqual(f.read('workOrders/job').serviceStopIds, ['stop', followUpStopId]);
+  assert.equal((await f.call(request)).followUpStopId, followUpStopId);
+});
+
+test('Follow-up requires actual end for an open timer and keeps a recorded end and duration when already closed', async () => {
+  const f = startedJob();
+  await assert.rejects(f.call({ action: 'followUp' }), /actual time work ended/);
+  await assert.rejects(f.call({ action: 'followUp', endTimeMillis: startTime.getTime() }), /actual time work ended/);
+  f.db.set(p+visit, { operationStatus: 'Finished', endTime: actualEnd, duration: 28 }, { merge: true });
+  await f.call({ action: 'followUp' });
+  assert.deepEqual(f.read(visit).endTime, actualEnd);
+  assert.equal(f.read(visit).duration, 28);
+});
+
+test('Reopen invalidates the prior completion and refinish uses the original payroll period and actual duration', async () => {
+  const { createPayrollWorkflow } = require('./payrollWorkflow');
+  const f = startedJob({
+    [p+'paySettings/main']: { routePaySource: 'hourlyServiceStopDuration', payMode: 'hourlyOnly', hourlyPaySource: 'serviceStopDuration' },
+    [p+'companyPayTypes/repair']: { name: 'Repair', defaultRateType: 'hourly', isActive: true },
+    [p+'technicianRates/source']: { technicianId: 'source', payTypeId: 'repair', rateType: 'hourly', payBasis: 'technicianHourly', amountCents: 3000 },
+  });
+  f.db.set(p+visit, { operationStatus: 'Finished', startTime, endTime: actualEnd, completedAt: actualEnd, finishedAt: actualEnd,
+    duration: 30, manualPayOverrideCents: null, typeId: 'repair', completionWorkRequestId: 'prior' }, { merge: true });
+  const payroll = createPayrollWorkflow(f.db);
+  const line = () => [...f.db.records].find(([path]) => path.startsWith(p+'technicianPayLineItems/'));
+  await payroll.reconcileStop('company', 'stop');
+  assert.equal(line()[1].totalAmountCents, 1500);
+  await f.call({ action: 'reopenStop' });
+  const opened = f.read(visit);
+  assert.deepEqual(opened.reopenedVisit, { endTime: actualEnd, duration: 30 });
+  for (const key of ['endTime', 'finishedAt', 'completedAt', 'completionWorkRequestId']) assert.equal(opened[key], null);
+  assert.deepEqual(opened.startTime, startTime);
+  await payroll.reconcileStop('company', 'stop');
+  assert.equal(line()[1].calculationStatus, 'voided');
+  f.db.set(p+visit, { operationStatus: 'Finished', ...opened.reopenedVisit }, { merge: true });
+  await payroll.reconcileStop('company', 'stop');
+  assert.equal(line()[1].calculationStatus, 'calculated');
+  assert.equal(line()[1].totalAmountCents, 1500);
+  assert.deepEqual(line()[1].completedDate, actualEnd);
+  f.db.set(line()[0], { calculationStatus: 'approved', approvedAt: actualEnd }, { merge: true });
+  f.db.set(p+visit, { reopenedVisit: null, endTime: next }, { merge: true });
+  assert.deepEqual((await payroll.reconcileStop('company', 'stop')).conflictLineItemIds, [line()[1].id]);
+  assert.deepEqual(line()[1].completedDate, actualEnd);
+});
+
+test('older clients can reopen and re-finish without changing the original payable time', async () => {
+  const { createPayrollWorkflow } = require('./payrollWorkflow');
+  const f = startedJob({
+    [p+'paySettings/main']: { payMode: 'hourlyOnly', hourlyPaySource: 'serviceStopDuration' },
+    [p+'companyPayTypes/repair']: { name: 'Repair', defaultRateType: 'hourly', isActive: true },
+    [p+'technicianRates/source']: { technicianId: 'source', payTypeId: 'repair', rateType: 'hourly', payBasis: 'technicianHourly', amountCents: 3000 },
+  });
+  f.db.set(p+visit, { operationStatus: 'Finished', endTime: actualEnd, completedAt: actualEnd,
+    duration: 30, manualPayOverrideCents: null, typeId: 'repair' }, { merge: true });
+  const payroll = createPayrollWorkflow(f.db);
+  const line = () => [...f.db.records].find(([key]) => key.startsWith(p+'technicianPayLineItems/'))?.[1];
+  const apply = async patch => {
+    const before = f.read(visit);
+    f.db.set(p+visit, patch, { merge: true });
+    await payroll.onStopWrite({ params: { companyId: 'company', serviceStopId: 'stop' }, data: {
+      before: { exists: true, data: () => before }, after: f.db.read(f.db.doc(p+visit)),
+    } });
+  };
+  await payroll.reconcileStop('company', 'stop');
+  await apply({ operationStatus: 'Not Finished' });
+  assert.equal(line().calculationStatus, 'voided');
+  assert.equal(f.read(visit).endTime, null);
+  await apply({ operationStatus: 'Finished', endTime: new Date(actualEnd.getTime() + 86400000), duration: 1470 });
+  assert.equal(line().totalAmountCents, 1500);
+  assert.deepEqual(line().completedDate, actualEnd);
+  assert.equal(f.read(visit).duration, 30);
+});

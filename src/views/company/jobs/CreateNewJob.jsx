@@ -1,3 +1,5 @@
+import { fixedJobPricing, JobPricingFields, jobPricingTerms } from "./JobEstimatePricing";
+import { repairRequestPhotoSnapshot } from "../../../utils/repairRequestPhotos";
 import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import { remapTemplateMaterialTasks } from "../../../utils/jobTemplateScope";
 import { fetchRecurringTaskGroupOptions, fetchTaskGroupTasks } from "../../../utils/recurringServiceStopTasks";
@@ -302,7 +304,7 @@ const CreateNewJob = () => {
         ));
         const currentRoleName = companyRole?.name || companyUserAccess?.roleName;
         const isCurrentAdmin = Boolean(companyOwnerId && companyOwnerId === createdByUserId)
-            || isLikelyAdminCompanyUser(currentRoleName ? { roleName: currentRoleName } : currentMember);
+            || isLikelyAdminCompanyUser(currentRoleName ? { roleName: currentRoleName } : currentMember || {});
         const currentAdmin = isCurrentAdmin ? currentMember : null;
         const configuredAdmin = defaultJobAdminId && members.find((member) => (
             [member.userId, member.id, member.documentId].includes(defaultJobAdminId)
@@ -331,6 +333,8 @@ const CreateNewJob = () => {
 
     const [description, setDescription] = useState("");
     const [rate, setRate] = useState("0");
+    const [pricing, setPricing] = useState(fixedJobPricing);
+    const estimatePricing = useMemo(() => jobPricingTerms(pricing), [pricing]);
     const [laborCost, setLaborCost] = useState("0");
     const [issuePriorityLevel, setIssuePriorityLevel] = useState(
         repairRequest ? getRepairRequestIssuePriority(repairRequest) : normalizeIssuePriority(suggestedWork?.priorityLevel || suggestedWork?.solutionTier || DEFAULT_ISSUE_PRIORITY)
@@ -551,6 +555,7 @@ const CreateNewJob = () => {
     const canCreateJob =
         !!recentlySelectedCompany &&
         !!selectedAdmin?.id &&
+        Boolean(estimatePricing) &&
         !!selectedCustomer?.id &&
         !!selectedServiceLocation?.id &&
         (!templateRequired || (templateApplied && !loadingTemplate)) &&
@@ -567,6 +572,10 @@ const CreateNewJob = () => {
 
         if (!selectedAdmin?.id) {
             missing.push("Admin");
+        }
+
+        if (!estimatePricing) {
+            missing.push("Estimate pricing");
         }
 
         if (!selectedCustomer?.id) {
@@ -599,6 +608,7 @@ const CreateNewJob = () => {
         assignedEquipmentIds.length,
         missingEquipmentAssignments.length,
         resolvedJobBodyOfWaterId,
+        estimatePricing,
         selectedAdmin,
         selectedCustomer,
         selectedServiceLocation,
@@ -2151,6 +2161,7 @@ const CreateNewJob = () => {
 
                     operationStatus: "Estimate Pending",
                     billingStatus: "Draft",
+                    jobEstimatePricing: estimatePricing,
                     issuePriorityLevel: normalizedIssuePriority,
                     issuePriorityLabel,
                     priorityLevel: normalizedIssuePriority,
@@ -2229,6 +2240,8 @@ const CreateNewJob = () => {
                     createdFromEquipmentDetail,
                     repairRequestId: repairRequest?.id || "",
                     repairRequestSourcePath: repairRequest?.id ? repairRequestSourcePath : "",
+                    ...(repairRequest?.id && Array.isArray(repairRequest.photoUrls)
+                        ? { repairRequestPhotos: repairRequestPhotoSnapshot(repairRequest.photoUrls) } : {}),
                     suggestedWorkId: suggestedWork?.id || "",
                     sourceSuggestedWorkId: suggestedWork?.id || "",
                     leadId: leadContext?.id || "",
@@ -2501,6 +2514,10 @@ const CreateNewJob = () => {
                                     </select>
                                 </div>
                             </div>
+                        </SectionCard>
+
+                        <SectionCard title="Estimate Pricing" icon={CurrencyDollarIcon}>
+                            <JobPricingFields value={pricing} onChange={setPricing} disabled={creating} />
                         </SectionCard>
 
                         <SectionCard

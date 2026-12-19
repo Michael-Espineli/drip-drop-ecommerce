@@ -16,6 +16,38 @@ test('last 30 company calendar days include today and work through its end, acro
   assert.equal(result.startDateKey, '2026-10-07'); assert.equal(result.endDateKey, '2026-11-05');
   assert.equal(result.summary.earnedCents, 10000); assert.equal(result.summary.olderUnpaidCents, 5000);
 });
+test('work history uses the snapshot period and reads operational work independently of payroll', async () => {
+  const first = new Date('2026-10-07T07:00:00Z');
+  const { db, read } = fixture({
+    [p + 'broken']: line({ totalAmountCents: 'invalid' }),
+    [c + '/serviceStops/first']: stop({ serviceDate: new Date(first - 86400000), completedAt: first, activeRouteId: 'older' }),
+    [c + '/activeRoutes/older']: { techId: 'tech', name: 'Carryover route', date: new Date(first - 86400000), status: 'Finished' },
+    [c + '/serviceStops/route-stop']: stop(),
+    [c + '/serviceStops/unrouted']: stop({ techId: '', technicianId: 'tech', activeRouteId: 'private' }),
+    [c + '/serviceStops/reopened']: stop({ operationStatus: 'In Progress' }),
+    [c + '/serviceStops/skipped']: stop({ operationStatus: 'Skipped' }),
+    [c + '/serviceStops/tomorrow']: stop({ completedAt: new Date('2026-11-06T08:00:00Z') }),
+    [c + '/serviceStops/private']: stop({ techId: 'other' }),
+    [c + '/activeRoutes/weekly']: { techId: 'tech', name: 'Weekly route', date: at, status: 'In Progress', serviceStopsIds: ['route-stop'] },
+    [c + '/activeRoutes/completed']: { techId: 'tech', name: 'Equipment route', date: at, status: 'Finished' },
+    [c + '/activeRoutes/future']: { techId: 'tech', name: 'Planned route', date: at, status: 'Did Not Start' },
+    [c + '/activeRoutes/private']: { techId: 'other', name: 'Private route', date: at, status: 'Finished' },
+  });
+  const before = JSON.stringify([...db.records]);
+  const result = await read(req({ mode: 'workHistory', timeZone: 'UTC' }));
+  assert.equal(result.mode, 'workHistory');
+  assert.equal(result.startDateKey, '2026-10-07');
+  assert.equal(result.endDateKey, '2026-11-05');
+  assert.deepEqual(result.days.map(day => [day.id, day.routes.map(route => [route.routeId, route.stops.map(stop => stop.id)])]), [
+    ['2026-11-05', [['completed', []], ['weekly', ['route-stop']], [null, ['unrouted']]]],
+    ['2026-10-07', [['older', ['first']]]],
+  ]);
+  assert.ok(!db.readLog.some(log => /technicianPay(LineItems|Statements)|technicianRates/.test(log.path)));
+  assert.equal(JSON.stringify([...db.records]), before);
+  assert.deepEqual((await read(req({ mode: 'workHistory', startDateKey: '2026-11-05', endDateKey: '2026-11-05' }))).days,
+    result.days.slice(0, 1));
+  await assert.rejects(read(req({ mode: 'workHistory', technicianId: 'other' })), /only view your own/);
+});
 test('own-only access ignores management privileges and never returns another technician or company', async () => {
   const { db, read } = fixture({ [p + 'own']: line(), [p + 'other']: line({ technicianId: 'someone' }), 'companies/other/technicianPayLineItems/private': line(), [c + '/serviceStops/one']: stop(), [c + '/serviceStops/one/tasks/other']: { status: 'Finished', workerId: 'someone', completedAt: at, name: 'PRIVATE' }, 'companies/other/serviceStops/one/tasks/mine': { status: 'Finished', workerId: 'tech', completedAt: at, name: 'OTHER COMPANY' } });
   const before = JSON.stringify([...db.records]); const result = await read(req());
@@ -91,12 +123,13 @@ test('saved statements return the location calculation note and a separate premi
     [[500, 'Location premium added $5.00 per stop. Heavy cleanup.']]);
 });
 test('saved statements keep authoritative totals and load older legacy items, reporting missing and foreign IDs', async () => {
-  const { read } = fixture({ [p + 'old']: line({ completedDate: new Date('2020-01-01'), totalAmountCents: 3000 }), [p + 'other']: line({ technicianId: 'someone' }),
+  const { read } = fixture({ [p + 'old']: line({ completedDate: new Date('2020-01-01'), statementLineDateKey: '2020-01-03', totalAmountCents: 3000 }), [p + 'other']: line({ technicianId: 'someone' }),
     [c + '/technicianPayStatements/s']: { technicianId: 'tech', status: 'paid', lineItemIds: ['old', 'missing', 'other'], subtotalCents: 7000, adjustmentCents: -1000, totalCents: 6000, startDate: new Date('2020-01-01'), endDate: new Date('2020-01-31'), paidAt: at },
     [c + '/technicianPayStatements/private']: { technicianId: 'someone', status: 'paid', totalCents: 999999 },
   });
   const result = await read(req({ statementId: 's' }));
   assert.equal(result.statement.totalCents, 6000); assert.equal(result.missingCount, 2); assert.equal(result.lineItems.length, 1); assert.equal(result.lineItems[0].isPaid, true);
+  assert.equal(result.lineItems[0].statementLineDateKey, '2020-01-03');
   await assert.rejects(read(req({ statementId: 'private' })), /unavailable/);
 });
 test('independently assigned task on another technician’s stop exposes only the current technician’s task', async () => {

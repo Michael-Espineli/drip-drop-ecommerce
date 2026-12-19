@@ -509,7 +509,7 @@ test('recurring route offer summaries use the dated offered stops and matching c
 test('pay requests route management alerts and technician decisions to separate web pages',async()=>{
  const f=fixture(),requests=createTechnicianPayRequests(f.db,()=>day);
  const created=await requests.command({auth:{uid:'tech'},data:{companyId:'company',action:'create',clientRequestId:'personal-payout',type:'payout',amountCents:5000,reason:'Pay completed work'}});
- assert.equal(f.db.records.get('users/admin/alerts/pay_request_'+created.requestId).route,'/company/payroll?tab=requests');
+ assert.equal(f.db.records.get('companies/company/alerts/pay_request_'+created.requestId).route,'/company/payroll?tab=requests');
  await requests.command({auth:{uid:'admin'},data:{companyId:'company',action:'approve',requestId:created.requestId}});
  assert.equal(f.db.records.get('users/tech/alerts/pay_request_'+created.requestId+'_Approved').route,'/company/my-pay?tab=requests');
  assert.equal(f.db.records.get('users/tech/alerts/pay_request_'+created.requestId+'_Approved').companyId,'company');

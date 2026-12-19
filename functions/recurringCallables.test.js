@@ -22,6 +22,7 @@ realDb.batch = () => {
     commit: async () => operations.forEach((operation) => operation()) };
 };
 const general = require('./callableFunctions/general');
+const { savePredictedRouteAssignment, syncAgreementRouting, shouldSync } = require('./agreementRoutingSetup');
 const mail = require('./sendGrid/general');
 const timed = require('./timeBased/general');
 const c = 'companies/company';
@@ -74,6 +75,104 @@ test('creating a routed recurring stop stops before writes when first payment is
     recurringServiceStop: {...rss, id: 'unpaid-rss'}, destinationRouteId: 'route',
   }, 'owner')), /first service invoice must be paid/);
   assert.deepEqual([...memory.records], before);
+});
+
+const salesAgreementPath = 'salesAgreements/accepted-routing';
+const subscriptionPath = 'salesBillingSubscriptions/routing-subscription';
+function routingAgreementFixture(overrides = {}) {
+  fixture();
+  memory.set(salesAgreementPath, { companyId: 'company', customerId: 'customer', customerName: 'Customer',
+    status: 'accepted', sourceType: 'manual', serviceCadence: 'weekly', serviceLocationIds: ['site'],
+    billingSubscriptionId: 'routing-subscription', predictedRouteAssignment: { day: 'Monday', technicianId: 'tech' }, ...overrides });
+  memory.set(subscriptionPath, { companyId: 'company', customerId: 'customer', agreementId: 'accepted-routing', status: 'active' });
+}
+const routingDate = new Date('2026-11-02T12:00:00Z');
+const runRouting = () => syncAgreementRouting(realDb, 'accepted-routing', general.seedAgreementRecurringStop, routingDate);
+
+test('only authorized office users can save an active technician and day before acceptance', async () => {
+  routingAgreementFixture({ status: 'sent', predictedRouteAssignment: null });
+  const assignment = { day: 'Thursday', technicianId: 'tech' };
+  const payload = { agreementId: 'accepted-routing', assignment };
+  await assert.rejects(savePredictedRouteAssignment.run(request(payload, 'outsider')), { code: 'permission-denied' });
+  await assert.rejects(savePredictedRouteAssignment.run(request({ ...payload, assignment: { ...assignment, technicianId: 'unknown' } }, 'owner')), { code: 'failed-precondition' });
+  await savePredictedRouteAssignment.run(request(payload, 'owner'));
+  const saved = memory.records.get(salesAgreementPath);
+  assert.equal(saved.predictedRouteAssignment.day, 'Thursday');
+  assert.equal(saved.predictedRouteAssignment.technicianName, 'Tech');
+  assert.equal(shouldSync({ ...saved, status: 'draft' }, saved), false);
+  assert.ok(shouldSync(saved, { ...saved, status: 'accepted' }));
+});
+
+test('agreement acceptance links the pre-existing visit template and its actual route instead of applying the prediction', async () => {
+  routingAgreementFixture({ predictedRouteAssignment: { day: 'Thursday', technicianId: 'tech' } });
+  memory.set(c + '/recurringServiceStop/rss', { recurringRouteId: 'outdated' }, { merge: true });
+  memory.set(c + '/recurringRoutes/route', { rssIds: ['rss'] }, { merge: true });
+
+  await runRouting();
+
+  for (const path of [salesAgreementPath, subscriptionPath]) {
+    const record = memory.records.get(path);
+    assert.equal(record.recurringServiceStopId, 'rss');
+    assert.equal(record.recurringRouteId, 'route');
+    assert.equal(record.operationsSetupStatus, 'recurringRouteAssigned');
+  }
+  const stop = memory.records.get(c + '/recurringServiceStop/rss');
+  assert.equal(stop.day, 'Monday');
+  assert.equal(stop.salesAgreementId, 'accepted-routing');
+  assert.equal(stop.salesBillingSubscriptionId, 'routing-subscription');
+  assert.equal(stop.plannedRouteId, 'route');
+  assert.equal([...memory.records.keys()].filter(path => path.startsWith(c + '/recurringServiceStop/')).length, 1);
+});
+
+test('acceptance creates one stop, route and initial visits from the prediction and retries safely', async () => {
+  routingAgreementFixture({ predictedRouteAssignment: { day: 'Thursday', technicianId: 'tech' } });
+  memory.records.delete(c + '/recurringServiceStop/rss');
+  await runRouting();
+  const first = [...memory.records];
+  await runRouting();
+
+  const agreement = memory.records.get(salesAgreementPath);
+  const stop = memory.records.get(c + '/recurringServiceStop/' + agreement.recurringServiceStopId);
+  const route = memory.records.get(c + '/recurringRoutes/' + agreement.recurringRouteId);
+  assert.ok(stop);
+  assert.equal(stop.salesAgreementId, 'accepted-routing');
+  assert.equal(stop.day, 'Thursday');
+  assert.equal(stop.techId, 'tech');
+  assert.equal(route.day, 'Thursday');
+  assert.deepEqual(route.rssIds, [stop.id]);
+  assert.equal(memory.records.get(subscriptionPath).recurringServiceStopId, stop.id);
+  const visits = [...memory.records.values()].filter(record => record.recurringServiceStopId === stop.id && record.serviceDate);
+  assert.equal(visits.length, 5);
+  assert.ok(visits.every(visit => visit.serviceDate.getUTCDay() === 4 && visit.plannedRouteId === route.id));
+  assert.deepEqual([...memory.records], first);
+});
+
+test('automatic routing respects first payment and retries when the payment hold clears', async () => {
+  routingAgreementFixture({ onboardingWorkflowVersion: 1, onboardingRequirePaymentBeforeRouting: true });
+  memory.records.delete(c + '/recurringServiceStop/rss');
+  await runRouting();
+  assert.match(memory.records.get(salesAgreementPath).routingSetupIssue, /first service invoice must be paid/);
+  assert.equal(memory.records.get(salesAgreementPath).recurringServiceStopId, undefined);
+  assert.deepEqual(memory.records.get(c + '/recurringRoutes/route').rssIds, []);
+  const after = memory.records.get(salesAgreementPath);
+  assert.ok(shouldSync({ ...after, onboardingReadiness: { routingPaymentBlocked: true } },
+    { ...after, onboardingReadiness: { routingPaymentBlocked: false } }));
+  memory.set(salesAgreementPath, { onboardingRequirePaymentBeforeRouting: false }, { merge: true });
+  await runRouting();
+  assert.equal(memory.records.get(salesAgreementPath).routingSetupIssue, '');
+  assert.equal(memory.records.get(salesAgreementPath).recurringRouteId, 'route');
+});
+
+test('ambiguous and unrelated recurring stops are never taken over or duplicated on acceptance', async () => {
+  routingAgreementFixture();
+  memory.set(c + '/recurringServiceStop/unrelated', { ...rss, id: 'unrelated', salesAgreementId: 'other' });
+  await runRouting();
+  assert.match(memory.records.get(salesAgreementPath).routingSetupIssue, /Multiple recurring stops/);
+  memory.records.delete(c + '/recurringServiceStop/rss');
+  await runRouting();
+  assert.match(memory.records.get(salesAgreementPath).routingSetupIssue, /already has another/);
+  assert.equal(memory.records.get(c + '/recurringServiceStop/unrelated').salesAgreementId, 'other');
+  assert.equal(memory.records.get(subscriptionPath).recurringServiceStopId, undefined);
 });
 test('actual report callable denies unauthorized requests before any email work', async () => {
   fixture();

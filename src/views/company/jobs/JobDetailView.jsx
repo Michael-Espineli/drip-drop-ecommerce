@@ -1,8 +1,12 @@
+import JobEstimatePricing from "./JobEstimatePricing";
+import JobQuickBooksEstimateLink, { quickBooksEstimateUrl } from "./JobQuickBooksEstimateLink";
+import JobPhotos from "./JobPhotos";
 import CreateTaskGroupAction from "../../../components/tasks/CreateTaskGroupAction";
 import { operationalTask } from "../../../utils/taskFields";
 import { displayRecordReference, displayReferenceValue } from '../../../utils/displayReferences';
 import { fetchRecurringTaskGroupOptions, fetchTaskGroupTasks } from "../../../utils/recurringServiceStopTasks";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
+import { hasServiceStopStarted, moveRouteStops } from '../../../utils/routeMoves';
 import { jobStatusClass } from '../../../utils/statusPresentation';
 import { workspaceSelectStyles } from '../../../components/workspace/workspaceStyles';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
@@ -12,6 +16,8 @@ import { syncShoppingItemsForScheduledJobTasks } from "../../../utils/scheduledJ
 import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import { jobHistoryActorName, formatJobHistoryDate } from "../../../utils/jobHistory";
 import { getJobMaterialVendorItemId, loadJobProductCatalog, buildJobProductCatalog, buildProductFromVendorItem, buildVendorItemProductPatch, productCatalogDocRef } from "../../../utils/productCatalog";
+import { getRecordEquipmentIds, uniqueStringList } from "../../../utils/jobEquipmentScope";
+import JobReplacementParts from "./JobReplacementParts";
 import { completeJobLaborLines, hasDraftTaskCharges, isTaskChargeLine, jobLaborTotals, visitCustomerPriceCents } from "../../../utils/jobScopePricing";
 import { jobPayFields } from "../../../utils/payroll/payCalculation";
 import JobPayrollFields from "./JobPayrollFields";
@@ -272,6 +278,7 @@ const JOB_DETAIL_SECTIONS = [
   { id: "overview", tab: "Plans", label: "Overview", helper: "Customer options for solving this job" },
   { id: "create-plans", tab: "Planned", label: "Job Plan", helper: "Services, tasks, planned visits, and products" },
   { id: "actual", tab: "Actual", label: "Schedule & Work", helper: "Scheduled visits, work offers, payroll, and purchases" },
+  { id: "photos", tab: "Photos", label: "Photos & Videos", helper: "Job photos and videos" },
   { id: "billing", tab: "Billing", label: "Billing", helper: "Estimate, invoice, and payment lifecycle" },
 ];
 const DEFAULT_JOB_DETAIL_SECTION_ID = "overview";
@@ -1394,8 +1401,8 @@ const JobDetailView = () => {
   }, [jobId, navigate]);
 
   useEffect(() => {
-    if (activeTab === "Billing" && location.hash === "#email-quickbooks-estimates") {
-      document.getElementById("email-quickbooks-estimates")?.scrollIntoView?.();
+    if (activeTab === "Billing" && ["#email-quickbooks-estimates", "#quickbooks-estimate-link"].includes(location.hash)) {
+      document.getElementById(location.hash.slice(1))?.scrollIntoView?.();
     }
   }, [activeTab, loading, location.hash]);
 
@@ -1699,6 +1706,14 @@ const JobDetailView = () => {
     [jobSalesAgreements, linkedSalesAgreement, selectedSalesAgreementId]
   );
 
+  const usesManagedPricing = Boolean(job.jobEstimatePricing);
+  const linkedQuickBooksEstimate = Boolean(quickBooksEstimateUrl(job.quickBooksEstimateUrl) || job.emailQuickBooksEstimateNumber ||
+    Object.values(job.emailQuickBooksPlanEstimates || {}).some((estimate) => estimate?.number));
+  const externalJobBilling = authCtx.customerBillingEnabled === false || linkedQuickBooksEstimate;
+  const canEnableManagedPricing = !job.otherCompany && !job.dateEstimateAccepted && !job.salesAgreementId &&
+    !job.salesEstimateAgreementId && !job.laborContractIds?.length &&
+    String(job.billingStatus || "Draft").toLowerCase() === "draft" && can("404");
+  const [showManagedPricingSetup, setShowManagedPricingSetup] = useState(false);
   const isJobExpired = String(job.billingStatus || "").trim().toLowerCase() === "expired";
   const isJobCustomerResolved = String(job.billingStatus || "").trim().toLowerCase() ===
     JOB_BILLING_STATUS.customerResolved.toLowerCase();
@@ -4412,6 +4427,12 @@ const JobDetailView = () => {
     () => new Map((taskEquipmentList || []).map((item) => [item.id, item])),
     [taskEquipmentList]
   );
+  const replacementPartEquipmentIds = uniqueStringList([
+    ...getRecordEquipmentIds(job),
+    ...getRecordEquipmentIds(job.equipmentContext || {}),
+    ...taskList.flatMap(getRecordEquipmentIds),
+  ]);
+  const replacementPartEquipmentKey = JSON.stringify(replacementPartEquipmentIds);
 
   const bodyOfWaterById = useMemo(
     () => new Map((taskBodyOfWaterList || []).map((item) => [item.id, item])),
@@ -4581,9 +4602,9 @@ const JobDetailView = () => {
     return parts.length ? parts.join(", ") : "—";
   };
 
-  const openServiceStopDetail = (stopId) => {
+  const openServiceStopDetail = (stopId, editServiceStop = false) => {
     if (!stopId) return;
-    navigate(`/company/serviceStops/detail/${stopId}`);
+    navigate(`/company/serviceStops/detail/${stopId}`, editServiceStop ? { state: { editServiceStop } } : undefined);
   };
 
   const normalizeTerms = (terms) => {
@@ -8885,65 +8906,23 @@ const JobDetailView = () => {
     const nextTechName = getCompanyUserName(selectedWorker);
     const techChanged = nextTechId !== originalTechId;
     const dateChanged = !sameRouteDay(originalStop.serviceDate, serviceDate);
+    if (hasServiceStopStarted(originalStop) && (dateChanged || techChanged)) {
+      return toast.error("Use the service stop's visit actions to reschedule started work.");
+    }
+    // This editor changes the plan. Visit completion and execution time use the stop workflow.
+    for (const field of ["duration", "operationStatus", "serviceDate", "techId", "tech"]) delete payload[field];
 
     try {
       setSavingActualServiceStopEdit(true);
       const serviceStopRef = doc(db, "companies", recentlySelectedCompany, "serviceStops", editingActualServiceStopId);
-      const serviceStopTaskSnap = await getDocs(collection(serviceStopRef, "tasks"));
       const linkedJobTasks = (taskList || []).filter((task) => (
         idValue(task.serviceStopId) === editingActualServiceStopId ||
         task.serviceStopIdString === editingActualServiceStopId
-      ));
-
-      await Promise.all([
-        updateDoc(serviceStopRef, payload),
-        ...(techChanged
-          ? serviceStopTaskSnap.docs.map((taskDoc) =>
-            updateDoc(taskDoc.ref, {
-              workerId: getCompanyUserId(selectedWorker),
-              workerName: getCompanyUserName(selectedWorker),
-              workerType: getCompanyUserWorkerType(selectedWorker),
-              updatedAt: serverTimestamp(),
-            })
-          )
-          : []),
-        ...(techChanged
-          ? linkedJobTasks.map((task) =>
-            updateDoc(doc(db, "companies", recentlySelectedCompany, "workOrders", jobId, "tasks", task.id), {
-              workerId: getCompanyUserId(selectedWorker),
-              workerName: getCompanyUserName(selectedWorker),
-              workerType: getCompanyUserWorkerType(selectedWorker),
-              updatedAt: serverTimestamp(),
-            })
-          )
-          : []),
-      ]);
-
-      const routeSyncTargets = [
-        {
-          date: serviceDate,
-          techId: nextTechId,
-          techName: nextTechName,
-        },
-      ];
+      ) && task.workerAssignmentMode !== "task" && (!task.workerId || task.workerId === originalTechId || task.workerAssignmentMode === "stop"));
       if (dateChanged || techChanged) {
-        routeSyncTargets.unshift({
-          date: originalStop.serviceDate,
-          techId: originalTechId,
-          techName: originalStop.tech,
-        });
+        await moveRouteStops({ companyId: recentlySelectedCompany, stops: [{ ...originalStop, techId: originalTechId }], techId: nextTechId, serviceDate });
       }
-      const routeSyncKeys = new Set();
-      await Promise.all(routeSyncTargets
-        .filter((target) => {
-          const dayStart = startOfRouteDay(target.date);
-          const key = `${dayStart?.getTime?.() || ""}:${target.techId || ""}`;
-          if (!target.techId || !dayStart || routeSyncKeys.has(key)) return false;
-          routeSyncKeys.add(key);
-          return true;
-        })
-        .map((target) => syncActiveRouteForServiceStops(target))
-      );
+      await updateDoc(serviceStopRef, payload);
 
       setServiceStops((prev) => sortActualServiceStops(
         (prev || []).map((stop) =>
@@ -8951,7 +8930,7 @@ const JobDetailView = () => {
             ? {
               ...stop,
               ...payload,
-              serviceDate,
+              ...(dateChanged || techChanged ? { serviceDate, techId: nextTechId, tech: nextTechName, assignmentRevision: (stop.assignmentRevision || 0) + 1 } : {}),
               updatedAt: new Date(),
             }
             : stop
@@ -8980,7 +8959,6 @@ const JobDetailView = () => {
           buildHistoryChange("type", "Type", originalStop.type || "—", payload.type),
           buildHistoryChange("serviceDate", "Service Date", formatDateValue(originalStop.serviceDate), formatDateValue(serviceDate)),
           buildHistoryChange("tech", "Technician", originalStop.tech || "—", getCompanyUserName(selectedWorker)),
-          buildHistoryChange("operationStatus", "Operation Status", originalStop.operationStatus || "—", payload.operationStatus),
           buildHistoryChange("billingStatus", "Billing Status", originalStop.billingStatus || "—", payload.billingStatus),
         ],
         metadata: {
@@ -9310,6 +9288,15 @@ const JobDetailView = () => {
         setJob((prev) => ({
           ...prev,
           ...j,
+          repairRequestPhotos: j.repairRequestPhotos,
+          sourceRepairRequestId: j.sourceRepairRequestId,
+          repairRequestId: j.repairRequestId,
+          repairRequestSourcePath: j.repairRequestSourcePath,
+          jobEstimatePricing: j.jobEstimatePricing,
+          quickBooksEstimateUrl: j.quickBooksEstimateUrl || "",
+          emailQuickBooksEstimateNumber: j.emailQuickBooksEstimateNumber || "",
+          emailQuickBooksApproval: j.emailQuickBooksApproval || null,
+          emailQuickBooksPlanEstimates: j.emailQuickBooksPlanEstimates || {},
           dateCreated,
           serviceStopIds,
           issuePriorityLevel: loadedIssuePriority,
@@ -9620,6 +9607,8 @@ const JobDetailView = () => {
         payrollReconcileStatus: savedJob.payrollReconcileStatus,
         payrollReconcileConflictIds: savedJob.payrollReconcileConflictIds || [],
         billingStatus: savedJob.billingStatus ?? current.billingStatus,
+        jobEstimatePricing: savedJob.jobEstimatePricing ?? current.jobEstimatePricing,
+        quickBooksEstimateUrl: savedJob.quickBooksEstimateUrl || "",
         operationStatus: savedJob.operationStatus ?? current.operationStatus,
         emailQuickBooksEstimateNumber: savedJob.emailQuickBooksEstimateNumber || "",
         emailQuickBooksApproval: savedJob.emailQuickBooksApproval || null,
@@ -15151,6 +15140,14 @@ const JobDetailView = () => {
   };
 
   const handleSendEstimate = async () => {
+    if (externalJobBilling) {
+      handleJobTabChange("Billing", "#quickbooks-estimate-link");
+      return;
+    }
+    if (usesManagedPricing) {
+      handleJobTabChange("Billing");
+      return;
+    }
     if (!canSendJobEstimate) {
       toast.error("Your role cannot send job estimates.");
       return;
@@ -15376,6 +15373,10 @@ const JobDetailView = () => {
   };
 
   const handleMarkEstimateAccepted = async () => {
+    if (usesManagedPricing) {
+      handleJobTabChange("Billing");
+      return;
+    }
     if (!canUpdateCurrentJob && !can("400")) {
       requirePermission(UPDATE_JOBS_PERMISSION_ID, "accept job estimates");
       return;
@@ -16066,6 +16067,14 @@ const JobDetailView = () => {
   };
 
   const openInvoiceEmail = async () => {
+    if (externalJobBilling) {
+      handleJobTabChange("Billing", "#quickbooks-estimate-link");
+      return;
+    }
+    if (usesManagedPricing) {
+      handleJobTabChange("Billing");
+      return;
+    }
     if (loadingInvoiceEmailOptions || sendingInvoiceEmail || markingJobInvoiced) return;
     setLoadingInvoiceEmailOptions(true);
     try {
@@ -16133,6 +16142,14 @@ const JobDetailView = () => {
   };
 
   const handleMarkAsInvoiced = async (action = "mark") => {
+    if (externalJobBilling) {
+      handleJobTabChange("Billing", "#quickbooks-estimate-link");
+      return;
+    }
+    if (usesManagedPricing) {
+      handleJobTabChange("Billing");
+      return;
+    }
     const invoiceAction = action === "convert" ? "convert" : "mark";
     const invoiceActionTitle = invoiceAction === "convert"
       ? "Job converted to invoice"
@@ -16517,6 +16534,7 @@ const JobDetailView = () => {
     updateForm,
     saving = false,
     isEdit = false,
+    scheduleLocked = false,
     onPlannedStopChange,
     onTaskToggle,
   }) => {
@@ -16604,7 +16622,7 @@ const JobDetailView = () => {
           value={selectedTechnicianOption}
           onChange={(option) => updateForm("techId", option ? getCompanyUserId(option) : "")}
           isClearable
-          isDisabled={saving}
+          isDisabled={saving || scheduleLocked}
           placeholder="Select a technician..."
           noOptionsMessage={() => "No technicians found"}
           getOptionValue={(option) => getCompanyUserId(option)}
@@ -16657,7 +16675,7 @@ const JobDetailView = () => {
           type="date"
           value={form.serviceDate}
           onChange={(event) => updateForm("serviceDate", event.target.value)}
-          disabled={saving}
+          disabled={saving || scheduleLocked}
           style={{ height: schedulePickerHeight }}
           className="mt-1 block w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         />
@@ -16680,7 +16698,7 @@ const JobDetailView = () => {
     );
 
     const additionalFields = <>
-        <label className="block text-sm font-semibold text-slate-700">
+        {!isEdit && <label className="block text-sm font-semibold text-slate-700">
           Operation Status
           <select
             value={form.operationStatus}
@@ -16694,7 +16712,7 @@ const JobDetailView = () => {
               </option>
             ))}
           </select>
-        </label>
+        </label>}
 
         <label className="block text-sm font-semibold text-slate-700">
           Billing Status
@@ -17066,6 +17084,11 @@ const JobDetailView = () => {
                     tone: "blue",
                     onClick: () => openEditActualServiceStopModal(stop),
                   },
+                  ...(hasServiceStopStarted(stop) && can("244") ? [{
+                    label: "Manage Started Visit",
+                    icon: ArrowPathIcon,
+                    onClick: () => openServiceStopDetail(stop.id, true),
+                  }] : []),
                 ]}
               />
             </div>
@@ -17333,6 +17356,33 @@ const JobDetailView = () => {
   const canApplyRecordedQuickBooksApproval = ["", "draft", "estimate", "estimate sent", "estimate pending"].includes(normalizeJobStatus(job.billingStatus)) &&
     !job.salesInvoiceId && !job.invoiceDate && !["canceled", "cancelled"].includes(normalizeJobStatus(job.operationStatus));
 
+  const renderEmailQuickBooksEstimates = () => (
+    <section key={`email-estimates/${recentlySelectedCompany}/${jobId}`} aria-labelledby="email-quickbooks-estimates"
+      className={usesManagedPricing ? "space-y-3 rounded-xl border border-slate-200 bg-white p-5" : "mt-5 space-y-3"}>
+      <h4 id="email-quickbooks-estimates" className="text-sm font-bold text-slate-900">Email QuickBooks Estimates</h4>
+      <p className="text-sm text-slate-600">Save the QuickBooks estimate number so the connected inbox can match approval emails to this job.</p>
+      {plansLoading ? <SectionSkeleton title="Loading job plans" rows={2} /> : (
+        <>
+          {(usesManagedPricing || !jobPlans.length || job.emailQuickBooksEstimateNumber) && (
+            <EmailQuickBooksEstimate companyId={recentlySelectedCompany} jobId={jobId}
+              label="Job-wide estimate number" number={job.emailQuickBooksEstimateNumber}
+              approval={job.emailQuickBooksApproval} canApplyApproval={canApplyRecordedQuickBooksApproval} />
+          )}
+          {jobPlans.map((plan) => {
+            const planId = plan._documentId;
+            const estimate = job.emailQuickBooksPlanEstimates?.[planId];
+            return <EmailQuickBooksEstimate key={planId} companyId={recentlySelectedCompany} jobId={jobId}
+              planId={planId} label={`Estimate number for ${getJobPlanDisplayName(plan)}`}
+              number={estimate?.number} approval={estimate?.approval} canApplyApproval={canApplyRecordedQuickBooksApproval} />;
+          })}
+          {jobPlans.length > 0 && job.emailQuickBooksEstimateNumber && (
+            <p className="text-sm text-slate-600">To move the job-wide estimate to a plan, save its number on that plan.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+
   const renderPlanOptionCard = (solution) => {
     const isActive = solution.id === activePlan?.id;
     const isAccepted = solution.id === acceptedPlan?.id || solution.isAccepted;
@@ -17501,6 +17551,7 @@ const JobDetailView = () => {
       helper: "Estimate, invoice, and payment lifecycle",
       count: billingPlanEstimateRows.length ? String(billingPlanEstimateRows.length) : "",
     },
+    Photos: { label: "Photos & Videos", helper: "Job photos and videos", count: "" },
   };
   const siteAddress = [serviceLocation.streetAddress, serviceLocation.city, serviceLocation.state, serviceLocation.zip]
     .filter(Boolean)
@@ -17715,7 +17766,12 @@ const JobDetailView = () => {
   });
   const canUpdateJobs = canUpdateCurrentJob;
   const headerActionItems = [
-    {
+    ...(usesManagedPricing ? [{
+      label: "Review Job Pricing",
+      icon: CurrencyDollarIcon,
+      onClick: () => handleJobTabChange("Billing"),
+    }] : [
+    ...(!externalJobBilling ? [{
       label: salesWorkflowEnabled
         ? (sendingEstimateEmail ? "Sending Estimate..." : "Email Estimate")
         : "Send Estimate",
@@ -17723,13 +17779,14 @@ const JobDetailView = () => {
       tone: "amber",
       onClick: handleSendEstimate,
       disabled: sendingEstimateEmail || !canSendJobEstimate,
-    },
+    }] : []),
     {
       label: "Mark Accepted",
       icon: CheckCircleIcon,
       tone: "emerald",
       onClick: handleMarkEstimateAccepted,
     },
+    ]),
     {
       label: markingJobFinished ? "Marking Finished..." : "Mark As Finished",
       icon: CheckCircleIcon,
@@ -17737,7 +17794,7 @@ const JobDetailView = () => {
       onClick: openJobFinishConfirm,
       disabled: markingJobFinished || loadingJobFinish || Object.values(sectionLoading).some(Boolean),
     },
-    ...(salesWorkflowEnabled
+    ...(!usesManagedPricing && !externalJobBilling && salesWorkflowEnabled
       ? [{
         label: sendingInvoiceEmail ? "Sending Invoice..." : loadingInvoiceEmailOptions ? "Loading Invoice..." : "Email Invoice",
         icon: DocumentTextIcon,
@@ -17746,14 +17803,14 @@ const JobDetailView = () => {
         disabled: loadingInvoiceEmailOptions || sendingInvoiceEmail || markingJobInvoiced,
       }]
       : []),
-    {
+    ...(!usesManagedPricing && !externalJobBilling ? [{
       id: "mark-as-invoiced",
       label: jobInvoiceActionInProgress === "mark" ? "Marking Invoiced..." : "Mark As Invoiced",
       icon: CurrencyDollarIcon,
       onClick: () => handleMarkAsInvoiced("mark"),
       disabled: markingJobInvoiced || sendingInvoiceEmail,
-    },
-    ...(jobIsFinished
+    }] : []),
+    ...(!usesManagedPricing && !externalJobBilling && jobIsFinished
       ? [{
         id: "convert-to-invoice",
         label: jobInvoiceActionInProgress === "convert" ? "Converting..." : "Convert to Invoice",
@@ -19496,7 +19553,7 @@ const JobDetailView = () => {
                       options={billingStatusOptions}
                       onChange={(opt) => handleQuickJobSelectChange("billingStatus", opt)}
                       isSearchable
-                      isDisabled={Boolean(quickSavingJobField) || !canUpdateCurrentJob}
+                      isDisabled={usesManagedPricing || Boolean(quickSavingJobField) || !canUpdateCurrentJob}
                       placeholder={quickSavingJobField === "billingStatus" ? "Saving..." : "Billing status"}
                       theme={selectTheme}
                       styles={selectStyles}
@@ -19878,12 +19935,12 @@ const JobDetailView = () => {
                 </DetailDisclosure>
 
                 <div className="space-y-4">
-                  {jobPlans.length > 0 && (canBuildJobEstimatePlan || canManageEmailQuickBooksEstimates) && (
+                  {jobPlans.length > 0 && (canBuildJobEstimatePlan || canManageEmailQuickBooksEstimates || usesManagedPricing || externalJobBilling) && (
                     <div className="flex flex-wrap justify-end gap-2">
-                      {canManageEmailQuickBooksEstimates && (
-                        <button type="button" onClick={() => handleJobTabChange("Billing", "#email-quickbooks-estimates")}
+                      {(canManageEmailQuickBooksEstimates || usesManagedPricing || externalJobBilling) && (
+                        <button type="button" onClick={() => handleJobTabChange("Billing", canManageEmailQuickBooksEstimates ? "#email-quickbooks-estimates" : "#quickbooks-estimate-link")}
                           className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50">
-                          Email QuickBooks Estimates
+                          {canManageEmailQuickBooksEstimates ? "Email QuickBooks Estimates" : "QuickBooks estimate link"}
                         </button>
                       )}
                       {canBuildJobEstimatePlan && (
@@ -20128,6 +20185,11 @@ const JobDetailView = () => {
 	                        </div>
 
 	                        <div className="space-y-2 bg-white p-4">
+	                          {recentlySelectedCompany && job.id === jobId && can("60") && replacementPartEquipmentIds.length > 0 && (
+	                            <JobReplacementParts key={`${recentlySelectedCompany}/${jobId}/${replacementPartEquipmentKey}`}
+	                              companyId={recentlySelectedCompany} equipmentKey={replacementPartEquipmentKey}
+	                              canLink={can("64")} canOpenCatalog={can("850")} />
+	                          )}
 	                          {!shoppingList.length ? (
 	                            <div className="rounded-md border border-dashed border-slate-300 p-4 text-center">
 	                              <p className="text-sm font-medium text-slate-700">No planned products yet.</p>
@@ -21239,7 +21301,7 @@ const JobDetailView = () => {
                             )}
                           </div>
                         )}
-                        {jobIsFinished && !jobBillingIsInvoiced() && (
+                        {jobIsFinished && !externalJobBilling && !jobBillingIsInvoiced() && (
                           <button
                             type="button"
                             onClick={() => handleMarkAsInvoiced("convert")}
@@ -21592,8 +21654,31 @@ const JobDetailView = () => {
               </DetailDisclosure>
             )}
 
-            {activeTab === "Billing" && (
+            {activeTab === "Photos" && recentlySelectedCompany && jobId && !isInitialShellLoading && (
+              <JobPhotos key={`${recentlySelectedCompany}/${jobId}`} companyId={recentlySelectedCompany} jobId={jobId}
+                repairRequestId={job.repairRequestId || job.sourceRepairRequestId} requestSource={job.repairRequestSourcePath}
+                storedRequestPhotos={job.repairRequestPhotos} canUpload={can("20") || job.createdByUserId === getUserId()} />
+            )}
+            {activeTab === "Billing" && recentlySelectedCompany && jobId && !isInitialShellLoading && (
+              <JobQuickBooksEstimateLink key={`quickbooks/${recentlySelectedCompany}/${jobId}`} companyId={recentlySelectedCompany} jobId={jobId}
+                value={job.quickBooksEstimateUrl} canEdit={canUpdateCurrentJob} externalBilling={externalJobBilling}
+                onSaved={(url) => setJob((current) => current.id === jobId ? { ...current, quickBooksEstimateUrl: url } : current)} />
+            )}
+            {activeTab === "Billing" && usesManagedPricing && canManageEmailQuickBooksEstimates && renderEmailQuickBooksEstimates()}
+            {activeTab === "Billing" && usesManagedPricing && (
+              <JobEstimatePricing key={`pricing/${recentlySelectedCompany}/${jobId}`} companyId={recentlySelectedCompany} jobId={jobId}
+                job={job} customerId={getCustomerDetailId()} externalBilling={externalJobBilling}
+                estimatePath={authCtx?.isFeatureEnabled?.("feature_flag_007") ? "/company/estimates" : "/company/sales/agreements"} />
+            )}
+            {activeTab === "Billing" && !usesManagedPricing && (
               <div className="space-y-6">
+                {canEnableManagedPricing && (showManagedPricingSetup ? (
+                  <JobEstimatePricing key={`${recentlySelectedCompany}/${jobId}`} companyId={recentlySelectedCompany} jobId={jobId} job={job} externalBilling={externalJobBilling}
+                    onConfigured={(pricing) => setJob((current) => ({ ...current, jobEstimatePricing: pricing }))} />
+                ) : (
+                  <button type="button" className="rounded-md border px-3 py-2 text-sm font-semibold"
+                    onClick={() => setShowManagedPricingSetup(true)}>Set up fixed or updating pricing</button>
+                ))}
                 {firebaseEnvironment === "development" && recentlySelectedCompany && jobId &&
                   authCtx?.isFeatureEnabled?.("feature_flag_020") === true &&
                   can(MANAGE_CUSTOMER_BILLING_PERMISSION_ID) && can(UPDATE_JOBS_PERMISSION_ID) && (
@@ -21635,13 +21720,13 @@ const JobDetailView = () => {
 	                          Job Plan
 	                        </button>
 
-	                        <button
+	                        {!externalJobBilling && <button
 	                          onClick={handleSendEstimate}
 	                          disabled={sendingEstimateEmail || !canSendJobEstimate || !billingPlanEstimateRows.length || (!salesWorkflowEnabled && !selectedContract)}
 	                          className="px-4 py-2 text-sm font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl hover:bg-amber-100 transition disabled:opacity-50"
 	                        >
 	                          {salesWorkflowEnabled ? (sendingEstimateEmail ? "Sending..." : "Email Estimate") : "Send Estimate"}
-	                        </button>
+	                        </button>}
 	                        <button
 	                          type="button"
 	                          onClick={downloadJobEstimate}
@@ -21658,7 +21743,7 @@ const JobDetailView = () => {
 	                        >
                           Mark Accepted
                         </button>
-                        {salesWorkflowEnabled && (
+                        {salesWorkflowEnabled && !externalJobBilling && (
                           <button
                             onClick={openInvoiceEmail}
                             disabled={loadingInvoiceEmailOptions || sendingInvoiceEmail || markingJobInvoiced}
@@ -21667,7 +21752,7 @@ const JobDetailView = () => {
                             {sendingInvoiceEmail ? "Sending..." : loadingInvoiceEmailOptions ? "Loading..." : "Email Invoice"}
                           </button>
                         )}
-                        <button
+                        {!externalJobBilling && <button
                           onClick={() => handleMarkAsInvoiced(jobIsFinished ? "convert" : "mark")}
                           disabled={markingJobInvoiced || sendingInvoiceEmail}
                           className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition disabled:opacity-50"
@@ -21675,7 +21760,7 @@ const JobDetailView = () => {
                           {markingJobInvoiced
                             ? (jobInvoiceActionInProgress === "convert" ? "Converting..." : "Marking...")
                             : convertInvoiceActionLabel}
-                        </button>
+                        </button>}
                       </div>
 
 
@@ -21986,14 +22071,14 @@ const JobDetailView = () => {
                               <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
                               Download
                             </button>
-                            <button
+                            {!externalJobBilling && <button
                               type="button"
                               onClick={handleSendEstimate}
                               disabled={sendingEstimateEmail || !canSendJobEstimate || !billingPlanEstimateRows.length}
                               className="px-4 py-2 text-sm font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl hover:bg-amber-100 transition disabled:opacity-50"
                             >
                               {sendingEstimateEmail ? "Sending..." : "Email Estimate"}
-                            </button>
+                            </button>}
                             <button
                               type="button"
                               onClick={handleMarkEstimateAccepted}
@@ -22019,37 +22104,7 @@ const JobDetailView = () => {
                           </div>
                         )}
 
-                        {canManageEmailQuickBooksEstimates && (
-                          <section key={`${recentlySelectedCompany}/${jobId}`} aria-labelledby="email-quickbooks-estimates" className="mt-5 space-y-3">
-                            <h5 id="email-quickbooks-estimates" className="text-sm font-bold text-slate-900">Email QuickBooks Estimates</h5>
-                            {plansLoading ? (
-                              <SectionSkeleton title="Loading job plans" rows={2} />
-                            ) : (
-                              <>
-                                {jobPlans.map((plan) => {
-                                  const planId = plan._documentId;
-                                  const estimate = job.emailQuickBooksPlanEstimates?.[planId];
-                                  return (
-                                    <EmailQuickBooksEstimate key={planId} companyId={recentlySelectedCompany} jobId={jobId}
-                                      planId={planId} label={`Estimate number for ${getJobPlanDisplayName(plan)}`}
-                                      number={estimate?.number} approval={estimate?.approval}
-                                      canApplyApproval={canApplyRecordedQuickBooksApproval} />
-                                  );
-                                })}
-                                {(!jobPlans.length || job.emailQuickBooksEstimateNumber) && (
-                                  <>
-                                    <EmailQuickBooksEstimate companyId={recentlySelectedCompany} jobId={jobId}
-                                      label="Job-wide estimate number" number={job.emailQuickBooksEstimateNumber}
-                                      approval={job.emailQuickBooksApproval} canApplyApproval={canApplyRecordedQuickBooksApproval} />
-                                    {jobPlans.length > 0 && (
-                                      <p className="text-sm text-slate-600">To move the job-wide estimate to a plan, save its number on that plan.</p>
-                                    )}
-                                  </>
-                                )}
-                              </>
-                            )}
-                          </section>
-                        )}
+                        {canManageEmailQuickBooksEstimates && renderEmailQuickBooksEstimates()}
 
                         <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_180px]">
                           <label className="block text-sm font-semibold text-slate-700">
@@ -22932,6 +22987,7 @@ const JobDetailView = () => {
                   updateForm: updateActualServiceStopEditForm,
                   saving: savingActualServiceStopEdit,
                   isEdit: true,
+                  scheduleLocked: hasServiceStopStarted((serviceStops || []).find(stop => stop.id === editingActualServiceStopId)),
                 })}
               </div>
 

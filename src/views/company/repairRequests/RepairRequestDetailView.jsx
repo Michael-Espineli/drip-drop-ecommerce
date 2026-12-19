@@ -2,7 +2,7 @@ import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
 import React, { useEffect, useState, useContext, useMemo } from 'react';
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
-import { arrayUnion, collection, doc, getDoc, getDocs, onSnapshot, orderBy, query, updateDoc, deleteDoc, where, serverTimestamp, setDoc } from 'firebase/firestore';
+import { arrayUnion, collection, doc, getDoc, getDocs, onSnapshot, orderBy, query, updateDoc, deleteDoc, where, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import { XMarkIcon } from '@heroicons/react/24/outline';
 import { v4 as uuidv4 } from 'uuid';
 import { db, storage } from '../../../utils/config';
@@ -24,6 +24,7 @@ import { displayRecordReference, linkedReferenceText } from '../../../utils/disp
 import {
   buildCompanyRepairRequestPhotoPath,
   getRepairRequestPhotoUrl,
+  repairRequestPhotoSnapshot,
   uploadRepairRequestPhoto,
 } from '../../../utils/repairRequestPhotos';
 import { createCustomerNote } from '../../../utils/customerNotes';
@@ -819,16 +820,15 @@ const RepairRequestDetailView = () => {
       const requestRef = getRequestRef();
       const jobRef = doc(db, "companies", recentlySelectedCompany, "workOrders", selectedJobId);
 
-      await Promise.all([
-        updateDoc(requestRef, {
-          jobIds: arrayUnion(selectedJobId),
-          status: REPAIR_REQUEST_STATUS.CONVERTED_TO_JOB,
-        }),
-        updateDoc(jobRef, {
-          repairRequestId: repairRequest.id,
-          repairRequestSourcePath: sourcePath,
-        }),
-      ]);
+      const photos = repairRequestPhotoSnapshot(repairRequest.photoUrls);
+      const batch = writeBatch(db);
+      batch.update(requestRef, { jobIds: arrayUnion(selectedJobId), status: REPAIR_REQUEST_STATUS.CONVERTED_TO_JOB });
+      batch.update(jobRef, {
+        repairRequestId: repairRequest.id,
+        repairRequestSourcePath: sourcePath,
+        ...(photos.length ? { repairRequestPhotos: arrayUnion(...photos) } : {}),
+      });
+      await batch.commit();
 
       setRepairRequest((prev) => ({
         ...prev,

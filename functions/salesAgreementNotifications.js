@@ -63,85 +63,6 @@ function createSalesAgreementNotifications(db) {
     );
   };
 
-  const workflowAlertDisplayName = (user = {}, fallback = 'Company user') => {
-    const fullName = [
-      user.firstName,
-      user.lastName,
-    ].map((value) => salesWorkflowFirstText(value)).filter(Boolean).join(' ');
-
-    return salesWorkflowFirstText(
-      user.userName,
-      user.displayName,
-      user.name,
-      fullName,
-      user.email,
-      fallback
-    );
-  };
-
-  const workflowAlertUserId = (user = {}, fallback = '') => (
-    salesWorkflowFirstText(user.userId, user.uid, user.authUserId, user.id, fallback)
-  );
-
-  const workflowAlertCompanyUserIsActive = (user = {}) => {
-    return user.active !== false && user.isActive !== false &&
-      ![user.status, user.userStatus, user.companyUserStatus].some(value =>
-        ['inactive', 'revoked', 'past', 'deleted', 'disabled'].includes(normalizeSalesWorkflowText(value)));
-  };
-
-  const workflowAlertCompanyUserReceivesOperations = (user = {}) => {
-    const searchable = [
-      user.roleName,
-      user.role,
-      user.position,
-      user.workerType,
-      user.department,
-    ].map(value => salesWorkflowFirstText(value)).join(' ').toLowerCase();
-
-    return ['owner', 'admin', 'manager', 'office', 'dispatcher', 'sales'].some((term) => searchable.includes(term));
-  };
-
-  const getWorkflowAlertPersonalRecipients = async (companyId) => {
-    if (!companyId) return [];
-
-    const [snapshot, companySnapshot] = await Promise.all([
-      db.collection('companies').doc(companyId).collection('companyUsers').get(),
-      db.collection('companies').doc(companyId).get(),
-    ]);
-    const activeUsers = snapshot.docs
-      .map((companyUserDoc) => ({
-        companyUserDocId: companyUserDoc.id,
-        data: {
-          id: companyUserDoc.id,
-          ...(companyUserDoc.data() || {}),
-        },
-      }))
-      .filter(({ data }) => workflowAlertCompanyUserIsActive(data));
-    const preferredUsers = activeUsers.filter(({ data }) => workflowAlertCompanyUserReceivesOperations(data));
-    const selectedUsers = preferredUsers.length ? preferredUsers : activeUsers;
-    const seenUserIds = new Set();
-
-    const recipients = selectedUsers.reduce((recipients, { companyUserDocId, data }) => {
-      const userId = workflowAlertUserId(data, companyUserDocId);
-      if (!userId || seenUserIds.has(userId)) return recipients;
-
-      seenUserIds.add(userId);
-      recipients.push({
-        userId,
-        companyUserDocId,
-        name: workflowAlertDisplayName(data, userId),
-      });
-
-      return recipients;
-    }, []);
-    const ownerId = salesWorkflowFirstText(companySnapshot.data()?.ownerId);
-    const ownerMembership = snapshot.docs.find(doc => workflowAlertUserId(doc.data(), doc.id) === ownerId);
-    if (ownerId && !seenUserIds.has(ownerId) && (!ownerMembership || workflowAlertCompanyUserIsActive(ownerMembership.data()))) {
-      recipients.push({ userId: ownerId, companyUserDocId: ownerMembership?.id || '', name: 'Company owner' });
-    }
-    return recipients;
-  };
-
   const createAlertIfMissing = (ref, data) => db.runTransaction(async transaction => {
     const existing = await transaction.get(ref);
     if (!existing.exists) transaction.set(ref, data);
@@ -150,31 +71,8 @@ function createSalesAgreementNotifications(db) {
   const writeCompanyWorkflowAlert = async ({ companyId, alertId, payload }) => {
     if (!companyId || !alertId || !payload) return [];
 
-    const recipients = await getWorkflowAlertPersonalRecipients(companyId);
-    const records = [{ ref: db.collection('companies').doc(companyId).collection('alerts').doc(alertId), data: payload }];
-    recipients.forEach(recipient => {
-      const personalAlertId = `${alertId}_${recipient.userId}`;
-      records.push({
-        ref: db.collection('users').doc(recipient.userId).collection('alerts').doc(personalAlertId),
-        data: {
-          ...payload,
-          id: personalAlertId,
-          targetScope: 'specific',
-          recipientUserId: recipient.userId,
-          assignedToUserId: recipient.userId,
-          assignedToCompanyUserDocId: recipient.companyUserDocId,
-          assignedToName: recipient.name,
-          notificationGroupId: alertId,
-        },
-      });
-    });
-
-    // Replayed events must never reset a notification the recipient already read.
-    // Separate transactions keep the fan-out bounded for larger companies.
-    for (const { ref, data } of records) {
-      await createAlertIfMissing(ref, data);
-    }
-    return recipients.map((recipient) => recipient.userId);
+    const ref = db.collection('companies').doc(companyId).collection('alerts').doc(alertId);
+    await createAlertIfMissing(ref, payload);
   };
 
   const createCompanySalesAgreementAcceptedAlert = async ({ agreementId, agreement }) => {

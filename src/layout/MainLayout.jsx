@@ -1,6 +1,6 @@
 import '../components/workspace/Workspace.css';
 import React, { Suspense, useEffect, useState, useContext } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
+import { matchPath, Outlet, useLocation } from 'react-router-dom';
 import Header from './Header';
 import Sidebar from './Sidebar';
 import ClientSidebar from './ClientSidebar';
@@ -17,8 +17,18 @@ const MainLayout = () => {
     const [isCompanySidebarCollapsed, setIsCompanySidebarCollapsed] = useState(() => (
         window.localStorage.getItem('companySidebarCollapsed') === 'true'
     ));
-    const { accountType, recentlySelectedCompany } = useContext(Context);
+    const { accountType, recentlySelectedCompany, user } = useContext(Context);
     const location = useLocation();
+    const isPurchaseReconciliation = Boolean(matchPath('/company/shopping-purchase-reconciliation', location.pathname));
+    const workspaceScope = accountType === 'Company' && recentlySelectedCompany && user?.uid
+        ? JSON.stringify([user.uid, recentlySelectedCompany]) : '';
+    const [loadedWorkspaceScope, setLoadedWorkspaceScope] = useState('');
+    const loadCompanyOverview = !isPurchaseReconciliation ||
+        Boolean(workspaceScope && workspaceScope === loadedWorkspaceScope);
+
+    useEffect(() => {
+        setLoadedWorkspaceScope((scope) => !isPurchaseReconciliation || scope === workspaceScope ? workspaceScope : '');
+    }, [isPurchaseReconciliation, workspaceScope]);
 
     // Selecting the current page also creates a new location key.
     useEffect(() => {
@@ -43,6 +53,7 @@ const MainLayout = () => {
                     showSidebar={showSidebar}
                     setShowSidebar={setShowSidebar}
                     isCollapsed={isCompanySidebarCollapsed}
+                    loadCompanyOverview={loadCompanyOverview}
                     setIsCollapsed={setIsCompanySidebarCollapsed}
                 />
             );
@@ -80,6 +91,7 @@ const MainLayout = () => {
                 showSidebar={showSidebar}
                 setShowSidebar={setShowSidebar}
                 isCompanySidebarCollapsed={isCompanySidebarCollapsed}
+                loadCompanyOverview={loadCompanyOverview}
             />
             {renderSidebar()}
             {
@@ -114,7 +126,11 @@ const MainLayout = () => {
             }
         </div>
     );
-    return accountType === 'Company' ? <PurchaseActionCountsProvider>{workspace}</PurchaseActionCountsProvider> : workspace;
+    return accountType === 'Company' ? (
+        <PurchaseActionCountsProvider loadCompanyOverview={loadCompanyOverview}>
+            {workspace}
+        </PurchaseActionCountsProvider>
+    ) : workspace;
 };
 
 export default MainLayout;

@@ -68,6 +68,7 @@
 .workspace-screen [role="dialog"] { background: var(--color-surface); color: var(--color-text); }
 .workspace-status { display: inline-flex; align-items: center; border: 1px solid; border-radius: 999px; padding: .2rem .6rem; font-size: .75rem; font-weight: 600; line-height: 1.4; }
 .workspace-status-blue { background: var(--workspace-blue-bg); border-color: var(--workspace-blue-border); color: var(--workspace-blue-text); }
+.workspace-status-cyan { background: var(--workspace-cyan-bg); border-color: var(--workspace-cyan-border); color: var(--workspace-cyan-text); }
 .workspace-status-emerald { background: var(--workspace-emerald-bg); border-color: var(--workspace-emerald-border); color: var(--workspace-emerald-text); }
 .workspace-status-amber { background: var(--workspace-amber-bg); border-color: var(--workspace-amber-border); color: var(--workspace-amber-text); }
 .workspace-status-rose { background: var(--workspace-rose-bg); border-color: var(--workspace-rose-border); color: var(--workspace-rose-text); }

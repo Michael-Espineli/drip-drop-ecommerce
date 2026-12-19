@@ -56,7 +56,7 @@ function createJobBilling(db,now=()=>new Date()){
         if(!reviewed.accepted)fail('failed-precondition','The customer must accept the estimate before invoicing.');
         if(reviewed.overCap)fail('failed-precondition','The customer must approve a higher not-to-exceed amount before invoicing.');
         if(reviewed.unconfirmed)fail('failed-precondition','Confirm billable minutes for every completed visit.');
-        if(!reviewed.reviewHash||reviewed.reviewHash!==data.pricingReviewHash)fail('failed-precondition','Review the current job price in iOS before issuing the invoice.');
+        if(!reviewed.reviewHash||reviewed.reviewHash!==data.pricingReviewHash)fail('failed-precondition','Review the current job price before issuing the invoice.');
       }
       const savedSource=agreement?.data()||contract?.data()||job;
       const acceptedPlan=(savedSource.planOptions||savedSource.solutionOptions||[]).find(plan=>(plan.planId||plan.id||plan.solutionId)===(savedSource.acceptedPlanId||savedSource.acceptedSolutionId));

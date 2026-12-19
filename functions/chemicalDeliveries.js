@@ -363,7 +363,7 @@ function createChemicalDeliveries(db, now = Date.now) {
       if (changed && costStatus !== 'approved') {
         const title = 'Chemical delivery cost changed';
         const message = `Review vendor costs for delivery ${drop.reference} at ${order.siteName}.`;
-        tx.set(alertRef, { companyId, source: 'chemicalDelivery', sourceId: dropId, title, name: title, message, description: message,
+        tx.set(alertRef, { companyId, customerId: order.customerId || '', source: 'chemicalDelivery', sourceId: dropId, title, name: title, message, description: message,
           read: false, status: 'unread', managementOnly: true, route: '/company/chemical-deliveries', createdAt: timestamp }, { merge: true });
       } else if (action === 'reviewCost') {
         tx.set(alertRef, { status: 'archived', read: true }, { merge: true });

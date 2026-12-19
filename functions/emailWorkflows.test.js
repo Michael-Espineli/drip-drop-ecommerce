@@ -556,8 +556,8 @@ test('matches multiple emailed estimate numbers to individual job plans and keep
 
   try {
     const batch = db.batch();
-    batch.set(company, { ownerId: 'owner' });
-    batch.set(order, { billingStatus: 'Estimate Sent', operationStatus: 'Estimate Pending', activePlanId: pump.id });
+    batch.set(company, { ownerId: 'owner', customerBillingEnabled: false });
+    batch.set(order, { billingStatus: 'Estimate Sent', operationStatus: 'Estimate Pending', activePlanId: pump.id, jobEstimatePricing: { mode: 'fixed' } });
     batch.set(company.collection('serviceStops').doc('estimate-visit'), {
       jobId: order.id, serviceStopTypeUseCaseRawValue: 'jobEstimate', operationStatus: 'Not Finished', serviceDate: new Date(),
     });
@@ -591,6 +591,7 @@ test('matches multiple emailed estimate numbers to individual job plans and keep
       ['billingStatus', 'Accepted'], ['operationStatus', 'Unscheduled'],
     ]);
     assert.equal((await order.get()).data().operationStatus, 'Unscheduled');
+    assert.equal((await order.collection('customerPricing').doc('current').get()).exists, false);
     assert.equal((await readSource(firstPlan)).subject, approval('1772').subject);
 
     assert.deepEqual(await save(secondPlan, '1773'), { number: '1773', approval: null });
@@ -826,6 +827,9 @@ test('signed forwarding updates jobs and reconciles receipts behind independent 
     const original = purchases.find(purchase => purchase.itemId === 'bleach');
     const findOriginal = await workflows.receipt(call({ action: 'returnCandidates', id: credit.id, vendorId: 'alpha', sku: 'BLEACH' }));
     assert.deepEqual(findOriginal.candidates.map(({ id, quantity }) => [id, quantity]), [[original.id, 16]]);
+    const invoiceOptions = await workflows.receipt(call({ action: 'returnCandidates', id: credit.id,
+      vendorId: 'alpha', sku: 'BLEACH', invoicePrefix: 'inv44306' }));
+    assert.deepEqual(invoiceOptions.candidates.map(({ invoice }) => invoice), ['INV4430699']);
     const creditDraft = await workflows.receipt(call({ action: 'detail', id: credit.id }));
     const returnSave = call({ action: 'save', id: credit.id, vendorId: 'alpha', techId: 'gabe', draft: {
       ...creditDraft, subtotal: '-9.92', tax: '-0.84', total: '-10.76', lines: [{
@@ -857,6 +861,30 @@ test('signed forwarding updates jobs and reconciles receipts behind independent 
     assert.deepEqual([protectedPurchase.quantity, protectedPurchase.vendorReturnedQuantity, protectedPurchase.salesInvoiceId], [14, 3, 'existing-customer-invoice']);
     const mixedReceipt = (await company.collection('receipts').doc(savedMixed.receiptId).get()).data();
     assert.equal(mixedReceipt.purchasedItemIds.length, 2);
+
+    const ignoredReturnInvoice = invoice('INV4430778');
+    ignoredReturnInvoice.html = ignoredReturnInvoice.html.replace('<td>Yes</td></tr></table>',
+      '<td>Yes</td></tr><tr><td>2</td><td>BLEACH</td><td>Bleach returned</td><td>-1</td><td>gal</td>'
+      + '<td></td><td>$4.96</td><td>-$4.96</td><td>Yes</td></tr></table>');
+    assert.equal(await deliver(workflows, receipts, ignoredReturnInvoice, 'ignore-return-line'), 204);
+    const queued = (await workflows.receipt(call({ action: 'list' }))).drafts.find(row => row.number === 'INV4430778');
+    const draftWithIgnoredReturn = await workflows.receipt(call({ action: 'detail', id: queued.id }));
+    assert.equal(draftWithIgnoredReturn.creditReview, true);
+    assert.equal(draftWithIgnoredReturn.lines.length, 2);
+    const saveWithIgnored = call({ action: 'save', id: queued.id, vendorId: 'alpha', techId: 'gabe', draft: {
+      ...draftWithIgnoredReturn, lines: [{ ...draftWithIgnoredReturn.lines[0], sourceLineIndex: 0 }],
+      ignoredLines: [{ sourceLineIndex: 1 }],
+    } });
+    await assert.rejects(() => workflows.receipt(call({
+      ...saveWithIgnored.data, draft: { ...saveWithIgnored.data.draft, ignoredLines: [{ sourceLineIndex: 0 }] },
+    })), { code: 'invalid-argument' });
+    const savedIgnored = await workflows.receipt(saveWithIgnored);
+    const receiptWithIgnored = (await company.collection('receipts').doc(savedIgnored.receiptId).get()).data();
+    assert.equal(receiptWithIgnored.purchasedItemIds.length, 1);
+    assert.deepEqual(receiptWithIgnored.ignoredEmailReceiptLines, [{
+      sourceLineIndex: 1, sku: 'BLEACH', name: 'Bleach returned', quantity: '-1', amountCents: -496,
+    }]);
+    assert.equal((await itemRef.get()).data().vendorReturnedQuantity, 3);
 
     const manualCompanyId = 'com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e';
     const manualCompany = db.collection('companies').doc(manualCompanyId);

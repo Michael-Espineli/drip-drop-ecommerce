@@ -1,6 +1,7 @@
 const admin = require("firebase-admin");
 
 const REAL_EMAILS_FEATURE_FLAG_ID = "feature_flag_012";
+const VARIABLE_AUTOPAY_EMAIL_FLAG_ID = "variableAutopayNotices";
 const EMAIL_TEST_RECIPIENT = process.env.SEND_GRID_TEST_RECIPIENT || "mespineli@dripdrop-poolapp.com";
 const DEFAULT_FROM_EMAIL = "info@dripdrop-poolapp.com";
 
@@ -78,8 +79,8 @@ const resolveCompanyEmailDeliveryRecipient = (intendedTo) => {
   };
 };
 
-const resolveEmailDeliveryRecipient = async (intendedTo) => {
-  const realEmailsEnabled = process.env.FORCE_TEST_EMAIL_DELIVERY !== 'true' && await isFeatureFlagEnabled(REAL_EMAILS_FEATURE_FLAG_ID);
+const resolveEmailDeliveryRecipient = async (intendedTo, flagId = REAL_EMAILS_FEATURE_FLAG_ID) => {
+  const realEmailsEnabled = process.env.FORCE_TEST_EMAIL_DELIVERY !== 'true' && await isFeatureFlagEnabled(flagId);
   const normalizedIntendedTo = String(intendedTo || "").trim();
 
   return {
@@ -87,7 +88,7 @@ const resolveEmailDeliveryRecipient = async (intendedTo) => {
     intendedTo: normalizedIntendedTo,
     actualTo: realEmailsEnabled && normalizedIntendedTo ? normalizedIntendedTo : EMAIL_TEST_RECIPIENT,
     testMode: !realEmailsEnabled || !normalizedIntendedTo,
-    realEmailsFeatureFlagId: REAL_EMAILS_FEATURE_FLAG_ID,
+    realEmailsFeatureFlagId: flagId,
   };
 };
 
@@ -100,6 +101,7 @@ const addDeliveryModeTemplateData = (templateData, emailDelivery) => ({
 
 module.exports = {
   REAL_EMAILS_FEATURE_FLAG_ID,
+  VARIABLE_AUTOPAY_EMAIL_FLAG_ID,
   EMAIL_TEST_RECIPIENT,
   mailbox,
   getVerifiedCompanyReplyTo,

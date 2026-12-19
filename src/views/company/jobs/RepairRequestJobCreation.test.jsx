@@ -62,7 +62,8 @@ const openJob = async (request, startingTemplate) => {
 };
 
 test.each([undefined, template])('request priority carries into the job and starter plan with template %s', async (startingTemplate) => {
-  const priority = await openJob({ id: 'request-1', customerId: 'customer-1', locationId: 'location-1', description: 'Pump leaking', issuePriorityLevel: 1 }, startingTemplate);
+  const photo = { id: 'photo-1', imageURL: 'https://example.test/pump.jpg', description: 'Pump seal' };
+  const priority = await openJob({ id: 'request-1', customerId: 'customer-1', locationId: 'location-1', description: 'Pump leaking', issuePriorityLevel: 1, photoUrls: [photo] }, startingTemplate);
   if (startingTemplate) {
     await waitFor(() => expect(getDocs).toHaveBeenCalledWith('companies/company-1/jobTemplates/template-1/laborLineItems'));
     await act(async () => {});
@@ -76,6 +77,7 @@ test.each([undefined, template])('request priority carries into the job and star
   const job = [...writes.entries()].find(([key]) => /\/workOrders\/[^/]+$/.test(key))[1];
   const plan = [...writes.entries()].find(([key]) => /\/plans\/[^/]+$/.test(key))[1];
   expect(job).toEqual(expect.objectContaining({ issuePriorityLevel: 1, issuePriorityLabel: 'Critical', priorityLevel: 1, repairRequestId: 'request-1' }));
+  expect(job.repairRequestPhotos).toEqual([photo]);
   expect(plan).toEqual(expect.objectContaining({ issuePriorityLevel: 1, issuePriorityLabel: 'Critical' }));
   expect(appAlert).not.toHaveBeenCalled();
 });

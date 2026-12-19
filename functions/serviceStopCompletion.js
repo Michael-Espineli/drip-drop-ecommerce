@@ -312,7 +312,7 @@ exports.processServiceStopCompletionWork = onDocumentWritten(
       await assertServiceOnboardingReady({ get: ref => ref.get() }, db, companyId, serviceStop);
 
       const fromPayroll = work.source === PAYROLL_COMPLETION_SOURCE;
-      const shouldSendServiceReport = !fromPayroll && work.sendServiceReport !== false;
+      const shouldSendServiceReport = !fromPayroll && !serviceStop.reopenedVisit && work.sendServiceReport !== false;
       const steps = [
         runCompletionStep("activeRoute", () => syncActiveRouteCounters({ companyId, serviceStopId })),
         runCompletionStep("payroll", async () => {

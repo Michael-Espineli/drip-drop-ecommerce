@@ -105,30 +105,74 @@ test("edit uses the standard pickers and keeps saved custom values available", a
     "companies/company/settings/genericItems/genericItems/product",
     expect.objectContaining({ category: "Parts", subCategory: "Seal Kits", UOM: "Box" })
   );
+  const [, patch] = update.mock.calls[0];
+  expect(patch).not.toHaveProperty("uomAmount");
+  expect(patch).not.toHaveProperty("amount");
 });
 
-test("edit places Active above Availability and saves each setting independently", async () => {
+test("edit loads, saves, and clears product amounts independently of the UOM", async () => {
+  catalogProducts = [{ ...product, UOM: "Gallon", uomAmount: "2.5", amount: 6 }];
+  const update = jest.fn();
+  const batch = { update, set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) };
+  writeBatch.mockReturnValueOnce(batch).mockReturnValueOnce(batch);
+
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const uomAmount = screen.getByRole("spinbutton", { name: "UOM Amount" });
+  const amount = screen.getByRole("spinbutton", { name: "Amount" });
+  expect(uomAmount).toHaveValue(2.5);
+  expect(amount).toHaveValue(6);
+  fireEvent.change(uomAmount, { target: { value: "1.25" } });
+  fireEvent.change(amount, { target: { value: "0" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save Product" }));
+
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Edit Product" })).not.toBeInTheDocument());
+  expect(update).toHaveBeenLastCalledWith(
+    "companies/company/settings/genericItems/genericItems/product",
+    expect.objectContaining({ UOM: "Gallon", uomAmount: 1.25, amount: 0 })
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.getByRole("spinbutton", { name: "UOM Amount" })).toHaveValue(1.25);
+  expect(screen.getByRole("spinbutton", { name: "Amount" })).toHaveValue(0);
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Amount" }), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save Product" }));
+
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Edit Product" })).not.toBeInTheDocument());
+  const [, patch] = update.mock.calls[1];
+  expect(patch.amount).toBeNull();
+  expect(patch).not.toHaveProperty("uomAmount");
+});
+
+test("edit places Active beside Billable above the ordered availability rows", async () => {
   const update = jest.fn();
   writeBatch.mockReturnValueOnce({ update, set: jest.fn(), commit: jest.fn().mockResolvedValue(undefined) });
 
   open();
   fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-  const active = screen.getByRole("checkbox", { name: "Active", exact: true });
+  const status = screen.getByRole("group", { name: "Product status" });
+  const billable = within(status).getByRole("checkbox", { name: "Billable" });
+  const active = within(status).getByRole("checkbox", { name: "Active" });
   const availability = screen.getByRole("group", { name: "Availability" });
-  expect(availability).not.toContainElement(active);
-  expect(active.compareDocumentPosition(availability) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByRole("group").slice(-2)).toEqual([status, availability]);
+  expect(within(availability).getAllByRole("checkbox").map((checkbox) => checkbox.getAttribute("aria-label"))).toEqual([
+    "Jobs", "Part Approval Sales", "Part Purchase", "Available for Delivery",
+  ]);
 
   const jobs = within(availability).getByRole("checkbox", { name: "Jobs", exact: true });
   const purchasing = within(availability).getByRole("checkbox", { name: "Part Purchase" });
+  const delivery = within(availability).getByRole("checkbox", { name: "Available for Delivery" });
   fireEvent.click(active);
   expect(jobs).toBeChecked();
+  expect(billable).toBeChecked();
   fireEvent.click(purchasing);
+  fireEvent.click(delivery);
   fireEvent.click(screen.getByRole("button", { name: "Save Product" }));
 
   await waitFor(() => expect(screen.queryByRole("button", { name: "Save Product" })).not.toBeInTheDocument());
   expect(update).toHaveBeenCalledWith(
     "companies/company/settings/genericItems/genericItems/product",
-    expect.objectContaining({ active: false, availableForJobs: true, availableForPartPurchase: false })
+    expect.objectContaining({ active: false, billable: true, availableForJobs: true, availableForPartPurchase: false, availableForDelivery: false })
   );
 });
 

@@ -87,7 +87,9 @@ async function actualPricing(db, tx, company, jobId, snapshot) {
     const quantity = Number(item.installedQuantity ?? item.quantity ?? 0);
     if (!Number.isFinite(quantity) || quantity <= 0) continue;
     const price = approved.get(doc.id) || quoted.get(doc.id);
-    if (item.materialUsageOnly || !price || !Number.isSafeInteger(price.unitAmountCents) || quantity > price.quantity) {
+    const unitsDiffer = item.actualUsageUnit && item.actualUsagePlannedUnit && item.actualUsageUnit !== item.actualUsagePlannedUnit;
+    if (item.materialUsageOnly || item.actualUsageReviewRequired || unitsDiffer ||
+        !price || !Number.isSafeInteger(price.unitAmountCents) || quantity > price.quantity) {
       unpricedParts++;
       continue;
     }
@@ -114,6 +116,15 @@ async function readPricingSummary(db, tx, company, jobRef, job, state) {
   const pendingDoc = state.pending ? await tx.get(db.collection('salesAgreements').doc(state.pending.agreementId)) : null;
   const pendingStatus = key(pendingDoc?.data()?.status);
   const terms = state.accepted || state.pending;
+  let originalEstimate = terms?.original;
+  if (!originalEstimate) {
+    try {
+      originalEstimate = originalPricing(job);
+    } catch (error) {
+      // An incomplete draft can still be opened and corrected from Billing.
+      if (!['invalid-argument', 'failed-precondition'].includes(error.code)) throw error;
+    }
+  }
   const input = job.jobEstimatePricing;
   const mode = terms?.mode || input?.mode || 'fixed';
   const invoice = job.salesInvoiceId ? await tx.get(db.collection('salesInvoices').doc(job.salesInvoiceId)) : null;
@@ -121,9 +132,11 @@ async function readPricingSummary(db, tx, company, jobRef, job, state) {
     mode, capCents: terms?.capCents ?? input?.capCents ?? null,
     hourlyRateCents: terms?.hourlyRateCents ?? input?.hourlyRateCents ?? null,
     accepted: Boolean(state.accepted),
+    originalAgreementId: job.salesEstimateAgreementId || job.salesAgreementId || (!state.accepted ? state.pending?.agreementId : '') || '',
     pendingAgreementId: state.pending?.agreementId || '', pendingStatus,
     pendingCapCents: state.pending?.capCents ?? null,
-    originalTotalCents: terms?.original.totalAmountCents ?? Number(job.estimateTotalCents ?? job.rate ?? 0),
+    originalTotalCents: originalEstimate?.totalAmountCents ?? Number(job.estimateTotalCents ?? job.rate ?? 0),
+    ...(originalEstimate ? { originalEstimate } : {}),
     invoiceId: invoice?.exists ? invoice.id : '',
   };
   if (invoice?.exists) {

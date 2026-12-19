@@ -1,12 +1,20 @@
 import { useEffect, useState } from "react";
+import AsyncSelect from "react-select/async";
 import { emailReceiptInput, emailReceiptRequest } from "./emailReceiptApi";
 import { userFacingErrorMessage } from "../../../utils/permissionErrors";
+import { workspaceSelectStyles } from "../../../components/workspace/workspaceStyles";
+
+const invoiceSelectStyles = workspaceSelectStyles({ menuPortal: base => ({ ...base, zIndex: 60 }) });
+const invoiceOptions = candidates => [...new Map(candidates.filter(item => item.invoice)
+  .map(item => [item.invoice, { value: item.invoice, label: item.invoice }])).values()];
 
 export default function AlphaReturnPurchasePicker({ companyId, sourceId, vendorId, line, number, disabled, onChange }) {
   const [invoice, setInvoice] = useState("");
   const [candidates, setCandidates] = useState([]);
+  const [suggestedInvoices, setSuggestedInvoices] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [invoiceError, setInvoiceError] = useState("");
   const [selected, setSelected] = useState(null);
 
   useEffect(() => {
@@ -14,16 +22,18 @@ export default function AlphaReturnPurchasePicker({ companyId, sourceId, vendorI
     setCandidates([]);
     setError("");
     const sku = line.sku.trim();
-    const invoiceNumber = invoice.trim();
-    if (!vendorId || (!sku && !invoiceNumber) || disabled) {
+    if (!vendorId || (!sku && !invoice) || disabled) {
       setBusy(false);
       return undefined;
     }
     setBusy(true);
     const timer = setTimeout(async () => {
       try {
-        const result = await emailReceiptRequest(companyId, "returnCandidates", { id: sourceId, vendorId, sku, invoice: invoiceNumber });
-        if (current) setCandidates(result.candidates);
+        const result = await emailReceiptRequest(companyId, "returnCandidates", { id: sourceId, vendorId, sku, invoice });
+        if (current) {
+          setCandidates(result.candidates);
+          if (!invoice) setSuggestedInvoices(invoiceOptions(result.candidates));
+        }
       } catch (problem) {
         if (current) setError(userFacingErrorMessage(problem, "Could not find original purchases."));
       } finally {
@@ -33,14 +43,39 @@ export default function AlphaReturnPurchasePicker({ companyId, sourceId, vendorI
     return () => { current = false; clearTimeout(timer); };
   }, [companyId, sourceId, vendorId, line.sku, invoice, disabled]);
 
-  const choices = selected && line.returnPurchaseId === selected.id && !candidates.some(item => item.id === selected.id)
-    ? [selected, ...candidates] : candidates;
+  async function findInvoices(text) {
+    setInvoiceError("");
+    const prefix = text.trim();
+    if (prefix.length < 2) return suggestedInvoices.filter(option => option.label.toLowerCase().includes(prefix.toLowerCase()));
+    try {
+      const result = await emailReceiptRequest(companyId, "returnCandidates", {
+        id: sourceId, vendorId, sku: line.sku, invoicePrefix: prefix,
+      });
+      return invoiceOptions(result.candidates);
+    } catch (problem) {
+      setInvoiceError(userFacingErrorMessage(problem, "Could not find original invoices. Try searching again."));
+      return [];
+    }
+  }
+
+  const matchingPurchases = candidates.filter(item => !invoice || item.invoice === invoice);
+  const choices = selected && line.returnPurchaseId === selected.id && !matchingPurchases.some(item => item.id === selected.id)
+    ? [selected, ...matchingPurchases] : matchingPurchases;
   return <div className="space-y-1 text-xs">
     <label className="block">
       Original invoice
-      <input className={emailReceiptInput} value={invoice} disabled={disabled}
-        aria-label={`Search original invoice for line ${number}`} placeholder="Invoice number"
-        onChange={event => setInvoice(event.target.value)} />
+      <AsyncSelect key={line.sku} aria-label={`Original invoice for line ${number}`}
+        value={invoice ? { value: invoice, label: invoice } : null}
+        defaultOptions={suggestedInvoices} loadOptions={findInvoices} isDisabled={disabled || !vendorId} isClearable
+        styles={invoiceSelectStyles} menuPortalTarget={typeof document === "undefined" ? undefined : document.body} menuPosition="fixed"
+        placeholder="Select or search invoices" noOptionsMessage={({ inputValue }) =>
+          inputValue.trim().length >= 2 ? "No matching invoices" : "Type an invoice number to search"
+        }
+        onChange={option => {
+          setInvoice(option?.value || "");
+          setSelected(null);
+          onChange({ returnPurchaseId: "" });
+        }} />
     </label>
     <label className="block">
       Original purchased item
@@ -60,8 +95,9 @@ export default function AlphaReturnPurchasePicker({ companyId, sourceId, vendorI
       {selected.quantity} available{selected.committed ? " · Existing job and invoice quantities are preserved." : ""}
     </p>}
     {error && <p role="alert" className="text-red-700">{error}</p>}
+    {invoiceError && <p role="alert" className="text-red-700">{invoiceError}</p>}
     {!error && !busy && !choices.length && !disabled && <p className="text-slate-600">
-      {line.sku || invoice ? "No available purchases found. Check the SKU or original invoice number." : "Enter a SKU or original invoice number."}
+      {line.sku || invoice ? "No available purchases found. Check the SKU or select another invoice." : "Enter a SKU or choose an original invoice."}
     </p>}
   </div>;
 }

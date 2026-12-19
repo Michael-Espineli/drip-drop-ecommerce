@@ -89,6 +89,7 @@ import {
 } from "react-icons/io5";
 
 const SERVICE_STOP_BACKFILL_COMPANY_ID = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
+const SERVICE_STOP_BACKFILL_EMAIL = "michaelespineli@murdockpoolservice.com";
 const BASE_TECHNICIAN_RATE_ID = "base_technician_default";
 const BASE_TECHNICIAN_RATE_PLAN_ID = "base_technician_rate_template";
 const LINE_ITEMS_PAGE_SIZE = 100;
@@ -180,18 +181,36 @@ const StatCard = ({ title, value, subtitle }) => (
   </div>
 );
 
+const payrollStatusTones = new Map([
+  ["draft", "blue"],
+  ["pending", "blue"],
+  ["calculated", "blue"],
+  ["ready", "blue"],
+  ["needsReview", "amber"],
+  ["readyForReview", "amber"],
+  ["approved", "cyan"],
+  ["paid", "emerald"],
+  ["adjusted", "violet"],
+  ["exported", "violet"],
+  ["voided", "rose"],
+]);
+
 const StatusPill = ({ status }) => (
+  <span className={`workspace-status workspace-status-${payrollStatusTones.get(status) ?? "slate"}`}>
+    {statusLabel(status)}
+  </span>
+);
+
+const RateStatusPill = ({ status }) => (
   <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
     {statusLabel(status)}
   </span>
 );
 
-const DetailField = ({ label, value, accent }) => (
+const DetailField = ({ label, children }) => (
   <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
     <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
-    <p className={`mt-1 break-words text-sm font-semibold ${accent ? "text-blue-700" : "text-slate-900"}`}>
-      {value === null || value === undefined || value === "" ? "-" : String(value)}
-    </p>
+    <p className="mt-1 break-words text-sm font-semibold text-slate-900">{children}</p>
   </div>
 );
 
@@ -384,6 +403,7 @@ const lineItemStatusFilterOptions = [
   { value: "active", label: "Active" },
   { value: "all", label: "All Statuses" },
   { value: "needsApproval", label: "Needs Approval" },
+  { value: "calculated", label: "Calculated" },
   { value: "needsReview", label: "Needs Review" },
   { value: "approved", label: "Approved" },
   { value: "paid", label: "Paid" },
@@ -946,7 +966,7 @@ const PayrollLineDetailDialog = ({
           <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain bg-slate-50 p-4 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin] sm:px-6">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0">
-                {needsReview ? <span className="workspace-status workspace-status-amber">Needs Review</span> : <StatusPill status={status} />}
+                <StatusPill status={status} />
                 <p className="mt-2 break-words font-bold text-slate-900">{technician}</p>
                 {item.completedDate && <p className="mt-0.5 text-sm text-slate-600">{readableDateTime(item.completedDate)}</p>}
               </div>
@@ -1699,7 +1719,7 @@ const Payroll = ({ mode = "payroll" }) => {
       subtotalCents: detail.type === "candidate" ? source?.subtotalCents : source?.subtotalCents,
       adjustmentCents: detail.type === "candidate" ? 0 : source?.adjustmentCents,
       totalCents: detail.type === "candidate" ? source?.subtotalCents : source?.totalCents,
-      status: statusLabel(detail.type === "candidate" ? "ready" : normalizedStatementStatus(source)),
+      status: detail.type === "candidate" ? "ready" : normalizedStatementStatus(source),
     };
   };
 
@@ -2634,6 +2654,7 @@ const Payroll = ({ mode = "payroll" }) => {
   };
 
   const showServiceStopBackfillPanel = recentlySelectedCompany === SERVICE_STOP_BACKFILL_COMPANY_ID &&
+    user?.emailVerified === true && user.email?.toLowerCase() === SERVICE_STOP_BACKFILL_EMAIL &&
     (isSetupMode || activeTab === "lineItems");
 
   const serviceStopTypeForStop = (stop = {}) => {
@@ -3687,7 +3708,7 @@ const Payroll = ({ mode = "payroll" }) => {
 
     return (
       <Dialog open onClose={closeStatementDetail} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-        <DialogPanel className="max-h-[90vh] w-full max-w-7xl overflow-y-auto rounded-xl bg-white shadow-xl">
+        <DialogPanel className="company-theme max-h-[90vh] w-full max-w-7xl overflow-y-auto rounded-xl bg-white shadow-xl">
           <div className="sticky top-0 z-10 flex flex-col gap-4 border-b border-slate-200 bg-white p-5 lg:flex-row lg:items-start lg:justify-between">
             <div>
               <p className="text-xs font-bold uppercase tracking-wide text-blue-700">
@@ -3745,8 +3766,8 @@ const Payroll = ({ mode = "payroll" }) => {
 
           <div className="p-5">
             <div className="grid gap-3 sm:grid-cols-2">
-              <DetailField label="Status" value={summary.status} accent />
-              <DetailField label="Line Items" value={lineItemCountLabel} />
+              <DetailField label="Status"><StatusPill status={summary.status} /></DetailField>
+              <DetailField label="Line Items">{lineItemCountLabel}</DetailField>
             </div>
 
             {!isCandidate && !detail.loadingLineItems && <StatementNotes
@@ -4698,7 +4719,7 @@ const Payroll = ({ mode = "payroll" }) => {
                               <p className="text-base font-bold text-slate-900">{moneyFromCents(dollarsToCents(draft.amount))}</p>
                               <p className="text-[11px] font-semibold text-slate-600">{statusLabel(draft.rateType)}</p>
                               <p className="text-[11px] text-slate-500">{statusLabel(draft.payBasis)}</p>
-                              <StatusPill status="active" />
+                              <RateStatusPill status="active" />
                             </div>
                           ) : (
                             <span className="text-xs text-slate-600">No active rate</span>
@@ -4831,7 +4852,7 @@ const Payroll = ({ mode = "payroll" }) => {
                           <td className="px-3 py-2 text-slate-600">{statusLabel(rate.payBasis)}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-slate-700">{rate.rateType === "percentage" ? `${Number(rate.amountCents) / 100}%` : moneyFromCents(rate.amountCents)} <span className="block text-xs text-slate-600">{statusLabel(rate.rateType)}</span></td>
                           <td className="whitespace-nowrap px-3 py-2 text-slate-700">{rateDateKey(rateDateFormatter, dateFromValue(rate.effectiveStartDate)) || "—"}</td>
-                          <td className="px-3 py-2"><StatusPill status={rate.currentStatus} /></td>
+                          <td className="px-3 py-2"><RateStatusPill status={rate.currentStatus} /></td>
                           <td className="px-3 py-2">{canEdit && <button type="button" onClick={() => editTechnicianRate(rate)} disabled={savingAdvancedRate} aria-label={`Edit ${workerName(rate.technicianId)} ${payTypeName} rate`} className={payrollDetailButton()}>Edit</button>}</td>
                         </tr>
                       );
@@ -4968,6 +4989,7 @@ const Payroll = ({ mode = "payroll" }) => {
           <PayrollStopCompletion
             key={recentlySelectedCompany}
             companyId={recentlySelectedCompany}
+            authorizedEmail={SERVICE_STOP_BACKFILL_EMAIL}
             startDate={startDate}
             endDate={endDate}
             onStartDateChange={value => { resetLineItemPaging(); setStartDate(value); }}

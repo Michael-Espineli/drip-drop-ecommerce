@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { onSnapshot } from 'firebase/firestore';
+import { getDocs, onSnapshot } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { Context } from '../../../context/AuthContext';
 import SalesAgreementDetail from './SalesAgreementDetail';
@@ -11,6 +11,7 @@ jest.mock('../../../utils/config', () => ({ db: {}, functions: {} }));
 jest.mock('firebase/firestore', () => ({
   collection: (_, ...parts) => parts.join('/'),
   doc: (_, ...parts) => parts.join('/'),
+  getDocs: jest.fn(),
   onSnapshot: jest.fn(),
   query: (ref) => ref,
   where: jest.fn(),
@@ -39,8 +40,8 @@ function CurrentSearch() {
   return <output data-testid="search">{search}</output>;
 }
 
-function openAgreement({ search = '', manageEmail = true, detailMode = 'agreement' } = {}) {
-  const permissions = [detailMode === 'estimate' ? '620' : '430', '438', ...(manageEmail ? ['830', '834'] : [])];
+function openAgreement({ search = '', manageEmail = true, detailMode = 'agreement', routing = false } = {}) {
+  const permissions = [detailMode === 'estimate' ? '620' : '430', '438', ...(manageEmail ? ['830', '834'] : []), ...(routing ? ['434', '242', '234'] : [])];
   render(
     <MemoryRouter initialEntries={[`/company/sales/agreements/agreement${search}`]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Context.Provider value={{
@@ -82,6 +83,29 @@ test('replaces send controls and blocks a direct email review when company email
   await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent('?filter=keep'));
 });
 
+test('operations setup saves the predicted day and technician on a draft agreement', async () => {
+  const worker = { id: 'membership', data: () => ({ userId: 'tech', userName: 'Pool Tech' }) };
+  const draft = { ...agreement, serviceCadence: 'weekly', serviceLocationIds: ['location'] };
+  getDocs.mockResolvedValue({ docs: [worker] });
+  onSnapshot.mockImplementation((path, callback) => {
+    callback(path === 'salesAgreements/agreement'
+      ? { id: 'agreement', exists: () => true, data: () => draft }
+      : { docs: [] });
+    return () => {};
+  });
+  const save = jest.fn().mockResolvedValue({ data: {} });
+  httpsCallable.mockImplementation((_, name) => name === 'savePredictedRouteAssignment' ? save : getEmailStatus);
+  getEmailStatus.mockResolvedValue({ data: { enabled: true } });
+  openAgreement({ routing: true });
+
+  await screen.findByRole('option', { name: 'Pool Tech' });
+  fireEvent.change(screen.getByLabelText('Predicted day'), { target: { value: 'Thursday' } });
+  fireEvent.change(screen.getByLabelText('Predicted technician'), { target: { value: 'tech' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save predicted route' }));
+  expect(await screen.findByText('Predicted route saved.')).toBeInTheDocument();
+  expect(save).toHaveBeenCalledWith({ agreementId: 'agreement', companyId: 'company', assignment: { day: 'Thursday', technicianId: 'tech' } });
+});
+
 test('points senders without settings access to an administrator', async () => {
   getEmailStatus.mockResolvedValue({ data: { enabled: false } });
   openAgreement({ manageEmail: false });
@@ -115,6 +139,20 @@ test('recovers from a failed status check without starting email review', async 
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   expect(await screen.findByRole('button', { name: 'Send Email' })).toBeEnabled();
   expect(screen.queryByRole('heading', { name: recipientHeading })).not.toBeInTheDocument();
+});
+
+test('a saved managed estimate routes billing actions back to its job', async () => {
+  const estimate = { ...agreement, managedJobEstimate: true, jobId: 'pool-job', sourceType: 'oneOffJob' };
+  onSnapshot.mockImplementation((path, callback) => {
+    callback(path === 'salesAgreements/agreement'
+      ? { id: 'agreement', exists: () => true, data: () => estimate }
+      : { docs: [] });
+    return () => {};
+  });
+  openAgreement({ detailMode: 'estimate' });
+  expect(await screen.findByRole('link', { name: 'Open Job Billing' })).toHaveAttribute('href', '/company/jobs/detail/pool-job/billing');
+  expect(screen.queryByRole('button', { name: 'Mark Accepted' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Send Email' })).not.toBeInTheDocument();
 });
 
 test('leaves estimates on their existing email review flow', async () => {

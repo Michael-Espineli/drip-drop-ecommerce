@@ -39,6 +39,56 @@ function createTechnicianPaysheet(db, now = () => new Date()) {
     if (snapshot.size > limit) fail('resource-exhausted', 'This paysheet is too large to verify completely. Choose a shorter period or contact management.');
     return rows(snapshot);
   }
+  const ownStops = async (company, uid, start, end) => {
+    const queries = ['techId', 'technicianId'].flatMap(identity =>
+      ['serviceDate', 'completedAt', 'finishedAt', 'endTime'].map(field =>
+        limited(company.collection('serviceStops').where(identity, '==', uid).where(field, '>=', start).where(field, '<', end))));
+    return unique((await Promise.all(queries)).flat()).filter(stop =>
+      (stop.techId || stop.technicianId) === uid && done(stop) && inPeriod(completion(stop), start, end));
+  };
+  const ownRoutes = (company, uid, start, end) => limited(company.collection('activeRoutes')
+    .where('techId', '==', uid).where('date', '>=', start).where('date', '<', end));
+
+  async function workHistory(company, uid, start, end, zone) {
+    const [stops, routes] = await Promise.all([ownStops(company, uid, start, end), ownRoutes(company, uid, start, end)]);
+    const routesById = new Map(routes.map(route => [route.id, route]));
+    const linkedIds = [...new Set(stops.map(stop => stop.activeRouteId).filter(id => id && !routesById.has(id)))];
+    await Promise.all(linkedIds.map(async id => {
+      const snapshot = await company.collection('activeRoutes').doc(documentId(id)).get();
+      if (snapshot.exists && snapshot.data().techId === uid) routesById.set(id, { ...snapshot.data(), id });
+    }));
+    const byStop = new Map();
+    for (const route of routesById.values()) {
+      routeStopIds(route).forEach(id => {
+        if (!byStop.has(id)) byStop.set(id, route);
+      });
+    }
+    const days = new Map();
+    const groupFor = (dayKey, route) => {
+      if (!days.has(dayKey)) days.set(dayKey, new Map());
+      const groups = days.get(dayKey), id = route?.id ?? null;
+      if (!groups.has(id)) {
+        const miles = Number(route?.distanceMiles ?? route?.distance);
+        groups.set(id, { routeId: id, name: route ? route.name || 'Route' : 'Outside a route',
+          status: route?.status || null, distanceMiles: Number.isFinite(miles) ? miles : null, stops: [] });
+      }
+      return groups.get(id);
+    };
+    for (const stop of stops.sort((a, b) => completion(a) - completion(b))) {
+      const route = routesById.get(stop.activeRouteId) || byStop.get(stop.id);
+      groupFor(dateKey(completion(stop), zone), route).stops.push({
+        id: stop.id, name: stop.customerName || stop.type || 'Service stop', type: stop.type || '',
+      });
+    }
+    for (const route of routes) {
+      const finished = completion(route) || date(route.date);
+      if (done(route) && inPeriod(finished, start, end)) groupFor(dateKey(finished, zone), route);
+    }
+    return [...days].sort(([a], [b]) => b.localeCompare(a)).map(([id, groups]) => ({
+      id, routes: [...groups.values()].sort((a, b) => Number(!a.routeId) - Number(!b.routeId) || a.name.localeCompare(b.name)),
+    }));
+  }
+
   return async request => {
     const uid = request.auth?.uid;
     if (!uid) fail('unauthenticated', 'Sign in to view your paysheet.');
@@ -52,7 +102,12 @@ function createTechnicianPaysheet(db, now = () => new Date()) {
     let start = calendarDate(startKey, zone, 0), end = calendarDate(addCalendarDays(endKey, 1), zone, 0);
     const dayCount = (Date.parse(endKey + 'T00:00:00Z') - Date.parse(startKey + 'T00:00:00Z')) / 86400000 + 1;
     if (start >= end || dayCount > 93 || endKey > dateKey(now(), zone)) fail('invalid-argument', 'Choose a past or current period of at most 93 days.');
-    const c = db.collection('companies').doc(companyId), pay = c.collection('technicianPayLineItems');
+    const c = db.collection('companies').doc(companyId);
+    if (input.mode === 'workHistory') {
+      return { mode: 'workHistory', companyName: actor.company.name || '', technicianName: actor.name, startDateKey: startKey, endDateKey: endKey,
+        days: await workHistory(c, uid, start, end, zone) };
+    }
+    const pay = c.collection('technicianPayLineItems');
     const own = query => query.where('technicianId', '==', uid);
     const allStatements = await limited(own(c.collection('technicianPayStatements')), 2000);
     const paidStatements = allStatements.filter(value => value.status !== 'voided' && (value.status === 'paid' || value.paidAt));
@@ -65,11 +120,12 @@ function createTechnicianPaysheet(db, now = () => new Date()) {
       const statement = statementFor(line), needsReview = !isPaid(line) && review(line);
       return { id: line.id, technicianId: uid, title: (line.payrollSource === 'payCorrection' ? 'Pay correction · ' : '') + title(line), customerName: line.customerName || line.displaySubtitle || '',
         serviceLocationAddress: line.serviceLocationAddress || '', completedDate: millis(line.completedDate),
+        statementLineDateKey: line.statementLineDateKey || null,
         totalAmountCents: cents(line.totalAmountCents), rateDescription: rateLabel(line), needsReview, isPaid: isPaid(line),
         statusLabel: isPaid(line) ? 'Recorded paid' : needsReview ? 'Pay needs review' : line.calculationStatus === 'approved' ? 'Approved · unpaid' : 'Unpaid',
         paidAt: millis(line.paidAt || statement?.paidAt), paymentReference: line.paymentReference || statement?.paymentReference || statement?.externalReferenceId || '',
         payTypeId: line.payTypeId || line.workTypeId || '', payTypeName: line.payTypeName || line.workTypeName || '', rateType: line.rateType || 'manual', payBasis: line.payBasis || (line.source === 'serviceStopTask' ? 'serviceStopTask' : 'serviceStop'),
-        source: line.source || '', serviceStopId: line.serviceStopId || '', serviceStopTaskId: line.serviceStopTaskId || '',
+        source: line.source || '', serviceStopTypeName: line.serviceStopTypeName || '', serviceStopId: line.serviceStopId || '', serviceStopTaskId: line.serviceStopTaskId || '',
         jobId: line.jobId || '', jobTaskId: line.jobTaskId || '', activeRouteId: line.activeRouteId || '', calculationStatus: line.calculationStatus };
     };
     const statementDTO = value => ({ id: value.id, reference: value.statementReference || `Paysheet #${value.statementNumber || value.id}`,
@@ -133,15 +189,11 @@ function createTechnicianPaysheet(db, now = () => new Date()) {
     const stopMap = new Map(), routes = new Map(), taskMap = new Map();
     const ownSource = value => (value.techId || value.technicianId) === uid;
     if (!selectedStatement) {
-      const stopQueries = [];
-      for (const identity of ['techId', 'technicianId']) for (const field of ['serviceDate', 'completedAt', 'finishedAt', 'endTime']) {
-        stopQueries.push(limited(c.collection('serviceStops').where(identity, '==', uid).where(field, '>=', start).where(field, '<', end)));
-      }
       const [stopResults, routeResults, taskResults] = await Promise.all([
-        Promise.all(stopQueries), limited(c.collection('activeRoutes').where('techId', '==', uid).where('date', '>=', start).where('date', '<', end)),
+        ownStops(c, uid, start, end), ownRoutes(c, uid, start, end),
         Promise.all(['completedAt', 'finishedAt', 'endTime', 'serviceDate'].map(field => limited(db.collectionGroup('tasks').where('workerId', '==', uid).where(field, '>=', start).where(field, '<', end))))
       ]);
-      unique(stopResults.flat()).filter(value => ownSource(value) && done(value) && inPeriod(completion(value), start, end)).forEach(value => stopMap.set(value.id, value));
+      stopResults.forEach(value => stopMap.set(value.id, value));
       routeResults.forEach(value => routes.set(value.id, value));
       unique(taskResults.flat()).filter(value => value.path.startsWith(c.path + '/') && done(value) && inPeriod(completion(value), start, end)).forEach(value => taskMap.set(value.path, value));
     }

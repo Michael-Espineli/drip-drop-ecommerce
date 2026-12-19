@@ -55,9 +55,12 @@ function createJobCloseout(db,now=()=>new Date()) {
        productsToInstall.some(item=>!purchaseRecorded(item) || item.returned || item.planWorkspaceOnly || item.shoppingListActive===false)) {
     throw new HttpsError('failed-precondition','Only purchased materials on this job can be confirmed installed.');
    }
+   if (productsToInstall.some(item=>item.actualUsageReviewRequired)) {
+    throw new HttpsError('failed-precondition','Review the actual quantity against its customer approval before completing this part.');
+   }
    const installations = new Map(productsToInstall.map(item=>[item.id,{
     status:'Installed',fulfillmentStatus:'installed',needsAction:false,installedAt:at,
-    installedByUserId:a.uid,installedByUserName:a.name,installedQuantity:Math.max(0,Number(item.quantity ?? item.quantityString) || 1),
+    installedByUserId:a.uid,installedByUserName:a.name,installedQuantity:Number(item.installedQuantity) > 0 ? Number(item.installedQuantity) : Math.max(0,Number(item.quantity ?? item.quantityString) || 1),
     updatedAt:at,
    }]));
    const completedProducts=products.map(item=>({...item,...installations.get(item.id)}));
@@ -108,8 +111,10 @@ function createJobCloseout(db,now=()=>new Date()) {
    selectedStops.forEach((stop,index)=>{
     const stopRef=c.collection('serviceStops').doc(stop.id);
     const start=stop.startTime?.toDate?.() || (stop.startTime?new Date(stop.startTime):null);
-    const duration=start && Number.isFinite(start.getTime())?Math.max(0,Math.round((at-start)/60000)):Math.max(0,Number(stop.duration) || 0);
-    t.set(stopRef,{operationStatus:'Finished',endTime:stop.endTime || at,finishedAt:stop.finishedAt || at,completedAt:stop.completedAt || at,completedByUserId:a.uid,manuallyFinished:true,manualFinishSource:'admin_web',duration,updatedAt:at},{merge:true});
+    const end = stop.reopenedVisit?.endTime || stop.endTime || at;
+    const duration = stop.reopenedVisit || stop.endTime ? Number(stop.reopenedVisit?.duration ?? stop.duration) || 0 :
+      start && Number.isFinite(start.getTime()) ? Math.max(0, Math.round((at - start) / 60000)) : 0;
+    t.set(stopRef,{operationStatus:'Finished',endTime:end,finishedAt:end,completedAt:end,completedByUserId:a.uid,manuallyFinished:true,manualFinishSource:'admin_web',duration,updatedAt:at},{merge:true});
     stopTasks[index].filter(task=>!done(task)).forEach(task=>t.set(stopRef.collection('tasks').doc(task.id),{status:'Finished',workerId:task.workerId || stop.techId || '',workerName:task.workerName || stop.tech || '',completedAt:task.completedAt || at,completedByUserId:a.uid,updatedAt:at},{merge:true}));
    });
    if(d.finishJob!==false) future.forEach(v=>t.set(c.collection('serviceStops').doc(v.id),{operationStatus:'Skipped',skipReason:'Job completed; remaining appointment cancelled during closeout.',cancelledAt:at,cancelledByUserId:a.uid},{merge:true}));

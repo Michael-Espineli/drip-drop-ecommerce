@@ -1,3 +1,5 @@
+import { fixedJobPricing, JobPricingFields, jobPricingTerms } from "./JobEstimatePricing";
+import { repairRequestPhotoSnapshot } from "../../../utils/repairRequestPhotos";
 import { remapTemplateMaterialTasks } from "../../../utils/jobTemplateScope";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { workspaceButtonClass } from "../../../components/workspace/workspaceStyles";
@@ -70,6 +72,7 @@ import {
     filterCompanyUserAdminOptions,
     getCompanyUserDisplayName,
     isActiveCompanyUser,
+    isLikelyAdminCompanyUser,
     sortCompanyUsersByName,
 } from "../../../utils/companyUsers";
 import { canonicalJobTaskType } from "../../../utils/jobTaskTypes";
@@ -314,6 +317,8 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
         user,
         companyUserAccess,
         companyRole,
+        companyOwnerId,
+        defaultJobAdminId,
         featureFlagsLoaded,
         isFeatureEnabled,
         selectedCustomerRegionTag,
@@ -348,6 +353,8 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
     const [description, setDescription] = useState("");
     const [scheduledAt, setScheduledAt] = useState(defaultScheduledAt);
     const [customPrice, setCustomPrice] = useState("0.00");
+    const [pricing, setPricing] = useState(fixedJobPricing);
+    const estimatePricing = useMemo(() => jobPricingTerms(pricing), [pricing]);
     const [customEstimatedMinutes, setCustomEstimatedMinutes] = useState("60");
     const newJobIssuePriority = repairRequest ? getRepairRequestIssuePriority(repairRequest)
         : jobIntent === "maintenance" && scheduleLater ? ISSUE_PRIORITY.PREVENTIVE
@@ -445,9 +452,20 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
             }))
     ), [companyUsers]);
 
-    const adminOptions = useMemo(() => (
-        filterCompanyUserAdminOptions(companyUsers)
-    ), [companyUsers]);
+    const { adminOptions, currentAdmin, configuredAdmin } = useMemo(() => {
+        const roleName = companyRole?.name || companyUserAccess?.roleName;
+        const isAdmin = Boolean(companyOwnerId && companyOwnerId === createdByUserId)
+            || isLikelyAdminCompanyUser(roleName ? { roleName } : currentCompanyUser || {});
+        const current = isAdmin && currentCompanyUser && isActiveCompanyUser(currentCompanyUser) ? currentCompanyUser : null;
+        const defaultId = defaultJobAdminId ?? companyDefaults.defaultAdminId;
+        const configured = defaultId && companyUsers.find((member) => isActiveCompanyUser(member) &&
+            [member.id, member.userId].includes(defaultId));
+        const options = new Set(filterCompanyUserAdminOptions(companyUsers));
+        if (current) options.add(current);
+        if (configured) options.add(configured);
+        return { adminOptions: companyUsers.filter((member) => options.has(member)), currentAdmin: current, configuredAdmin: configured };
+    }, [companyDefaults.defaultAdminId, companyOwnerId, companyRole?.name, companyUserAccess?.roleName,
+        companyUsers, createdByUserId, currentCompanyUser, defaultJobAdminId]);
     const bodyOfWaterById = useMemo(() => (
         new Map(bodyOfWaterOptions.map((item) => [item.id, item]))
     ), [bodyOfWaterOptions]);
@@ -585,10 +603,10 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
     );
 
     const resolvedAdmin = useMemo(() => {
+        const defaultAdmin = currentAdmin || configuredAdmin;
         if (scheduleLater) {
             const admin = adminOptions.find((item) => item.userId === selectedJobAdminId || item.id === selectedJobAdminId)
-                || adminOptions.find((item) => item.userId === companyDefaults.defaultAdminId || item.id === companyDefaults.defaultAdminId)
-                || adminOptions[0];
+                || defaultAdmin;
             return admin ? { id: admin.userId || admin.id, name: admin.userName || admin.label, source: "Job admin" } : null;
         }
         if (!selectedAssignee) return null;
@@ -623,30 +641,16 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
             }
         }
 
-        if (companyDefaults.defaultAdminId) {
-            const defaultAdmin = adminOptions.find((companyUser) => (
-                companyUser.userId === companyDefaults.defaultAdminId || companyUser.id === companyDefaults.defaultAdminId
-            ));
-            if (defaultAdmin) {
-                return {
-                    id: defaultAdmin.userId || defaultAdmin.id,
-                    name: defaultAdmin.userName || defaultAdmin.label || companyDefaults.defaultAdminName || "Default Admin",
-                    source: "Company default",
-                };
-            }
-        }
-
-        const defaultAdmin = adminOptions[0];
         if (defaultAdmin) {
             return {
                 id: defaultAdmin.userId || defaultAdmin.id,
                 name: defaultAdmin.userName || defaultAdmin.label || getCompanyUserDisplayName(defaultAdmin),
-                source: "Admin filter default",
+                source: currentAdmin ? "Signed-in admin" : "Company default",
             };
         }
 
         return null;
-    }, [adminOptions, companyDefaults.defaultAdminId, companyDefaults.defaultAdminName, companyUsers, selectedAssignee, scheduleLater, selectedJobAdminId]);
+    }, [adminOptions, companyUsers, configuredAdmin, currentAdmin, selectedAssignee, scheduleLater, selectedJobAdminId]);
 
     const templateGeneratedSubtotalCents = useMemo(() => {
         if (!selectedTemplate) return 0;
@@ -677,6 +681,7 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
     const canCreate = Boolean(
         recentlySelectedCompany &&
         selectedModeAllowed &&
+        estimatePricing &&
         selectedCustomer?.id &&
         selectedServiceLocation?.id &&
         (scheduleLater || (selectedAssignee?.userId && scheduledAt)) &&
@@ -1940,7 +1945,9 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
                     lastHistoryEventType: "Created",
                     description: description.trim() || selectedTemplate?.description || "",
                     operationStatus: scheduleLater ? JOB_OPERATION_STATUS.unscheduled : JOB_OPERATION_STATUS.scheduled,
-                    billingStatus: scheduleLater ? jobBillingStatus : JOB_BILLING_STATUS.draft,
+                    billingStatus: scheduleLater && pricing.mode === "fixed" ? jobBillingStatus : JOB_BILLING_STATUS.draft,
+                    ...(!scheduleLater || pricing.mode === "updating" || jobBillingStatus === JOB_BILLING_STATUS.draft
+                        ? { jobEstimatePricing: estimatePricing } : {}),
                     issuePriorityLevel,
                     issuePriorityLabel,
                     priorityLevel: issuePriorityLevel,
@@ -2004,6 +2011,8 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
                     invoiceNotes: "",
                     repairRequestId: repairRequest?.id || "",
                     repairRequestSourcePath: repairRequest?.id ? repairRequestSourcePath : "",
+                    ...(repairRequest?.id && Array.isArray(repairRequest.photoUrls)
+                        ? { repairRequestPhotos: repairRequestPhotoSnapshot(repairRequest.photoUrls) } : {}),
                     sourceTemplateId: selectedTemplate?.id || "",
                     sourceTemplateName: selectedTemplate?.name || "",
                     createdFromBasicWorkOrderForm: true,
@@ -2489,7 +2498,8 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
                                     </label>
                                     <label className="block">
                                         <span className={fieldLabelClasses}>Billing Status</span>
-                                        <select className={inputBase} value={jobBillingStatus} onChange={(event) => setJobBillingStatus(event.target.value)}>
+                                        <select className={inputBase} value={pricing.mode === "updating" ? JOB_BILLING_STATUS.draft : jobBillingStatus}
+                                                disabled={pricing.mode === "updating"} onChange={(event) => setJobBillingStatus(event.target.value)}>
                                             <option value={JOB_BILLING_STATUS.accepted}>Accepted</option>
                                             <option value={JOB_BILLING_STATUS.estimate}>Estimate</option>
                                             <option value={JOB_BILLING_STATUS.draft}>Draft</option>
@@ -2519,6 +2529,10 @@ const BasicWorkOrderCreate = ({ embedded = false, initialContext = null, onCance
                                     </label>
                                 </>}
                             </div>
+                        </JobCreateCard>
+
+                        <JobCreateCard title="Estimate Pricing" icon={CurrencyDollarIcon}>
+                            <JobPricingFields value={pricing} onChange={setPricing} disabled={creating} />
                         </JobCreateCard>
 
                         <JobCreateCard title="Scope Notes" icon={PencilSquareIcon}>

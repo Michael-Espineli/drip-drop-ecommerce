@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
 const { initializeApp, deleteApp } = require('firebase/app');
 const { getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, deleteDoc, getDocs, collection, query, or, where, writeBatch, arrayUnion, arrayRemove, serverTimestamp, terminate } = require('firebase/firestore');
+const { syncAssignmentTodo } = require('./assignmentTodos');
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw Error('Local emulator required.');
 const projectId = 'demo-company-permissions';
 admin.initializeApp({ projectId }); const db = admin.firestore(), clients = [];
@@ -422,4 +423,32 @@ test('only a server-verified reply inbox lets an authorized editor turn on compa
   await setDoc(doc(owner, `${settingsPath}/customerConfiguration/customer`), { customerId: 'customer', emailIsOn: true });
   await updateDoc(doc(crud, settingsPath), { emailIsOn: false });
 });
+test('automatic job reviews appear to the current assignee and a superseded review cannot be reopened', async () => {
+  await seeded;
+  const job = db.doc(p + 'workOrders/assignment-review-test');
+  const params = { companyId: 'company', recordId: job.id };
+  const assign = async adminId => {
+    const before = await job.get();
+    await job.set({ adminId }, { merge: true });
+    return { params, data: { before, after: await job.get() } };
+  };
+  const findReview = async () => {
+    const marker = await db.doc(p + 'todoAssignmentReviews/job_assignment-review-test').get();
+    return p + 'todoItems/' + marker.data().todoId;
+  };
+
+  const assigned = await assign('tech');
+  await Promise.all([syncAssignmentTodo(db, 'job', assigned), syncAssignmentTodo(db, 'job', assigned)]);
+  const first = await findReview();
+  assert.equal((await getDoc(doc(tech, first))).data().status, 'open');
+  await denied(() => getDoc(doc(owner, first)));
+
+  await syncAssignmentTodo(db, 'job', await assign('owner'));
+  const second = await findReview();
+  assert.notEqual(first, second);
+  await denied(() => updateDoc(doc(tech, first), { status: 'open' }));
+  await updateDoc(doc(owner, second), { status: 'done' });
+  assert.equal((await getDoc(doc(owner, second))).data().status, 'done');
+});
+
 after(async () => { for (const { app, store } of clients) { await terminate(store); await deleteApp(app); } await admin.app().delete(); });

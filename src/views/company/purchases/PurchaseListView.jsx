@@ -46,8 +46,7 @@ const purchaseSorts = [
 const purchaseTableColumns = [
   { key: "actions", label: "", ariaLabel: "Actions", width: 72, minWidth: 64 },
   { key: "status", label: "Status", width: 168, minWidth: 140, sortKey: "status" },
-  { key: "name", label: "Name", width: 230, minWidth: 160, sortKey: "name" },
-  { key: "itemId", label: "Database Item", width: 150, minWidth: 128, sortKey: "itemId" },
+  { key: "name", label: "Name", width: 380, minWidth: 160, sortKey: "name" },
   { key: "category", label: "Category", width: 150, minWidth: 120, sortKey: "category" },
   { key: "invoiceNum", label: "Invoice #", width: 140, minWidth: 118, sortKey: "invoiceNum" },
   { key: "date", label: "Date", width: 118, minWidth: 100, sortKey: "date" },
@@ -135,13 +134,18 @@ const loadPurchaseColumnWidths = () => {
 
   try {
     const stored = JSON.parse(window.localStorage.getItem(purchaseColumnWidthsStorageKey) || "{}");
-    return purchaseTableColumns.reduce((widths, column) => {
+    const widths = purchaseTableColumns.reduce((widths, column) => {
       const storedWidth = Number(stored[column.key]);
       widths[column.key] = Number.isFinite(storedWidth)
         ? Math.max(column.minWidth, storedWidth)
         : column.width;
       return widths;
     }, {});
+    const previousItemWidth = Number(stored.itemId);
+    if (Number.isFinite(previousItemWidth) && previousItemWidth > 0 && Number.isFinite(Number(stored.name))) {
+      widths.name += previousItemWidth;
+    }
+    return widths;
   } catch (error) {
     return defaultPurchaseColumnWidths;
   }
@@ -1405,18 +1409,6 @@ const PurchaseListView = () => {
                         </td>
                         <td className={tableCellClass}>
                           {item.name}
-                        </td>
-                        <td className={tableCellClass} onClick={(event) => event.stopPropagation()}>
-                          {item.itemId ? (
-                            <Link
-                              to={`/company/items/detail/${item.itemId}`}
-                              className="font-semibold text-blue-600 hover:text-blue-800"
-                            >
-                              Open
-                            </Link>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
                         </td>
                         <td className={tableCellClass}>
                           {item.category || "Uncategorized"}

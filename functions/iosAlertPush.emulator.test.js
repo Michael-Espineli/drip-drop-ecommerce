@@ -76,9 +76,9 @@ test('team alerts use current membership, respect management-only visibility and
     f.register(member, 'example-member-token-123'),
     f.register(revoked, 'example-revoked-token-123'),
   ]);
-  const team = await f.create(`${company}/alerts/team`);
-  const personal = await f.create(`users/${owner}/alerts/team-copy`, { companyId, notificationGroupId: 'team' });
-  const staleCopy = await f.create(`users/${revoked}/alerts/team-copy`, { companyId, notificationGroupId: 'team' });
+  const team = await f.create(`${company}/alerts/team`, { source: 'alerts', targetScope: 'team', manualAudienceConfigured: true });
+  const personal = await f.create(`users/${owner}/alerts/team-copy`, { companyId, source: 'alerts', targetScope: 'specific', recipientUserId: owner, notificationGroupId: 'team' });
+  const staleCopy = await f.create(`users/${revoked}/alerts/team-copy`, { companyId, source: 'alerts', targetScope: 'specific', recipientUserId: revoked, notificationGroupId: 'team' });
   await f.push.enqueue(personal);
   await f.push.enqueue(team);
   await f.push.enqueue(staleCopy);

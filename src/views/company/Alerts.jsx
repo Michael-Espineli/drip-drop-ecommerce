@@ -5,10 +5,7 @@ import React, { useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   collection,
-  doc,
   onSnapshot,
-  serverTimestamp,
-  updateDoc,
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import toast from "react-hot-toast";
@@ -16,27 +13,23 @@ import { FaBell, FaCheckCircle, FaExclamationTriangle, FaRegBell } from "react-i
 import { MdNotificationsActive, MdNotificationsOff, MdOutlineSchedule } from "react-icons/md";
 import { db, functions } from "../../utils/config";
 import { Context } from "../../context/AuthContext";
-import useCompanyPermissions from '../../hooks/useCompanyPermissions';
-import { MANAGE_CUSTOMER_BILLING_PERMISSION_ID } from '../../utils/companyPermissions';
+import useAlertInbox, { alertInboxCommand, refreshAlertInbox } from '../../hooks/useAlertInbox';
 import {
   getConversationLinkLabel,
   getConversationLinkRoute,
   normalizeConversationLink,
 } from "../../utils/chatMessaging";
-import { compareCompanyUsersByName, getCompanyUserDisplayName, sortCompanyUsersByName } from "../../utils/companyUsers";
+import { compareCompanyUsersByName, getCompanyUserDisplayName } from "../../utils/companyUsers";
 import {
   ALERT_RELATED_ENTITY_TYPES,
   ALERT_SEVERITY,
   ALERT_STATUS,
-  alertBelongsToCompany,
   alertDisplayTime,
   alertIsArchived,
   alertIsScheduled,
   alertIsUnread,
   alertNeedsAttention,
-  attachAlertNotificationSource,
   compareAlertsFresh,
-  mergeAlertNotifications,
 } from "../../utils/models/AlertNotification";
 import { formatShortDateTime } from "../../utils/models/TodoItem";
 
@@ -51,12 +44,14 @@ const emptyAlertForm = () => ({
   title: "",
   message: "",
   severity: ALERT_SEVERITY.info,
-  targetScope: "team",
+  targetScope: "specific",
+  recipientRoleId: "",
   assignedToUserId: "",
   scheduledFor: "",
   relatedEntityType: "",
   relatedEntityId: "",
   relatedEntityLabel: "",
+  relatedEntityCollectionPath: "",
 });
 
 const severityTone = (severity) => {
@@ -112,99 +107,48 @@ const StatCard = ({ icon: Icon, label, value, helper, tone = "slate" }) => {
 };
 
 const Alerts = () => {
-  const { recentlySelectedCompany, recentlySelectedCompanyName, user, name } = useContext(Context);
-  const { can } = useCompanyPermissions();
-  const canViewBillingAlerts = can(MANAGE_CUSTOMER_BILLING_PERMISSION_ID);
-  const [alertSources, setAlertSources] = useState({ company: [], personal: [] });
-  const [companyUsers, setCompanyUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { recentlySelectedCompany, recentlySelectedCompanyName, user } = useContext(Context);
+  const { alerts, sent, loading, error, canManage } = useAlertInbox({
+    enabled: Boolean(recentlySelectedCompany), companyId: recentlySelectedCompany,
+  });
+  const [directory, setDirectory] = useState({ companyId: "", users: [], roles: [] });
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [form, setForm] = useState(emptyAlertForm);
+  const [review, setReview] = useState(null);
+  const roles = directory.companyId === recentlySelectedCompany && canManage ? directory.roles : [];
 
   useEffect(() => {
-    if (!recentlySelectedCompany) {
-      setAlertSources({ company: [], personal: [] });
-      setCompanyUsers([]);
-      setLoading(false);
-      return undefined;
-    }
+    setForm(emptyAlertForm());
+    setFilter("all");
+    setReview(null);
+  }, [recentlySelectedCompany]);
 
-    setLoading(true);
+  useEffect(() => {
+    if (!recentlySelectedCompany || !canManage) return undefined;
 
-    const alertsRef = collection(db, "companies", recentlySelectedCompany, "alerts");
-    const usersRef = collection(db, "companies", recentlySelectedCompany, "companyUsers");
-
-    const unsubscribeAlerts = onSnapshot(
-      alertsRef,
-      (snapshot) => {
-        setAlertSources((current) => ({
-          ...current,
-          company: snapshot.docs.map((alertDoc) => attachAlertNotificationSource(alertDoc, "company")),
-        }));
-        setLoading(false);
-      },
-      (error) => {
-        console.error("Error loading alerts:", error);
-        toast.error("Failed to load alerts.");
-        setLoading(false);
-      }
+    const watchDirectory = (collectionName, field) => onSnapshot(
+      collection(db, "companies", recentlySelectedCompany, collectionName),
+      (snapshot) => setDirectory(current => ({
+        ...(current.companyId === recentlySelectedCompany ? current : { companyId: recentlySelectedCompany, users: [], roles: [] }),
+        [field]: snapshot.docs.map(record => ({ ...record.data(), id: record.id })),
+      })),
+      (directoryError) => console.error("Could not load alert recipients:", directoryError),
     );
+    const stopUsers = watchDirectory("companyUsers", "users");
+    const stopRoles = watchDirectory("roles", "roles");
+    return () => { stopUsers(); stopRoles(); };
+  }, [canManage, recentlySelectedCompany]);
 
-    const unsubscribePersonalAlerts = user?.uid ? onSnapshot(
-      collection(db, "users", user.uid, "alerts"),
-      (snapshot) => {
-        const personalAlerts = snapshot.docs
-          .map((alertDoc) => attachAlertNotificationSource(alertDoc, "personal"))
-          .filter((alert) => alertBelongsToCompany(alert, recentlySelectedCompany));
-
-        setAlertSources((current) => ({
-          ...current,
-          personal: personalAlerts,
-        }));
-      },
-      (error) => {
-        console.error("Error loading personal alerts:", error);
-      }
-    ) : () => {};
-
-    const unsubscribeUsers = onSnapshot(
-      usersRef,
-      (snapshot) => {
-        setCompanyUsers(sortCompanyUsersByName(snapshot.docs.map((userDoc) => ({
-          id: userDoc.id,
-          ...userDoc.data(),
-        }))));
-      },
-      (error) => {
-        console.error("Error loading company users:", error);
-      }
-    );
-
-    return () => {
-      unsubscribeAlerts();
-      unsubscribePersonalAlerts();
-      unsubscribeUsers();
-    };
-  }, [recentlySelectedCompany, user]);
-
-  const alerts = useMemo(() => (
-    mergeAlertNotifications([
-      ...alertSources.personal,
-      ...alertSources.company,
-    ]).filter((alert) => alertBelongsToCompany(alert, recentlySelectedCompany) &&
-      (!['monthlyBillingReview', 'chemicalInvoiceReview'].includes(alert.source) || canViewBillingAlerts))
-  ), [alertSources, canViewBillingAlerts, recentlySelectedCompany]);
-
-  const companyUserOptions = useMemo(() => companyUsers
+  const companyUserOptions = useMemo(() => (directory.companyId === recentlySelectedCompany && canManage ? directory.users : [])
     .map((companyUser) => ({
       id: companyUser.id,
       userId: companyUser.userId || companyUser.id,
       userName: getCompanyUserDisplayName(companyUser),
       roleName: companyUser.roleName || "",
     }))
-    .sort(compareCompanyUsersByName), [companyUsers]);
+    .sort(compareCompanyUsersByName), [canManage, directory, recentlySelectedCompany]);
 
   const stats = useMemo(() => ({
     active: alerts.filter((alert) => alertNeedsAttention(alert)).length,
@@ -216,9 +160,9 @@ const Alerts = () => {
   const filteredAlerts = useMemo(() => {
     const search = searchTerm.trim().toLowerCase();
 
-    return alerts
+    return (filter === "sent" && canManage ? sent : alerts)
       .filter((alert) => {
-        if (alertIsArchived(alert)) return false;
+        if (filter !== "sent" && alertIsArchived(alert)) return false;
         if (filter === "active" && !alertNeedsAttention(alert)) return false;
         if (filter === "unread" && !alertIsUnread(alert)) return false;
         if (filter === "scheduled" && !alertIsScheduled(alert)) return false;
@@ -235,20 +179,20 @@ const Alerts = () => {
         ].some((value) => String(value || "").toLowerCase().includes(search));
       })
       .sort(compareAlertsFresh);
-  }, [alerts, filter, searchTerm]);
+  }, [alerts, canManage, filter, searchTerm, sent]);
 
   const updateForm = (field, value) => {
     setForm((current) => ({
       ...current,
       [field]: value,
-      ...(field === "targetScope" && value === "team" ? { assignedToUserId: "" } : {}),
+      ...(field === "targetScope" ? { assignedToUserId: "", recipientRoleId: "" } : {}),
     }));
   };
 
   const createAlert = async (event) => {
     event.preventDefault();
 
-    if (!recentlySelectedCompany || !user) {
+    if (!recentlySelectedCompany || !user || !canManage) {
       toast.error("Select a company before creating an alert.");
       return;
     }
@@ -265,12 +209,22 @@ const Alerts = () => {
       return;
     }
 
+    if (form.targetScope === "role" && !form.recipientRoleId) {
+      toast.error("Choose a company role.");
+      return;
+    }
+    if (form.relatedEntityType && !form.relatedEntityId) {
+      toast.error("Choose a linked record or clear the record type.");
+      return;
+    }
+
     const relatedEntity = form.relatedEntityType && form.relatedEntityId.trim()
       ? {
         type: form.relatedEntityType,
         id: form.relatedEntityId.trim(),
         label: form.relatedEntityLabel.trim(),
         companyId: recentlySelectedCompany,
+        collectionPath: form.relatedEntityCollectionPath,
       }
       : null;
 
@@ -287,12 +241,9 @@ const Alerts = () => {
         severity: form.severity,
         targetScope: form.targetScope,
         recipientUserIds: assignee?.userId ? [assignee.userId] : [],
-        assignedToUserId: assignee?.userId || "",
-        assignedToCompanyUserDocId: assignee?.id || "",
-        assignedToName: assignee?.userName || "",
-        scheduledFor: form.scheduledFor || null,
+        recipientRoleId: form.recipientRoleId,
+        scheduledFor: form.scheduledFor ? new Date(form.scheduledFor).toISOString() : null,
         relatedEntity,
-        createdByName: name || user.email || "Company user",
       });
       const response = result.data || {};
       if (response.status && response.status >= 400) {
@@ -300,8 +251,10 @@ const Alerts = () => {
       }
 
       setForm(emptyAlertForm());
+      setFilter("sent");
+      refreshAlertInbox();
       toast.success(response.recipientCount > 0
-        ? `Alert sent to ${response.recipientCount} recipient${response.recipientCount === 1 ? "" : "s"}.`
+        ? `Alert created for ${response.recipientCount} recipient${response.recipientCount === 1 ? "" : "s"}.`
         : "Alert created.");
     } catch (error) {
       console.error("Failed to create alert:", error);
@@ -318,25 +271,30 @@ const Alerts = () => {
       const notificationSources = Array.isArray(alert.notificationSources) && alert.notificationSources.length > 0
         ? alert.notificationSources
         : [{ scope: "company", id: alert.id }];
-      const updatePayload = {
+      await Promise.all(notificationSources.map(source => alertInboxCommand({
+        action: "updateStatus",
+        companyId: recentlySelectedCompany,
+        scope: source.scope,
+        alertId: source.id,
         status,
-        read: status === ALERT_STATUS.read,
-        readAt: status === ALERT_STATUS.read ? serverTimestamp() : null,
-        archivedAt: status === ALERT_STATUS.archived ? serverTimestamp() : null,
-        updatedAt: serverTimestamp(),
-      };
-      const updates = notificationSources.map((source) => {
-        const alertRef = source.scope === "personal" && user?.uid
-          ? doc(db, "users", user.uid, "alerts", source.id)
-          : doc(db, "companies", recentlySelectedCompany, "alerts", source.id);
-
-        return updateDoc(alertRef, updatePayload);
-      });
-
-      await Promise.all(updates);
+      })));
+      refreshAlertInbox();
     } catch (error) {
       console.error("Failed to update alert:", error);
       toast.error(userFacingErrorMessage(error, "Failed to update alert."));
+    }
+  };
+
+  const reviewAudience = async (alert, source) => {
+    const request = { companyId: recentlySelectedCompany, alertId: alert.id, loading: true };
+    setReview(request);
+    try {
+      const { recipients } = await alertInboxCommand({
+        action: "reviewAudience", companyId: request.companyId, scope: "company", alertId: source.id,
+      });
+      setReview(current => current === request ? { ...request, loading: false, recipients } : current);
+    } catch (reviewError) {
+      setReview(current => current === request ? { ...request, loading: false, error: reviewError } : current);
     }
   };
 
@@ -378,12 +336,13 @@ const Alerts = () => {
               <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">{recentlySelectedCompanyName || "Selected company"}</p>
               <h1 className="mt-2 text-3xl font-bold text-slate-950">Notification Center</h1>
               <p className="mt-2 max-w-3xl text-sm text-slate-600">
-                System alerts, todo reminders, shared records, scheduled notifications, and iOS-ready notification records.
+                Alerts for your assignments and company permissions.
               </p>
             </div>
           </div>
         </section>
 
+        {error && <p role="alert" className="text-sm text-rose-700">Could not load company notifications.</p>}
         <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard icon={MdNotificationsActive} label="Active" value={stats.active} helper="Ready for attention" tone={stats.active ? "amber" : "emerald"} />
           <StatCard icon={FaRegBell} label="Unread" value={stats.unread} helper="Not marked read" tone="blue" />
@@ -391,11 +350,11 @@ const Alerts = () => {
           <StatCard icon={FaExclamationTriangle} label="Critical" value={stats.critical} helper="High severity alerts" tone={stats.critical ? "rose" : "emerald"} />
         </section>
 
-        <section className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-          <form onSubmit={createAlert} className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm xl:order-2">
+        <section className={`grid gap-6 ${canManage ? "xl:grid-cols-[minmax(0,1fr)_380px]" : ""}`}>
+          {canManage && <form onSubmit={createAlert} className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm xl:order-2">
             <div className="mb-5">
               <h2 className="text-lg font-bold text-slate-950">Internal Notification</h2>
-              <p className="mt-1 text-sm text-slate-500">For one-off company notices. System events and todos can create notifications automatically.</p>
+              <p className="mt-1 text-sm text-slate-500">Linked records also require the recipient to have access.</p>
             </div>
 
             <div className="space-y-4">
@@ -450,24 +409,35 @@ const Alerts = () => {
               </div>
 
               <div>
-                <p className="text-sm font-semibold text-slate-700">Target</p>
-                <div className="mt-2 grid grid-cols-2 gap-2 rounded-md bg-slate-100 p-1">
-                  <button
-                    type="button"
-                    onClick={() => updateForm("targetScope", "team")}
-                    className={`rounded-md px-3 py-2 text-sm font-semibold transition ${form.targetScope === "team" ? "bg-white text-slate-950 shadow-sm" : "text-slate-600 hover:text-slate-950"}`}
-                  >
-                    Team
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateForm("targetScope", "specific")}
-                    className={`rounded-md px-3 py-2 text-sm font-semibold transition ${form.targetScope === "specific" ? "bg-white text-slate-950 shadow-sm" : "text-slate-600 hover:text-slate-950"}`}
-                  >
-                    Specific
-                  </button>
-                </div>
+                <label className="text-sm font-semibold text-slate-700" htmlFor="alert-audience">Audience</label>
+                <select
+                  id="alert-audience"
+                  value={form.targetScope}
+                  onChange={event => updateForm("targetScope", event.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="specific">Specific user</option>
+                  <option value="role">Company role</option>
+                  <option value="team">Entire company</option>
+                </select>
               </div>
+
+              {form.targetScope === "role" && (
+                <div>
+                  <label className="text-sm font-semibold text-slate-700" htmlFor="alert-role">Company role</label>
+                  <select
+                    id="alert-role"
+                    value={form.recipientRoleId}
+                    onChange={event => updateForm("recipientRoleId", event.target.value)}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="">Choose company role</option>
+                    {roles.filter(role => Array.isArray(role.permissionIdList)).map(role => (
+                      <option key={role.id} value={role.id}>{role.name || "Unnamed role"}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {form.targetScope === "specific" && (
                 <div>
@@ -494,7 +464,7 @@ const Alerts = () => {
                   <select
                     id="alert-entity-type"
                     value={form.relatedEntityType}
-                    onChange={(event) => setForm((current) => ({ ...current, relatedEntityType: event.target.value, relatedEntityId: "", relatedEntityLabel: "" }))}
+                    onChange={(event) => setForm((current) => ({ ...current, relatedEntityType: event.target.value, relatedEntityId: "", relatedEntityLabel: "", relatedEntityCollectionPath: "" }))}
                     className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
                   >
                     {ALERT_RELATED_ENTITY_TYPES.filter((type) => !["chat", "other"].includes(type.value)).map((type) => (
@@ -504,7 +474,7 @@ const Alerts = () => {
                 </div>
                 <div>
                   <span className="text-sm font-semibold text-slate-700">Linked record</span>
-                  <NamedRecordPicker companyId={recentlySelectedCompany} type={form.relatedEntityType} value={form.relatedEntityId} currentLabel={form.relatedEntityLabel} label="Linked record" onChange={(record) => setForm((current) => ({ ...current, relatedEntityId: record?.recordId || record?.id || "", relatedEntityLabel: record?.title || "" }))} />
+                  <NamedRecordPicker companyId={recentlySelectedCompany} type={form.relatedEntityType} value={form.relatedEntityId} currentLabel={form.relatedEntityLabel} label="Linked record" onChange={(record) => setForm((current) => ({ ...current, relatedEntityId: record?.recordId || record?.id || "", relatedEntityLabel: record?.title || "", relatedEntityCollectionPath: record?.collectionPath || "" }))} />
                 </div>
                 <div>
                   <label className="text-sm font-semibold text-slate-700" htmlFor="alert-entity-label">Label</label>
@@ -526,14 +496,13 @@ const Alerts = () => {
                 {saving ? "Creating..." : "Create Alert"}
               </button>
             </div>
-          </form>
+          </form>}
 
           <section className="rounded-lg border border-slate-200 bg-white shadow-sm xl:order-1">
             <div className="border-b border-slate-200 px-5 py-4">
               <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                 <div>
                   <h2 className="text-lg font-bold text-slate-950">Notification Inbox</h2>
-                  <p className="mt-1 text-sm text-slate-500">Legacy contract alerts and new notification records appear together.</p>
                 </div>
                 <input
                   value={searchTerm}
@@ -544,7 +513,7 @@ const Alerts = () => {
               </div>
 
               <div className="mt-4 flex flex-wrap gap-2">
-                {filters.map((item) => (
+                {(canManage ? [...filters, { id: "sent", label: "Sent" }] : filters).map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -562,6 +531,8 @@ const Alerts = () => {
                 <div className="p-6 text-sm text-slate-500">No alerts match this view.</div>
               ) : filteredAlerts.map((alert) => {
                 const href = alertHref(alert);
+                const sharedSource = alert.notificationSources?.find(source => source.scope === "company");
+                const selectedReview = canManage && review?.companyId === recentlySelectedCompany && review?.alertId === alert.id ? review : null;
 
                 return (
                   <div key={alert.id} className="px-5 py-4 transition hover:bg-slate-50">
@@ -583,7 +554,8 @@ const Alerts = () => {
                         {alert.message && <p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-600">{alert.message}</p>}
 
                         <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold text-slate-500">
-                          <span>{alert.assignedToName ? `Assigned to ${alert.assignedToName}` : "Team alert"}</span>
+                          {alert.targetScope === "specific" && <span>{alert.assignedToName ? `Assigned to ${alert.assignedToName}` : "Direct alert"}</span>}
+                          {alert.targetScope === "role" && <span>Role alert</span>}
                           {alert.relatedEntity?.type && alert.relatedEntity?.id && (
                             <span>{alertRecordLabel(alert)}: {displayReferenceValue(alert.relatedEntity.label || "Open record", "Open record")}</span>
                           )}
@@ -594,6 +566,16 @@ const Alerts = () => {
                       </div>
 
                       <div className="flex shrink-0 flex-wrap gap-2">
+                        {canManage && sharedSource && (
+                          <button
+                            type="button"
+                            onClick={() => selectedReview ? setReview(null) : reviewAudience(alert, sharedSource)}
+                            aria-expanded={Boolean(selectedReview)}
+                            className="rounded-md border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700"
+                          >
+                            {selectedReview ? "Hide recipients" : "Review recipients"}
+                          </button>
+                        )}
                         {href && (
                           <Link
                             to={href}
@@ -603,7 +585,7 @@ const Alerts = () => {
                             {alert.type === "equipment_catalog_match" ? "Review match" : "Open"}
                           </Link>
                         )}
-                        {alert.status !== ALERT_STATUS.read && !alertIsArchived(alert) && (
+                        {filter !== "sent" && alert.status !== ALERT_STATUS.read && !alertIsArchived(alert) && (
                           <button
                             type="button"
                             onClick={() => updateAlertStatus(alert, ALERT_STATUS.read)}
@@ -613,7 +595,7 @@ const Alerts = () => {
                             Read
                           </button>
                         )}
-                        {!alertIsArchived(alert) && (
+                        {filter !== "sent" && !alertIsArchived(alert) && (
                           <button
                             type="button"
                             onClick={() => updateAlertStatus(alert, ALERT_STATUS.archived)}
@@ -625,6 +607,20 @@ const Alerts = () => {
                         )}
                       </div>
                     </div>
+                    {selectedReview && (
+                      <div className="mt-3 rounded-md border border-slate-200 p-3 text-sm text-slate-700" aria-live="polite">
+                        {selectedReview.loading && "Checking current recipient access…"}
+                        {selectedReview.error && "Could not load recipients."}
+                        {selectedReview.recipients?.length === 0 && "No eligible recipients."}
+                        {selectedReview.recipients?.length > 0 && (
+                          <ul className="space-y-1">
+                            {selectedReview.recipients.map(recipient => (
+                              <li key={recipient.uid}>{recipient.name}{recipient.role && ` (${recipient.role})`}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

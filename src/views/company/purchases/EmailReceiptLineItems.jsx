@@ -194,10 +194,14 @@ export default function EmailReceiptLineItems({
   }
 
   const displayTotal = (value) => currency(Math.round((inputAmount(value) ?? 0) * 100));
+  const ignoredCount = lines.filter(line => line.ignored).length;
   return <section className="min-w-0 space-y-3" aria-label="Line items">
-    <AlphaReceiptLineItemsHeader count={lines.length} subtotal={displayTotal(totals.subtotal)}
+    <AlphaReceiptLineItemsHeader count={lines.length - ignoredCount} subtotal={displayTotal(totals.subtotal)}
       tax={displayTotal(totals.tax)} total={displayTotal(totals.total)} onAdd={onAdd}
       disabled={disabled || lines.length >= 120} />
+    {ignoredCount > 0 && <p role="status" className="text-sm text-slate-600">
+      {ignoredCount} {ignoredCount === 1 ? "line" : "lines"} ignored. Recalculated totals include the active lines.
+    </p>}
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     {notice && <p role="status" className="text-sm text-slate-700">{notice}</p>}
     <div className="overflow-x-auto" role="region" aria-label="Scrollable line items" tabIndex={0}>
@@ -208,54 +212,55 @@ export default function EmailReceiptLineItems({
             <th scope="col" className="w-[23%] px-1 py-1">{creditDocument ? "Original purchase" : "Purchase or return"}</th>
             {invoiceFields.map(fieldHeading)}
             <th scope="col" className="w-8 px-1 py-1">Tax</th>
-            <th scope="col" className="w-16 px-1 py-1"><span className="sr-only">Actions</span></th>
+            <th scope="col" className="w-20 px-1 py-1"><span className="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
           {lines.map((line, index) => {
             const number = index + 1;
+            const lineDisabled = disabled || line.ignored;
             const matches = !line.vendorItemId && skuKey(line.sku) ? options.filter(({ item }) => skuKey(item.sku) === skuKey(line.sku)) : [];
             const selected = options.find(option => option.value === line.vendorItemId) || (matches.length === 1 ? matches[0] : null);
             const item = selected?.item;
             const product = item && products ? findLinkedProductForVendorItem(item, products) : null;
             const price = inputAmount(line.invoicePrice);
             const cost = price === null ? null : Math.round(price * 100);
-            const canUpdateCost = !line.isReturn && item && can("854") && mayEditCatalog && cost > 0 && getVendorItemCostCents(item) !== cost;
+            const canUpdateCost = !lineDisabled && !line.isReturn && item && can("854") && mayEditCatalog && cost > 0 && getVendorItemCostCents(item) !== cost;
             const selectorId = "receipt-line-vendor-item-" + line.clientId;
             const lineInput = ([name, , label]) => {
               const readOnly = ["uom", "lotSerial", "amount"].includes(name) || (name === "price" && !line.isReturn);
               const value = name === "quantity" && line.isReturn ? String(line.quantity).replace(/^-/, "") : line[name] ?? "";
               return <td key={name}>
                 <input className={readOnly ? alphaReceiptReadOnlyInput : alphaReceiptLineInput} value={value}
-                  aria-label={(name === "price" && line.isReturn ? "Unit credit" : label) + " for line " + number} title={value} readOnly={readOnly}
+                  aria-label={(name === "price" && line.isReturn ? "Unit credit" : label) + " for line " + number} title={value} readOnly={readOnly} disabled={lineDisabled}
                   onChange={readOnly ? undefined : event => onChange(line.clientId, name === "sku"
                     ? { sku: event.target.value, vendorItemId: "" } : { [name]: event.target.value })} />
               </td>;
             };
-            return <tr key={line.clientId} className={alphaReceiptTableRow}>
+            return <tr key={line.clientId} className={line.ignored ? alphaReceiptTableRow + " text-slate-500" : alphaReceiptTableRow}>
               {identityFields.map(lineInput)}
               <td>
                 <div className="min-w-0 space-y-2">
                   {!creditDocument && mayReturn && <select aria-label={"Line type for line " + number}
-                    className={alphaReceiptLineInput} value={line.isReturn ? "return" : "purchase"} disabled={disabled}
+                    className={alphaReceiptLineInput} value={line.isReturn ? "return" : "purchase"} disabled={lineDisabled}
                     onChange={event => onChange(line.clientId, { isReturn: event.target.value === "return" })}>
                     <option value="purchase">Purchase</option><option value="return">Return</option>
                   </select>}
-                  {line.isReturn ? <AlphaReturnPurchasePicker key={vendor?.id} companyId={companyId} sourceId={sourceId}
-                    vendorId={vendor?.id} line={line} number={number} disabled={disabled || !mayReturn}
+                  {line.isReturn ? <AlphaReturnPurchasePicker key={(vendor?.id || "") + "/" + line.sku} companyId={companyId} sourceId={sourceId}
+                    vendorId={vendor?.id} line={line} number={number} disabled={lineDisabled || !mayReturn}
                     onChange={updates => onChange(line.clientId, updates)} /> : <>
                   <Select inputId={selectorId} aria-label={"Search vendor items for line " + number} value={selected} options={options}
-                    isDisabled={disabled || !vendor || !vendorItems} isSearchable isClearable filterOption={filterOption} styles={selectStyles}
+                    isDisabled={lineDisabled || !vendor || !vendorItems} isSearchable isClearable filterOption={filterOption} styles={selectStyles}
                     menuPortalTarget={selectMenuPortalTarget} menuPosition="fixed"
                     placeholder={!vendor ? "Select the invoice vendor first" : "Search by SKU or name"} isLoading={Boolean(vendor && !vendorItems)}
                     onChange={option => option ? chooseItem(line, option.item) : onChange(line.clientId, { vendorItemId: "", sku: "" })} />
                   {matches.length > 1 && <p className="text-xs text-amber-800">Choose the correct vendor item for this SKU.</p>}
                   {line.vendorItemId && vendorItems && !item && <p className="text-xs text-amber-800">The selected item is unavailable. Choose another vendor item.</p>}
-                  {!item && vendor && vendorItems && can("852") && mayEditCatalog &&
+                  {!lineDisabled && !item && vendor && vendorItems && can("852") && mayEditCatalog &&
                     <button type="button" className={emailReceiptButton} onClick={() => setCreatingFor(line.clientId)}>Create vendor item</button>}
                   {item && products && <ProductConnection key={item.id} companyId={companyId} item={item} product={product}
                     products={products} productOptions={productOptions} mayCreate={can("852")} mayUpdate={can("854")}
-                    disabled={disabled} onBusyChange={onBusyChange} />}
+                    disabled={lineDisabled} onBusyChange={onBusyChange} />}
                   {canUpdateCost && <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span>Vendor cost {currency(getVendorItemCostCents(item))} · Invoice cost {currency(cost)}</span>
                     <button type="button" className={emailReceiptButton} disabled={updatingCost}
@@ -266,12 +271,16 @@ export default function EmailReceiptLineItems({
               </td>
               {invoiceFields.map(lineInput)}
               <td>
-                <input type="checkbox" aria-label={"Taxable for line " + number} checked={Boolean(line.taxable)}
+                <input type="checkbox" aria-label={"Taxable for line " + number} checked={Boolean(line.taxable)} disabled={lineDisabled}
                   onChange={event => onChange(line.clientId, { taxable: event.target.checked })} />
               </td>
               <td className="text-right">
-                <button type="button" className="rounded-lg px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
-                  aria-label={"Remove line " + number} disabled={disabled} onClick={() => onRemove(line.clientId)}>Remove</button>
+                {line.ignored && <p className="px-2 text-xs font-semibold text-slate-600">Ignored</p>}
+                <button type="button" className="rounded-lg px-2 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-50"
+                  aria-label={(line.ignored ? "Restore line " : "Ignore line ") + number} disabled={disabled}
+                  onClick={() => onChange(line.clientId, { ignored: !line.ignored })}>{line.ignored ? "Restore" : "Ignore"}</button>
+                {!line.ignored && <button type="button" className="rounded-lg px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                  aria-label={"Remove line " + number} disabled={disabled} onClick={() => onRemove(line.clientId)}>Remove</button>}
               </td>
             </tr>;
           })}

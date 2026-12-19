@@ -1,271 +1,189 @@
-<!--
-Weekly Service Report
--->
+<!-- Weekly Service Report -->
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Weekly Service Report</title>
 </head>
-
 <body style="margin:0; padding:0; background-color:#F3F5F8; font-family:Arial, Helvetica, sans-serif; color:#172033;">
+  <div style="display:none; max-height:0; overflow:hidden; opacity:0; mso-hide:all;">{{preHeader}}</div>
 
-  <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">
-    {{preHeader}}
-  </div>
-
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F3F5F8; margin:0; padding:0;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F3F5F8;">
     <tr>
-      <td align="center" style="padding:24px 12px;">
-
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px; background-color:#FFFFFF; border-radius:18px; overflow:hidden;">
+      <td align="center" style="padding:14px 10px;">
+        <!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px; background-color:#FFFFFF; border-radius:14px; overflow:hidden;">
 
           <tr>
-            <td style="background-color:#1D2E76; padding:28px 28px 24px 28px; text-align:left;">
-              <div style="font-size:13px; line-height:18px; color:#E0AE36; font-weight:bold; letter-spacing:0.8px; text-transform:uppercase;">
-                Weekly Service Report
-              </div>
-
-              <h1 style="margin:8px 0 0 0; font-size:28px; line-height:34px; color:#FFFFFF; font-weight:700;">
-                Your pool has been serviced
-              </h1>
-
-              <p style="margin:10px 0 0 0; font-size:15px; line-height:22px; color:#DDE5FF;">
-                Hi {{customer}}, here is your latest service summary.
-              </p>
+            <td style="background-color:#1D2E76; padding:18px 20px; text-align:left;">
+              <div style="font-size:12px; line-height:16px; color:#E0AE36; font-weight:700; letter-spacing:0.8px; text-transform:uppercase;">Weekly Service Report</div>
+              <h1 style="margin:4px 0 0; font-size:25px; line-height:30px; color:#FFFFFF;">Your pool has been serviced</h1>
+              <p style="margin:6px 0 0; font-size:14px; line-height:20px; color:#DDE5FF;">{{#if customer}}Hi {{customer}}, here is your latest service summary.{{else}}Here is your latest service summary.{{/if}}</p>
             </td>
           </tr>
 
+          <tr><td height="16" style="height:16px; font-size:0; line-height:0;">&nbsp;</td></tr>
+
+          {{#or address01 address02 city state zip technician serviceDate}}
           <tr>
-            <td style="padding:24px 24px 8px 24px;">
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E6EAF0; border-radius:14px;">
+            <td style="padding:0 20px 14px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E6EAF0; border-radius:10px;">
                 <tr>
-                  <td style="padding:20px;">
-
-                    <table width="100%" cellpadding="0" cellspacing="0" border="0">
-                      <tr>
-                        <td style="padding-bottom:14px;">
-                          <div style="font-size:13px; line-height:18px; color:#687386; font-weight:bold; text-transform:uppercase; letter-spacing:0.5px;">
-                            Service Location
-                          </div>
-
-                          <div style="font-size:18px; line-height:26px; color:#172033; font-weight:700; margin-top:4px;">
-                            {{address01}}
-                          </div>
-
-                          {{#if address02}}
-                          <div style="font-size:15px; line-height:22px; color:#4B5565;">
-                            {{address02}}
-                          </div>
-                          {{/if}}
-
-                          <div style="font-size:15px; line-height:22px; color:#4B5565;">
-                            {{city}}, {{state}} {{zip}}
-                          </div>
-                        </td>
-                      </tr>
-
-                      <tr>
-                        <td style="border-top:1px solid #E6EAF0; padding-top:14px;">
-                          <table width="100%" cellpadding="0" cellspacing="0" border="0">
-                            <tr>
-                              <td width="50%" style="padding-right:8px;">
-                                <div style="font-size:12px; line-height:16px; color:#687386; font-weight:bold; text-transform:uppercase;">
-                                  Customer
-                                </div>
-                                <div style="font-size:15px; line-height:22px; color:#172033; font-weight:700;">
-                                  {{customer}}
-                                </div>
-                              </td>
-
-                              <td width="50%" style="padding-left:8px;">
-                                <div style="font-size:12px; line-height:16px; color:#687386; font-weight:bold; text-transform:uppercase;">
-                                  Technician
-                                </div>
-                                <div style="font-size:15px; line-height:22px; color:#172033; font-weight:700;">
-                                  {{technician}}
-                                </div>
-                              </td>
-                            </tr>
-
-                            {{#if serviceDate}}
-                            <tr>
-                              <td colspan="2" style="padding-top:14px;">
-                                <div style="font-size:12px; line-height:16px; color:#687386; font-weight:bold; text-transform:uppercase;">
-                                  Completed
-                                </div>
-                                <div style="font-size:15px; line-height:22px; color:#172033; font-weight:700;">
-                                  {{serviceDate}} {{#if serviceTime}}at {{serviceTime}}{{/if}}
-                                </div>
-                              </td>
-                            </tr>
-                            {{/if}}
-                          </table>
-                        </td>
-                      </tr>
-                    </table>
-
+                  <td style="padding:12px 14px; font-size:14px; line-height:19px; color:#4B5565;">
+                    {{#or address01 address02 city state zip}}
+                    <div style="font-size:11px; line-height:15px; color:#687386; font-weight:700; letter-spacing:0.5px; text-transform:uppercase;">Service Location</div>
+                    {{#if address01}}<div style="margin-top:2px; font-size:16px; line-height:21px; color:#172033; font-weight:700;">{{address01}}</div>{{/if}}
+                    {{#if address02}}<div>{{address02}}</div>{{/if}}
+                    {{#or city state zip}}
+                    <div>{{city}}{{#if city}}{{#if state}}, {{/if}}{{/if}}{{state}} {{zip}}</div>
+                    {{/or}}
+                    {{/or}}
+                    {{#if technician}}
+                    <div style="margin-top:6px;"><strong style="color:#172033;">Technician</strong>&nbsp; {{technician}}</div>
+                    {{/if}}
+                    {{#if serviceDate}}
+                    <div style="margin-top:2px;"><strong style="color:#172033;">Completed</strong>&nbsp; {{serviceDate}}{{#if serviceTime}} at {{serviceTime}}{{/if}}</div>
+                    {{/if}}
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
+          {{/or}}
+
+          {{#greaterThan (length photoUrls) 0}}
+          <tr>
+            <td style="padding:0 20px 14px;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Service Photos</h2>
+              {{#each photoUrls}}
+              {{#if this.imageUrl}}
+              {{#if this.additionalPhotoNumber}}
+              <p style="margin:4px 0 0; font-size:13px; line-height:19px;">
+                <a href="{{this.imageUrl}}" target="_blank" style="color:#1D2E76; text-decoration:underline;">View service photo {{this.additionalPhotoNumber}}</a>{{#if this.description}} &middot; {{this.description}}{{/if}}
+              </p>
+              {{else}}
+              <a href="{{this.imageUrl}}" target="_blank" style="display:block;">
+                <img src="{{this.imageUrl}}" alt="{{#if this.description}}{{this.description}}{{else}}Photo from your service visit{{/if}}" width="360" style="display:block; width:100%; max-width:360px; height:auto; background-color:#F8FAFC; color:#172033; border:0; border-radius:10px;">
+              </a>
+              <p style="margin:5px 0 0; font-size:13px; line-height:19px; color:#4B5565;">
+                <a href="{{this.imageUrl}}" target="_blank" style="color:#1D2E76; text-decoration:underline;">Open full-size photo</a>{{#if this.description}} &middot; {{this.description}}{{/if}}
+              </p>
+              {{/if}}
+              {{/if}}
+              {{/each}}
+            </td>
+          </tr>
+          {{/greaterThan}}
+
+          {{#greaterThan (length stopData.tasks) 0}}
+          <tr>
+            <td style="padding:0 20px 14px;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Tasks</h2>
+              <table aria-label="Tasks" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:10px; overflow:hidden;">
+                {{#each stopData.tasks}}
+                <tr>
+                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:400;">{{this.name}}</th>
+                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:700;">{{this.status}}</td>
+                </tr>
+                {{/each}}
+              </table>
+            </td>
+          </tr>
+          {{/greaterThan}}
+
+          {{#greaterThan (length stopData.readings) 0}}
+          <tr>
+            <td style="padding:0 20px 14px;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Water Readings</h2>
+              <table aria-label="Water Readings" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:10px; overflow:hidden;">
+                {{#each stopData.readings}}
+                <tr>
+                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:400;">{{this.name}}</th>
+                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:700;">{{this.amount}} {{this.UOM}}</td>
+                </tr>
+                {{/each}}
+              </table>
+            </td>
+          </tr>
+          {{/greaterThan}}
+
+          {{#greaterThan (length stopData.dosages) 0}}
+          <tr>
+            <td style="padding:0 20px 14px;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Chemicals Added</h2>
+              <table aria-label="Chemicals Added" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:10px; overflow:hidden;">
+                {{#each stopData.dosages}}
+                <tr>
+                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:400;">{{this.name}}</th>
+                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:700;">{{this.amount}} {{this.UOM}}</td>
+                </tr>
+                {{/each}}
+              </table>
+            </td>
+          </tr>
+          {{/greaterThan}}
+
+          {{#greaterThan (length stopData.observation) 0}}
+          <tr>
+            <td style="padding:0 20px 14px;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Observations</h2>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E6EAF0; border-radius:10px;">
+                {{#each stopData.observation}}
+                <tr>
+                  <td style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; color:#4B5565;">{{this}}</td>
+                </tr>
+                {{/each}}
+              </table>
+            </td>
+          </tr>
+          {{/greaterThan}}
+
+          {{#greaterThan (length stopData.equipmentMeasurements) 0}}
+          <tr>
+            <td style="padding:0 20px 14px;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Equipment Measurements</h2>
+              <table aria-label="Equipment Measurements" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:10px; overflow:hidden;">
+                {{#each stopData.equipmentMeasurements}}
+                <tr>
+                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:400;">{{this.equipmentId}}{{#if this.status}} &middot; {{this.status}}{{/if}}</th>
+                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:700;">
+                    {{#if this.poundForcePerSquareInch}}{{this.poundForcePerSquareInch}} PSI{{/if}}{{#if this.revolutionsPerMinute}}{{#if this.poundForcePerSquareInch}} / {{/if}}{{this.revolutionsPerMinute}} RPM{{/if}}
+                  </td>
+                </tr>
+                {{/each}}
+              </table>
+            </td>
+          </tr>
+          {{/greaterThan}}
 
           <tr>
-            <td style="padding:12px 24px 22px 24px;">
-              <table cellpadding="0" cellspacing="0" border="0">
+            <td style="padding:0 20px 16px;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td style="background-color:#E0AE36; border-radius:999px;">
-                    <a href="{{#if primaryCustomerUrl}}{{primaryCustomerUrl}}{{else}}https://dripdrop-poolapp.com/client/my-pool{{/if}}" target="_blank" style="display:inline-block; padding:13px 22px; font-size:15px; line-height:20px; color:#172033; text-decoration:none; font-weight:700;">
+                  <td style="background-color:#E0AE36; border-radius:999px; mso-padding-alt:10px 16px;">
+                    <a href="{{#if primaryCustomerUrl}}{{primaryCustomerUrl}}{{else}}https://dripdrop-poolapp.com/client/my-pool{{/if}}" target="_blank" style="display:inline-block; padding:10px 16px; font-size:14px; line-height:20px; color:#172033; text-decoration:none; font-weight:700;">
                       {{#if shouldShowClaimAccountLink}}Connect your homeowner account{{else}}View Service History{{/if}}
                     </a>
                   </td>
                 </tr>
               </table>
               {{#if shouldShowClaimAccountLink}}
-              <p style="margin:12px 0 0; font-size:14px; line-height:21px; color:#475569;">Create or sign in to your homeowner account, verify your email, then connect your existing customer profile with {{companyName}} to see your service history and billing.</p>
+              <p style="margin:7px 0 0; font-size:13px; line-height:18px; color:#4B5565;">Sign in or create an account, then verify your email to connect with {{companyName}} and view your service history and billing.</p>
               {{/if}}
             </td>
           </tr>
 
           <tr>
-            <td style="padding:0 24px 18px 24px;">
-              <h2 style="margin:0 0 12px 0; font-size:20px; line-height:26px; color:#1D2E76;">
-                Water Readings
-              </h2>
-
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:14px; overflow:hidden;">
-                {{#each stopData.readings}}
+            <td style="padding:0 20px 16px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#FFF9EA; border:1px solid #F1D58A; border-radius:10px;">
                 <tr>
-                  <td style="padding:14px 16px; border-bottom:1px solid #E6EAF0; font-size:15px; line-height:20px; color:#172033;">
-                    {{this.name}}
-                  </td>
-                  <td align="right" style="padding:14px 16px; border-bottom:1px solid #E6EAF0; font-size:15px; line-height:20px; color:#172033; font-weight:700;">
-                    {{this.amount}} {{this.UOM}}
-                  </td>
-                </tr>
-                {{/each}}
-              </table>
-            </td>
-          </tr>
-
-          <tr>
-            <td style="padding:0 24px 22px 24px;">
-              <h2 style="margin:0 0 12px 0; font-size:20px; line-height:26px; color:#1D2E76;">
-                Chemicals Added
-              </h2>
-
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:14px; overflow:hidden;">
-                {{#each stopData.dosages}}
-                <tr>
-                  <td style="padding:14px 16px; border-bottom:1px solid #E6EAF0; font-size:15px; line-height:20px; color:#172033;">
-                    {{this.name}}
-                  </td>
-                  <td align="right" style="padding:14px 16px; border-bottom:1px solid #E6EAF0; font-size:15px; line-height:20px; color:#172033; font-weight:700;">
-                    {{this.amount}} {{this.UOM}}
-                  </td>
-                </tr>
-                {{/each}}
-              </table>
-            </td>
-          </tr>
-
-          {{#if stopData.observation}}
-          <tr>
-            <td style="padding:0 24px 22px 24px;">
-              <h2 style="margin:0 0 12px 0; font-size:20px; line-height:26px; color:#1D2E76;">
-                Observations
-              </h2>
-
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E6EAF0; border-radius:14px;">
-                {{#each stopData.observation}}
-                <tr>
-                  <td style="padding:12px 16px; border-bottom:1px solid #E6EAF0; font-size:15px; line-height:21px; color:#4B5565;">
-                    {{this}}
-                  </td>
-                </tr>
-                {{/each}}
-              </table>
-            </td>
-          </tr>
-          {{/if}}
-
-          {{#if stopData.equipmentMeasurements}}
-          <tr>
-            <td style="padding:0 24px 22px 24px;">
-              <h2 style="margin:0 0 12px 0; font-size:20px; line-height:26px; color:#1D2E76;">
-                Equipment Measurements
-              </h2>
-
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:14px; overflow:hidden;">
-                {{#each stopData.equipmentMeasurements}}
-                <tr>
-                  <td style="padding:14px 16px; border-bottom:1px solid #E6EAF0; font-size:15px; line-height:20px; color:#172033;">
-                    {{this.equipmentId}} — {{this.status}}
-                  </td>
-                  <td align="right" style="padding:14px 16px; border-bottom:1px solid #E6EAF0; font-size:15px; line-height:20px; color:#172033; font-weight:700;">
-                    {{#if this.poundForcePerSquareInch}}{{this.poundForcePerSquareInch}} PSI{{/if}}
-                    {{#if this.revolutionsPerMinute}} / {{this.revolutionsPerMinute}} RPM{{/if}}
-                  </td>
-                </tr>
-                {{/each}}
-              </table>
-            </td>
-          </tr>
-          {{/if}}
-
-          {{#if photoUrls}}
-          <tr>
-            <td style="padding:0 24px 22px 24px;">
-              <h2 style="margin:0 0 12px 0; font-size:20px; line-height:26px; color:#1D2E76;">
-                Service Photos
-              </h2>
-
-              {{#each photoUrls}}
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:12px; border:1px solid #E6EAF0; border-radius:14px; overflow:hidden;">
-                <tr>
-                  <td>
-                    <img src="{{this.imageUrl}}" alt="{{this.description}}" width="592" style="display:block; width:100%; max-width:592px; height:auto; border:0;">
-                  </td>
-                </tr>
-
-                {{#if this.description}}
-                <tr>
-                  <td style="padding:12px 14px; font-size:14px; line-height:20px; color:#4B5565; background-color:#F8FAFC;">
-                    {{this.description}}
-                  </td>
-                </tr>
-                {{/if}}
-              </table>
-              {{/each}}
-            </td>
-          </tr>
-          {{/if}}
-
-          <tr>
-            <td style="padding:4px 24px 26px 24px;">
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#FFF9EA; border:1px solid #F1D58A; border-radius:14px;">
-                <tr>
-                  <td style="padding:18px 20px;">
-                    <div style="font-size:18px; line-height:24px; color:#172033; font-weight:700;">
-                      Thank you for choosing {{companyName}}
-                    </div>
-
-                    <p style="margin:6px 0 0 0; font-size:14px; line-height:21px; color:#4B5565;">
-                      Questions about this service? Contact your pool provider directly.
-                    </p>
-
-                    {{#if companyPhone}}
-                    <p style="margin:10px 0 0 0; font-size:14px; line-height:21px; color:#4B5565;">
-                      Phone: {{companyPhone}}
-                    </p>
-                    {{/if}}
-
+                  <td style="padding:10px 14px; font-size:13px; line-height:19px; color:#4B5565;">
+                    <strong style="font-size:14px; color:#172033;">Thank you for choosing {{companyName}}</strong><br>
                     {{#if companyEmail}}
-                    <p style="margin:2px 0 0 0; font-size:14px; line-height:21px; color:#4B5565;">
-                      Email: {{companyEmail}}
-                    </p>
+                    <a href="{{#if contactUrl}}{{contactUrl}}{{else}}mailto:{{companyEmail}}{{/if}}" style="color:#1D2E76; text-decoration:underline;">{{companyEmail}}</a>{{#if companyPhone}} &middot; {{companyPhone}}{{/if}}
+                    {{else}}
+                    {{#if companyPhone}}{{companyPhone}}{{else}}Questions about this service? Contact your pool provider directly.{{/if}}
                     {{/if}}
                   </td>
                 </tr>
@@ -274,46 +192,21 @@ Weekly Service Report
           </tr>
 
           <tr>
-            <td style="background-color:#1D2E76; padding:24px 24px 18px 24px; text-align:center;">
-              <div style="font-size:12px; line-height:18px; color:#AEB8D8; text-transform:uppercase; letter-spacing:0.8px;">
-                Powered by
-              </div>
-
-              <div style="font-size:18px; line-height:24px; color:#FFFFFF; font-weight:700; margin-top:2px;">
-                DripDrop Pool App
-              </div>
-
-              <table align="center" cellpadding="0" cellspacing="0" border="0" style="margin-top:16px;">
-                <tr>
-                  <td style="padding:0 8px;">
-                    <a href="{{supportUrl}}" style="font-size:13px; line-height:18px; color:#E0AE36; text-decoration:none;">Support</a>
-                  </td>
-                  <td style="padding:0 8px;">
-                    <a href="{{contactUrl}}" style="font-size:13px; line-height:18px; color:#E0AE36; text-decoration:none;">Contact</a>
-                  </td>
-                  <td style="padding:0 8px;">
-                    <a href="{{legalUrl}}" style="font-size:13px; line-height:18px; color:#E0AE36; text-decoration:none;">Legal</a>
-                  </td>
-                </tr>
-              </table>
-
-              <p style="margin:18px 0 0 0; font-size:11px; line-height:17px; color:#AEB8D8;">
-                You are receiving this email because your pool service provider uses DripDrop Pool App.
-              </p>
-
-              <p style="margin:10px 0 0 0; font-size:11px; line-height:17px; color:#AEB8D8;">
-                <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#E0AE36; text-decoration:none;">Unsubscribe</a>
-                &nbsp;|&nbsp;
-                <a href="<%asm_preferences_raw_url%>" style="color:#E0AE36; text-decoration:none;">Preferences</a>
+            <td style="background-color:#1D2E76; padding:14px 20px; text-align:center; font-size:12px; line-height:18px; color:#AEB8D8;">
+              <strong style="color:#FFFFFF;">Powered by DripDrop Pool App</strong>
+              <p style="margin:5px 0 0;">
+                {{#if supportUrl}}<a href="{{supportUrl}}" style="color:#E0AE36; text-decoration:underline;">Support</a>&nbsp;&middot;&nbsp;{{/if}}
+                {{#if legalUrl}}<a href="{{legalUrl}}" style="color:#E0AE36; text-decoration:underline;">Legal</a>&nbsp;&middot;&nbsp;{{/if}}
+                <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#E0AE36; text-decoration:underline;">Unsubscribe</a>
+                &nbsp;&middot;&nbsp;<a href="<%asm_preferences_raw_url%>" style="color:#E0AE36; text-decoration:underline;">Preferences</a>
               </p>
             </td>
           </tr>
 
         </table>
-
+        <!--[if mso]></td></tr></table><![endif]-->
       </td>
     </tr>
   </table>
-
 </body>
 </html>
