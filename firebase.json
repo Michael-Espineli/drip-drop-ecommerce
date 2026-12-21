@@ -17,6 +17,7 @@
   ],
   "hosting": {
     "public": "build",
+    "predeploy": "node \"$PROJECT_DIR/scripts/retain-hosting-assets.cjs\"",
     "ignore": [
       "firebase.json",
       "**/.*",
