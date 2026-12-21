@@ -2725,11 +2725,13 @@ const RouteActionFooter = ({
 
                                     <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
                                         <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Recipient</p>
-                                        <p className="mt-2 text-sm font-semibold text-slate-950">{context.customerName || selectedStop?.customerName || "Customer"}</p>
+                                        <p className="mt-2 text-sm font-semibold text-slate-950">{context.customerName || "Customer"}</p>
                                         <p className={`mt-1 text-sm font-semibold ${phoneNumber ? "text-slate-600" : "text-rose-600"}`}>
                                             {phoneNumber || "No phone number saved"}
                                         </p>
-                                        <p className="mt-2 text-xs text-slate-500">{context.serviceAddress || selectedStop?.address?.streetAddress || "No address"}</p>
+                                        {context.serviceAddress && (
+                                            <p className="mt-2 text-xs text-slate-500">{context.serviceAddress}</p>
+                                        )}
                                     </div>
 
                                     <div className="space-y-2">

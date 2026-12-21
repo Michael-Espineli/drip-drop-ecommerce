@@ -62,6 +62,13 @@ export const DEFAULT_TEXT_MESSAGE_TEMPLATES = Object.freeze([
 
 const cleanString = (value = "") => String(value || "").trim();
 
+const cleanTemplateValue = (value) => {
+  const text = cleanString(value);
+  return /^(undefined|null)$/i.test(text) ? "" : text;
+};
+
+const firstTemplateValue = (...values) => values.map(cleanTemplateValue).find(Boolean) || "";
+
 const getDateValue = (value) => {
   if (!value) return null;
   if (typeof value?.toDate === "function") return value.toDate();
@@ -163,20 +170,30 @@ export const buildServiceStopTextTemplateContext = ({
   route = {},
   company = {},
 } = {}) => {
-  const customerName =
-    cleanString(customer.customerName) ||
-    cleanString(customer.displayName) ||
-    cleanString(customer.label) ||
-    cleanString(customer.company) ||
-    [customer.firstName, customer.lastName].filter(Boolean).join(" ").trim() ||
-    cleanString(stop.customerName);
-  const { firstName } = splitName(customer.firstName || customerName);
-  const address = stop.address || serviceLocation.address || {};
+  const customerName = firstTemplateValue(
+    customer.customerName,
+    customer.displayName,
+    customer.label,
+    customer.company,
+    [customer.firstName, customer.lastName].map(cleanTemplateValue).filter(Boolean).join(" "),
+    stop.customerName,
+  );
+  const { firstName } = splitName(firstTemplateValue(customer.firstName, customerName));
+  const locationAddress = serviceLocation.address || {};
+  const address = stop.address || locationAddress;
   const serviceAddress = [
-    address.streetAddress || stop.streetAddress || serviceLocation.streetAddress,
-    address.city || stop.city || serviceLocation.city,
-    address.state || stop.state || serviceLocation.state,
-    address.zip || address.zipCode || stop.zip || serviceLocation.zip || serviceLocation.zipCode,
+    firstTemplateValue(address.streetAddress, stop.streetAddress, serviceLocation.streetAddress, locationAddress.streetAddress),
+    firstTemplateValue(address.city, stop.city, serviceLocation.city, locationAddress.city),
+    firstTemplateValue(address.state, stop.state, serviceLocation.state, locationAddress.state),
+    firstTemplateValue(
+      address.zip,
+      address.zipCode,
+      stop.zip,
+      serviceLocation.zip,
+      serviceLocation.zipCode,
+      locationAddress.zip,
+      locationAddress.zipCode,
+    ),
   ].filter(Boolean).join(", ");
   const serviceDate = stop.serviceDate || route.date;
   const serviceTime = stop.startTime || stop.scheduledStartTime || stop.serviceDate;
@@ -184,21 +201,14 @@ export const buildServiceStopTextTemplateContext = ({
   return {
     customerName,
     customerFirstName: firstName || customerName,
-    technicianName: cleanString(route.techName) || cleanString(stop.tech) || cleanString(stop.techName),
-    companyName: cleanString(company.name) || cleanString(company.companyName) || cleanString(stop.companyName),
+    technicianName: firstTemplateValue(route.techName, stop.tech, stop.techName),
+    companyName: firstTemplateValue(company.name, company.companyName, stop.companyName),
     serviceDate: formatDate(serviceDate),
     serviceTime: formatTime(serviceTime),
     serviceAddress,
-    poolName:
-      cleanString(stop.poolName) ||
-      cleanString(serviceLocation.poolName) ||
-      cleanString(serviceLocation.nickName) ||
-      cleanString(serviceLocation.name),
-    serviceLocationName:
-      cleanString(serviceLocation.nickName) ||
-      cleanString(serviceLocation.name) ||
-      cleanString(stop.serviceLocationName),
-    stopType: cleanString(stop.type) || cleanString(stop.serviceStopTypeName),
+    poolName: firstTemplateValue(stop.poolName, serviceLocation.poolName, serviceLocation.nickName, serviceLocation.name),
+    serviceLocationName: firstTemplateValue(serviceLocation.nickName, serviceLocation.name, stop.serviceLocationName),
+    stopType: firstTemplateValue(stop.type, stop.serviceStopTypeName),
   };
 };
 
@@ -206,7 +216,7 @@ export const renderTextMessageTemplate = (template = {}, context = {}) => {
   const body = cleanString(template.body || template.content || template.message);
 
   return body.replace(/{{\s*([A-Za-z0-9_]+)\s*}}/g, (_match, key) => (
-    cleanString(context[key])
+    cleanTemplateValue(context[key])
   ));
 };
 
@@ -222,18 +232,18 @@ export const normalizeSmsPhoneNumber = (value = "") => {
 };
 
 export const getBestSmsPhoneNumber = ({ stop = {}, customer = {}, serviceLocation = {} } = {}) => (
-  normalizeSmsPhoneNumber(
-    stop.customerPhoneNumber ||
-    stop.phoneNumber ||
-    stop.phone ||
-    customer.phoneNumber ||
-    customer.phone ||
-    customer.mainContact?.phoneNumber ||
-    customer.contact?.phoneNumber ||
-    serviceLocation.mainContact?.phoneNumber ||
-    serviceLocation.phoneNumber ||
-    serviceLocation.phone
-  )
+  normalizeSmsPhoneNumber(firstTemplateValue(
+    stop.customerPhoneNumber,
+    stop.phoneNumber,
+    stop.phone,
+    customer.phoneNumber,
+    customer.phone,
+    customer.mainContact?.phoneNumber,
+    customer.contact?.phoneNumber,
+    serviceLocation.mainContact?.phoneNumber,
+    serviceLocation.phoneNumber,
+    serviceLocation.phone,
+  ))
 );
 
 export const buildSmsHref = (phoneNumber, body) => {
