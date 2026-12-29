@@ -12,7 +12,7 @@ jest.mock('../../../context/AuthContext', () => ({ Context: require('react').cre
 jest.mock('../../../utils/config', () => ({ db: {}, functions: {} }));
 jest.mock('../../components/AddressAutocomplete', () => () => null);
 jest.mock('./LeadFollowUp', () => () => <h3>Sales Follow-up</h3>);
-jest.mock('./LeadCustomerLink', () => () => <h3>Existing Customer</h3>);
+jest.mock('./LeadCustomerLink', () => () => <button type="button">Link Existing Customer</button>);
 jest.mock('./LeadCancellationDialog', () => () => null);
 jest.mock('../sales/components/ServiceAgreementSendDialog', () => () => null);
 jest.mock('firebase/firestore', () => {
@@ -162,15 +162,37 @@ test('adds the template to an existing lead without replacing legacy notes or sa
     expect(payload).not.toHaveProperty('salesFollowUp');
 });
 
-test('lead detail puts workflow controls first and private notes after intake details', async () => {
-    documents[requestPath] = { ...lead, publicLeadIntake: { serviceType: 'Pool cleaning' } };
+test('lead detail uses the record header and groups the homeowner and site in the left column', async () => {
+    documents[requestPath] = {
+        ...lead, publicLeadIntake: { serviceType: 'Pool cleaning' },
+        homeownerEmail: 'riley@example.test', serviceLocationAddress: { streetAddress: '12 Sample Lane' },
+    };
     open('/company/leads/existing', ['610', '612', '614', '10']);
     const notes = await screen.findByRole('region', { name: 'Company Private Notes' });
+    const stageControls = screen.getByRole('group', { name: 'Lead Stage' });
+    const leftColumn = screen.getByRole('region', { name: 'Lead and customer details' });
+    const recordHeader = screen.getByRole('banner');
+    expect(within(recordHeader).getByRole('heading', { name: 'Riley' })).toBeInTheDocument();
+    expect(within(recordHeader).getByRole('link', { name: 'Back to Leads' })).toHaveAttribute('href', '/company/leads');
+    expect(within(stageControls).getAllByRole('button').map(button => button.textContent)).toEqual([
+        'Pending', 'In Progress', 'Completed', 'Cancelled',
+    ]);
+    expect(within(stageControls).getByRole('button', { name: 'Pending', pressed: true })).toBeInTheDocument();
+    const customer = within(leftColumn).getByRole('region', { name: 'Customer & Service Location' });
+    expect(within(customer).getByText('Riley')).toBeInTheDocument();
+    expect(within(customer).getByText('riley@example.test')).toBeInTheDocument();
+    expect(within(customer).getByText('12 Sample Lane')).toBeInTheDocument();
+    expect(within(customer).getByRole('button', { name: 'Link Existing Customer' })).toBeInTheDocument();
+    expect(leftColumn).toContainElement(screen.getByLabelText('Shared Description'));
+    expect(leftColumn).toContainElement(screen.getByRole('heading', { name: 'Lead Info' }));
+    expect(leftColumn).not.toContainElement(screen.getByRole('heading', { name: 'Sales Follow-up' }));
     const sections = [
-        ...['Existing Customer', 'Sales Follow-up', 'Lead Stage', 'Linked Work'].map(name =>
+        ...['Lead Stage', 'Customer & Service Location', 'Linked Work'].map(name =>
             screen.getByRole('heading', { name })
         ),
         screen.getByLabelText('Shared Description'),
+        screen.getByRole('heading', { name: 'Lead Info' }),
+        screen.getByRole('heading', { name: 'Sales Follow-up' }),
         screen.getByRole('heading', { name: 'Public Intake Details' }),
         notes,
     ];

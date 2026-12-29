@@ -28,9 +28,9 @@ export default function ServiceStopTodos({ customerId, serviceLocationId }) {
     if (!todos.length && !loadError) return null;
 
     return (
-        <section aria-label="Follow-up to-dos" className="my-4 rounded-lg border border-slate-200 bg-white p-4">
-            <h3 className="text-sm font-bold text-slate-900">Follow-up To-Dos</h3>
-            {loadError && <p role="status" className="mt-2 text-sm text-slate-600">Some follow-up to-dos could not be loaded.</p>}
+        <section aria-label="Follow-up to do items" className="my-4 rounded-lg border border-slate-200 bg-white p-4">
+            <h3 className="text-sm font-bold text-slate-900">Follow-up To Do Items</h3>
+            {loadError && <p role="status" className="mt-2 text-sm text-slate-600">Some follow-up to do items could not be loaded.</p>}
             <ul className="mt-2 divide-y divide-slate-100">
                 {todos.map(todo => (
                     <li key={todo.id} className="py-2 text-sm">

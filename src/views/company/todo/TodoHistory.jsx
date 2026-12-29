@@ -258,10 +258,10 @@ const TodoHistory = () => {
   };
 
   const boardOptions = [
-    { id: BOARD_FILTER_MINE, label: "My Todos" },
+    { id: BOARD_FILTER_MINE, label: "My To Do List" },
     { id: BOARD_FILTER_ASSIGNED_BY, label: "Assigned by Me" },
     ...visibleTodoBoards.map((board) => ({ id: board.id, label: board.name })),
-    { id: BOARD_FILTER_ALL, label: "Accessible Todos" },
+    { id: BOARD_FILTER_ALL, label: "Accessible To Do Items" },
   ];
 
   if (loading) {
@@ -285,7 +285,7 @@ const TodoHistory = () => {
               className="inline-flex items-center justify-center gap-2 rounded-md border border-white/30 bg-white px-4 py-3 text-sm font-bold text-[#0C66E4] shadow-sm transition hover:bg-blue-50"
             >
               <FaArrowLeft className="h-4 w-4" />
-              Todo Board
+              To Do Board
             </Link>
           </div>
         </section>
@@ -304,7 +304,7 @@ const TodoHistory = () => {
                 value={searchTerm}
                 onChange={(event) => setSearchTerm(event.target.value)}
                 className="w-full rounded-md border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-[#0C66E4] focus:outline-none focus:ring-2 focus:ring-blue-100"
-                placeholder="Search completed todos"
+                placeholder="Search completed to do items"
               />
             </div>
 

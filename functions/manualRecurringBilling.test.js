@@ -48,3 +48,67 @@ test('an agreement pause cancels queued invoice delivery and retains the issued 
  assert.equal(db.records.get(`billingEmailQueue/${invoiceId}`).status,'canceled');
  assert.equal(db.records.get(`salesInvoices/${invoiceId}`).amountDueCents,8500);
 });
+
+test('active legacy subscriptions default to automatic invoice delivery on their existing schedule', async () => {
+  const sendAt = new Date('2026-11-05T18:00:00Z');
+  const { db } = setup({
+    agreementId: 'agreement', manualBillingEnabled: false, manualBillingAutoSendEnabled: false,
+    billingCollectionMethod: 'manualUntilAutopay', manualBillingNextInvoiceAt: sendAt,
+  });
+  db.set('companies/company', { customerBillingEnabled: true }, { merge: true });
+  db.set('salesAgreements/agreement', {
+    companyId: 'company', customerId: 'customer', status: 'accepted', billingSubscriptionId: 'sub',
+  });
+  let currentTime = now;
+  const worker = createManualRecurringBilling(db, () => currentTime);
+  const sent = [];
+  const deliver = async row => sent.push(row.invoiceId);
+
+  await worker.runScheduled(deliver);
+  const subscription = db.records.get('salesBillingSubscriptions/sub');
+  assert.equal(subscription.status, 'active');
+  assert.equal(subscription.billingCollectionMethod, 'manualInvoices');
+  assert.equal(subscription.manualBillingEnabled, true);
+  assert.equal(subscription.manualBillingAutoSendEnabled, true);
+  assert.equal(subscription.manualBillingStatus, 'readyToInvoice');
+  assert.deepEqual(subscription.manualBillingNextInvoiceAt, sendAt);
+  assert.equal(db.records.get('salesAgreements/agreement').billingFlowNextAction, 'sendScheduledInvoice');
+  assert.equal((await db.collection('salesInvoices').get()).size, 0);
+  assert.deepEqual(sent, []);
+
+  currentTime = sendAt;
+  await worker.runScheduled(deliver);
+  await worker.runScheduled(deliver);
+  assert.deepEqual(sent, ['si_sub_20261031']);
+  assert.equal((await db.collection('salesInvoices').get()).size, 1);
+  assert.equal(db.records.get('salesInvoices/si_sub_20261031').billingCollectionMethod, 'manualInvoices');
+});
+
+test('invoice defaults respect collection ownership, holds, and explicit delivery settings', async () => {
+  const { db, worker } = setup({ manualBillingEnabled: false, manualBillingAutoSendEnabled: false });
+  db.set('companies/company', { customerBillingEnabled: true }, { merge: true });
+  const subscription = db.records.get('salesBillingSubscriptions/sub');
+  const exclusions = {
+    stripe: { stripeSubscriptionId: 'sub_owned' },
+    savedMethod: { billingCollectionMethod: 'authorizedSavedMethod', onboardingCollectionMethod: 'savedMethod' },
+    checkout: { checkoutHold: true },
+    paused: { serviceLifecycle: { status: 'paused' } },
+    review: { billingReviewRequired: true },
+    optOut: { manualBillingScheduleUpdatedAt: now },
+    external: { billingCollectionMethod: 'externalBilling' },
+    print: { invoiceDeliveryMethod: 'print' },
+    demo: { devMockData: true },
+    incomplete: { currentPeriodStart: null, manualBillingNextPeriodStart: null },
+    disabledCompany: { companyId: 'disabledCompany' },
+  };
+  db.set('companies/disabledCompany', { ownerId: 'owner', customerBillingEnabled: false });
+  for (const [id, patch] of Object.entries(exclusions)) {
+    db.set(`salesBillingSubscriptions/${id}`, { ...subscription, ...patch });
+  }
+  await worker.runScheduled(async () => {});
+  for (const id of Object.keys(exclusions)) {
+    assert.equal(db.records.get(`salesBillingSubscriptions/${id}`).manualBillingAutoSendEnabled, false, id);
+  }
+  assert.equal(db.records.get('salesBillingSubscriptions/sub').manualBillingAutoSendEnabled, true);
+  assert.equal((await db.collection('salesInvoices').get()).size, 1);
+});

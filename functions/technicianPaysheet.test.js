@@ -48,6 +48,55 @@ test('work history uses the snapshot period and reads operational work independe
     result.days.slice(0, 1));
   await assert.rejects(read(req({ mode: 'workHistory', technicianId: 'other' })), /only view your own/);
 });
+test('personal and company work comparisons use only the saved technician and exact statement bounds', async () => {
+  const startDate = new Date('2026-08-03T19:00:00Z'), endDate = new Date('2026-08-06T22:15:00Z');
+  const statement = { technicianId: 'tech', status: 'paid', startDate, endDate };
+  const statementPath = `${c}/technicianPayStatements`;
+  const { db, read } = fixture({
+    [`${statementPath}/august`]: statement,
+    [`${statementPath}/other`]: { ...statement, technicianId: 'other' },
+    ['companies/south/technicianPayStatements/foreign']: statement,
+    [`${c}/roles/reader`]: { permissionIdList: ['420'] },
+    'users/payreader/userAccess/north': { roleId: 'reader', status: 'Active' },
+    'users/revoked/userAccess/north': { roleId: 'reader', status: 'Revoked' },
+    [`${c}/serviceStops/first`]: stop({ completedAt: startDate }),
+    [`${c}/serviceStops/last`]: stop({ completedAt: endDate, customerName: 'Completed without pay' }),
+    [`${c}/serviceStops/early`]: stop({ completedAt: new Date(startDate.getTime() - 1) }),
+    [`${c}/serviceStops/late`]: stop({ completedAt: new Date(endDate.getTime() + 1) }),
+    [`${c}/serviceStops/other`]: stop({ techId: 'other', completedAt: startDate }),
+    ['companies/south/serviceStops/foreign']: stop({ completedAt: startDate }),
+  });
+  const options = { mode: 'workHistory', statementId: 'august', startDateKey: '2026-11-05', endDateKey: '2026-11-05' };
+  const personal = await read(req(options));
+  const company = await read(req({ ...options, audience: 'payroll', technicianId: 'other' }, 'payreader'));
+  assert.equal(personal.statementId, 'august');
+  assert.equal(personal.startDateKey, '2026-08-03');
+  assert.equal(personal.endDateKey, '2026-08-06');
+  assert.deepEqual(personal.days, company.days);
+  assert.deepEqual(company.days.flatMap(day => day.routes.flatMap(route => route.stops.map(stop => stop.id))), ['last', 'first']);
+  assert.ok(!db.readLog.some(log => /technicianPayLineItems|technicianRates/.test(log.path)));
+  await assert.rejects(read(req({ ...options, statementId: 'other' })), { code: 'not-found' });
+  await assert.rejects(read(req({ ...options, audience: 'payroll', statementId: 'foreign' }, 'payreader')), { code: 'not-found' });
+  await assert.rejects(read(req({ ...options, audience: 'payroll' })), { code: 'permission-denied' });
+  await assert.rejects(read(req({ ...options, audience: 'payroll' }, 'revoked')), { code: 'permission-denied' });
+});
+test('preview work history uses the supplied preview instants and requires Manage Payroll', async () => {
+  const { read } = fixture({
+    [`${c}/roles/reader`]: { permissionIdList: ['420'] },
+    [`${c}/roles/manager`]: { permissionIdList: ['424'] },
+    'users/payreader/userAccess/north': { roleId: 'reader' },
+    'users/paymanager/userAccess/north': { roleId: 'manager' },
+    [`${c}/serviceStops/include`]: stop({ completedAt: at }),
+    [`${c}/serviceStops/exclude`]: stop({ completedAt: new Date(at.getTime() + 1) }),
+  });
+  const options = { mode: 'workHistory', audience: 'payroll', technicianId: 'tech', startDateMillis: at.getTime(), endDateExclusiveMillis: at.getTime() + 1 };
+  const history = await read(req(options, 'paymanager'));
+  assert.equal(history.startDateMillis, options.startDateMillis);
+  assert.equal(history.endDateExclusiveMillis, options.endDateExclusiveMillis);
+  assert.deepEqual(history.days[0].routes[0].stops.map(stop => stop.id), ['include']);
+  await assert.rejects(read(req(options, 'payreader')), { code: 'permission-denied' });
+  await assert.rejects(read(req({ ...options, endDateExclusiveMillis: options.startDateMillis }, 'paymanager')), { code: 'invalid-argument' });
+});
 test('own-only access ignores management privileges and never returns another technician or company', async () => {
   const { db, read } = fixture({ [p + 'own']: line(), [p + 'other']: line({ technicianId: 'someone' }), 'companies/other/technicianPayLineItems/private': line(), [c + '/serviceStops/one']: stop(), [c + '/serviceStops/one/tasks/other']: { status: 'Finished', workerId: 'someone', completedAt: at, name: 'PRIVATE' }, 'companies/other/serviceStops/one/tasks/mine': { status: 'Finished', workerId: 'tech', completedAt: at, name: 'OTHER COMPANY' } });
   const before = JSON.stringify([...db.records]); const result = await read(req());

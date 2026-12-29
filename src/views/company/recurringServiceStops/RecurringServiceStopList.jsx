@@ -24,6 +24,7 @@ import {
     companyUserOptionFromDoc,
     firstRecurringDayValue,
     formatDateInputValue,
+    isDurationOnlyRecurringStop,
     normalizeRecurringStopFrequency,
     optionForValue,
     optionsWithCurrentValue,
@@ -242,8 +243,10 @@ const RecurringServiceStopList = () => {
         const unsubscribe = onSnapshot(stopsQuery, (snapshot) => {
             const stopsList = snapshot.docs.map((doc) => {
                 const stop = doc.data();
-                return { id: doc.id, ...stop, frequency: normalizeRecurringStopFrequency(stop.frequency) };
-            }).sort((a, b) => {
+                return { id: doc.id, ...stop };
+            }).filter((stop) => !isDurationOnlyRecurringStop(stop)).map((stop) => ({
+                ...stop, frequency: normalizeRecurringStopFrequency(stop.frequency),
+            })).sort((a, b) => {
                 const dayDelta = dayOrder.indexOf(a.day) - dayOrder.indexOf(b.day);
                 if (Number.isFinite(dayDelta) && dayDelta !== 0) return dayDelta;
                 return String(a.customerName || "").localeCompare(String(b.customerName || ""));

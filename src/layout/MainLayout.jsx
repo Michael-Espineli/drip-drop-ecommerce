@@ -1,16 +1,27 @@
 import '../components/workspace/Workspace.css';
+import '../views/company/dashboard/CompanyBoard.css';
 import React, { Suspense, useEffect, useState, useContext } from 'react';
 import { matchPath, Outlet, useLocation } from 'react-router-dom';
 import Header from './Header';
 import Sidebar from './Sidebar';
 import ClientSidebar from './ClientSidebar';
 import AdminSideBar from './AdminSideBar';
+import AdminWorkspaceAccess from './AdminWorkspaceAccess';
 
 import NoCompanySidebar from '../components/NoCompanySidebar';
 import Footer from './Footer';
 import ClientLayout from './ClientLayout';
 import { Context } from '../context/AuthContext';
 import { PurchaseActionCountsProvider } from '../context/PurchaseActionCounts';
+
+const companyDashboardPaths = [
+    '/company/dashboard',
+    '/company/operations-dashboard',
+    '/company/route-dashboard',
+    '/company/route-day-management',
+    '/company/routing',
+    '/company/sales',
+];
 
 const MainLayout = () => {
     const [showSidebar, setShowSidebar] = useState(false);
@@ -19,6 +30,8 @@ const MainLayout = () => {
     ));
     const { accountType, recentlySelectedCompany, user } = useContext(Context);
     const location = useLocation();
+    const isCompanyDashboard = accountType === 'Company' &&
+        companyDashboardPaths.some((path) => matchPath(path, location.pathname));
     const isPurchaseReconciliation = Boolean(matchPath('/company/shopping-purchase-reconciliation', location.pathname));
     const workspaceScope = accountType === 'Company' && recentlySelectedCompany && user?.uid
         ? JSON.stringify([user.uid, recentlySelectedCompany]) : '';
@@ -65,7 +78,9 @@ const MainLayout = () => {
     const isConversationPage =
     location.pathname.startsWith('/companies-chat/detail/') ||
     location.pathname.startsWith('/client/chat/details/');
-    const isAccountingWorkspace = accountType === 'Company' && location.pathname.startsWith('/company/accounting');
+    const isSpecializedCompanyWorkspace = accountType === 'Company' && (
+        location.pathname.startsWith('/company/accounting') || matchPath('/company/developer/*', location.pathname)
+    );
     const shellMarginClass = accountType === 'Company' && recentlySelectedCompany && isCompanySidebarCollapsed
         ? "lg:ml-[4.75rem]"
         : "lg:ml-[16.25rem]";
@@ -77,7 +92,7 @@ const MainLayout = () => {
 
     if (accountType === 'Client') return <ClientLayout />;
 
-    if (isAccountingWorkspace) {
+    if (isSpecializedCompanyWorkspace) {
         return (
             <div className="theme-shell company-theme min-h-screen w-full">
                 {page}
@@ -86,7 +101,7 @@ const MainLayout = () => {
     }
     
     const workspace = (
-        <div className={`theme-shell w-full ${accountType === 'Admin' ? 'admin-theme' : ''} ${accountType === 'Company' ? 'company-theme' : ''} ${accountType === 'Client' ? 'client-theme' : ''}`}>
+        <div className={`theme-shell w-full ${accountType === 'Admin' ? 'admin-theme' : ''} ${accountType === 'Company' ? 'company-theme' : ''} ${accountType === 'Client' ? 'client-theme' : ''} ${isCompanyDashboard ? 'company-dashboard-shell' : ''}`}>
             <Header
                 showSidebar={showSidebar}
                 setShowSidebar={setShowSidebar}
@@ -126,6 +141,7 @@ const MainLayout = () => {
             }
         </div>
     );
+    if (accountType === 'Admin') return <AdminWorkspaceAccess key={user?.uid} uid={user?.uid}>{workspace}</AdminWorkspaceAccess>;
     return accountType === 'Company' ? (
         <PurchaseActionCountsProvider loadCompanyOverview={loadCompanyOverview}>
             {workspace}

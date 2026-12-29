@@ -30,10 +30,9 @@
     }
   ],
   "stopData": {
-    "tasks": [
+    "completedTasks": [
       { "name": "Skim the pool surface", "status": "Completed" },
-      { "name": "Empty the skimmer basket", "status": "Completed" },
-      { "name": "Rinse the pool deck", "status": "Skipped" }
+      { "name": "Empty the skimmer basket", "status": "Completed" }
     ],
     "readings": [
       { "name": "Free Chlorine", "amount": "3.0", "UOM": "ppm" },
@@ -44,6 +43,9 @@
       { "name": "Liquid Chlorine", "amount": "32", "UOM": "fl oz" }
     ],
     "observation": ["Water was clear and the pool was circulating normally."],
-    "equipmentMeasurements": []
+    "equipmentMeasurements": [
+      { "equipmentId": "Main pool filter", "status": "Operating normally", "poundForcePerSquareInch": 14 },
+      { "equipmentId": "Main pool pump", "status": "Operating normally", "revolutionsPerMinute": 2200 }
+    ]
   }
 }

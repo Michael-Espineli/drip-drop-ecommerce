@@ -38,12 +38,13 @@ test('a company administrator sends a role alert and can review recipients in Se
 
   render(
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <Context.Provider value={{ user: { uid: 'owner' }, recentlySelectedCompany: 'pool' }}>
+      <Context.Provider value={{ user: { uid: 'owner' }, recentlySelectedCompany: 'pool', hasCompanyPermission: id => id === '860' }}>
         <Alerts />
       </Context.Provider>
     </MemoryRouter>,
   );
 
+  expect(await screen.findByRole('link', { name: 'Alert settings by role' })).toHaveAttribute('href', '/company/roles');
   fireEvent.change(await screen.findByRole('combobox', { name: 'Audience' }), { target: { value: 'role' } });
   expect(await screen.findByRole('option', { name: 'Dispatch' })).toBeInTheDocument();
   const role = screen.getByRole('combobox', { name: 'Company role' });

@@ -19,7 +19,7 @@ async function companyActor(db, transaction, companyId, uid, token = {}, { allow
   ]);
   const a = access.data() || {}, company = co.data() || {};
   const owner = company.ownerId === uid;
-  const globalAdmin = allowPlatformAdmin && require('./platformAccess').isPlatformAdmin(uid, token);
+  const globalAdmin = allowPlatformAdmin && await require('./platformAccess').hasPlatformAdminAccess(uid, token, db, transaction);
   if (!co.exists || (!owner && !globalAdmin && (!access.exists || !active(a)))) fail('permission-denied', 'Active company access is required.');
   const user = users.docs.map(s => ({ ...s.data(), id: s.id })).find(active) || {};
   if (!owner && !globalAdmin && users.docs.length && !users.docs.some(s => active(s.data()))) fail('permission-denied', 'Active company access is required.');

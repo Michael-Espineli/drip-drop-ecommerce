@@ -69,11 +69,17 @@ export const readingPerformanceViewOptions = [
   { value: "customers", label: "Customer" },
 ];
 
-export const groupOptions = [
+const groupOptions = [
   { value: "company", label: "Company" },
   { value: "user", label: "User" },
   { value: "customer", label: "Customer" },
 ];
 
+export const reportGroupOptions = (type) => type === "pnl"
+  ? [...groupOptions, { value: "region", label: "Region" }]
+  : groupOptions;
+
+export const pnlRegionGrouping = (type, groupBy) => type === "pnl" && groupBy === "region";
+export const pnlRegionTagsRequired = "Select at least one customer tag to group P&L by region.";
 
 export const reportDescription = (type) => reportCatalog.find((report) => report.value === type)?.source || "";

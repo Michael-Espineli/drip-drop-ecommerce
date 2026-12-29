@@ -1,0 +1,152 @@
+.company-dashboard {
+    /* The company sidebar can change the content width without resizing the viewport. */
+    container: company-dashboard / inline-size;
+    --dashboard-gap: .875rem;
+}
+
+.dashboard-stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+}
+
+.dashboard-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .625rem 1rem;
+    width: 100%;
+}
+
+.dashboard-area-filter,
+.dashboard-metric-grid,
+.dashboard-money-metrics,
+.dashboard-manager-overview,
+.dashboard-preview-grid,
+.dashboard-personal-overview,
+.dashboard-personal-metrics,
+.dashboard-personal-customers {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--dashboard-gap);
+}
+
+.dashboard-metric-grid > *,
+.dashboard-money-metrics > *,
+.dashboard-manager-overview > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.dashboard-money-panel {
+    container: dashboard-money / inline-size;
+}
+
+.dashboard-week-day {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.company-dashboard .workspace-section-header {
+    gap: .5rem .75rem;
+    padding: .875rem 1rem;
+}
+
+@container company-dashboard (min-width: 350px) {
+    .dashboard-metric-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@container company-dashboard (min-width: 500px) {
+    .dashboard-area-filter {
+        grid-template-columns: minmax(0, 1fr) minmax(12rem, 36%);
+        align-items: center;
+    }
+
+    .dashboard-personal-metrics {
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+        grid-template-columns: none;
+    }
+
+    .dashboard-week-day {
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: .25rem;
+    }
+}
+
+@container company-dashboard (min-width: 620px) {
+    .dashboard-preview-grid,
+    .dashboard-personal-customers {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .dashboard-preview-grid > :nth-child(3):last-child {
+        grid-column: 1 / -1;
+    }
+}
+
+@container company-dashboard (min-width: 720px) {
+    .dashboard-metric-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+@container company-dashboard (min-width: 940px) {
+    .dashboard-manager-overview {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    }
+
+    .dashboard-personal-overview {
+        grid-template-columns: minmax(0, 1fr) minmax(16rem, 32%);
+    }
+
+    .dashboard-personal-metrics {
+        grid-auto-flow: row;
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .dashboard-preview-grid:not(.dashboard-preview-grid-pair) {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .dashboard-preview-grid > :nth-child(3):last-child {
+        grid-column: auto;
+    }
+
+    .dashboard-personal-customers {
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    }
+}
+
+@container dashboard-money (min-width: 460px) {
+    .dashboard-money-metrics {
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    }
+}
+
+@media (pointer: coarse) {
+    .dashboard-toolbar :is(a, button),
+    .company-dashboard .dashboard-area-filter select,
+    .company-dashboard input[type="date"],
+    .company-dashboard .workspace-section-actions a,
+    .company-dashboard .dashboard-panel-link {
+        min-height: 44px;
+    }
+
+    .company-dashboard .workspace-section-actions a,
+    .company-dashboard .dashboard-panel-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 44px;
+    }
+
+    .company-dashboard :is(.dashboard-area-filter select, input[type="date"]) {
+        font-size: 16px;
+    }
+}

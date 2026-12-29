@@ -1,0 +1,23 @@
+{
+  "subject": "Clearwater Pool Care | Payment received for INV-1048",
+  "preHeader": "Your $245.00 payment for invoice INV-1048 has been recorded.",
+  "invoiceId": "INV-1048",
+  "receiverCompany": "Rivera Residence",
+  "senderCompany": "Clearwater Pool Care",
+  "terms": "Due upon receipt",
+  "total": "245.00",
+  "lineItems": [
+    {
+      "description": "Weekly pool service",
+      "quantity": 4,
+      "induvidualCost": "45.00",
+      "total": "180.00"
+    },
+    {
+      "description": "Filter cartridge cleaning",
+      "quantity": 1,
+      "induvidualCost": "65.00",
+      "total": "65.00"
+    }
+  ]
+}

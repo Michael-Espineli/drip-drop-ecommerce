@@ -1,6 +1,7 @@
 import React, { useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { collection, getDocs, query, Timestamp, where } from "firebase/firestore";
+import WorkspaceHeader from "../../../components/workspace/WorkspaceHeader";
 import {
   FaArrowRight,
   FaCalendarDay,
@@ -173,14 +174,14 @@ const StatTile = ({ icon: Icon, label, value, helper, to, tone = "slate" }) => {
   };
 
   const content = (
-    <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm transition hover:border-blue-200">
-      <div className="flex items-start justify-between gap-3">
-        <div>
+    <div className="h-full rounded-lg border border-slate-200 bg-white p-3 shadow-sm transition hover:border-blue-200">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
           <p className="mt-2 text-2xl font-bold text-slate-950">{value}</p>
         </div>
-        <span className={`rounded-md p-2 ${tones[tone] || tones.slate}`}>
-          <Icon className="h-5 w-5" />
+        <span className={`shrink-0 rounded-md p-2 ${tones[tone] || tones.slate}`}>
+          <Icon aria-hidden="true" className="h-4 w-4" />
         </span>
       </div>
       {helper && <p className="mt-3 text-sm text-slate-500">{helper}</p>}
@@ -212,7 +213,7 @@ const ListCard = ({ title, helper, to, children }) => (
         <h2 className="text-lg font-bold text-slate-950">{title}</h2>
         {helper && <p className="mt-1 text-sm text-slate-500">{helper}</p>}
       </div>
-      {to && <Link to={to} className="text-xs font-semibold text-blue-700 hover:text-blue-900">View all</Link>}
+      {to && <Link to={to} className="board-card-link text-xs font-semibold text-blue-700 hover:text-blue-900">View all</Link>}
     </div>
     <div className="divide-y divide-slate-100">{children}</div>
   </section>
@@ -530,17 +531,13 @@ const RouteOverviewDashboard = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-3 py-5 text-slate-900 sm:px-4 lg:px-5">
-      <div className="w-full space-y-5">
-        <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-wide text-blue-700">{recentlySelectedCompanyName || "Selected company"}</p>
-            <h1 className="mt-1 text-2xl font-bold text-slate-950">Route Dashboard</h1>
-            <p className="mt-1 max-w-3xl text-sm text-slate-600">
-              Plan recurring coverage, spot routing gaps, and keep an eye on today's route execution.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+    <div className="company-board min-h-screen bg-slate-50 px-3 py-5 text-slate-900 sm:px-4 lg:px-5">
+      <div className="company-board-stack">
+        <WorkspaceHeader
+          title="Route Dashboard"
+          eyebrow={recentlySelectedCompanyName || "Selected company"}
+          description="Plan recurring coverage, spot routing gaps, and keep an eye on today's route execution."
+          actions={<nav aria-label="Route actions" className="flex flex-wrap items-center gap-2">
             <Link to="/company/route-management" className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
               <FaRoute className="text-xs" />
               Templates
@@ -561,13 +558,13 @@ const RouteOverviewDashboard = () => {
               <FaCalendarDay className="text-xs" />
               Daily Route Board
             </Link>
-          </div>
-        </header>
+          </nav>}
+        />
 
         <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-          <div className="grid xl:grid-cols-[minmax(0,1fr)_390px]">
+          <div className="route-board-planning">
             <div className="p-5">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+              <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Planning Overview</p>
                   <h2 className="mt-1 text-xl font-bold text-slate-950">Coverage and capacity</h2>
@@ -578,7 +575,7 @@ const RouteOverviewDashboard = () => {
                 </div>
               </div>
 
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
+              <div className="company-board-metrics mt-4">
                 <StatTile icon={FaRoute} label="Route Templates" value={routes.length} helper={`${liveRecurringStops.length} recurring stops`} to="/company/route-management" tone="blue" />
                 <StatTile icon={FaUsers} label="Routed Techs" value={routedTechnicianCount} helper={`${technicians.length} active users`} to="/company/route-management" tone="slate" />
                 <StatTile icon={FaClipboardList} label="Customers Missing Stops" value={customersWithoutRecurringStops.length} helper={`${activeCustomers.length} active customers`} to="/company/recurringServiceStop/active-customers-without-recurring-service-stops" tone={customersWithoutRecurringStops.length ? "amber" : "emerald"} />
@@ -594,7 +591,7 @@ const RouteOverviewDashboard = () => {
               </div>
             </div>
 
-            <aside className="border-t border-slate-800 bg-slate-900 p-5 text-white xl:border-l xl:border-t-0">
+            <aside className="border-t border-slate-800 bg-slate-900 p-5 text-white">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wide text-amber-300">Routing Work Queue</p>
@@ -603,7 +600,7 @@ const RouteOverviewDashboard = () => {
                 <FaExclamationTriangle className={agreementsNeedRecurringStops.length || customersWithoutRecurringStops.length ? "mt-1 text-amber-300" : "mt-1 text-emerald-300"} />
               </div>
 
-              <div className="mt-5 space-y-3">
+              <div className="route-board-queue mt-5">
                 {agreementsNeedRecurringStops.length > 0 && (
                   <Link to="/company/sales/agreements/needs-routing" className="flex items-center justify-between gap-3 rounded-md bg-white/10 px-3 py-3 text-sm font-semibold text-white transition hover:bg-white/15">
                     <span>Accepted agreements missing stops</span>
@@ -638,8 +635,8 @@ const RouteOverviewDashboard = () => {
           </div>
         </section>
 
-        <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_390px]">
-          <div className="space-y-5">
+        <section className="route-board-activity">
+          <div className="route-board-week">
             <ListCard title="Weekly Route Coverage" helper="Recurring stop density and route templates by day." to="/company/route-management">
               <div className="space-y-3 p-5">
                 {daySummaries.map((summary) => {
@@ -656,7 +653,7 @@ const RouteOverviewDashboard = () => {
                       : "Review route";
 
                   return (
-                    <div key={summary.day} className="grid gap-3 md:grid-cols-[120px_minmax(0,1fr)_110px] md:items-center">
+                    <div key={summary.day} className="route-board-day">
                       <div>
                         <p className="text-sm font-bold text-slate-900">{summary.day}</p>
                         <p className="text-xs text-slate-500">{summary.routeCount} route template{summary.routeCount === 1 ? "" : "s"}</p>
@@ -665,12 +662,11 @@ const RouteOverviewDashboard = () => {
                         <div className="h-3 overflow-hidden rounded-full bg-slate-100">
                           <div className="h-full rounded-full bg-blue-500" style={{ width: `${densityPercent}%` }} />
                         </div>
-                        <div className="mt-2 flex items-center justify-between gap-3 text-xs font-semibold text-slate-500">
+                        <div className="mt-1 text-xs font-semibold text-slate-500">
                           <span>{summary.recurringStopCount} recurring stops</span>
-                          <span>{summary.routeCount} route templates</span>
                         </div>
                       </div>
-                      <div className="text-left md:text-right">
+                      <div>
                         <span className={dayTone}>{dayLabel}</span>
                       </div>
                     </div>
@@ -688,72 +684,68 @@ const RouteOverviewDashboard = () => {
           />
         </section>
 
-        <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_390px]">
-          <div className="grid gap-5 lg:grid-cols-2">
-            <ListCard title="Accepted Agreements Missing Recurring Stops" helper="Accepted recurring service agreements without a matching recurring service stop." to="/company/sales/agreements/needs-routing">
-              {agreementsNeedRecurringStops.length === 0 ? (
-                <EmptyRow>No accepted recurring service agreements are missing recurring stops.</EmptyRow>
-              ) : agreementsNeedRecurringStops.slice(0, 6).map((agreement) => (
-                <Link key={agreement.id} to={`/company/sales/agreements/${agreement.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
+        <section className="company-board-cards">
+          <ListCard title="Accepted Agreements Missing Recurring Stops" helper="Accepted recurring service agreements without a matching recurring service stop." to="/company/sales/agreements/needs-routing">
+            {agreementsNeedRecurringStops.length === 0 ? (
+              <EmptyRow>No accepted recurring service agreements are missing recurring stops.</EmptyRow>
+            ) : agreementsNeedRecurringStops.slice(0, 6).map((agreement) => (
+              <Link key={agreement.id} to={`/company/sales/agreements/${agreement.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-900">{agreement.title || "Service Agreement"}</p>
+                    <p className="mt-1 text-sm text-slate-500">{agreement.customerName || "Customer"}</p>
+                    <p className="mt-1 text-xs text-slate-400">Accepted {formatDate(agreement.acceptedAt || agreement.updatedAt || agreement.createdAt)}</p>
+                  </div>
+                  <FaArrowRight className="mt-1 text-xs text-slate-400" />
+                </div>
+              </Link>
+            ))}
+          </ListCard>
+
+          <ListCard title="Route Template Changes" helper="Recently changed recurring route templates." to="/company/route-management">
+            {recentRoutes.length === 0 ? (
+              <EmptyRow>No route templates yet.</EmptyRow>
+            ) : recentRoutes.slice(0, 6).map((route) => {
+              const stops = routeStops(route);
+              return (
+                <Link
+                  key={route.id}
+                  to="/company/route-management"
+                  className="block px-5 py-4 transition hover:bg-slate-50"
+                >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-900">{agreement.title || "Service Agreement"}</p>
-                      <p className="mt-1 text-sm text-slate-500">{agreement.customerName || "Customer"}</p>
-                      <p className="mt-1 text-xs text-slate-400">Accepted {formatDate(agreement.acceptedAt || agreement.updatedAt || agreement.createdAt)}</p>
+                      <p className="truncate text-sm font-semibold text-slate-900">{routeTitle(route)}</p>
+                      <p className="mt-1 text-sm text-slate-500">{route.day || "No day"} - {route.tech || route.techName || "Unassigned"}</p>
                     </div>
-                    <FaArrowRight className="mt-1 text-xs text-slate-400" />
+                    <span className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{stops.length} stops</span>
                   </div>
                 </Link>
-              ))}
-            </ListCard>
+              );
+            })}
+          </ListCard>
 
-            <ListCard title="Route Template Changes" helper="Recently changed recurring route templates." to="/company/route-management">
-              {recentRoutes.length === 0 ? (
-                <EmptyRow>No route templates yet.</EmptyRow>
-              ) : recentRoutes.slice(0, 6).map((route) => {
-                const stops = routeStops(route);
-                return (
-                  <Link
-                    key={route.id}
-                    to="/company/route-management"
-                    className="block px-5 py-4 transition hover:bg-slate-50"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-slate-900">{routeTitle(route)}</p>
-                        <p className="mt-1 text-sm text-slate-500">{route.day || "No day"} - {route.tech || route.techName || "Unassigned"}</p>
-                      </div>
-                      <span className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{stops.length} stops</span>
-                    </div>
-                  </Link>
-                );
-              })}
-            </ListCard>
-          </div>
-
-          <aside className="space-y-5">
-            <ListCard title="Technician Load" helper="Recurring route templates assigned by technician." to="/company/route-management">
-              {technicianSummaries.length === 0 ? (
-                <EmptyRow>No active technicians found.</EmptyRow>
-              ) : technicianSummaries.map((tech) => (
-                <div key={tech.id} className="px-5 py-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-900">{tech.name}</p>
-                      <p className="mt-1 text-xs text-slate-500">{Array.from(tech.days).join(", ") || "No route days"}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-bold text-slate-900">{tech.stopCount}</p>
-                      <p className="text-xs text-slate-500">{tech.routeCount} routes</p>
-                    </div>
+          <ListCard title="Technician Load" helper="Recurring route templates assigned by technician." to="/company/route-management">
+            {technicianSummaries.length === 0 ? (
+              <EmptyRow>No active technicians found.</EmptyRow>
+            ) : technicianSummaries.map((tech) => (
+              <div key={tech.id} className="px-5 py-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-900">{tech.name}</p>
+                    <p className="mt-1 text-xs text-slate-500">{Array.from(tech.days).join(", ") || "No route days"}</p>
                   </div>
-                  <div className="mt-3">
-                    <ProgressBar value={(tech.stopCount / technicianMaxStops) * 100} tone={tech.routeCount ? "blue" : "amber"} />
+                  <div className="text-right">
+                    <p className="text-sm font-bold text-slate-900">{tech.stopCount}</p>
+                    <p className="text-xs text-slate-500">{tech.routeCount} routes</p>
                   </div>
                 </div>
-              ))}
-            </ListCard>
-          </aside>
+                <div className="mt-3">
+                  <ProgressBar value={(tech.stopCount / technicianMaxStops) * 100} tone={tech.routeCount ? "blue" : "amber"} />
+                </div>
+              </div>
+            ))}
+          </ListCard>
         </section>
       </div>
     </div>

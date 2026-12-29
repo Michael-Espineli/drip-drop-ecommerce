@@ -235,7 +235,7 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed, loadCo
         <>
             <div className='app-header-shell fixed top-0 left-0 z-40 w-full px-3 py-3 lg:px-4'>
                 <div className={`app-header-bar ml-0 ${shellMarginClass} flex h-16 items-center justify-between gap-4 rounded-lg px-3 transition-all sm:px-5`}>
-                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <div className="app-header-main flex min-w-0 flex-1 items-center gap-3">
                         {/* Hamburger Icon */}
                         <button
                             type="button"
@@ -254,7 +254,7 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed, loadCo
                     </div>
 
                     {/* Profile Section */}
-                    <div className='relative flex shrink-0 items-center justify-center gap-3'>
+                    <div className='app-header-tools relative flex shrink-0 items-center justify-center gap-3'>
                         {customerAreaAccessReady && customerRegionOptions.length > 0 && (
                             <label className="app-header-action hidden h-10 items-center gap-2 rounded-md px-2 text-xs font-semibold transition lg:flex">
                                 <span className="hidden xl:inline">{customerRegionSelectLabel}</span>
@@ -323,10 +323,10 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed, loadCo
                                 <span className="hidden xl:inline">Setup Guide</span>
                             </Link>
                         )}
-                        <div>
+                        <div className="app-header-profile">
                             <Link to={profileLink} className="w-auto h-[3.125rem]">
                                 <div className='flex justify-center items-center gap-3'>
-                                    <div className='hidden max-w-[13.75rem] flex-col items-end justify-center text-end sm:flex'>
+                                    <div className='app-header-profile-details hidden max-w-[13.75rem] flex-col items-end justify-center text-end sm:flex'>
                                         <h2 className='line-clamp-1 text-md font-bold'>
                                             {accountType === 'Company' ? `${name} - ${accountType}` : name}
                                         </h2>
@@ -334,7 +334,7 @@ const Header = ({ showSidebar, setShowSidebar, isCompanySidebarCollapsed, loadCo
                                             <span className='app-header-muted w-full truncate text-[0.875rem] font-medium'>{recentlySelectedCompanyName}</span>
                                         )}
                                     </div>
-                                    <img className='h-[2.8125rem] w-[2.8125rem] rounded-full bg-white object-cover ring-2 ring-white/35' src={photoUrl} alt="profile" />
+                                    <img className='h-[2.8125rem] w-[2.8125rem] shrink-0 rounded-full bg-white object-cover ring-2 ring-white/35' src={photoUrl} alt="profile" />
                                 </div>
                             </Link>
                         </div>

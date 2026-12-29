@@ -3,10 +3,11 @@ const { createPayrollRefreshQueue, rateScopes, matchesScopes } = require("./payr
 const { operationalTask } = require("./taskFields");
 const { loadPayrollBodyOfWaterScope } = require("./payrollBodyOfWaterScope");
 const { loadRouteStopPayRule } = require("./routeStopPay");
-const { employeePayBasis, isEmployee, scheduleRef } = require("./employeePayroll");
+const { employeePayBasis, hourlyPayrollFlag, isEmployee, scheduleRef } = require("./employeePayroll");
 const { date: workDate } = require("./routeState");
 const { actualEnd, reopenPatch } = require("./serviceStopTransitions");
 const { resetStateRef, skipPayrollSettingsResetEvent } = require("./companyBillingResetState");
+const { companyActor, can, documentId, fail } = require("./companyActor");
 
 const data = (snap) => snap.exists ? { ...snap.data(), id: snap.id } : null;
 const rows = (snap) => snap.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
@@ -33,6 +34,9 @@ const equal = (a, b) => JSON.stringify(comparable(a)) === JSON.stringify(compara
 const BULK_FINISH_SOURCE = "payroll_setup_bulk_finish";
 const visitStatus = stop => String(stop?.operationStatus || stop?.status || "").trim().toLowerCase();
 const visitFinished = stop => ["finished", "completed", "complete", "done"].includes(visitStatus(stop));
+const editableLineStatuses = ["pending", "calculated", "needsReview", "approved"];
+const canEditLinePay = line => editableLineStatuses.includes(line.calculationStatus) &&
+  !line.paidAt && !line.voidedAt && !line.payStatementId && !line.exportBatchId && !line.statementLineChangedAt;
 
 function summarizeStopPay(lines, result) {
   return {
@@ -61,6 +65,9 @@ function createPayrollWorkflow(db, options = {}) {
   const currentLines = (existing, writes) => [...new Map([...existing, ...writes].map(line => [line.id, line])).values()];
   const component = line => line.payrollComponentId || (line.jobId && line.jobTaskId ? `job:${id(line.jobId)}:task:${line.jobTaskId}`
     : line.serviceStopTaskId ? `stop:${line.serviceStopId}:task:${line.serviceStopTaskId}` : `stop:${line.serviceStopId}:base`);
+  const isBaseStopLine = line => Boolean(line?.serviceStopId && component(line) === `stop:${line.serviceStopId}:base` &&
+    !isTaskPayLine(line) && ["serviceStop", "manualAdjustment"].includes(line.source) &&
+    (!line.payrollSource || ["serviceStop", "manualAdjustment"].includes(line.payrollSource)));
   const removeClearedZeroTasks = (generated, existing) => generated.filter(line => !(line.totalAmountCents === 0 &&
     existing.some(old => old.zeroDollarTaskCleared && old.calculationStatus === "voided" &&
       (old.id === line.id || component(old) === component(line)))));
@@ -173,10 +180,11 @@ function createPayrollWorkflow(db, options = {}) {
       transaction.set(ref, { ...summary, payrollLastProcessedAt: new Date() }, { merge: true });
     }
   }
-  async function reconcileStop(companyId, stopId, { ratesChanged = false, scopes, loadBatchContext, simulation, includeLineItems = false } = {}) {
+  async function reconcileStop(companyId, stopId, { ratesChanged = false, scopes, loadBatchContext, simulation, includeLineItems = false,
+    lineEdit, transaction: existingTransaction } = {}) {
     const companyRef = company(companyId);
     const stopRef = companyRef.collection("serviceStops").doc(stopId);
-    return db.runTransaction(async (transaction) => {
+    const reconcile = async transaction => {
       const [stopSnap, resetState] = await Promise.all([
         transaction.get(stopRef), transaction.get(resetStateRef(db, companyId)),
       ]);
@@ -188,6 +196,7 @@ function createPayrollWorkflow(db, options = {}) {
         [stop?.operationStatus, stop?.status].some(status => ["finished", "completed", "complete", "done"].includes(String(status || "").toLowerCase()));
       const paySnap = await transaction.get(companyRef.collection("technicianPayLineItems").where("serviceStopId", "==", stopId));
       if (isHistorical && !simulation) {
+        if (lineEdit) fail("failed-precondition", "This stop is in closed payroll history.");
         const result = { generatedLineItemCount: 0, savedLineItemCount: 0, needsReviewCount: 0, conflictLineItemIds: [], skippedHistoricalWork: true };
         return includeLineItems ? summarizeStopPay(rows(paySnap), result) : result;
       }
@@ -197,6 +206,7 @@ function createPayrollWorkflow(db, options = {}) {
       const tasksSnap = await transaction.get(stopRef.collection("tasks"));
       const ctx = await context(transaction, companyRef, loadBatchContext ? await loadBatchContext() : null);
       if (ctx.settings.payrollEnabled === false || ctx.settings.companyPayrollEnabled === false || ctx.settings.payrollDisabled === true) {
+        if (lineEdit) fail("failed-precondition", "Enable payroll before changing stop pay.");
         if (stop && !simulation) saveSummary(transaction, stopRef, stop, { estimatedPayCents: 0, estimatedPayLines: [], estimatedPayNeedsReview: false, payrollReconcileStatus: "disabled" });
         const result = { generatedLineItemCount: 0, savedLineItemCount: 0, needsReviewCount: 0, conflictLineItemIds: [], payrollDisabled: true };
         return includeLineItems ? summarizeStopPay([], result) : result;
@@ -205,9 +215,12 @@ function createPayrollWorkflow(db, options = {}) {
       if (simulation && stop) stop = { ...stop, ...simulation.stop };
       const workerId = id(stop?.techId || stop?.technicianId);
       const worker = ctx.workers.find(value => (value.userId || value.id) === workerId);
-      const schedule = isEmployee(worker) ? (await transaction.get(scheduleRef(companyRef))).data() : null;
+      const [scheduleSnap, hourlyFlag] = isEmployee(worker)
+        ? await Promise.all([transaction.get(scheduleRef(companyRef)), transaction.get(hourlyPayrollFlag(db))])
+        : [];
+      const schedule = scheduleSnap?.data();
       const started = workDate(stop?.startTime || stop?.startedAt || stop?.completedAt || stop?.endTime);
-      let employeeBasis = employeePayBasis(schedule, worker, started || stop?.serviceDate);
+      let employeeBasis = employeePayBasis(schedule, worker, started || stop?.serviceDate, workerId, hourlyFlag?.data()?.enabled === true);
       if (started && (schedule?.employeeHistory?.length || schedule?.employeeOverrides?.[workerId]?.length)) {
         const recent = await transaction.get(companyRef.collection("shifts").where("techId", "==", workerId)
           .where("startTime", "<=", started).orderBy("startTime", "desc").limit(1));
@@ -216,10 +229,20 @@ function createPayrollWorkflow(db, options = {}) {
           employeeBasis = shift.employeePayBasis;
         }
       }
+      if (!simulation && stop?.employeePayBasis === "hourly" && !hourlyFlag?.data()?.enabled) employeeBasis = "hourly";
       if (employeeBasis === "hourly") stop = { ...stop, employeePayBasis: "hourly", payrollAgreement: null };
       else {
         stop = await acceptedAgreement(transaction, companyRef, stop, agreementCache);
         if (employeeBasis) stop = { ...stop, employeePayBasis: employeeBasis };
+      }
+      if (lineEdit) {
+        if (!stop || !visitFinished(stop) || workerId !== id(lineEdit.line.technicianId)) {
+          fail("failed-precondition", "The stop or its assigned technician changed. Reload the payroll line and review the current stop.");
+        }
+        if (employeeBasis === "hourly" || stop.payrollAgreement || stop.workOfferId || stop.workOfferClaimId) {
+          fail("failed-precondition", "This stop is paid through shift hours or an accepted work offer.");
+        }
+        stop = { ...stop, ...lineEdit.stopPatch };
       }
       const tasks = rows(tasksSnap).map(task => ({ ...task, ...simulation?.tasks.get(task.id) }));
       const jobId = id(stop?.jobId);
@@ -244,12 +267,32 @@ function createPayrollWorkflow(db, options = {}) {
         && (linkedTaskIds.has(id(line.jobTaskId || line.sourceTaskId))
           || (stop?.workOfferId && line.workOfferId === stop.workOfferId
             && (!line.workOfferClaimId || line.workOfferClaimId === stop.workOfferClaimId))));
+      const originalLines = [...existing.values()];
+      const linesForReconciliation = lineEdit ? originalLines.map(line => line.id === lineEdit.line.id
+        ? { ...line, calculationStatus: "calculated", approvedAt: null, approvedByUserId: null } : line) : originalLines;
       const result = reconcilePayLines({
-        generated, existing: [...existing.values()], relatedTaskHistory,
+        generated, existing: linesForReconciliation, relatedTaskHistory,
+        ...(lineEdit ? { voidReason: "payrollLineRecalculated" } : {}),
         preserveCalculated: ratesChanged && ctx.settings.recalculateUnapprovedPayWhenRatesChange === false,
       });
-      if (!simulation) apply(transaction, companyRef, result, [...existing.values()]);
-      const resultingLines = currentLines([...existing.values()], result.writes);
+      const editedBaseLine = lineEdit ? generated.find(isBaseStopLine) : null;
+      if (lineEdit) {
+        if (result.conflicts.length || (editedBaseLine && !result.writes.some(line => line.id === editedBaseLine.id && line.calculationStatus !== "voided"))) {
+          fail("failed-precondition", "This stop has protected payroll lines. Review its payroll history before changing pay.");
+        }
+        for (const line of result.writes) {
+          if (line.id === lineEdit.line.id || line.id === editedBaseLine?.id) {
+            Object.assign(line, lineEdit.audit);
+          }
+          if (line.id === editedBaseLine?.id && line.id !== lineEdit.line.id && lineEdit.line.adminReviewNotes) {
+            line.adminReviewNotes = [...new Set([line.adminReviewNotes, lineEdit.line.adminReviewNotes].filter(Boolean))].join("\n");
+          }
+        }
+        transaction.update(stopRef, { ...lineEdit.stopPatch, payEditedByUserId: lineEdit.audit.payEditedByUserId,
+          updatedAt: lineEdit.audit.payEditedAt });
+      }
+      if (!simulation) apply(transaction, companyRef, result, originalLines);
+      const resultingLines = currentLines(originalLines, result.writes);
       const needsReview = resultingLines.filter((line) => line.calculationStatus === "needsReview").length;
       if (stop && !simulation) {
         const preview = removeClearedZeroTasks(calculatePayLines({ ...input, mode: "preview" }), [...existing.values()]);
@@ -263,8 +306,10 @@ function createPayrollWorkflow(db, options = {}) {
       }
       const summary = { generatedLineItemCount: generated.length, savedLineItemCount: simulation ? 0 : result.writes.length,
         needsReviewCount: needsReview, conflictLineItemIds: result.conflicts };
+      if (lineEdit) return { lineItemId: editedBaseLine?.id || lineEdit.line.id, noPay: !editedBaseLine };
       return includeLineItems ? summarizeStopPay(resultingLines, summary) : summary;
-    }, simulation ? { readOnly: true } : undefined);
+    };
+    return existingTransaction ? reconcile(existingTransaction) : db.runTransaction(reconcile, simulation ? { readOnly: true } : undefined);
   }
   async function reconcileJob(companyId, jobId, { ratesChanged = false, scopes, loadBatchContext } = {}) {
     if (scopes?.length && !scopes.some(scope => scope.kind === "company")) return { skippedUnchangedScope: true };
@@ -429,6 +474,68 @@ function createPayrollWorkflow(db, options = {}) {
     // This endpoint calculates from stored work and setup only; callers cannot supply rates or earnings.
     return reconcileStop(companyId, serviceStopId);
   }
+  async function updatePayrollLinePay(request) {
+    const { companyId: requestedCompany, lineItemId, payTypeId, amountCents, expected } = request.data || {};
+    const companyId = documentId(requestedCompany, "Company");
+    documentId(lineItemId, "Payroll line");
+    if (payTypeId !== undefined) documentId(payTypeId, "Pay type");
+    if ((payTypeId === undefined && amountCents === undefined) ||
+        (amountCents != null && (!Number.isSafeInteger(amountCents) || amountCents < 0)) ||
+        !expected || !Number.isSafeInteger(expected.totalAmountCents) || typeof expected.payTypeId !== "string" ||
+        typeof expected.technicianId !== "string" || !editableLineStatuses.includes(expected.calculationStatus)) {
+      fail("invalid-argument", "Choose a pay type or enter a valid non-negative amount for the current payroll line.");
+    }
+    return db.runTransaction(async transaction => {
+      const actor = await companyActor(db, transaction, companyId, request.auth?.uid, request.auth?.token);
+      if (!can(actor, "424")) fail("permission-denied", "Manage Payroll access is required to edit line pay.");
+      const companyRef = company(companyId);
+      const lineRef = companyRef.collection("technicianPayLineItems").doc(lineItemId);
+      const line = data(await transaction.get(lineRef));
+      if (!line || (line.companyId && line.companyId !== companyId)) fail("not-found", "This payroll line is no longer available.");
+      if (!canEditLinePay(line)) fail("failed-precondition", "This payroll line is paid, voided, exported, or linked to a statement.");
+      if (Number(line.totalAmountCents || 0) !== expected.totalAmountCents || id(line.technicianId) !== expected.technicianId ||
+          id(line.payTypeId || line.workTypeId) !== expected.payTypeId || line.calculationStatus !== expected.calculationStatus) {
+        fail("failed-precondition", "This payroll line changed. Close the detail and inspect the current line before saving.");
+      }
+      const statements = await transaction.get(companyRef.collection("technicianPayStatements").where("lineItemIds", "array-contains", lineItemId).limit(1));
+      if (!statements.empty) fail("failed-precondition", "Manage this line through its pay statement.");
+      const stopLine = isBaseStopLine(line);
+      const manualLine = !line.serviceStopId && !isTaskPayLine(line) && !line.shiftId && !line.activeRouteId && !line.workOfferId &&
+        line.source === "manualAdjustment" && (!line.payrollSource || line.payrollSource === "manualAdjustment");
+      if ((!stopLine && !manualLine) || (manualLine && amountCents === null)) {
+        fail("failed-precondition", "Edit a service stop’s base pay or a standalone manual payroll line.");
+      }
+      let payTypeFields = {};
+      if (payTypeId !== undefined) {
+        const payType = data(await transaction.get(companyRef.collection("companyPayTypes").doc(payTypeId)));
+        if (!payType || payType.isActive === false || payType.active === false || payType.archived === true) {
+          fail("failed-precondition", "Choose an active company pay type.");
+        }
+        payTypeFields = { payTypeId, payTypeName: payType.name || payType.label || payTypeId };
+      }
+      const audit = { payEditedAt: new Date(), payEditedByUserId: actor.uid,
+        ...(line.approvedAt || line.calculationStatus === "approved" ? { payEditPreviousApproval: {
+          at: line.approvedAt || null, byUserId: line.approvedByUserId || null,
+        } } : {}) };
+      if (stopLine) {
+        const stopPatch = { ...payTypeFields, ...(amountCents !== undefined ? {
+          payrollMode: amountCents === null ? "automatic" : "custom",
+          manualPayOverrideCents: amountCents,
+        } : {}) };
+        return reconcileStop(companyId, documentId(line.serviceStopId, "Service stop"), {
+          transaction, lineEdit: { line, stopPatch, audit },
+        });
+      }
+      transaction.update(lineRef, { ...audit,
+        ...(payTypeId !== undefined ? { ...payTypeFields, workTypeId: payTypeId, workTypeName: payTypeFields.payTypeName } : {}),
+        ...(amountCents !== undefined ? { totalAmountCents: amountCents, rateAmountCents: amountCents, rateId: null,
+          rateType: "manual", payBasis: "manualAdjustment", quantity: 1, quantityUnit: "each", calculationNotes: null } : {}),
+        calculationStatus: amountCents === undefined && line.calculationStatus === "needsReview" ? "needsReview" : "calculated",
+        approvedAt: null, approvedByUserId: null,
+      });
+      return { lineItemId };
+    });
+  }
   async function reconcileOffer(companyId, offerId) {
     if (!offerId) return;
     const snap = await company(companyId).collection("workOffers").doc(offerId).get();
@@ -455,7 +562,7 @@ function createPayrollWorkflow(db, options = {}) {
     if (sig(before)===sig(after)) return;
     for(const offerId of new Set([before?.workOfferId,after?.workOfferId].filter(Boolean))) await reconcileOffer(event.params.companyId,offerId);
   }
-  return { clearZeroDollarTasks, reconcileOffer, onOfferWrite, onPayLineWrite, refreshRequestedStop, reconcileStop, reconcileJob, onStopWrite, onStopTaskWrite, onJobTaskWrite, onRateWrite, onSettingsWrite, onRouteStopPayWrite, processRefresh,
+  return { clearZeroDollarTasks, reconcileOffer, onOfferWrite, onPayLineWrite, refreshRequestedStop, updatePayrollLinePay, reconcileStop, reconcileJob, onStopWrite, onStopTaskWrite, onJobTaskWrite, onRateWrite, onSettingsWrite, onRouteStopPayWrite, processRefresh,
     loadStopPayContext: companyId => context({ get: ref => ref.get() }, company(companyId)) };
 }
 

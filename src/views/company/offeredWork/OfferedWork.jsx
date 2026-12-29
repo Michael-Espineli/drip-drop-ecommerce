@@ -507,7 +507,14 @@ const OfferedWork = () => {
 
   const canViewAllOffers = can(VIEW_ALL_OFFERED_WORK_PERMISSION_ID);
   const canCreateOffers = can(CREATE_OFFERED_WORK_PERMISSION_ID);
-  const canManageOffers = can(UPDATE_OFFERED_WORK_PERMISSION_ID) || canViewAllOffers;
+  const canPostForOthers = can(UPDATE_OFFERED_WORK_PERMISSION_ID);
+  const canManageOffers = canPostForOthers || canViewAllOffers;
+  const canReadDirectory = can("260");
+  const canReadCompanyRoutes = canPostForOthers && can("210");
+  const canReadCompanyStops = canPostForOthers && can("240");
+  const canReadRecurringRoutes = canPostForOthers && can("230");
+  const canReadCompanyJobs = canPostForOthers && can("20");
+  const signedInUserId = user?.uid;
   const canSplitOffers = can(SPLIT_OFFERED_WORK_PERMISSION_ID);
   const canAddIncentives = can(INCENTIVIZE_OFFERED_WORK_PERMISSION_ID);
   const canApproveOffers = can(APPROVE_OFFERED_WORK_PERMISSION_ID);
@@ -528,7 +535,7 @@ const OfferedWork = () => {
   }, [boards, currentUserIds]);
 
   const loadOffers = async () => {
-    if (!recentlySelectedCompany) {
+    if (!recentlySelectedCompany || !signedInUserId) {
       setOffers([]);
       setBoards([]);
       setCompanyUsers([]);
@@ -542,7 +549,8 @@ const OfferedWork = () => {
       const [offersSnap, boardsSnap, usersSnap, settingsSnap] = await Promise.all([
         manageTechnicianWork(recentlySelectedCompany, "list"),
         getDocs(collection(db, "companies", recentlySelectedCompany, "workOfferBoards")),
-        getDocs(collection(db, "companies", recentlySelectedCompany, "companyUsers")),
+        getDocs(query(collection(db, "companies", recentlySelectedCompany, "companyUsers"),
+          ...(canReadDirectory ? [] : [where("userId", "==", signedInUserId)]))),
         getDoc(doc(db, "companies", recentlySelectedCompany, "settings", COMPANY_WIDE_SETTINGS_DOC_ID)),
       ]);
 
@@ -565,7 +573,7 @@ const OfferedWork = () => {
     setReturnOffer(null);
     loadOffers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recentlySelectedCompany]);
+  }, [recentlySelectedCompany, signedInUserId, canReadDirectory]);
 
   const visibleOffers = useMemo(() => (
     offers
@@ -778,7 +786,7 @@ const OfferedWork = () => {
   );
 
   useEffect(() => {
-    if (!offerModalOpen || !recentlySelectedCompany) return undefined;
+    if (!offerModalOpen || !recentlySelectedCompany || !signedInUserId) return undefined;
 
     let cancelled = false;
 
@@ -789,22 +797,25 @@ const OfferedWork = () => {
         const [activeRoutesSnap, routeStopsSnap, recurringRoutesSnap, jobsSnap] = await Promise.all([
           getDocs(query(
             collection(db, "companies", recentlySelectedCompany, "activeRoutes"),
+            ...(canReadCompanyRoutes ? [] : [where("techId", "==", signedInUserId)]),
             where("date", ">=", dateAtStartOfDay(offerForm.routeDate)),
             where("date", "<=", dateAtEndOfDay(offerForm.routeDate))
           )),
           getDocs(query(
             collection(db, "companies", recentlySelectedCompany, "serviceStops"),
+            ...(canReadCompanyStops ? [] : [where("techId", "==", signedInUserId)]),
             where("serviceDate", ">=", dateAtStartOfDay(offerForm.routeDate)),
             where("serviceDate", "<=", dateAtEndOfDay(offerForm.routeDate))
           )),
-          getDocs(collection(db, "companies", recentlySelectedCompany, "recurringRoutes")),
-          getDocs(query(collection(db, "companies", recentlySelectedCompany, "workOrders"), firestoreLimit(100))),
+          canReadRecurringRoutes ? getDocs(collection(db, "companies", recentlySelectedCompany, "recurringRoutes")) : null,
+          getDocs(query(collection(db, "companies", recentlySelectedCompany, "workOrders"),
+            ...(canReadCompanyJobs ? [] : [where("createdByUserId", "==", signedInUserId)]), firestoreLimit(100))),
         ]);
 
         if (cancelled) return;
         setActiveRoutes(activeRoutesSnap.docs.map((item) => ({ id: item.id, ...item.data() })).filter((route) => !route.duplicateOf));
         setRouteStops(routeStopsSnap.docs.map((item) => ({ id: item.id, ...item.data() })));
-        setRecurringRoutes(recurringRoutesSnap.docs.map((item) => ({ id: item.id, ...item.data() })));
+        setRecurringRoutes((recurringRoutesSnap?.docs || []).map((item) => ({ id: item.id, ...item.data() })));
         setJobs(jobsSnap.docs.map((item) => ({ id: item.id, ...item.data() })));
       } catch (error) {
         console.error("Failed to load offer creation context:", error);
@@ -819,7 +830,7 @@ const OfferedWork = () => {
     return () => {
       cancelled = true;
     };
-  }, [offerForm.routeDate, offerModalOpen, recentlySelectedCompany]);
+  }, [canReadCompanyJobs, canReadCompanyRoutes, canReadCompanyStops, canReadRecurringRoutes, offerForm.routeDate, offerModalOpen, recentlySelectedCompany, signedInUserId]);
 
   useEffect(() => {
     if (!offerModalOpen || offerForm.routeId || routeOptions.length === 0) return;
@@ -902,7 +913,7 @@ const OfferedWork = () => {
     if (!requirePermission(CREATE_OFFERED_WORK_PERMISSION_ID, "create offered work")) return;
     if (!recentlySelectedCompany) return;
 
-    const isManagementPosting = canManageOffers && offerForm.routeTechId && offerForm.routeTechId !== currentCompanyUserId;
+    const isManagementPosting = canPostForOthers && offerForm.routeTechId && offerForm.routeTechId !== currentCompanyUserId;
     const settings = normalizeCompanyWorkSettings(companySettings);
     const isRouteOffer = ["fullRoute", "partialRoute"].includes(offerForm.workOfferCategory);
 
@@ -1215,7 +1226,7 @@ const OfferedWork = () => {
   };
 
   const canOfferSelectedCategory = (category) => {
-    if (canManageOffers && companySettings.managementCanOfferAnyWork) return true;
+    if (canPostForOthers && companySettings.managementCanOfferAnyWork) return true;
     if (category === "fullRoute") return companySettings.technicianCanOfferFullRoutes;
     if (category === "partialRoute") return companySettings.technicianCanOfferPartialRoutes && canSplitOffers;
     if (category === "oneOffJob") return companySettings.technicianCanOfferOneOffJobs;
@@ -1661,7 +1672,7 @@ const OfferedWork = () => {
                       <select
                         value={offerForm.routeTechId}
                         onChange={(event) => updateOfferForm("routeTechId", event.target.value)}
-                        disabled={!canManageOffers}
+                        disabled={!canPostForOthers || !canReadCompanyRoutes || !canReadDirectory}
                         className="mt-1 h-11 w-full rounded-md border border-slate-300 bg-white px-3 text-sm disabled:bg-slate-100"
                       >
                         {companyUsers.map((tech) => (

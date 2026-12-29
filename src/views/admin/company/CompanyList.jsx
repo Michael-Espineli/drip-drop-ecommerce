@@ -4,6 +4,7 @@ import { httpsCallable } from 'firebase/functions';
 import { functions } from '../../../utils/config';
 import { Link } from 'react-router-dom';
 import { getCallableAuthPayload } from '../../../utils/callableAuth';
+import CreateDemoAccount from './CreateDemoAccount';
 
 const initialSummary = {
   totalCompanies: 0,
@@ -54,6 +55,7 @@ function CompanyList() {
   const [verificationFilter, setVerificationFilter] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   useEffect(() => {
     (async () => {
@@ -79,7 +81,7 @@ function CompanyList() {
         setIsLoading(false);
       }
     })();
-  }, []);
+  }, [refreshVersion]);
 
   const filteredCompanies = useMemo(() => {
     const normalizedSearch = searchTerm.trim().toLowerCase();
@@ -112,13 +114,16 @@ function CompanyList() {
     <div className="px-2 md:px-7 py-5 bg-slate-900 min-h-screen">
       <div className="w-full bg-slate-950 p-4 rounded-xl text-slate-100 border border-slate-800/60 shadow-2xl">
         <div className="flex flex-col gap-4 mb-4">
-          <div>
-            <h1 className="font-extrabold text-xl tracking-tight" style={{ color: ADMIN_YELLOW }}>
-              Company List
-            </h1>
-            <p className="text-sm text-slate-400">
-              Operational company view with browse visibility, verification, users, and customer counts.
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="font-extrabold text-xl tracking-tight" style={{ color: ADMIN_YELLOW }}>
+                Company List
+              </h1>
+              <p className="text-sm text-slate-400">
+                Operational company view with browse visibility, verification, users, and customer counts.
+              </p>
+            </div>
+            <CreateDemoAccount onCreated={() => setRefreshVersion(version => version + 1)} />
           </div>
 
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">

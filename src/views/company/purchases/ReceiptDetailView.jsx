@@ -5,11 +5,14 @@ import {
     query,
     collection,
     getDocs,
+    getDocsFromServer,
     doc,
     getDoc,
     where,
+    limit,
     updateDoc,
     writeBatch,
+    runTransaction,
     arrayUnion,
     arrayRemove,
     serverTimestamp,
@@ -17,17 +20,29 @@ import {
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import { db, storage } from "../../../utils/config";
 import { Context } from "../../../context/AuthContext";
+import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
 import { format } from "date-fns";
 import Select from "react-select";
-import { appConfirm } from "../../../utils/appDialog";
+import { appAlert, appConfirm } from "../../../utils/appDialog";
+import { userFacingErrorMessage } from "../../../utils/permissionErrors";
 import { compareCompanyUsersByName } from "../../../utils/companyUsers";
 import ShareItemButton from "../../components/share/ShareItemButton";
-import { FaCheckCircle, FaEdit, FaSave, FaTimes, FaTrash, FaUndo } from "react-icons/fa";
+import { FaCheckCircle, FaEdit, FaPlus, FaSave, FaTimes, FaTrash, FaUndo } from "react-icons/fa";
 import { emailReceiptButton, receiptReviewPath } from "./emailReceiptApi";
+import ReceiptLineItemDialog from "./AddReceiptLineItemDialog";
+import { readJobLinks, readShoppingLinks } from "./purchaseReconciliationReads";
+import { receiptLineEdit, receiptLineLockReason, receiptLineValues } from "./receiptLineItems";
 
 const ReceiptDetailView = () => {
     const { recentlySelectedCompany, emailWorkflowFlags } = useContext(Context);
     const { receiptId } = useParams();
+
+    return <ReceiptDetail key={`${recentlySelectedCompany}/${receiptId}`}
+        recentlySelectedCompany={recentlySelectedCompany} receiptId={receiptId} emailWorkflowFlags={emailWorkflowFlags} />;
+};
+
+const ReceiptDetail = ({ recentlySelectedCompany, receiptId, emailWorkflowFlags }) => {
+    const { can } = useCompanyPermissions();
     const navigate = useNavigate();
     const fileInputRef = useRef(null);
 
@@ -36,6 +51,8 @@ const ReceiptDetailView = () => {
     const [updating, setUpdating] = useState(false);
     const [uploadingFiles, setUploadingFiles] = useState(false);
     const [edit, setEdit] = useState(false);
+    const [lineItemEditor, setLineItemEditor] = useState(null);
+    const [receiptLoaded, setReceiptLoaded] = useState(false);
     const [companyUserList, setCompanyUserList] = useState([]);
     const [selectedTech, setSelectedTech] = useState(null);
 
@@ -231,12 +248,7 @@ const ReceiptDetailView = () => {
                     costAfterTax: ((data.costAfterTax || 0) / 100).toString(),
                 });
 
-                const q = query(
-                    collection(db, "companies", recentlySelectedCompany, "purchasedItems"),
-                    where("receiptId", "==", receiptId)
-                );
-
-                const querySnapshot = await getDocs(q);
+                const querySnapshot = await getDocs(linkedPurchasesQuery());
 
                 const purchases = querySnapshot.docs.map((docSnap) => {
                     const purchaseData = docSnap.data();
@@ -244,38 +256,37 @@ const ReceiptDetailView = () => {
                         ? format(purchaseData.date.toDate(), "MM / d / yyyy")
                         : "";
 
-                    const price = (purchaseData.price || 0) / 100;
-                    const quantity = parseFloat(purchaseData.quantityString || 0);
-                    const total = Number.isSafeInteger(purchaseData.lineAmountCents) ? purchaseData.lineAmountCents / 100 : price * quantity;
+                    const line = receiptLineValues(purchaseData);
 
                     return {
                         id: purchaseData.id || docSnap.id,
+                        documentId: docSnap.id,
                         itemId: purchaseData.itemId || purchaseData.dbItemId || purchaseData.dataBaseItemId || "",
                         productId: purchaseData.productId || purchaseData.genericItemId || "",
                         productName: purchaseData.productName || purchaseData.genericItemName || "Product",
-                        name: purchaseData.name,
+                        ...line,
+                        lockReason: receiptLineLockReason(purchaseData),
                         category: purchaseData.category || "Uncategorized",
                         invoiceNum: purchaseData.invoiceNum,
-                        price,
-                        quantityString: purchaseData.quantityString,
                         techId: purchaseData.techId || "",
                         techName: purchaseData.techName || purchaseData.tech || "",
                         venderName: purchaseData.venderName,
-                        notes: purchaseData.notes || "",
                         date: formattedPurchaseDate,
                         returned: !!purchaseData.returned,
                         originalPurchaseId: purchaseData.originalPurchaseId || "",
                         originalInvoiceNum: purchaseData.originalInvoiceNum || "",
                         vendorReturnedQuantity: purchaseData.vendorReturnedQuantity || 0,
-                        receiptTotal: Number.isSafeInteger(purchaseData.originalPurchaseLineAmountCents)
-                            ? purchaseData.originalPurchaseLineAmountCents / 100 : total,
+                        receiptTotalCents: Number.isSafeInteger(purchaseData.originalPurchaseLineAmountCents)
+                            ? purchaseData.originalPurchaseLineAmountCents : line.totalCents,
                         status: purchaseData.status || "",
-                        total,
                     };
                 });
 
                 setPurchaseList(purchases);
+                setReceiptLoaded(true);
             } else {
+                setPurchaseList([]);
+                setReceiptLoaded(false);
                 console.log("No such document!");
             }
         } catch (error) {
@@ -294,17 +305,15 @@ const ReceiptDetailView = () => {
     }
 
     const itemSummary = useMemo(() => {
-        const subtotal = purchaseList.reduce((total, item) => total + Number(item.receiptTotal || 0), 0);
-        const storedSubtotal = Number(receipt.costRaw || 0) / 100;
+        const subtotalCents = purchaseList.reduce((total, item) => total + (item.receiptTotalCents || 0), 0);
         const storedTax = Number(receipt.taxRaw || Math.max((receipt.costAfterTaxRaw || 0) - (receipt.costRaw || 0), 0)) / 100;
         const storedTotal = Number(receipt.costAfterTaxRaw || 0) / 100;
 
         return {
-            subtotal,
-            storedSubtotal,
+            subtotal: subtotalCents / 100,
             storedTax,
             storedTotal,
-            subtotalDifference: storedSubtotal - subtotal,
+            subtotalDifferenceCents: Number(receipt.costRaw || 0) - subtotalCents,
         };
     }, [purchaseList, receipt.costAfterTaxRaw, receipt.costRaw, receipt.taxRaw]);
 
@@ -315,6 +324,135 @@ const ReceiptDetailView = () => {
     );
     const allItemsReturned = purchaseList.length > 0 && returnedItemCount === purchaseList.length;
     const linkedReturns = receipt.hasReturns || purchaseList.some(item => item.vendorReturnedQuantity > 0 || item.originalPurchaseId);
+    const canEditLineItem = receiptLoaded && can("104");
+    const canAddLineItem = canEditLineItem && can("102");
+    const canDeleteLineItem = canEditLineItem && can("106");
+    const lineActionsDisabled = isLoading || updating || uploadingFiles || edit;
+    const companyCollection = (name) => collection(db, "companies", recentlySelectedCompany, name);
+    const linkedPurchasesQuery = () => query(companyCollection("purchasedItems"), where("receiptId", "==", receiptId));
+
+    const addLineItem = async ({ id, name, quantityString, price }) => {
+        const receiptRef = doc(db, "companies", recentlySelectedCompany, "receipts", receiptId);
+        const purchaseRef = doc(db, "companies", recentlySelectedCompany, "purchasedItems", id);
+
+        await runTransaction(db, async (transaction) => {
+            const snapshot = await transaction.get(receiptRef);
+            if (!snapshot.exists()) throw new Error("This receipt was removed.");
+
+            const data = snapshot.data();
+            // Use the server list after reading the receipt so a stale tab can't reattach a deleted purchase.
+            const linked = await getDocsFromServer(linkedPurchasesQuery());
+            const linkedIds = new Set(linked.docs.map((item) => item.id));
+            if (linkedIds.has(id)) return;
+
+            const vendorId = data.storeId || data.vendorId || data.venderId || "";
+            const vendorName = data.storeName || data.vendorName || data.venderName || "";
+            const techName = data.techName || data.tech || "";
+            transaction.set(purchaseRef, {
+                id,
+                receiptId,
+                name,
+                quantityString,
+                price,
+                invoiceNum: data.invoiceNum || "",
+                date: data.date || serverTimestamp(),
+                vendorId,
+                vendorName,
+                venderId: vendorId,
+                venderName: vendorName,
+                techId: data.techId || "",
+                techName,
+                itemId: "",
+                category: "Uncategorized",
+                billable: false,
+                billingRate: 0,
+                invoiced: false,
+                returned: false,
+                status: "Non-billable",
+                customerId: "",
+                customerName: "",
+                sku: "",
+                notes: "",
+                jobId: "",
+                assignedToJob: false,
+                assignmentStatus: "unassigned",
+                billingOwner: "purchasedItem",
+                source: "receiptDetail",
+                createdAt: serverTimestamp(),
+            });
+            transaction.update(receiptRef, {
+                purchasedItemIds: [...linkedIds, id],
+                numberOfItems: linkedIds.size + 1,
+            });
+        });
+
+        setLineItemEditor(null);
+        await fetchReceipt();
+    };
+
+    const changeLineItem = async (item, changes) => {
+        const receiptRef = doc(db, "companies", recentlySelectedCompany, "receipts", receiptId);
+        const purchaseRef = doc(db, "companies", recentlySelectedCompany, "purchasedItems", item.documentId);
+
+        await runTransaction(db, async (transaction) => {
+            const [receiptSnapshot, purchaseSnapshot] = await Promise.all([
+                transaction.get(receiptRef), transaction.get(purchaseRef),
+            ]);
+            if (!receiptSnapshot.exists()) throw new Error("This receipt was removed.");
+            if (!purchaseSnapshot.exists() && !changes) return;
+            const purchase = purchaseSnapshot.data();
+            if (purchase?.receiptId !== receiptId) throw new Error("This line item is no longer attached to this receipt.");
+            const lockReason = receiptLineLockReason(purchase);
+            if (lockReason) throw new Error(lockReason);
+
+            const ids = [...new Set([item.documentId, purchase.id].filter((id) => typeof id === "string" && id))];
+            const [jobLinks, shoppingLinks, returns] = await Promise.all([
+                readJobLinks(companyCollection("workOrders"), ids, getDocsFromServer),
+                readShoppingLinks(companyCollection("shoppingList"), ids, getDocsFromServer),
+                getDocsFromServer(query(companyCollection("purchasedItems"), where("originalPurchaseId", "in", ids), limit(1))),
+            ]);
+            if (jobLinks.length || shoppingLinks.length || returns.docs.length) {
+                throw new Error("This line is linked to a job, shopping list, or return.");
+            }
+
+            if (changes) {
+                const patch = receiptLineEdit(purchase, item, changes);
+                if (patch) transaction.update(purchaseRef, { ...patch, updatedAt: serverTimestamp() });
+                return;
+            }
+
+            const latest = receiptLineValues(purchase);
+            if (Object.keys(latest).some((field) => !Object.is(latest[field], item[field]))) {
+                throw new Error("This line item changed. Refresh the receipt and review it before deleting.");
+            }
+            const linked = await getDocsFromServer(linkedPurchasesQuery());
+            const purchasedItemIds = linked.docs.map((record) => record.id).filter((id) => id !== item.documentId);
+            transaction.update(receiptRef, { purchasedItemIds, numberOfItems: purchasedItemIds.length });
+            transaction.delete(purchaseRef);
+        });
+
+        setLineItemEditor(null);
+        await fetchReceipt();
+    };
+
+    const deleteLineItem = async (item) => {
+        const confirmed = await appConfirm({
+            title: "Delete line item",
+            message: `Remove ${item.name || "this line"} from the receipt and delete its purchased item?`,
+            confirmLabel: "Delete line item",
+            variant: "danger",
+        });
+        if (!confirmed) return;
+
+        try {
+            setUpdating(true);
+            await changeLineItem(item, null);
+        } catch (error) {
+            await appAlert({ title: "Could not delete line item", message: userFacingErrorMessage(error) });
+        } finally {
+            setUpdating(false);
+        }
+    };
 
     const handleEditFieldChange = (field, value) => {
         setEditForm((prev) => ({
@@ -373,11 +511,12 @@ const ReceiptDetailView = () => {
             const costAfterTaxCents = Math.round((parseFloat(editForm.costAfterTax || 0) || 0) * 100);
             const nextTechId = getCompanyUserId(selectedTech);
             const nextTechName = getCompanyUserDisplayName(selectedTech);
+            const itemCount = parseInt(editForm.numberOfItems || 0, 10);
 
             const updatePayload = {
                 invoiceNum: editForm.invoiceNum || "",
                 ...(parsedDate ? { date: parsedDate } : {}),
-                numberOfItems: parseInt(editForm.numberOfItems || 0, 10),
+                ...(itemCount !== Number(receipt.numberOfItems) ? { numberOfItems: itemCount } : {}),
                 storeName: editForm.storeName || "",
                 techId: nextTechId,
                 techName: nextTechName,
@@ -391,23 +530,25 @@ const ReceiptDetailView = () => {
                 collection(db, "companies", recentlySelectedCompany, "purchasedItems"),
                 where("receiptId", "==", receiptId)
             );
-            const linkedPurchasesSnap = await getDocs(linkedPurchasesQuery);
-            const batch = writeBatch(db);
+            await runTransaction(db, async (transaction) => {
+                // Adding a line also updates the receipt, so the linked-purchase query retries if a line is added here.
+                const snapshot = await transaction.get(docRef);
+                if (!snapshot.exists()) throw new Error("This receipt was removed.");
+                const linkedPurchasesSnap = await getDocsFromServer(linkedPurchasesQuery);
 
-            batch.update(docRef, updatePayload);
-            linkedPurchasesSnap.docs.forEach((purchaseDoc) => {
-                batch.update(purchaseDoc.ref, {
-                    invoiceNum: updatePayload.invoiceNum,
-                    ...(parsedDate ? { date: parsedDate } : {}),
-                    venderName: updatePayload.storeName,
-                    vendorName: updatePayload.storeName,
-                    techId: updatePayload.techId,
-                    techName: updatePayload.techName,
-                    tech: updatePayload.tech,
+                transaction.update(docRef, updatePayload);
+                linkedPurchasesSnap.docs.forEach((purchaseDoc) => {
+                    transaction.update(purchaseDoc.ref, {
+                        invoiceNum: updatePayload.invoiceNum,
+                        ...(parsedDate ? { date: parsedDate } : {}),
+                        venderName: updatePayload.storeName,
+                        vendorName: updatePayload.storeName,
+                        techId: updatePayload.techId,
+                        techName: updatePayload.techName,
+                        tech: updatePayload.tech,
+                    });
                 });
             });
-
-            await batch.commit();
 
             setReceipt((prev) => ({
                 ...prev,
@@ -460,15 +601,13 @@ const ReceiptDetailView = () => {
                 collection(db, "companies", recentlySelectedCompany, "purchasedItems"),
                 where("receiptId", "==", receiptId)
             );
-            const linkedPurchasesSnap = await getDocs(linkedPurchasesQuery);
-            const batch = writeBatch(db);
-
-            linkedPurchasesSnap.docs.forEach((purchaseDoc) => {
-                batch.delete(purchaseDoc.ref);
+            await runTransaction(db, async (transaction) => {
+                const snapshot = await transaction.get(docRef);
+                if (!snapshot.exists()) return;
+                const linkedPurchasesSnap = await getDocsFromServer(linkedPurchasesQuery);
+                linkedPurchasesSnap.docs.forEach((purchaseDoc) => transaction.delete(purchaseDoc.ref));
+                transaction.delete(docRef);
             });
-            batch.delete(docRef);
-
-            await batch.commit();
 
             navigate("/company/purchased-items");
         } catch (error) {
@@ -515,6 +654,7 @@ const ReceiptDetailView = () => {
                     ...item,
                     returned: true,
                     status: "Returned",
+                    lockReason: item.lockReason || receiptLineLockReason({ returned: true }),
                 }))
             );
         } catch (error) {
@@ -678,7 +818,16 @@ const ReceiptDetailView = () => {
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
                     <div className="space-y-6 lg:col-span-3">
                         <div className="rounded-lg bg-white p-6 shadow-lg">
-                            <h3 className="text-xl font-bold mb-4 text-gray-800">Items</h3>
+                            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                                <h3 className="text-xl font-bold text-gray-800">Items</h3>
+                                {canAddLineItem && (
+                                    <button type="button" className={`${emailReceiptButton} gap-2`}
+                                        disabled={lineActionsDisabled}
+                                        onClick={() => setLineItemEditor({})}>
+                                        <FaPlus aria-hidden="true" /> Add line item
+                                    </button>
+                                )}
+                            </div>
                             {receipt.ignoredEmailReceiptLines?.length > 0 && <details className="mb-4 rounded-md border border-slate-200 p-3 text-sm">
                                 <summary className="cursor-pointer font-semibold text-slate-800">
                                     Ignored email lines ({receipt.ignoredEmailReceiptLines.length})
@@ -704,15 +853,14 @@ const ReceiptDetailView = () => {
                                                 <th className="p-4 text-left text-sm font-semibold uppercase tracking-wider text-gray-600">Price</th>
                                                 <th className="p-4 text-left text-sm font-semibold uppercase tracking-wider text-gray-600">Quantity</th>
                                                 <th className="p-4 text-left text-sm font-semibold uppercase tracking-wider text-gray-600">Total</th>
-                                                <th className="p-4 text-left text-sm font-semibold uppercase tracking-wider text-gray-600"></th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-gray-200">
                                             {purchaseList.map((item) => (
-                                                <tr key={item.id} className="transition-colors hover:bg-gray-50">
+                                                <tr key={item.documentId} className="transition-colors hover:bg-gray-50">
                                                     <td className="whitespace-nowrap p-4 font-medium">
                                                         <Link
-                                                            to={`/company/purchased-items/detail/${item.id}`}
+                                                            to={`/company/purchased-items/detail/${item.documentId}`}
                                                             className="text-blue-600 hover:text-blue-800"
                                                         >
                                                             {item.name}
@@ -725,6 +873,27 @@ const ReceiptDetailView = () => {
                                                         {item.vendorReturnedQuantity > 0 && <span className="mt-1 block text-xs text-slate-600">
                                                             {item.vendorReturnedQuantity} returned to vendor
                                                         </span>}
+                                                        <div className="mt-1 flex items-center gap-3">
+                                                            {canEditLineItem && (
+                                                                <button type="button" aria-label={`Edit ${item.name || "line item"}`}
+                                                                    disabled={lineActionsDisabled || Boolean(item.lockReason)}
+                                                                    onClick={() => setLineItemEditor({ item })}
+                                                                    className="font-semibold text-blue-700 hover:underline disabled:opacity-50">
+                                                                    Edit
+                                                                </button>
+                                                            )}
+                                                            {canDeleteLineItem && (
+                                                                <button type="button" aria-label={`Delete ${item.name || "line item"}`}
+                                                                    disabled={lineActionsDisabled || Boolean(item.lockReason)}
+                                                                    onClick={() => deleteLineItem(item)}
+                                                                    className="font-semibold text-rose-700 hover:underline disabled:opacity-50">
+                                                                    Delete
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                        {canEditLineItem && item.lockReason && (
+                                                            <p className="mt-1 max-w-44 whitespace-normal text-xs text-slate-600">{item.lockReason}</p>
+                                                        )}
                                                     </td>
                                                     <td className="whitespace-nowrap p-4">
                                                         {item.itemId ? (
@@ -748,21 +917,13 @@ const ReceiptDetailView = () => {
                                                         {item.notes || "—"}
                                                     </td>
                                                     <td className="whitespace-nowrap p-4">
-                                                        {formatCurrency(item.price)}
+                                                        {formatCurrency(item.priceCents / 100)}
                                                     </td>
                                                     <td className="whitespace-nowrap p-4">
                                                         {item.quantityString}
                                                     </td>
                                                     <td className="whitespace-nowrap p-4 font-semibold text-gray-900">
-                                                        {formatCurrency(item.total)}
-                                                    </td>
-                                                    <td className="whitespace-nowrap p-4">
-                                                        <Link
-                                                            to={`/company/purchased-items/detail/${item.id}`}
-                                                            className="text-sm font-semibold text-gray-600 hover:text-gray-800"
-                                                        >
-                                                            View
-                                                        </Link>
+                                                        {formatCurrency(item.totalCents / 100)}
                                                     </td>
                                                 </tr>
                                             ))}
@@ -949,9 +1110,9 @@ const ReceiptDetailView = () => {
                                     <span className={detailValueClass}>{formatCurrency(itemSummary.subtotal)}</span>
                                 </div>
 
-                                {Math.abs(itemSummary.subtotalDifference) >= 0.01 && (
+                                {itemSummary.subtotalDifferenceCents !== 0 && (
                                     <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">
-                                        Receipt subtotal differs from linked item subtotal by {formatCurrency(itemSummary.subtotalDifference)}.
+                                        Receipt subtotal differs from linked item subtotal by {formatCurrency(itemSummary.subtotalDifferenceCents / 100)}.
                                     </div>
                                 )}
 
@@ -974,6 +1135,13 @@ const ReceiptDetailView = () => {
                     </div>
                 </div>
             </div>
+
+            {lineItemEditor && (lineItemEditor.item ? canEditLineItem : canAddLineItem) && (
+                <ReceiptLineItemDialog lineItem={lineItemEditor.item} subtotalDifferenceCents={itemSummary.subtotalDifferenceCents}
+                    formatCurrency={formatCurrency}
+                    onSave={lineItemEditor.item ? (changes) => changeLineItem(lineItemEditor.item, changes) : addLineItem}
+                    onClose={() => setLineItemEditor(null)} />
+            )}
 
             {(isLoading || updating || uploadingFiles) && (
                 <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">

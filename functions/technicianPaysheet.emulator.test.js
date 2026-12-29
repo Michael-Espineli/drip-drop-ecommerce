@@ -31,3 +31,25 @@ test('actual Firestore self paysheet reconciles source work, included tasks, gap
   assert.equal(statement.statement.totalCents, 4500); assert.equal(statement.missingCount, 0);
   await assert.rejects(read({ auth: { uid: 'tech' }, data: { companyId, technicianId: 'other' } }), /own paysheet/);
 });
+
+test('actual Firestore statement work history matches both audiences and includes stops without earnings', { skip: !enabled }, async () => {
+  const companyId = 'statement-history-' + Date.now(), c = db.collection('companies').doc(companyId), batch = db.batch();
+  batch.set(c, { name: 'Sample Pools', ownerId: 'owner', timeZone: 'America/Los_Angeles' });
+  batch.set(db.doc(`users/tech/userAccess/${companyId}`), { status: 'Active' });
+  batch.set(c.collection('technicianPayStatements').doc('sheet'), { technicianId: 'tech', status: 'paid', startDate: at, endDate: at });
+  const stop = { techId: 'tech', serviceDate: at, completedAt: at, operationStatus: 'Finished' };
+  batch.set(c.collection('serviceStops').doc('stop'), { ...stop, customerName: 'Jones' });
+  batch.set(c.collection('serviceStops').doc('gap'), { ...stop, customerName: 'Missing pay' });
+  batch.set(c.collection('serviceStops').doc('late'), { ...stop, completedAt: new Date(at.getTime() + 1), customerName: 'Outside period' });
+  batch.set(c.collection('serviceStops').doc('private'), { ...stop, techId: 'other', customerName: 'Other technician' });
+  await batch.commit();
+  const read = createTechnicianPaysheet(db);
+  const historyScope = { companyId, mode: 'workHistory', statementId: 'sheet', timeZone: 'America/Los_Angeles' };
+  const ownHistory = await read({ auth: { uid: 'tech' }, data: historyScope });
+  const payrollHistory = await read({ auth: { uid: 'owner' }, data: { ...historyScope, audience: 'payroll' } });
+  assert.equal(ownHistory.statementId, 'sheet');
+  assert.equal(ownHistory.startDateKey, '2026-11-05');
+  assert.deepEqual(ownHistory.days, payrollHistory.days);
+  assert.deepEqual(ownHistory.days.flatMap(day => day.routes.flatMap(route => route.stops.map(stop => stop.name))).sort(), ['Jones', 'Missing pay']);
+  assert.equal((await c.collection('technicianPayLineItems').get()).size, 0);
+});

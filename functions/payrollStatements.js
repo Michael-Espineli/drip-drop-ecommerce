@@ -1,6 +1,7 @@
 const { HttpsError } = require('./appErrors');
 const { Timestamp } = require("firebase-admin/firestore");
 const { createHash } = require("node:crypto");
+const { isEmployeeClockEarning } = require("./employeePayroll");
 
 const PREVIEW_PAGE_SIZE = 200;
 const STATEMENT_LINE_LIMIT = 400;
@@ -8,6 +9,7 @@ const fail = (code, message) => { throw new HttpsError(code, message); };
 const validId = value => typeof value === "string" && value.trim() === value && value.length > 0 && value.length <= 1500 && ![".", ".."].includes(value) && !value.includes("/");
 const asTimestamp = value => value instanceof Date ? Timestamp.fromDate(value) : value;
 const eligible = line => line.calculationStatus === "approved" && validId(line.technicianId) &&
+  !isEmployeeClockEarning(line) &&
   !line.paidAt && !line.voidedAt && !line.payStatementId && !line.exportBatchId &&
   ["number", "string"].includes(typeof line.totalAmountCents) && String(line.totalAmountCents).trim() !== "" &&
   Number.isSafeInteger(Number(line.totalAmountCents)) && Number(line.totalAmountCents) !== 0;

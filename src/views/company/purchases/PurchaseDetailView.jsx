@@ -26,7 +26,7 @@ import { format } from "date-fns";
 import { displayRecordReference, displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
 import { appAlert, appConfirm } from "../../../utils/appDialog";
 import { syncLinkedShoppingPurchase } from "../../../utils/shoppingPurchaseSync";
-import { purchaseInvoiceId } from "../../../utils/purchaseBillingStatus";
+import { purchaseInvoiceId, purchaseInvoiceStatusLabel } from "../../../utils/purchaseBillingStatus";
 import { addShoppingItemCustomerNames } from "./shoppingItemCustomerNames";
 import {
     SHOPPING_LIST_STATUS,
@@ -98,6 +98,8 @@ const PurchaseDetailView = () => {
         status: livePurchase.status || loadedPurchase.status,
     } : loadedPurchase;
     const linkedInvoiceId = purchaseInvoiceId(purchase);
+    const invoiceStatusLabel = purchaseInvoiceStatusLabel(purchase);
+    const canMarkInvoiced = !linkedInvoiceId && invoiceStatusLabel !== "Invoice Draft";
     const [notes, setNotes] = useState("");
     const [updating, setUpdating] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
@@ -638,7 +640,7 @@ const PurchaseDetailView = () => {
 
     const deleteJob = async () => {
         if (purchase.receiptId) {
-            await appAlert("This purchased item is attached to a receipt. Delete the whole receipt or mark the item as returned.");
+            await appAlert("Open the linked receipt to delete this line item.");
             return;
         }
 
@@ -797,7 +799,7 @@ const PurchaseDetailView = () => {
     };
 
     const updateInvoiced = async (value) => {
-        if (linkedInvoiceId) return;
+        if (!canMarkInvoiced) return;
         try {
             setUpdating(true);
 
@@ -1389,7 +1391,8 @@ const PurchaseDetailView = () => {
                                 type="purchase"
                                 recordId={purchaseId}
                                 title={purchase.name || purchase.itemName || purchase.description || "Purchased Item"}
-                                subtitle={[purchase.customerName, purchase.vendorName || purchase.venderName, purchase.status].filter(Boolean).join(" - ")}
+                                subtitle={[purchase.customerName, purchase.vendorName || purchase.venderName,
+                                    purchase.returned ? purchase.status : invoiceStatusLabel || purchase.status].filter(Boolean).join(" - ")}
                                 companyId={recentlySelectedCompany}
                                 customerId={purchase.customerId}
                                 collectionPath={`companies/${recentlySelectedCompany}/purchasedItems`}
@@ -1421,7 +1424,7 @@ const PurchaseDetailView = () => {
                             <button
                                 onClick={deleteJob}
                                 disabled={updating || Boolean(purchase.receiptId)}
-                                title={purchase.receiptId ? "Receipt-backed purchased items can only be deleted by deleting the whole receipt." : "Delete purchased item"}
+                                title={purchase.receiptId ? "Open the linked receipt to delete this line item." : "Delete purchased item"}
                                 className="px-4 py-2 text-sm font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl shadow-sm hover:bg-red-100 transition"
                             >
                                 Delete
@@ -1905,14 +1908,12 @@ const PurchaseDetailView = () => {
                                         />
                                     </div>
 
-                                    <div>
+                                    {canMarkInvoiced && <div>
                                         <p className="text-sm font-semibold text-gray-500 mb-2">
                                             Invoice Status
                                         </p>
 
-                                        {linkedInvoiceId ? (
-                                            <span>{purchase.invoiced ? "Invoiced" : purchase.invoiceStatus === "draft" ? "Invoice Draft" : "Invoice linked"}</span>
-                                        ) : edit ? (
+                                        {edit ? (
                                             <label className="flex items-center gap-2">
                                                 <input
                                                     type="checkbox"
@@ -1926,7 +1927,7 @@ const PurchaseDetailView = () => {
                                                 />
                                                 <span>Marked as invoiced</span>
                                             </label>
-                                        ) : purchase.invoiced ? (
+                                        ) : invoiceStatusLabel === "Invoiced" ? (
                                             <button
                                                 onClick={() => updateInvoiced(false)}
                                                 className="w-full py-3 px-4 bg-green-100 text-green-800 font-semibold rounded-lg hover:bg-green-200 transition"
@@ -1941,7 +1942,7 @@ const PurchaseDetailView = () => {
                                                 Not Invoiced
                                             </button>
                                         )}
-                                    </div>
+                                    </div>}
                                 </div>
                             )}
                         </div>
@@ -2059,8 +2060,8 @@ const PurchaseDetailView = () => {
                                     )}
                                 </div>
                                 <div className="flex justify-between">
-                                    <span>Invoiced:</span>
-                                    <span>{purchase.invoiced ? "Yes" : "No"}</span>
+                                    <span>Invoice Status:</span>
+                                    <span>{invoiceStatusLabel || "Not Invoiced"}</span>
                                 </div>
                                 <div className="flex justify-between">
                                     <span>Returned:</span>

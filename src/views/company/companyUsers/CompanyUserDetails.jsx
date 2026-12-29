@@ -36,6 +36,7 @@ import toast from "react-hot-toast";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
 import { createCustomerNote } from "../../../utils/customerNotes";
 import {
+    MANAGER_DASHBOARD_PERMISSION_ID,
     companyPermissionCategoryGroups,
     companyPermissions,
     normalizePermissionSelection,
@@ -58,6 +59,7 @@ import {
     DASHBOARD_SCOPE_ACCESS_OPTIONS,
     DEFAULT_DASHBOARD_SCOPE_ACCESS,
     getDashboardScopeAccessList,
+    hasDashboardScopeOverride,
     normalizeDashboardScopeAccess,
     sourceHasDashboardScopeAccessFields,
 } from "../../../utils/dashboardAccess";
@@ -598,14 +600,9 @@ const buildRegionalAccessDraft = (source = {}) => ({
     tags: getCustomerTagAccessList(source),
 });
 
-const buildDashboardScopeAccessDraft = (source = {}) => ({
-    mode: source?.dashboardScopeAccessMode === "custom" || Array.isArray(source?.dashboardScopeAccess)
-        ? "custom"
-        : "role",
-    scopes: source?.dashboardScopeAccessMode === "custom" || Array.isArray(source?.dashboardScopeAccess)
-        ? getDashboardScopeAccessList(source)
-        : [...DEFAULT_DASHBOARD_SCOPE_ACCESS],
-});
+const buildDashboardScopeAccessDraft = (source = {}) => hasDashboardScopeOverride(source)
+    ? { mode: "custom", scopes: getDashboardScopeAccessList(source) }
+    : { mode: "role", scopes: [...DEFAULT_DASHBOARD_SCOPE_ACCESS] };
 
 const getWorkOrderAdminId = (source = {}) => (
     source?.workOrderAdminId ||
@@ -660,6 +657,7 @@ const CompanyUserDetails = () => {
     const {
         recentlySelectedCompany,
         user: authUser,
+        companyOwnerId,
         dataBaseUser,
         featureFlagsLoaded,
         isFeatureEnabled,
@@ -1398,9 +1396,12 @@ const CompanyUserDetails = () => {
         () => getDashboardScopeAccessList(assignedRole || {}),
         [assignedRole]
     );
-    const effectiveDashboardScopes = dashboardScopeAccessDraft.mode === "custom"
+    const configuredDashboardScopes = dashboardScopeAccessDraft.mode === "custom"
         ? assignedDashboardScopes
         : roleDashboardScopes;
+    const hasManagerDashboard = rolePermissionIds.includes(MANAGER_DASHBOARD_PERMISSION_ID)
+        || Boolean(companyOwnerId && user?.userId === companyOwnerId);
+    const effectiveDashboardScopes = hasManagerDashboard ? configuredDashboardScopes : ["personal"];
     const effectiveDashboardScopeSummary = effectiveDashboardScopes
         .map((scopeId) => DASHBOARD_SCOPE_ACCESS_OPTIONS.find((option) => option.id === scopeId)?.label || scopeId)
         .join(", ") || "No dashboard views";
@@ -1700,6 +1701,7 @@ const CompanyUserDetails = () => {
         return [...contextLines, "", noteBody].join("\n");
     };
     const copyPerformanceReviewToCustomerNotes = async (review = {}) => {
+        if (review.sourceType === "rideAlong") return;
         if (!requirePermission("264", "copy performance notes to customer notes")) return;
 
         try {
@@ -1916,7 +1918,7 @@ const CompanyUserDetails = () => {
     const toggleDashboardScopeAccessDraft = (scopeId) => {
         setDashboardScopeAccessDraft((current) => {
             const currentScopes = normalizeDashboardScopeAccess(current.scopes);
-            if (currentScopes.length === 1 && currentScopes.includes(scopeId)) return current;
+            if (scopeId === "personal") return current;
             const nextScopes = currentScopes.includes(scopeId)
                 ? currentScopes.filter((currentScopeId) => currentScopeId !== scopeId)
                 : [...currentScopes, scopeId];
@@ -2646,7 +2648,7 @@ const CompanyUserDetails = () => {
                     <div className="shrink-0 text-left md:text-right">
                         <p className="text-xs font-semibold text-slate-500">{formatDateTime(review.date || review.createdAt)}</p>
                         <p className="mt-1 text-xs text-slate-500">{review.createdByName || "Management"}</p>
-                        {canEditPerformanceReviews && (
+                        {canEditPerformanceReviews && review.sourceType !== "rideAlong" && (
                             <button
                                 type="button"
                                 onClick={() => copyPerformanceReviewToCustomerNotes(review)}
@@ -2799,7 +2801,7 @@ const CompanyUserDetails = () => {
                     {review.createdByName || "Management"}
                 </td>
                 <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-600">
-                    {canEditPerformanceReviews && (
+                    {canEditPerformanceReviews && review.sourceType !== "rideAlong" && (
                         <button
                             type="button"
                             onClick={() => copyPerformanceReviewToCustomerNotes(review)}
@@ -3104,10 +3106,10 @@ const CompanyUserDetails = () => {
     const renderDashboardScopeAccessSection = () => (
         <Section
             title="Dashboard View Access"
-            description="Choose which dashboard scopes this user can open. Use role defaults for broad permission management, or custom access for exceptions."
+            description="Personal is always available. Use role defaults or custom scopes for users with Manager Dashboard access."
             action={(
                 <Badge className={dashboardScopeAccessDraft.mode === "role" ? "bg-slate-50 text-slate-700 ring-slate-200" : "bg-blue-50 text-blue-700 ring-blue-200"}>
-                    {dashboardScopeAccessDraft.mode === "role" ? "Role default" : `${assignedDashboardScopes.length} view${assignedDashboardScopes.length === 1 ? "" : "s"}`}
+                    {dashboardScopeAccessDraft.mode === "role" ? "Role default" : `${effectiveDashboardScopes.length} view${effectiveDashboardScopes.length === 1 ? "" : "s"}`}
                 </Badge>
             )}
         >
@@ -3173,7 +3175,7 @@ const CompanyUserDetails = () => {
                                             type="checkbox"
                                             checked={selected}
                                             onChange={() => toggleDashboardScopeAccessDraft(scope.id)}
-                                            disabled={!can("264")}
+                                            disabled={!can("264") || scope.id === "personal"}
                                             className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                                         />
                                         <span>
@@ -3432,7 +3434,7 @@ const CompanyUserDetails = () => {
                 ) : (
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
                         <DetailField label="Assigned Role" value={assignedRole?.label || assignedRole?.name || user.roleName} />
-                        <DetailField label="Role Dashboard Views" value={roleDashboardScopes.map((scopeId) => DASHBOARD_SCOPE_ACCESS_OPTIONS.find((option) => option.id === scopeId)?.label || scopeId).join(", ")} />
+                        <DetailField label="Role Dashboard Views" value={(hasManagerDashboard ? roleDashboardScopes : ["personal"]).map((scopeId) => DASHBOARD_SCOPE_ACCESS_OPTIONS.find((option) => option.id === scopeId)?.label || scopeId).join(", ")} />
                         <DetailField label="Role Customer Tags" value={roleCustomerTagAccessSummary} />
                     </div>
                 )}
@@ -4597,7 +4599,7 @@ const CompanyUserDetails = () => {
                                     <p className="mt-1 text-sm text-slate-500">Full note, references, reports, and attachments.</p>
                                 </div>
                                 <div className="flex shrink-0 items-center gap-2">
-                                    {canEditPerformanceReviews && !isEditingPerformanceReview && (
+                                    {canEditPerformanceReviews && selectedPerformanceReview.sourceType !== "rideAlong" && !isEditingPerformanceReview && (
                                         <button
                                             type="button"
                                             onClick={() => startPerformanceReviewEdit(selectedPerformanceReview)}

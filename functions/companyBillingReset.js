@@ -1,6 +1,6 @@
 const { FieldValue, Timestamp } = require('firebase-admin/firestore');
 const { documentId, fail, key } = require('./companyActor');
-const { isPlatformAdmin } = require('./platformAccess');
+const { hasPlatformAdminAccess } = require('./platformAccess');
 const { defaultPaySettings, DEFAULT_COMPANY_PAY_TYPES } = require('./payrollDefaults');
 const { resetStateRef, resetsLabor, resetsPayrollSettings, resetsCustomerBilling } = require('./companyBillingResetState');
 const { companyTimeZone, dateWindow, datedRecord, payrollPeriodEnd } = require('./companyBillingResetDate');
@@ -342,6 +342,9 @@ function createCompanyBillingReset(db) {
         ...payType, imageName: payType.iconName, companyId: company.id, isActive: true,
         sortOrder, payTypeModelVersion: 1, createdAt: completedAt, createdByUserId: run.actorUserId,
       }));
+      for (const [ref, payload] of require('./rideAlongPay').rideAlongDefaults(company, completedAt, run.actorUserId)) {
+        tx.set(ref, payload);
+      }
     }
     tx.set(control, state, { merge: true });
     const dateDescription = run.dateWindow ? ` through ${run.dateWindow.throughDate} (${run.dateWindow.timeZone})` : '';
@@ -385,7 +388,7 @@ function createCompanyBillingReset(db) {
 
   return async request => {
     if (!request.auth?.uid) fail('unauthenticated', 'Sign in to reset company billing.');
-    if (!isPlatformAdmin(request.auth.uid, request.auth.token)) {
+    if (!(await hasPlatformAdminAccess(request.auth.uid, request.auth.token || {}, db))) {
       fail('permission-denied', 'Only platform administrators can reset company billing.');
     }
     const data = request.data || {};

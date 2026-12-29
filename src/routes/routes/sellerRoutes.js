@@ -8,9 +8,10 @@ import {
     ESTIMATES_PERMISSION_ID,
     FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
     FINISHED_JOBS_PERMISSION_ID,
+    MANAGE_API_INTEGRATIONS_PERMISSION_ID,
     SERVICE_AGREEMENTS_PERMISSION_ID,
 } from "../../utils/companyPermissions";
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, DEVELOPER_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../../utils/models/FeatureFlag";
 
 const Home = lazy(() => import("../../views/Home"))
 const ProfilePage = lazy(() => import("../../views/company/ProfilePage"))
@@ -102,6 +103,7 @@ const CatalogDuplicates = lazy(() => import("../../views/company/productCatalog/
 const ReceiptListView = lazy(() => import("../../views/company/purchases/ReceiptListView"))
 const EmailReceiptReview = lazy(() => import("../../views/company/purchases/EmailReceiptReview"))
 const ReceiptTechnicianAliases = lazy(() => import("../../views/company/purchases/ReceiptTechnicianAliases"))
+const ReceiptReconciliationSettings = lazy(() => import("../../views/company/purchases/ReceiptReconciliationSettings"))
 const ReceiptDetailView = lazy(() => import("../../views/company/purchases/ReceiptDetailView"))
 
 const ServiceLocations = lazy(() => import("../../views/company/serviceLocations/ServiceLocations"))
@@ -142,7 +144,7 @@ const TaskGroupDetails = lazy(() => import("../../views/company/settings/TaskGro
 const Vendors = lazy(() => import("../../views/company/venders/Venders"))
 const CreateNewVendor = lazy(() => import("../../views/company/venders/CreateNewVenders"))
 
-const Reports = lazy(() => import("../../views/company/reports/Reports"))
+const ReportsPage = lazy(() => import("../../views/company/reports/ReportsPage"))
 const CustomReports = lazy(() => import("../../views/company/reports/CustomReports"))
 const CustomerMigrationTracker = lazy(() => import("../../views/company/migration/CustomerMigrationTracker"))
 const CustomerExportImport = lazy(() => import("../../views/company/migration/CustomerExportImport"))
@@ -193,7 +195,9 @@ const Estimates = lazy(() => import('../../views/company/marketing/Estimates'));
 const ScheduleEstimate = lazy(() => import('../../views/company/marketing/ScheduleEstimate'));
 
 const Sales = lazy(() => import('../../views/company/sales/Sales'));
+const FailedPayments = lazy(() => import('../../views/company/sales/FailedPayments'));
 const CompanyAccountingWorkspace = lazy(() => import('../../views/company/accounting/CompanyAccountingWorkspace'));
+const DeveloperWorkspace = lazy(() => import('../../views/company/developer/DeveloperWorkspace'));
 const QuickBooksSandboxPreview = lazy(() => import('../../views/company/accounting/QuickBooksSandboxPreview'));
 const PnlViewer = lazy(() => import('../../views/company/sales/PnlViewer'));
 const SalesCatalogItems = lazy(() => import('../../views/company/sales/SalesCatalogItems'));
@@ -234,6 +238,12 @@ export const sellerRoutes = [
         element: <CompanySettings />,
         ability: ['Admin', 'Seller'],
         role: 'Company'
+    }, {
+        path: '/company/settings/receipt-reconciliation',
+        element: <ReceiptReconciliationSettings />,
+        ability: ['Admin', 'Seller'],
+        role: 'Company',
+        permissionId: '900',
     }, {
         path: '/company/settings/company-wide',
         element: <CompanyWideSettings />,
@@ -1493,7 +1503,7 @@ export const sellerRoutes = [
     ,
     {
         path: '/company/reports',
-        element: <Reports />,
+        element: <ReportsPage />,
         ability: ['Admin', 'Seller'],
         role: 'Company'
     }
@@ -1588,6 +1598,12 @@ export const sellerRoutes = [
         role: 'Company',
         featureFlagId: 'feature_flag_004',
     }, {
+        path: '/company/developer/*',
+        element: <DeveloperWorkspace />,
+        role: 'Company',
+        permissionId: MANAGE_API_INTEGRATIONS_PERMISSION_ID,
+        featureFlagId: DEVELOPER_MODE_FEATURE_FLAG_ID,
+    }, {
         path: '/company/accounting',
         element: <CompanyAccountingWorkspace />,
         role: 'Company',
@@ -1648,6 +1664,18 @@ export const sellerRoutes = [
         path: '/company/sales/payments',
         element: <SalesFinanceBoard key="payments" defaultView="payments" />,
         role: 'Company',
+        featureFlagId: 'feature_flag_004',
+    }, {
+        path: '/company/sales/failed-payments',
+        element: <FailedPayments />,
+        role: 'Company',
+        permissionId: '404',
+        featureFlagId: 'feature_flag_004',
+    }, {
+        path: '/company/sales/failed-payments/:invoiceId',
+        element: <FailedPayments />,
+        role: 'Company',
+        permissionId: '404',
         featureFlagId: 'feature_flag_004',
     }, {
         path: '/company/sales/subscriptions',

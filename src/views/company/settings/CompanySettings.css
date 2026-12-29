@@ -15,3 +15,17 @@
     background-color: var(--color-header-action-bg);
     color: var(--color-header-muted);
 }
+
+.company-settings-developer-link {
+    background: #411a2b;
+    border-left: 4px solid #f3a9c5;
+}
+
+.company-settings-developer-link:hover {
+    background: #562238;
+}
+
+.company-settings-developer-link:focus-visible {
+    outline: 2px solid #f3a9c5;
+    outline-offset: -4px;
+}

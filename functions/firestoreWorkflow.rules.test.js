@@ -38,6 +38,22 @@ test('company owners cannot create, change, or remove the platform customer limi
 test('technicians read their own pay and cannot list or read another technician pay',async()=>{await seeded;await getDoc(doc(tech,p+'technicianPayLineItems/own'));await getDocs(query(collection(tech,p+'technicianPayLineItems'),where('technicianId','==','tech')));await denied(()=>getDocs(collection(tech,p+'technicianPayLineItems')));await denied(()=>getDoc(doc(tech,p+'technicianPayLineItems/other')));await denied(()=>getDoc(doc(tech,p+'technicianRates/other')));});
 test('clients cannot forge pay, rates, decisions, work claims, clock records, or company approval policy',async()=>{await seeded;for(const [path,value] of [['technicianPayLineItems/own',{totalAmountCents:999999}],['technicianRates/own',{amountCents:999999}],['payChangeRequests/own',{status:'Approved'}],['workOffers/offer',{acceptedByUserId:'tech',status:'Accepted'}],['workLogs/own',{current:false}],['shifts/own',{isCurrent:false}],['settings/companyWide',{routeCoverageMode:'automatic'}],['paySettings/main',{payrollEnabled:false}],['roles/tech',{permissionIdList:['424']}]] ) await denied(()=>updateDoc(doc(tech,p+path),value));});
 test('clock and request history is private and offered-work snapshots use the server list',async()=>{await seeded;await getDoc(doc(tech,p+'workLogs/own'));await getDoc(doc(tech,p+'payChangeRequests/own'));await denied(()=>getDoc(doc(tech,p+'workLogs/other')));await denied(()=>getDoc(doc(tech,p+'payChangeRequests/other')));await denied(()=>getDoc(doc(tech,p+'workOffers/offer')));await denied(()=>getDoc(doc(outsider,p+'paySettings/main')));});
+test('hourly clock earnings and payroll audit history are writable only through the server', async () => {
+ await seeded;
+ const path = p + 'technicianPayLineItems/clock-earning';
+ const line = { technicianId: 'tech', employeePayBasis: 'hourly', payrollSource: 'workLogs', totalAmountCents: 3000 };
+ const correction = p + 'workLogs/own/payrollTimeCorrections/request';
+ const result = p + 'payrollRuns/run/employeeResultRevisions/result';
+ await denied(() => setDoc(doc(manager, path), line));
+ await db.doc(path).set(line);
+ await db.doc(correction).set({ status: 'approved' });
+ await db.doc(result).set({ grossCents: 3000 });
+ await getDoc(doc(tech, path));
+ await denied(() => updateDoc(doc(manager, path), { calculationStatus: 'paid' }));
+ await denied(() => deleteDoc(doc(manager, path)));
+ await denied(() => getDoc(doc(tech, correction)));
+ await denied(() => getDoc(doc(manager, result)));
+});
 test('pay readers and pay managers have distinct financial capabilities',async()=>{await seeded;await getDocs(collection(viewer,p+'technicianPayLineItems'));await denied(()=>updateDoc(doc(viewer,p+'technicianRates/own'),{amountCents:6000}));await updateDoc(doc(manager,p+'technicianRates/own'),{amountCents:6000});await denied(()=>updateDoc(doc(manager,p+'workOffers/offer'),{status:'Accepted'}));});
 test('technician rate plans can be listed by payroll readers and created by payroll managers', async () => {
  await seeded;
@@ -94,6 +110,42 @@ test('client edits cannot rewrite a reviewed occurrence or its generation revisi
  await denied(()=>updateDoc(doc(operator,p+'serviceStops/stop'),{routeScheduleException:{action:'keep'}}));
  await updateDoc(doc(operator,p+'recurringServiceStop/reviewed'),{description:'Allowed detail edit'});
 });
+test('recurring service can be standalone or linked to a matching agreement', async () => {
+ await seeded;
+ const path = p + 'recurringServiceStop/links';
+ const stop = doc(owner, path);
+ const agreement = { companyId: 'company', customerId: 'customer', status: 'accepted' };
+ const documents = {
+  'salesAgreements/match': agreement,
+  'salesAgreements/other-customer': { ...agreement, customerId: 'other-customer' },
+  'salesAgreements/other-company': { ...agreement, companyId: 'another-company' },
+  'salesBillingSubscriptions/linked': { ...agreement, agreementId: 'match' },
+  'salesBillingSubscriptions/broken': { ...agreement, agreementId: 'missing' },
+  'salesBillingSubscriptions/standalone': agreement,
+ };
+ const setup = db.batch();
+ for (const [name, record] of Object.entries(documents)) setup.set(db.doc(name), record);
+ await setup.commit();
+
+ await setDoc(stop, { customerId: 'customer' });
+ for (const agreementId of ['missing', 'other-customer', 'other-company']) {
+  await denied(() => updateDoc(stop, { salesAgreementId: agreementId }));
+ }
+ await denied(() => setDoc(doc(owner, path + '-new'), { customerId: 'customer', salesAgreementId: 'missing' }));
+ await denied(() => updateDoc(stop, { salesBillingSubscriptionId: 'broken' }));
+ await updateDoc(stop, { salesBillingSubscriptionId: 'standalone' });
+ await updateDoc(stop, { salesBillingSubscriptionId: 'linked' });
+ await updateDoc(stop, { salesAgreementId: 'match' });
+ await denied(() => updateDoc(stop, { customerId: 'different-customer' }));
+ await denied(() => updateDoc(stop, { serviceAgreementId: 'other-company' }));
+
+ await db.doc(path).set({ customerId: 'customer', serviceAgreementId: 'missing' });
+ await updateDoc(stop, { description: 'Allowed unrelated edit for a legacy record' });
+ await updateDoc(stop, { serviceAgreementId: 'match' });
+ await updateDoc(stop, { serviceAgreementId: deleteField() });
+ const platformAdmin = client('yRV5Ie18rrUSxT6UkWctPc99lMJ2');
+ await denied(() => updateDoc(doc(platformAdmin, path), { salesAgreementId: 'other-company' }));
+});
 test('pay managers can maintain visit pay but cannot create or approve new task earnings', async () => {
  await seeded;
  const base = { technicianId: 'tech', serviceStopId: 'stop', calculationStatus: 'calculated', totalAmountCents: 3500 };
@@ -139,11 +191,16 @@ test('an assigned technician can save a service agreement survey without broader
     db.doc(otherPath).set({ techId: 'other', type: 'Service Agreement Estimate', operationStatus: 'Not Finished' }),
   ]);
   const fieldSurvey = { photoChecklist: { Gate: 'Taken' }, waters: { spa: { condition: '4 – Good' } } };
+  await denied(() => updateDoc(doc(tech, surveyPath), { fieldSurvey }));
+  await denied(() => updateDoc(doc(operator, surveyPath), { fieldSurvey }));
+  await updateDoc(doc(tech, surveyPath), { startTime: new Date() });
   await updateDoc(doc(tech, surveyPath), { fieldSurvey });
   assert.deepEqual((await getDoc(doc(tech, surveyPath))).data().fieldSurvey, fieldSurvey);
   await denied(() => updateDoc(doc(tech, otherPath), { fieldSurvey }));
   await denied(() => updateDoc(doc(tech, p + 'serviceStops/stop'), { fieldSurvey }));
   await denied(() => updateDoc(doc(tech, surveyPath), { fieldSurvey, techId: 'other' }));
+  await db.doc(surveyPath).update({ operationStatus: 'Finished', endTime: new Date() });
+  await denied(() => updateDoc(doc(tech, surveyPath), { 'fieldSurvey.photoNotes': 'After finish' }));
 });
 
 test('a field technician can save a recommendation, create one linked draft and send it after the survey', async t => {

@@ -1,56 +1,19 @@
-import React, { useState, useContext, useEffect } from 'react';
-import { getFunctions } from 'firebase/functions';
-import { query, collection, getDocs } from 'firebase/firestore';
+import React, { useState, useEffect } from 'react';
+import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../../../utils/config';
 import { Link } from 'react-router-dom';
-import { Context } from '../../../context/AuthContext';
-
-const functions = getFunctions();
+import { formatSubscriptionPrice, getSubscriptionPriceCents } from './subscriptionPrice';
 
 function SubscriptionList() {
   const ADMIN_YELLOW = '#efb12f';
 
-  const { stripeConnectedAccountId, user } = useContext(Context);
   const [subscriptionList, setSubscriptionList] = useState([]);
-
-  const [firstDoc, setFirstDoc] = useState();
-  const [lastDoc, setLastDoc] = useState();
 
   useEffect(() => {
     (async () => {
       try {
-        const q = query(collection(db, 'subscriptions'));
-        const querySnapshot = await getDocs(q);
-
-        let count = 1;
-        const subs = [];
-        let first = undefined;
-        let last = undefined;
-
-        querySnapshot.forEach((docSnap) => {
-          if (count === 1) first = docSnap;
-          last = docSnap;
-
-          const contractData = docSnap.data();
-          const contract = {
-            id: contractData.id,
-            stripeProductId: contractData.stripeProductId,
-            stripePriceId: contractData.stripePriceId,
-            cost: contractData.cost,
-            name: contractData.name,
-            description: contractData.description,
-            status: contractData.status,
-            // keep original fields, but also support your current UI using "rate"
-            rate: contractData.rate ?? contractData.cost ?? 0,
-          };
-
-          count += 1;
-          subs.push(contract);
-        });
-
-        setFirstDoc(first);
-        setLastDoc(last);
-        setSubscriptionList(subs);
+        const snapshot = await getDocs(collection(db, 'subscriptions'));
+        setSubscriptionList(snapshot.docs.map((docSnap) => ({ ...docSnap.data(), id: docSnap.id })));
       } catch (error) {
         console.log(error);
       }
@@ -104,7 +67,7 @@ function SubscriptionList() {
                   </td>
 
                   <td className="py-3 px-4 font-medium text-slate-200 whitespace-nowrap">
-                    {(subscription.rate ?? 0) / 100}
+                    {formatSubscriptionPrice(getSubscriptionPriceCents(subscription))}
                   </td>
 
                   <td className="py-3 px-4 font-medium text-slate-300">

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { MemoryFirestore } = require('./testSupport/memoryFirestore');
 const { createQuickBooksSandbox } = require('./quickBooksSandbox');
-const { CALLBACK_URL, DEV_PROJECT, WEB_ORIGIN, createSandboxClient, previewOrigin, QuickBooksResponseError } = require('./quickBooksSandboxClient');
+const { CALLBACK_URL, DEV_PROJECT, WEB_ORIGIN, createSandboxClient, hash, previewOrigin, QuickBooksResponseError } = require('./quickBooksSandboxClient');
 const { compareOne } = require('./quickBooksSandboxPreview');
 
 const config = { clientId: 'test-id', clientSecret: 'test-secret' };
@@ -114,6 +114,332 @@ test('invalid refresh requires reconnect and does not return sandbox data', asyn
   advance(3600000);
   await assert.rejects(worker.preview(request({ kind: 'products' })), { code: 'failed-precondition' });
   assert.equal((await worker.status(request())).reconnectRequired, true);
+});
+
+test('record reviews save field choices for both IDs and reject stale or duplicate pairs', async () => {
+  let quickBooksAvailable = true;
+  const { worker, db } = fixture({ overrides: { query: async (_token, _realm, entity, statement) => {
+    assert.equal(entity, 'Customer');
+    const id = /Id = '(\d+)'/.exec(statement)[1];
+    return quickBooksAvailable ? [{ Id: id, DisplayName: 'Pool Customer', PrimaryEmailAddr: { Address: 'quickbooks@example.test' } }] : [];
+  } } });
+  const path = 'companies/one/customers/local';
+  const local = { name: 'Pool Customer', email: 'dripdrop@example.test' };
+  db.set(path, local);
+  db.set('companies/one/customers/another', local);
+  const call = (action, data = {}, uid) => worker.reviewRecords(request({ kind: 'customers', side: 'dripDrop', id: 'local', action, ...data }, uid));
+  await assert.rejects(call('listLocal', {}, 'reader'), { code: 'permission-denied' });
+  await worker.callback(await authorize(worker));
+  const before = await call('read', { suggestedMatchId: '9' });
+  assert.equal(before.fields.find(field => field.id === 'email').differs, true);
+  assert.equal(before.fields.find(field => field.id === 'name').differs, false);
+  const save = { decision: 'fields', choices: { email: 'quickBooks' }, matchId: '9', revision: '', fingerprint: before.fingerprint };
+  assert.deepEqual(before.fields.filter(field => field.differs).map(field => field.id), ['email']);
+  await assert.rejects(call('save', { ...save, choices: {} }), { code: 'invalid-argument' });
+  db.set(path, { ...local, email: 'new@example.test' });
+  await assert.rejects(call('save', save), { code: 'aborted' });
+  db.set(path, local);
+  const { review } = await call('save', save);
+  assert.deepEqual(review.choices, { email: 'quickBooks' });
+  assert.deepEqual(db.records.get(path), local);
+  const reverse = await call('read', { side: 'quickBooks', id: '9' });
+  assert.equal(reverse.local.id, 'local');
+  assert.equal(reverse.review.revision, review.revision);
+  assert.deepEqual(await call('listDecisions', { ids: ['local', 'another'] }), { decisions: [{ id: 'local', decision: 'fields' }] });
+  const another = await call('read', { id: 'another', matchId: '9' });
+  await assert.rejects(call('save', { ...save, id: 'another', fingerprint: another.fingerprint }), { code: 'already-exists' });
+  quickBooksAvailable = false;
+  const missing = await call('read');
+  assert.equal(missing.matchUnavailable, true);
+  assert.equal(missing.review.revision, review.revision);
+  await call('clear', { matchId: '', revision: review.revision });
+  quickBooksAvailable = true;
+  assert.equal((await call('read')).review, null);
+  assert.equal((await call('read', { side: 'quickBooks', id: '9' })).review, null);
+});
+
+test('invoice reviews require a whole record and reject another company’s invoice', async () => {
+  const { worker } = fixture();
+  await worker.callback(await authorize(worker));
+  const call = (action, data = {}) => worker.reviewRecords(request({ kind: 'invoices', side: 'dripDrop', id: 'invoice', action, ...data }));
+  const page = await call('listLocal', dateRange);
+  assert.deepEqual(page.rows.map(row => row.id), ['invoice']);
+  await assert.rejects(call('read', { id: 'other' }), { code: 'not-found' });
+  const before = await call('read', { matchId: '90' });
+  const decision = { matchId: '90', revision: '', fingerprint: before.fingerprint };
+  await assert.rejects(call('save', { ...decision, decision: 'fields' }), { code: 'invalid-argument' });
+  assert.equal((await call('save', { ...decision, decision: 'quickBooks' })).review.quickBooksId, '90');
+});
+
+test('Accounting Mode compares a uniquely matched invoice by number and preserves existing approval fingerprints', async () => {
+  const remote = { ...quickBooksInvoice, DueDate: '2026-12-11' };
+  let matches = [remote];
+  const { db, worker } = fixture({ overrides: { query: async () => matches } });
+  db.set('salesInvoices/invoice', { ...localInvoice, dueDate: new Date('2026-12-10T07:00:00Z') });
+  await worker.callback(await authorize(worker));
+  const read = data => worker.reviewRecords(request({ kind: 'invoices', side: 'dripDrop', id: 'invoice', action: 'read', ...data }));
+  const saved = await read();
+  const { dueDate, ...priorProjection } = saved.local;
+  assert.equal(dueDate, '2026-12-09');
+  assert.equal(saved.fingerprint, hash(JSON.stringify([priorProjection, null])));
+  const result = await read({ findInvoiceMatch: true });
+  assert.equal(result.quickBooks.id, '90');
+  assert.deepEqual(result.fields.find(field => field.id === 'dueDate'), {
+    id: 'dueDate', label: 'Due date', local: '2026-12-09', quickBooks: '2026-12-11', differs: true,
+  });
+  assert.equal(result.fingerprint, (await read({ matchId: '90' })).fingerprint);
+  assert.equal((await read({ findInvoiceMatch: true, matchId: '' })).quickBooks, null);
+  matches = [remote, { ...remote, Id: '91' }];
+  assert.equal((await read({ findInvoiceMatch: true })).invoiceMatch, 'ambiguous');
+  await assert.rejects(read({ id: 'other', findInvoiceMatch: true }), { code: 'not-found' });
+});
+
+test('invoice export preflight requires current invoice and dependency reviews and catches existing invoices', async () => {
+  let existing = [];
+  const { worker, db } = fixture({ overrides: { query: async (_token, _realm, entity) => {
+    if (entity === 'Invoice') return existing;
+    if (entity === 'Customer') return [{ Id: '8', DisplayName: 'Customer', SyncToken: '1' }];
+    return [{ Id: '9', Type: 'Service', Name: 'Pool cleaning', Taxable: false, SyncToken: '1' }];
+  } } });
+  const open = { ...localInvoice, invoiceNumber: 'INV-OPEN', status: 'open', customerId: 'customer', dueDate: firstDay,
+    taxAmountCents: 0, amountPaidCents: 0, amountDueCents: 12000,
+    lineItems: [{ catalogItemId: 'cleaning', type: 'service', name: 'Pool cleaning', quantity: 1, unitAmountCents: 12000, totalAmountCents: 12000 }] };
+  db.set('salesInvoices/open', open);
+  db.set('companies/one/customers/customer', { name: 'Customer' });
+  db.set('companies/one/salesCatalogItems/cleaning', { name: 'Pool cleaning', type: 'service', taxable: false });
+  await worker.callback(await authorize(worker));
+
+  const preflight = ids => worker.reviewRecords(request({ action: 'preflightInvoices', kind: 'invoices', ids }));
+  const save = async (kind, id, matchId = '') => {
+    const anchor = { kind, id, side: 'dripDrop', matchId };
+    const { fingerprint } = await worker.reviewRecords(request({ ...anchor, action: 'read' }));
+    await worker.reviewRecords(request({ ...anchor, action: 'save', decision: 'dripDrop', revision: '', fingerprint }));
+  };
+  const initial = await preflight(['open', 'invoice', 'other']);
+  assert.deepEqual(initial.rows.map(row => row.status), ['blocked', 'blocked', 'blocked']);
+  assert.match(initial.rows[0].issues[0], /Keep DripDrop/);
+  assert.ok(initial.rows[1].issues.some(issue => /tax/i.test(issue)));
+  assert.equal(initial.rows[2].number, '');
+  await save('invoices', 'open');
+  assert.deepEqual((await preflight(['open'])).rows[0].issues.map(issue => issue.split(' ').slice(0, 3).join(' ')), ['Review and match', 'Match every line']);
+  await save('customers', 'customer', '8');
+  await save('services', 'cleaning', '9');
+  const before = [...db.records];
+  assert.deepEqual((await preflight(['open'])).rows[0], { id: 'open', number: 'INV-OPEN', status: 'eligible', issues: [] });
+  assert.deepEqual([...db.records], before);
+
+  db.set('companies/one/customers/customer', { name: 'Renamed customer' });
+  assert.match((await preflight(['open'])).rows[0].issues[0], /match the customer/);
+  db.set('salesInvoices/open', { ...open, customerName: 'Renamed customer' });
+  assert.match((await preflight(['open'])).rows[0].issues[0], /changed since review/);
+  existing = [{ Id: '90', DocNumber: 'INV-OPEN' }];
+  assert.equal((await preflight(['open'])).rows[0].status, 'existing');
+  existing.push({ Id: '91', DocNumber: 'INV-OPEN' });
+  assert.match((await preflight(['open'])).rows[0].issues[0], /duplicate QuickBooks/);
+});
+
+test('a demo export matches both lines and recovers the same invoice after losing the create response', async () => {
+  const records = { Invoice: [], Customer: [], Item: [] };
+  const creates = [];
+  const { worker, db } = fixture({ overrides: {
+    query: async (_token, _realm, entity, statement) => {
+      if (entity === 'Account') return [{ Id: '1', Name: 'Sales of Product Income', AccountSubType: 'SalesOfProductIncome' }];
+      const id = /WHERE Id = '(\d+)'/.exec(statement)?.[1];
+      const name = /WHERE (Name|DisplayName|DocNumber) = '([^']+)'/.exec(statement);
+      return records[entity].filter(row => id ? row.Id === id : name && row[name[1]] === name[2]);
+    },
+    create: async (_token, _realm, entity, body, requestId) => {
+      creates.push({ entity, body, requestId });
+      const record = { ...body, Id: String(100 + creates.length), Active: true };
+      if (entity === 'Invoice') Object.assign(record, { TotalAmt: 147, Balance: 147 });
+      records[entity].push(record);
+      if (entity === 'Invoice') throw new Error('Response lost after write');
+      return record;
+    },
+  } });
+  const source = { ...localInvoice, devMockData: true, invoiceNumber: 'DEMO-OPEN', status: 'open', customerId: 'demo', customerName: 'Demo Customer', dueDate: firstDay,
+    amountPaidCents: 0, amountDueCents: 14700, totalAmountCents: 14700, taxAmountCents: 0, lineItems: [
+      { type: 'service', name: 'Weekly pool care', quantity: 1, unitAmountCents: 13500, totalAmountCents: 13500, taxable: false },
+      { type: 'chemical', name: 'Liquid chlorine', quantity: 2, unitAmountCents: 600, totalAmountCents: 1200, taxable: false },
+    ] };
+  db.set('salesInvoices/demo-open', source);
+  db.set('companies/one/customers/demo', { devMockData: true, name: 'Demo Customer', email: 'customer@local.example.test' });
+  await worker.callback(await authorize(worker));
+  const call = (action, data = {}) => worker.reviewRecords(request({ kind: 'invoices', id: 'demo-open', side: 'dripDrop', action, ...data }));
+  const { fingerprint } = await call('read');
+  await call('save', { decision: 'dripDrop', revision: '', fingerprint });
+  assert.equal((await call('previewInvoiceExport')).export.state, 'blocked');
+  await assert.rejects(call('prepareDemoMatches'), { code: 'failed-precondition' });
+  await call('prepareDemoMatches', { approved: true });
+  await call('prepareDemoMatches', { approved: true });
+  assert.deepEqual(creates.map(call => call.entity), ['Customer', 'Item', 'Item']);
+  assert.deepEqual(records.Item.map(item => item.Type), ['Service', 'NonInventory']);
+  const { export: plan } = await call('previewInvoiceExport');
+  assert.equal(plan.state, 'eligible');
+  await assert.rejects(call('exportInvoice', { approval: plan.approval }), { code: 'failed-precondition' });
+  const approved = { approved: true, approval: plan.approval };
+  await assert.rejects(call('exportInvoice', approved), { code: 'unavailable' });
+  assert.equal((await call('previewInvoiceExport')).export.state, 'pending');
+  const { export: recovered } = await call('exportInvoice', approved);
+  assert.equal(recovered.result, 'recovered');
+  const { export: retry } = await call('exportInvoice', approved);
+  assert.equal(retry.confirmedCount, 1);
+  assert.equal(retry.quickBooksId, recovered.quickBooksId);
+  assert.equal(creates.filter(call => call.entity === 'Invoice').length, 1);
+  assert.deepEqual(creates.at(-1).body.Line.map(line => line.Amount), [135, 12]);
+  assert.deepEqual(db.records.get('salesInvoices/demo-open'), source);
+});
+
+const paidExportCases = [
+  { status: 'paid', invoiceNumber: 'DEMO-PAID', totalCents: 13700, paymentCents: 13700 },
+  { status: 'partiallyPaid', invoiceNumber: 'DEMO-PARTIALLYPAID', totalCents: 14000, paymentCents: 5000 },
+];
+
+for (const { status, invoiceNumber, totalCents, paymentCents } of paidExportCases) test(`${invoiceNumber} recovers its linked check after a lost response and verifies both records and balance on retry`, async () => {
+  const records = { Invoice: [], Payment: [], Customer: [], Item: [] };
+  const creates = [];
+  const balanceCents = totalCents - paymentCents;
+  const { worker, db } = fixture({ overrides: {
+    query: async (_token, _realm, entity, statement) => {
+      if (entity === 'Account') return [{ Id: '1', Name: 'Sales of Product Income', AccountSubType: 'SalesOfProductIncome' }];
+      if (entity === 'PaymentMethod') return [{ Id: '5', Name: 'Check', Active: true, Type: 'NON_CREDIT_CARD' }];
+      if (entity === 'Payment') return records.Payment.filter(row => statement.includes(`PaymentRefNum = '${row.PaymentRefNum}'`) && statement.includes(`CustomerRef = '${row.CustomerRef.value}'`));
+      const id = /WHERE Id = '(\d+)'/.exec(statement)?.[1];
+      const name = /WHERE (Name|DisplayName|DocNumber) = '([^']+)'/.exec(statement);
+      return records[entity].filter(row => id ? row.Id === id : name && row[name[1]] === name[2]);
+    },
+    create: async (_token, _realm, entity, body, requestId) => {
+      creates.push({ entity, body, requestId });
+      const record = { ...body, Id: String(200 + creates.length), Active: true };
+      if (entity === 'Invoice') Object.assign(record, { TotalAmt: totalCents / 100, Balance: totalCents / 100 });
+      records[entity].push(record);
+      if (entity === 'Payment') {
+        const target = records.Invoice.find(invoice => invoice.Id === body.Line[0].LinkedTxn[0].TxnId);
+        Object.assign(target, { Balance: target.TotalAmt - body.TotalAmt, LinkedTxn: [{ TxnType: 'Payment', TxnId: record.Id }] });
+        record.UnappliedAmt = 0;
+        throw new Error('Response lost after posting the linked check');
+      }
+      return record;
+    },
+  } });
+  const source = { ...localInvoice, devMockData: true, invoiceNumber, status, customerId: 'demo', customerName: 'Demo Customer', dueDate: firstDay,
+    amountPaidCents: paymentCents, amountDueCents: balanceCents, totalAmountCents: totalCents, taxAmountCents: 0, lineItems: [
+      { type: 'service', name: 'Weekly pool care', quantity: 1, unitAmountCents: totalCents - 1200, totalAmountCents: totalCents - 1200, taxable: false },
+      { type: 'chemical', name: 'Liquid chlorine', quantity: 2, unitAmountCents: 600, totalAmountCents: 1200, taxable: false },
+    ] };
+  const check = { companyId: 'one', invoiceId: 'demo-paid', customerId: 'demo', status: 'posted', source: 'manual',
+    method: 'check', grossPosted: true, currency: 'usd', amountCents: paymentCents, netAmountCents: paymentCents, referenceNumber: invoiceNumber, receivedAt: firstDay };
+  db.set('salesInvoices/demo-paid', source);
+  db.set('salesPayments/demo-check', check);
+  db.set('companies/one/customers/demo', { devMockData: true, name: 'Demo Customer', email: 'customer@local.example.test' });
+  await worker.callback(await authorize(worker));
+  const call = (action, data = {}) => worker.reviewRecords(request({ kind: 'invoices', id: 'demo-paid', side: 'dripDrop', action, ...data }));
+  const { fingerprint } = await call('read');
+  await call('save', { decision: 'dripDrop', revision: '', fingerprint });
+  await call('prepareDemoMatches', { approved: true });
+  const { export: plan } = await call('previewInvoiceExport');
+  assert.equal(plan.state, 'eligible');
+  assert.deepEqual(plan.summary.payment, { amountCents: paymentCents, date: '2026-12-01', reference: invoiceNumber, method: 'Check' });
+  assert.equal(plan.summary.balanceCents, balanceCents);
+  const approved = { approved: true, approval: plan.approval };
+  db.set('salesPayments/demo-check', { ...check, amountCents: paymentCents - 100, netAmountCents: paymentCents - 100 });
+  assert.match((await call('previewInvoiceExport')).export.issues[0], /matches the recorded payment amount/);
+  db.set('salesPayments/demo-check', check);
+  db.set('salesPayments/demo-check-copy', { ...check });
+  assert.equal((await call('previewInvoiceExport')).export.state, 'blocked');
+  await assert.rejects(call('exportInvoice', approved), { code: 'failed-precondition' });
+  db.records.delete('salesPayments/demo-check-copy');
+  await assert.rejects(call('exportInvoice', approved), { code: 'unavailable' });
+  assert.equal((await call('previewInvoiceExport')).export.state, 'pending');
+  const { export: recovered } = await call('exportInvoice', approved);
+  const { export: retry } = await call('exportInvoice', approved);
+  assert.equal(retry.verifiedBalanceCents, balanceCents);
+  assert.equal(recovered.verifiedBalanceCents, balanceCents);
+  assert.deepEqual([retry.confirmedCount, retry.confirmedPaymentCount], [1, 1]);
+  assert.deepEqual([retry.quickBooksId, retry.paymentId], [recovered.quickBooksId, recovered.paymentId]);
+  assert.deepEqual(records.Payment[0].Line[0].LinkedTxn, [{ TxnType: 'Invoice', TxnId: retry.quickBooksId }]);
+  assert.equal(records.Payment[0].Line[0].Amount, paymentCents / 100);
+  records.Invoice[0].Balance += 1;
+  await assert.rejects(call('exportInvoice', approved), { code: 'failed-precondition' });
+  assert.equal(creates.filter(transaction => transaction.entity === 'Invoice').length, 1);
+  assert.equal(creates.filter(transaction => transaction.entity === 'Payment').length, 1);
+  assert.notEqual(creates.at(-2).requestId, creates.at(-1).requestId);
+  assert.deepEqual(db.records.get('salesInvoices/demo-paid'), source);
+  assert.deepEqual(db.records.get('salesPayments/demo-check'), check);
+});
+
+test('DEMO-REFUND records the gross payment and offset separately, then recovers one refund receipt after losing its response', async () => {
+  const records = { Invoice: [], Payment: [], RefundReceipt: [], Customer: [], Item: [] };
+  const creates = [];
+  const { worker, db } = fixture({ overrides: {
+    query: async (_token, _realm, entity, statement) => {
+      if (entity === 'Account') return statement.includes('Other Current Asset')
+        ? [{ Id: '2', Name: 'Undeposited Funds', AccountSubType: 'UndepositedFunds' }]
+        : [{ Id: '1', Name: 'Sales of Product Income', AccountSubType: 'SalesOfProductIncome' }];
+      if (entity === 'Payment') return records.Payment.filter(row => statement.includes(`PaymentRefNum = '${row.PaymentRefNum}'`) && statement.includes(`CustomerRef = '${row.CustomerRef.value}'`));
+      const id = /WHERE Id = '(\d+)'/.exec(statement)?.[1];
+      const name = /WHERE (Name|DisplayName|DocNumber) = '([^']+)'/.exec(statement);
+      return records[entity].filter(row => id ? row.Id === id : name && row[name[1]] === name[2]);
+    },
+    create: async (_token, _realm, entity, body, requestId) => {
+      creates.push({ entity, body, requestId });
+      const record = { ...body, Id: String(300 + creates.length), Active: true };
+      records[entity].push(record);
+      if (entity === 'Invoice') Object.assign(record, { TotalAmt: 45, Balance: 45 });
+      if (entity === 'Payment') {
+        const invoice = records.Invoice.find(row => row.Id === body.Line[0].LinkedTxn[0].TxnId);
+        invoice.Balance -= body.TotalAmt;
+        invoice.LinkedTxn = [{ TxnType: 'Payment', TxnId: record.Id }];
+        record.UnappliedAmt = 0;
+      }
+      if (entity === 'RefundReceipt') {
+        record.TotalAmt = body.Line[0].Amount;
+        throw new Error('Response lost after creating the refund receipt');
+      }
+      return record;
+    },
+  } });
+  const source = { ...localInvoice, devMockData: true, invoiceNumber: 'DEMO-REFUND', status: 'paid', customerId: 'demo', customerName: 'Demo Customer', dueDate: firstDay,
+    amountPaidCents: 3500, amountRefundedCents: 1000, refundCreditCents: 1000, amountDueCents: 0, totalAmountCents: 4500, taxAmountCents: 0,
+    lineItems: [{ type: 'service', name: 'Demo filter inspection', quantity: 1, unitAmountCents: 4500, totalAmountCents: 4500 }] };
+  const payment = { companyId: 'one', invoiceId: 'demo-refund', customerId: 'demo', devMockData: true, status: 'partiallyRefunded', method: 'stripeCard',
+    grossPosted: true, currency: 'usd', amountCents: 4500, netAmountCents: 3500, refundedAmountCents: 1000, referenceNumber: 'DEMO-REFUND', receivedAt: firstDay };
+  const refund = { companyId: 'one', invoiceId: 'demo-refund', customerId: 'demo', devMockData: true, paymentId: 'demo-card', kind: 'refund', status: 'succeeded',
+    currency: 'usd', amountCents: 1000, cashMovements: [{ amountCents: -1000, currency: 'usd', createdAtMillis: firstDay.getTime() + 3600000 }] };
+  db.set('salesInvoices/demo-refund', source);
+  db.set('salesPayments/demo-card', payment);
+  db.set('salesPaymentAdjustments/demo-refund', refund);
+  db.set('companies/one/customers/demo', { devMockData: true, name: 'Demo Customer', email: 'customer@local.example.test' });
+  await worker.callback(await authorize(worker));
+  const call = (action, data = {}) => worker.reviewRecords(request({ kind: 'invoices', id: 'demo-refund', side: 'dripDrop', action, ...data }));
+  const { fingerprint } = await call('read');
+  await call('save', { decision: 'dripDrop', revision: '', fingerprint });
+  await call('prepareDemoMatches', { approved: true });
+  const { export: plan } = await call('previewInvoiceExport');
+  assert.equal(plan.state, 'eligible');
+  assert.deepEqual([plan.summary.totalCents, plan.summary.payment.amountCents, plan.summary.refund.amountCents, plan.summary.balanceCents], [4500, 4500, 1000, 0]);
+  const approved = { approved: true, approval: plan.approval };
+  db.set('salesPaymentAdjustments/demo-refund', { ...refund, cashMovements: [{ ...refund.cashMovements[0], amountCents: -1200 }] });
+  assert.match((await call('previewInvoiceExport')).export.issues[0], /outgoing cash movement/);
+  await assert.rejects(call('exportInvoice', approved), { code: 'failed-precondition' });
+  db.set('salesPaymentAdjustments/demo-refund', refund);
+  await assert.rejects(call('exportInvoice', approved), { code: 'unavailable' });
+  assert.equal((await call('previewInvoiceExport')).export.state, 'pending');
+  const { export: recovered } = await call('exportInvoice', approved);
+  const { export: retried } = await call('exportInvoice', approved);
+  assert.deepEqual([retried.confirmedCount, retried.confirmedPaymentCount, retried.confirmedRefundCount, retried.verifiedBalanceCents], [1, 1, 1, 0]);
+  assert.deepEqual([retried.quickBooksId, retried.paymentId, retried.refundId], [recovered.quickBooksId, recovered.paymentId, recovered.refundId]);
+  const transactions = creates.filter(call => ['Invoice', 'Payment', 'RefundReceipt'].includes(call.entity));
+  assert.deepEqual(transactions.map(call => call.entity), ['Invoice', 'Payment', 'RefundReceipt']);
+  assert.equal(new Set(transactions.map(call => call.requestId)).size, 3);
+  assert.equal(transactions[1].body.TotalAmt, 45);
+  assert.equal(transactions[1].body.Line[0].LinkedTxn[0].TxnId, retried.quickBooksId);
+  assert.equal(transactions[2].body.Line[0].Amount, 10);
+  assert.equal(transactions[2].body.Line[0].SalesItemLineDetail.ItemRef.value, transactions[0].body.Line[0].SalesItemLineDetail.ItemRef.value);
+  assert.equal(transactions[2].body.DepositToAccountRef.value, transactions[1].body.DepositToAccountRef.value);
+  assert.deepEqual(db.records.get('salesInvoices/demo-refund'), source);
+  assert.deepEqual(db.records.get('salesPayments/demo-card'), payment);
+  assert.deepEqual(db.records.get('salesPaymentAdjustments/demo-refund'), refund);
 });
 
 test('a linked job records QuickBooks acceptance and creates one dashboard alert across concurrent refreshes', async () => {

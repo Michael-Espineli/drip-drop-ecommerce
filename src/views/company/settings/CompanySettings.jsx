@@ -23,6 +23,8 @@ import {
     ArrowDownTrayIcon,
     ArrowUpTrayIcon,
     WrenchScrewdriverIcon,
+    LinkIcon,
+    CodeBracketIcon,
 } from '@heroicons/react/24/outline';
 import { BiPurchaseTagAlt } from 'react-icons/bi';
 import { httpsCallable } from 'firebase/functions';
@@ -30,14 +32,19 @@ import { doc, getDoc } from 'firebase/firestore';
 import toast from 'react-hot-toast';
 import { Context } from "../../../context/AuthContext";
 import { db, firebaseEnvironment, functions } from '../../../utils/config';
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, DEVELOPER_MODE_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
+import { MANAGE_API_INTEGRATIONS_PERMISSION_ID } from '../../../utils/companyPermissions';
 import NavigationOrderSettings from '../../../components/navigation/NavigationOrderSettings';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import { DevMockDataSettings } from '../setup/DevMockDataOptions';
+import { receiptReconciliationSettingsPath } from '../purchases/emailReceiptApi';
+import CompanyOwnership from './CompanyOwnership';
 import './CompanySettings.css';
 
 const SettingsLink = ({ to, state, icon, title, description, accent = "default" }) => {
     const isAccounting = accent === "accounting";
+    const isDeveloper = accent === "developer";
+    const isModeLink = isAccounting || isDeveloper;
 
     return (
         <Link
@@ -45,28 +52,28 @@ const SettingsLink = ({ to, state, icon, title, description, accent = "default" 
             state={state}
             className={`group flex items-center gap-4 px-4 py-3 transition-colors sm:px-5 ${isAccounting
                     ? "border-l-4 border-l-[#34d399] bg-emerald-800 text-white shadow-sm ring-1 ring-emerald-950/10 hover:bg-emerald-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#34d399] focus-visible:ring-offset-2"
-                    : "bg-white hover:bg-slate-50"
+                    : isDeveloper ? "company-settings-developer-link" : "bg-white hover:bg-slate-50"
                 }`}
         >
-            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${isAccounting ? "bg-white text-[#065f46] shadow-sm ring-1 ring-white/40" : "bg-slate-100 text-slate-600"
+            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${isAccounting ? "bg-white text-[#065f46] shadow-sm ring-1 ring-white/40" : isDeveloper ? "bg-[#F3A9C5] text-[#411A2B]" : "bg-slate-100 text-slate-600"
                 }`}>
                 {icon}
             </div>
             <div className="min-w-0 flex-1">
-                <p className={`font-semibold ${isAccounting ? "text-white" : "text-slate-900"}`}>{title}</p>
-                <p className={`mt-0.5 text-sm ${isAccounting ? "text-emerald-50" : "text-slate-500"}`}>{description}</p>
+                <p className={`font-semibold ${isModeLink ? "text-white" : "text-slate-900"}`}>{title}</p>
+                <p className={`mt-0.5 text-sm ${isAccounting ? "text-emerald-50" : isDeveloper ? "text-[#FFF2F6]" : "text-slate-500"}`}>{description}</p>
             </div>
-            <ChevronRightIcon className={`h-5 w-5 shrink-0 transition-transform group-hover:translate-x-0.5 ${isAccounting ? "text-white" : "text-slate-400"
+            <ChevronRightIcon className={`h-5 w-5 shrink-0 transition-transform group-hover:translate-x-0.5 ${isModeLink ? "text-white" : "text-slate-400"
                 }`} />
         </Link>
     );
 };
 
-const SettingsSection = ({ title, items }) => {
+const SettingsSection = ({ id, title, items }) => {
     const headingId = useId();
 
     return (
-        <section aria-labelledby={headingId} className="company-settings-section mb-6 overflow-hidden rounded-lg border border-slate-200 bg-white">
+        <section id={id} aria-labelledby={headingId} className="company-settings-section mb-6 scroll-mt-24 overflow-hidden rounded-lg border border-slate-200 bg-white">
             <WorkspaceSectionHeader headingId={headingId} title={title} icon={CogIcon} />
             <div className="divide-y divide-slate-200">
                 {items.map(item => <SettingsLink key={item.to} {...item} />)}
@@ -94,6 +101,10 @@ const CompanySettings = () => {
     const {
         user,
         recentlySelectedCompany,
+        companyOwnerId,
+        ownershipTransferId,
+        apiAccessEnabled,
+        emailWorkflowFlags,
         featureFlagsLoaded,
         isFeatureEnabled,
     } = useContext(Context);
@@ -140,10 +151,11 @@ const CompanySettings = () => {
 
     const ownerCanManageStripe = Boolean(
         !companyLoading &&
-        selectedCompany?.ownerId &&
+        selectedCompany?.id === recentlySelectedCompany &&
         user?.uid &&
-        selectedCompany.ownerId === user.uid
+        (companyOwnerId || selectedCompany?.ownerId) === user.uid
     );
+    const isCompanyOwner = Boolean(user?.uid && recentlySelectedCompany && companyOwnerId === user.uid);
     const externalConnectionsPath = recentlySelectedCompany
         ? `/admin/company/detail/${encodeURIComponent(recentlySelectedCompany)}#company-email-connections`
         : '';
@@ -186,6 +198,13 @@ const CompanySettings = () => {
             },
         ],
         configuration: [
+            ...(recentlySelectedCompany && emailWorkflowFlags?.alphaReceipts === true && can('100') ? [{
+                to: receiptReconciliationSettingsPath,
+                icon: <ClipboardDocumentCheckIcon className="w-6 h-6" />,
+                title: 'Receipt Reconciliation Settings',
+                description: 'Choose how emailed Alpha Water invoices are saved and manage technician aliases.',
+                permissionId: '900',
+            }] : []),
             {
                 to: '/company/settings/job-templates',
                 icon: <DocumentTextIcon className="w-6 h-6" />,
@@ -200,13 +219,6 @@ const CompanySettings = () => {
                 description: 'Configure your company\'s email settings.',
                 permissionId: '830',
             },
-            ...(externalConnectionsPath ? [{
-                to: `/adminSignIn?redirect=${encodeURIComponent(externalConnectionsPath)}`,
-                icon: <EnvelopeIcon className="w-6 h-6" />,
-                title: 'External Connections',
-                description: 'Open the Admin Console to manage inbound email workflows.',
-                permissionId: '830',
-            }] : []),
             {
                 to: '/Company/TaskGroups',
                 icon: <ArchiveBoxIcon className="w-6 h-6" />,
@@ -266,6 +278,30 @@ const CompanySettings = () => {
                 featureFlagId: TESTER_STRIPS_FEATURE_FLAG_ID,
             },
         ],
+        connections: [
+            ...(recentlySelectedCompany && firebaseEnvironment === 'development' ? [{
+                to: '/company/accounting/quickbooks',
+                icon: <LinkIcon className="w-6 h-6" />,
+                title: 'QuickBooks Sandbox',
+                description: 'Connect QuickBooks and review customers, catalog items, and invoices.',
+                permissionId: '404',
+                featureFlagId: QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID,
+            }] : []),
+            ...(ownerCanManageStripe ? [{
+                to: '/company/settings/stripe-billing',
+                icon: <CreditCardIcon className="w-6 h-6" />,
+                title: 'Stripe',
+                description: 'Connect Stripe, manage customer billing, and check payouts.',
+                permissionId: '400',
+            }] : []),
+            ...(externalConnectionsPath ? [{
+                to: `/adminSignIn?redirect=${encodeURIComponent(externalConnectionsPath)}`,
+                icon: <EnvelopeIcon className="w-6 h-6" />,
+                title: 'Inbound Email Workflows',
+                description: 'Manage connected inboxes in the Admin Console.',
+                permissionId: '830',
+            }] : []),
+        ],
         billing: [
             {
                 to: '/company/accounting',
@@ -276,13 +312,6 @@ const CompanySettings = () => {
                 featureFlagIds: ['feature_flag_004', ACCOUNTING_MODE_FEATURE_FLAG_ID],
                 accent: 'accounting',
             },
-            ...(ownerCanManageStripe ? [{
-                to: '/company/settings/stripe-billing',
-                icon: <CreditCardIcon className="w-6 h-6" />,
-                title: 'Customer Billing',
-                description: 'Turn billing automation on or off, review Stripe setup, and check recent payouts.',
-                permissionId: '400',
-            }] : []),
             // Update 3.1
             // {
             //     to: '/Company/StripeProfile',
@@ -484,7 +513,16 @@ const CompanySettings = () => {
                 )}
                 {visibleSettings.general.length > 0 && <SettingsSection title="General" items={visibleSettings.general} />}
                 {visibleSettings.configuration.length > 0 && <SettingsSection title="Configuration" items={visibleSettings.configuration} />}
+                {visibleSettings.connections.length > 0 && <SettingsSection id="external-connections" title="External Connections" items={visibleSettings.connections} />}
                 {visibleSettings.billing.length > 0 && <SettingsSection title="Billing & Payroll" items={visibleSettings.billing} />}
+                {apiAccessEnabled === true && featureFlagsLoaded && isFeatureEnabled(DEVELOPER_MODE_FEATURE_FLAG_ID) &&
+                    can(MANAGE_API_INTEGRATIONS_PERMISSION_ID) && <SettingsSection title="Developer" items={[{
+                        to: '/company/developer',
+                        icon: <CodeBracketIcon className="w-6 h-6" />,
+                        title: 'Switch to Developer Mode',
+                        description: 'Read the API documentation and manage integration keys.',
+                        accent: 'developer',
+                    }]} />}
                 {visibleSettings.other.length > 0 && <SettingsSection title="Other" items={visibleSettings.other} />}
                 {visibleSettings.uploads.length > 0 && (
                     <SettingsSection title="Data Uploads" items={visibleSettings.uploads} />
@@ -505,6 +543,10 @@ const CompanySettings = () => {
                             onClick={(e) => runFunction(e)}
                             className='font-bold text-[#ffffff] px-4 py-1 text-base py-1 px-2 bg-[#9C0D38] cursor-pointer rounded mt-3'>Run updateCompanyReadingsSettings</button>
                     </div>
+                )}
+                {user?.uid && recentlySelectedCompany && (isCompanyOwner || ownershipTransferId) && (
+                    <CompanyOwnership key={`${recentlySelectedCompany}:${user.uid}`} companyId={recentlySelectedCompany}
+                        owner={isCompanyOwner} transferId={ownershipTransferId} />
                 )}
             </div>
         </div>

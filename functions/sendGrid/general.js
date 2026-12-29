@@ -1,3 +1,4 @@
+const { billingEmailAmount, renderBillingEmail } = require("../customerBillingEmail");
 const {legacyCallable}=require('../legacyCallable');
 const { HttpsError } = require('../appErrors');
 
@@ -1003,6 +1004,7 @@ const buildServiceAgreementTemplateData = ({
         documentTitle: agreement.title || documentLabel,
         documentLabel,
         documentLabelLower,
+        isJobEstimate: Boolean(agreementIsJobEstimate),
         agreementNumber: agreement.id || "",
         agreementStatus: labelize(agreement.status || "sent"),
         agreementUrl,
@@ -1662,13 +1664,19 @@ exports.getServiceAgreementEmailStatus = onCall(async ({ auth, data }) => {
     }
 
     const companyId = documentId(data?.companyId, "Company");
-    if (!(await userHasAnyCompanyPermission(auth.uid, companyId, SERVICE_AGREEMENT_SEND_PERMISSIONS))) {
-        throw new HttpsError("permission-denied", "You do not have permission to send service agreements for this company.");
+    if (!(await userHasAnyCompanyPermission(auth.uid, companyId, [...SERVICE_AGREEMENT_SEND_PERMISSIONS, "400"]))) {
+        throw new HttpsError("permission-denied", "You do not have permission to view email delivery status for this company.");
     }
 
     const settings = await db.collection("companies").doc(companyId).collection("settings").doc("emailConfiguration").get();
     const config = settings.data();
-    return { enabled: !getCompanyCustomerEmailBlock(config), senderVerified: Boolean(getVerifiedCompanyReplyTo(config)) };
+    const blockedReason = getCompanyCustomerEmailBlock(config);
+    const senderVerified = Boolean(getVerifiedCompanyReplyTo(config));
+    if (blockedReason) {
+        return { enabled: false, senderVerified, deliveryMode: "blocked", blockedReason };
+    }
+    const { realEmailsEnabled } = await resolveEmailDeliveryRecipient();
+    return { enabled: true, senderVerified, deliveryMode: realEmailsEnabled ? "customer" : "test" };
 });
 
 exports.sendServiceAgreementEmail = legacyCallable(async (data, context) => {
@@ -2065,40 +2073,39 @@ const buildSalesInvoiceFallbackHtml = (templateData) => {
         `).join("")
         : "";
 
-    return `
-        <div style="margin:0;padding:0;background:#f8fafc;font-family:Arial,sans-serif;color:#0f172a;">
-            <div style="max-width:640px;margin:0 auto;padding:28px 16px;">
-                <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:24px;">
-                    <p style="margin:0 0 8px;color:#64748b;font-size:14px;">${escapeHtml(templateData.companyName)}</p>
-                    <h1 style="margin:0 0 8px;font-size:24px;line-height:1.25;">Invoice ${escapeHtml(templateData.invoiceNumber)}</h1>
-                    <p style="margin:0 0 20px;color:#475569;">Hi ${escapeHtml(templateData.customer)}, your pool service invoice is ready.</p>
-                    <div style="display:block;background:#f1f5f9;border-radius:8px;padding:16px;margin-bottom:20px;">
-                        <div style="font-size:13px;color:#64748b;">Amount due</div>
-                        <div style="font-size:28px;font-weight:700;margin-top:2px;">${escapeHtml(templateData.amountDue)}</div>
-                        ${templateData.totalAmount !== templateData.amountDue ? `<div style="font-size:13px;color:#64748b;margin-top:6px;">Invoice total ${escapeHtml(templateData.totalAmount)}</div>` : ""}
-                        ${templateData.scheduledChargeDate ? `<div style="font-size:14px;font-weight:700;margin-top:6px;">Automatic payment scheduled for ${escapeHtml(templateData.scheduledChargeDate)}</div>` : templateData.dueDate ? `<div style="font-size:13px;color:#64748b;margin-top:6px;">Due ${escapeHtml(templateData.dueDate)}</div>` : ""}
-                    </div>
-                    ${rows ? `
-                        <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:14px;">
-                            <thead>
-                                <tr>
-                                    <th style="padding:0 0 8px;text-align:left;color:#64748b;font-size:12px;text-transform:uppercase;">Item</th>
-                                    <th style="padding:0 0 8px;text-align:center;color:#64748b;font-size:12px;text-transform:uppercase;">Qty</th>
-                                    <th style="padding:0 0 8px;text-align:right;color:#64748b;font-size:12px;text-transform:uppercase;">Total</th>
-                                </tr>
-                            </thead>
-                            <tbody>${rows}</tbody>
-                        </table>
-                    ` : ""}
-                    <a href="${escapeHtml(templateData.invoiceUrl)}" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:6px;padding:12px 18px;font-weight:700;">Review Invoice</a>
-                    ${templateData.claimAccountUrl ? `<p style="margin:16px 0 0;color:#475569;font-size:14px;">Need to link your homeowner account? <a href="${escapeHtml(templateData.claimAccountUrl)}" style="color:#2563eb;font-weight:700;">Connect your account</a>.</p>` : ""}
-                    ${templateData.memo ? `<p style="margin:20px 0 0;color:#475569;">${escapeHtml(templateData.memo)}</p>` : ""}
-                    ${templateData.chemicalAuthorizationText ? `<p style="margin:16px 0 0;color:#475569;font-size:13px;">${escapeHtml(templateData.chemicalAuthorizationText)}</p>` : ""}
-                    <p style="margin:24px 0 0;color:#94a3b8;font-size:12px;">This message was sent by ${escapeHtml(templateData.companyName)} through DripDrop.</p>
-                </div>
-            </div>
-        </div>
-    `;
+    const amountDetails = [
+        templateData.totalAmount !== templateData.amountDue && `Invoice total ${templateData.totalAmount}`,
+        templateData.scheduledChargeDate
+            ? `Automatic payment scheduled for ${templateData.scheduledChargeDate}`
+            : templateData.dueDate && `Due ${templateData.dueDate}`,
+    ].filter(Boolean).map(value => `<div style="font-size:13px;margin-top:5px;">${escapeHtml(value)}</div>`).join("");
+    const amount = billingEmailAmount("Amount due", templateData.amountDue, amountDetails);
+    const items = rows ? `
+        <table style="width:100%;border-collapse:collapse;font-size:14px;">
+            <thead>
+                <tr>
+                    <th style="padding:8px;background:#1e394e;color:#fff;text-align:left;">Item</th>
+                    <th style="padding:8px;background:#1e394e;color:#fff;text-align:center;">Qty</th>
+                    <th style="padding:8px;background:#1e394e;color:#fff;text-align:right;">Total</th>
+                </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+        </table>` : "";
+    return renderBillingEmail({
+        companyName: templateData.companyName,
+        title: templateData.scheduledChargeDate ? "Upcoming automatic payment" : `Invoice ${templateData.invoiceNumber}`,
+        intro: templateData.scheduledChargeDate
+            ? `Invoice ${templateData.invoiceNumber} is available for review before your scheduled payment.`
+            : `Hi ${templateData.customer}, your pool service invoice is ready.`,
+        content: amount + items,
+        actionUrl: templateData.invoiceUrl,
+        actionLabel: "Review Invoice",
+        afterAction: [
+            templateData.claimAccountUrl ? `<p style="margin:16px 0 0;color:#4f6575;font-size:14px;">Need to link your homeowner account? <a href="${escapeHtml(templateData.claimAccountUrl)}" style="color:#28649a;font-weight:700;">Connect your account</a>.</p>` : "",
+            templateData.memo ? `<p style="margin:16px 0 0;color:#4f6575;">${escapeHtml(templateData.memo)}</p>` : "",
+            templateData.chemicalAuthorizationText ? `<p style="margin:16px 0 0;color:#4f6575;font-size:13px;">${escapeHtml(templateData.chemicalAuthorizationText)}</p>` : "",
+        ].join(""),
+    });
 };
 
 const sendSalesInvoiceEmailCore = async ({
@@ -2108,6 +2115,7 @@ const sendSalesInvoiceEmailCore = async ({
     chemicalReviewDelivery = false,
     chemicalAuthorizationText = '',
     requireCustomerDelivery = false,
+    paymentRecovery = false,
     customerPresentation,
     invoiceBaseUrl = process.env.SALES_INVOICE_BASE_URL || process.env.APP_BASE_URL || "",
 }) => {
@@ -2141,6 +2149,10 @@ const sendSalesInvoiceEmailCore = async ({
 
     if (invoice.companyId !== companyId) {
         throw new HttpsError("permission-denied", "Invoice does not belong to the selected company.");
+    }
+    if (paymentRecovery && (!['open', 'overdue', 'partiallypaid'].includes(require('../companyActor').key(invoice.status)) ||
+        require('../billingMath').invoiceDue(invoice) <= 0)) {
+        throw new HttpsError('failed-precondition', 'Only an outstanding invoice can be sent for payment recovery.');
     }
     const chemicalReview = require('../chemicalInvoiceReview');
     const chemicalState = invoice.chemicalInvoiceReview;
@@ -2375,7 +2387,7 @@ exports.sendSalesInvoiceEmail = legacyCallable(async (data, context) => {
     const payload = getCallableData(data);
     const companyId = payload.companyId;
     const invoiceId = payload.invoiceId;
-    const invoiceBaseUrl = payload.invoiceBaseUrl || process.env.SALES_INVOICE_BASE_URL || process.env.APP_BASE_URL || "";
+    let invoiceBaseUrl = payload.invoiceBaseUrl || process.env.SALES_INVOICE_BASE_URL || process.env.APP_BASE_URL || "";
 
     if (!companyId) {
         throw new HttpsError("invalid-argument", "Missing companyId.");
@@ -2385,12 +2397,16 @@ exports.sendSalesInvoiceEmail = legacyCallable(async (data, context) => {
         throw new HttpsError("invalid-argument", "Missing invoiceId.");
     }
 
-    if (!(await userHasCompanyAccess(callableAuth.uid, companyId))) {
+    if (payload.paymentRecovery === true) {
+        await require('../billingAccess').requireBillingActor(db, companyId, callableAuth.uid);
+        const url = require('../customerPortalBilling').customerBillingReturnUrl(`${invoiceBaseUrl}/customer/billing`, context.rawRequest?.headers?.origin);
+        invoiceBaseUrl = url.origin;
+    } else if (!(await userHasCompanyAccess(callableAuth.uid, companyId))) {
         throw new HttpsError("permission-denied", "You do not have access to send email for this company.");
     }
 
     const customerPresentation = parseCustomerPresentation(payload.customerPresentation);
-    return sendSalesInvoiceEmailCore({ companyId, invoiceId, invoiceBaseUrl, customerPresentation });
+    return sendSalesInvoiceEmailCore({ companyId, invoiceId, invoiceBaseUrl, customerPresentation, paymentRecovery: payload.paymentRecovery === true });
 });
 
 const sendServiceReportOnFinishCore = async (payload = {}) => {
@@ -2694,9 +2710,14 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
             };
         }
 
+        const templateId = categoryEmailSetting.sendGridTemplateId || DEFAULT_SERVICE_STOP_REPORT_TEMPLATE_ID;
+        const completedTasksOnly = categoryEmailSetting.category === SERVICE_STOP_CATEGORIES.route
+            || categoryEmailSetting.category === SERVICE_STOP_CATEGORIES.serviceAgreementEstimate
+            || templateId === DEFAULT_SERVICE_STOP_REPORT_TEMPLATE_ID
+            || templateId === DEFAULT_SERVICE_AGREEMENT_TEMPLATE_ID;
         const taskSnapshot = await serviceStopRef.collection("tasks").get();
         const tasks = taskSnapshot.docs.map(publicServiceStopTask)
-            .filter((task) => task.name)
+            .filter((task) => task.name && (!completedTasksOnly || task.completed))
             .map(({ name, status, completed }) => ({ name, status: completed ? "Completed" : status || "Not recorded" }));
 
         const emailStopData = {
@@ -2704,6 +2725,7 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
             date: formatDate(stopData.date),
             serviceStopId: stopData.serviceStopId || serviceStopId,
             tasks,
+            ...(completedTasksOnly ? { completedTasks: tasks } : {}),
             readings: normalizeReadings(stopData.readings),
             dosages: normalizeDosages(stopData.dosages),
             observation: Array.isArray(stopData.observation)
@@ -2759,7 +2781,7 @@ const sendServiceReportOnFinishCore = async (payload = {}) => {
 
             to: emailDelivery.actualTo,
             ...headers,
-            templateId: categoryEmailSetting.sendGridTemplateId || DEFAULT_SERVICE_STOP_REPORT_TEMPLATE_ID,
+            templateId,
             dynamicTemplateData: serviceReportTemplateData
         };
 
@@ -2874,8 +2896,8 @@ exports.sendJobEstimateEmail = legacyCallable(async (data, context) => {
         });
         const emailDelivery = await resolveEmailDeliveryRecipient(customerEmail);
         const templateData = addDeliveryModeTemplateData({
-            subject: companyName + " Job Estiamte",
-            preHeader: "Pre-header",
+            subject: `${companyName} Job Estimate Recap`,
+            preHeader: "Your estimate visit recap is ready.",
             customer: serviceStopData.customerName,
             customerId: serviceStopData.customerId,
             ...customerAccess,
@@ -2887,8 +2909,8 @@ exports.sendJobEstimateEmail = legacyCallable(async (data, context) => {
             city: serviceStopData.address?.city || "",
             state: serviceStopData.address?.state || "",
             zip: serviceStopData.address?.zip || "",
-            serviceTime: "12:35 PM",
-            serviceDate: "5/16/2025",
+            serviceTime: formatTime(serviceStopData.endTime || serviceStopData.serviceDate),
+            serviceDate: formatDate(serviceStopData.serviceDate),
             photoUrls: []
         }, emailDelivery);
         const msg = {

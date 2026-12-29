@@ -1,25 +1,36 @@
-<!-- Weekly Service Report -->
+<!--
+SendGrid Dynamic Template: Weekly Service Report
+Template ID: d-a987a065df0e43378dafd14c1b7ee419
+SendGrid Test Data: sendgrid-service-stop-report-test-data.json
+
+Subject line:
+{{subject}}
+-->
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Weekly Service Report</title>
+  <title>Service Visit Report</title>
 </head>
-<body style="margin:0; padding:0; background-color:#F3F5F8; font-family:Arial, Helvetica, sans-serif; color:#172033;">
+<body style="margin:0; padding:0; background-color:#F1F6FA; font-family:Arial, Helvetica, sans-serif; color:#1E394E;">
   <div style="display:none; max-height:0; overflow:hidden; opacity:0; mso-hide:all;">{{preHeader}}</div>
 
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F3F5F8;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F1F6FA;">
     <tr>
       <td align="center" style="padding:14px 10px;">
         <!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px; background-color:#FFFFFF; border-radius:14px; overflow:hidden;">
 
           <tr>
-            <td style="background-color:#1D2E76; padding:18px 20px; text-align:left;">
-              <div style="font-size:12px; line-height:16px; color:#E0AE36; font-weight:700; letter-spacing:0.8px; text-transform:uppercase;">Weekly Service Report</div>
-              <h1 style="margin:4px 0 0; font-size:25px; line-height:30px; color:#FFFFFF;">Your pool has been serviced</h1>
-              <p style="margin:6px 0 0; font-size:14px; line-height:20px; color:#DDE5FF;">{{#if customer}}Hi {{customer}}, here is your latest service summary.{{else}}Here is your latest service summary.{{/if}}</p>
+            <td style="background-color:#1E394E; padding:18px 20px; text-align:left;background-image:linear-gradient(90deg,#1E394E 42%,transparent 68%),repeating-radial-gradient(ellipse 138px 89px at 88% 54%,transparent 0 16px,#365970 16.25px 17px,transparent 17.5px 18.5px);">
+              <table role="presentation" align="right" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 4px 14px;width:64px;">
+                  <tr><td align="center"><img src="https://dripdrop-poolapp.com/duck192.png" alt="" width="58" height="58" style="display:block;background:#E8F4FC;border:0;border-radius:50%;"></td></tr>
+                  <tr><td align="center" aria-hidden="true" style="color:#81B3DD;font-family:Arial,sans-serif;font-size:17px;line-height:7px;padding-top:6px;">&#8767;&#8767;<br>&#8767;&#8767;</td></tr>
+              </table>
+              <div style="font-size:12px; line-height:16px; color:#DCEFF9; font-weight:700; letter-spacing:0.8px; text-transform:uppercase;">{{companyName}}</div>
+              <h1 style="margin:4px 0 0; font-size:25px; line-height:30px; color:#FFFFFF;">{{#if emailSubject}}{{emailSubject}}{{else}}Service Visit Report{{/if}}</h1>
+              <p style="margin:6px 0 0; font-size:14px; line-height:20px; color:#DCEFF9;">{{#if customer}}Hi {{customer}}, {{/if}}{{#if emailBody}}{{emailBody}}{{else}}here is your latest service summary.{{/if}}</p>
             </td>
           </tr>
 
@@ -28,22 +39,22 @@
           {{#or address01 address02 city state zip technician serviceDate}}
           <tr>
             <td style="padding:0 20px 14px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E6EAF0; border-radius:10px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F5F9FC; border:1px solid #D0DEE7; border-radius:10px;">
                 <tr>
                   <td style="padding:12px 14px; font-size:14px; line-height:19px; color:#4B5565;">
                     {{#or address01 address02 city state zip}}
                     <div style="font-size:11px; line-height:15px; color:#687386; font-weight:700; letter-spacing:0.5px; text-transform:uppercase;">Service Location</div>
-                    {{#if address01}}<div style="margin-top:2px; font-size:16px; line-height:21px; color:#172033; font-weight:700;">{{address01}}</div>{{/if}}
+                    {{#if address01}}<div style="margin-top:2px; font-size:16px; line-height:21px; color:#1E394E; font-weight:700;">{{address01}}</div>{{/if}}
                     {{#if address02}}<div>{{address02}}</div>{{/if}}
                     {{#or city state zip}}
                     <div>{{city}}{{#if city}}{{#if state}}, {{/if}}{{/if}}{{state}} {{zip}}</div>
                     {{/or}}
                     {{/or}}
                     {{#if technician}}
-                    <div style="margin-top:6px;"><strong style="color:#172033;">Technician</strong>&nbsp; {{technician}}</div>
+                    <div style="margin-top:6px;"><strong style="color:#1E394E;">Technician</strong>&nbsp; {{technician}}</div>
                     {{/if}}
                     {{#if serviceDate}}
-                    <div style="margin-top:2px;"><strong style="color:#172033;">Completed</strong>&nbsp; {{serviceDate}}{{#if serviceTime}} at {{serviceTime}}{{/if}}</div>
+                    <div style="margin-top:2px;"><strong style="color:#1E394E;">Completed</strong>&nbsp; {{serviceDate}}{{#if serviceTime}} at {{serviceTime}}{{/if}}</div>
                     {{/if}}
                   </td>
                 </tr>
@@ -55,19 +66,19 @@
           {{#greaterThan (length photoUrls) 0}}
           <tr>
             <td style="padding:0 20px 14px;">
-              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Service Photos</h2>
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1E394E;">Service Photos</h2>
               {{#each photoUrls}}
               {{#if this.imageUrl}}
               {{#if this.additionalPhotoNumber}}
               <p style="margin:4px 0 0; font-size:13px; line-height:19px;">
-                <a href="{{this.imageUrl}}" target="_blank" style="color:#1D2E76; text-decoration:underline;">View service photo {{this.additionalPhotoNumber}}</a>{{#if this.description}} &middot; {{this.description}}{{/if}}
+                <a href="{{this.imageUrl}}" target="_blank" style="color:#1E394E; text-decoration:underline;">View service photo {{this.additionalPhotoNumber}}</a>{{#if this.description}} &middot; {{this.description}}{{/if}}
               </p>
               {{else}}
               <a href="{{this.imageUrl}}" target="_blank" style="display:block;">
-                <img src="{{this.imageUrl}}" alt="{{#if this.description}}{{this.description}}{{else}}Photo from your service visit{{/if}}" width="360" style="display:block; width:100%; max-width:360px; height:auto; background-color:#F8FAFC; color:#172033; border:0; border-radius:10px;">
+                <img src="{{this.imageUrl}}" alt="{{#if this.description}}{{this.description}}{{else}}Photo from your service visit{{/if}}" width="360" style="display:block; width:100%; max-width:360px; height:auto; background-color:#F5F9FC; color:#1E394E; border:0; border-radius:10px;">
               </a>
               <p style="margin:5px 0 0; font-size:13px; line-height:19px; color:#4B5565;">
-                <a href="{{this.imageUrl}}" target="_blank" style="color:#1D2E76; text-decoration:underline;">Open full-size photo</a>{{#if this.description}} &middot; {{this.description}}{{/if}}
+                <a href="{{this.imageUrl}}" target="_blank" style="color:#1E394E; text-decoration:underline;">Open full-size photo</a>{{#if this.description}} &middot; {{this.description}}{{/if}}
               </p>
               {{/if}}
               {{/if}}
@@ -76,31 +87,30 @@
           </tr>
           {{/greaterThan}}
 
-          {{#greaterThan (length stopData.tasks) 0}}
+          {{#if stopData.completedTasks}}
           <tr>
             <td style="padding:0 20px 14px;">
-              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Tasks</h2>
-              <table aria-label="Tasks" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:10px; overflow:hidden;">
-                {{#each stopData.tasks}}
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1E394E;">Completed Tasks</h2>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #D0DEE7; border-radius:10px; overflow:hidden;">
+                {{#each stopData.completedTasks}}
                 <tr>
-                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:400;">{{this.name}}</th>
-                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:700;">{{this.status}}</td>
+                  <td style="padding:6px 12px; border-bottom:1px solid #D0DEE7; font-size:14px; line-height:19px;">{{this.name}}</td>
                 </tr>
                 {{/each}}
               </table>
             </td>
           </tr>
-          {{/greaterThan}}
+          {{/if}}
 
           {{#greaterThan (length stopData.readings) 0}}
           <tr>
             <td style="padding:0 20px 14px;">
-              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Water Readings</h2>
-              <table aria-label="Water Readings" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:10px; overflow:hidden;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1E394E;">Water Readings</h2>
+              <table aria-label="Water Readings" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #D0DEE7; border-radius:10px; overflow:hidden;">
                 {{#each stopData.readings}}
                 <tr>
-                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:400;">{{this.name}}</th>
-                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:700;">{{this.amount}} {{this.UOM}}</td>
+                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #D0DEE7; font-size:14px; line-height:19px; font-weight:400;">{{this.name}}</th>
+                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #D0DEE7; font-size:14px; line-height:19px; font-weight:700;">{{this.amount}} {{this.UOM}}</td>
                 </tr>
                 {{/each}}
               </table>
@@ -111,12 +121,12 @@
           {{#greaterThan (length stopData.dosages) 0}}
           <tr>
             <td style="padding:0 20px 14px;">
-              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Chemicals Added</h2>
-              <table aria-label="Chemicals Added" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:10px; overflow:hidden;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1E394E;">Chemicals Added</h2>
+              <table aria-label="Chemicals Added" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #D0DEE7; border-radius:10px; overflow:hidden;">
                 {{#each stopData.dosages}}
                 <tr>
-                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:400;">{{this.name}}</th>
-                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:700;">{{this.amount}} {{this.UOM}}</td>
+                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #D0DEE7; font-size:14px; line-height:19px; font-weight:400;">{{this.name}}</th>
+                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #D0DEE7; font-size:14px; line-height:19px; font-weight:700;">{{this.amount}} {{this.UOM}}</td>
                 </tr>
                 {{/each}}
               </table>
@@ -127,11 +137,11 @@
           {{#greaterThan (length stopData.observation) 0}}
           <tr>
             <td style="padding:0 20px 14px;">
-              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Observations</h2>
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E6EAF0; border-radius:10px;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1E394E;">Observations</h2>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F5F9FC; border:1px solid #D0DEE7; border-radius:10px;">
                 {{#each stopData.observation}}
                 <tr>
-                  <td style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; color:#4B5565;">{{this}}</td>
+                  <td style="padding:6px 12px; border-bottom:1px solid #D0DEE7; font-size:14px; line-height:19px; color:#4B5565;">{{this}}</td>
                 </tr>
                 {{/each}}
               </table>
@@ -142,12 +152,12 @@
           {{#greaterThan (length stopData.equipmentMeasurements) 0}}
           <tr>
             <td style="padding:0 20px 14px;">
-              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1D2E76;">Equipment Measurements</h2>
-              <table aria-label="Equipment Measurements" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E6EAF0; border-radius:10px; overflow:hidden;">
+              <h2 style="margin:0 0 6px; font-size:17px; line-height:22px; color:#1E394E;">Equipment Measurements</h2>
+              <table aria-label="Equipment Measurements" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #D0DEE7; border-radius:10px; overflow:hidden;">
                 {{#each stopData.equipmentMeasurements}}
                 <tr>
-                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:400;">{{this.equipmentId}}{{#if this.status}} &middot; {{this.status}}{{/if}}</th>
-                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #E6EAF0; font-size:14px; line-height:19px; font-weight:700;">
+                  <th scope="row" align="left" style="padding:6px 12px; border-bottom:1px solid #D0DEE7; font-size:14px; line-height:19px; font-weight:400;">{{this.equipmentId}}{{#if this.status}} &middot; {{this.status}}{{/if}}</th>
+                  <td align="right" style="padding:6px 12px; border-bottom:1px solid #D0DEE7; font-size:14px; line-height:19px; font-weight:700;">
                     {{#if this.poundForcePerSquareInch}}{{this.poundForcePerSquareInch}} PSI{{/if}}{{#if this.revolutionsPerMinute}}{{#if this.poundForcePerSquareInch}} / {{/if}}{{this.revolutionsPerMinute}} RPM{{/if}}
                   </td>
                 </tr>
@@ -161,9 +171,9 @@
             <td style="padding:0 20px 16px;">
               <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td style="background-color:#E0AE36; border-radius:999px; mso-padding-alt:10px 16px;">
-                    <a href="{{#if primaryCustomerUrl}}{{primaryCustomerUrl}}{{else}}https://dripdrop-poolapp.com/client/my-pool{{/if}}" target="_blank" style="display:inline-block; padding:10px 16px; font-size:14px; line-height:20px; color:#172033; text-decoration:none; font-weight:700;">
-                      {{#if shouldShowClaimAccountLink}}Connect your homeowner account{{else}}View Service History{{/if}}
+                  <td style="background-color:#28649A; border-radius:999px; mso-padding-alt:10px 16px;">
+                    <a href="{{#if primaryCustomerUrl}}{{primaryCustomerUrl}}{{else}}https://dripdrop-poolapp.com/client/my-pool{{/if}}" target="_blank" style="display:inline-block; padding:10px 16px; font-size:14px; line-height:20px; color:#FFFFFF; text-decoration:none; font-weight:700;">
+                      {{#if shouldShowClaimAccountLink}}Connect your homeowner account{{else}}View Service Report{{/if}}
                     </a>
                   </td>
                 </tr>
@@ -176,12 +186,13 @@
 
           <tr>
             <td style="padding:0 20px 16px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#FFF9EA; border:1px solid #F1D58A; border-radius:10px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#EDF5FB; border:1px solid #D0DEE7; border-radius:10px;">
                 <tr>
                   <td style="padding:10px 14px; font-size:13px; line-height:19px; color:#4B5565;">
-                    <strong style="font-size:14px; color:#172033;">Thank you for choosing {{companyName}}</strong><br>
+                    <strong style="font-size:14px; color:#1E394E;">Thank you for choosing {{companyName}}</strong><br>
+                    {{#if emailFooter}}{{emailFooter}}<br>{{/if}}
                     {{#if companyEmail}}
-                    <a href="{{#if contactUrl}}{{contactUrl}}{{else}}mailto:{{companyEmail}}{{/if}}" style="color:#1D2E76; text-decoration:underline;">{{companyEmail}}</a>{{#if companyPhone}} &middot; {{companyPhone}}{{/if}}
+                    <a href="{{#if contactUrl}}{{contactUrl}}{{else}}mailto:{{companyEmail}}{{/if}}" style="color:#1E394E; text-decoration:underline;">{{companyEmail}}</a>{{#if companyPhone}} &middot; {{companyPhone}}{{/if}}
                     {{else}}
                     {{#if companyPhone}}{{companyPhone}}{{else}}Questions about this service? Contact your pool provider directly.{{/if}}
                     {{/if}}
@@ -192,13 +203,13 @@
           </tr>
 
           <tr>
-            <td style="background-color:#1D2E76; padding:14px 20px; text-align:center; font-size:12px; line-height:18px; color:#AEB8D8;">
+            <td style="background-color:#1E394E; padding:14px 20px; text-align:center; font-size:12px; line-height:18px; color:#AEB8D8;">
               <strong style="color:#FFFFFF;">Powered by DripDrop Pool App</strong>
               <p style="margin:5px 0 0;">
-                {{#if supportUrl}}<a href="{{supportUrl}}" style="color:#E0AE36; text-decoration:underline;">Support</a>&nbsp;&middot;&nbsp;{{/if}}
-                {{#if legalUrl}}<a href="{{legalUrl}}" style="color:#E0AE36; text-decoration:underline;">Legal</a>&nbsp;&middot;&nbsp;{{/if}}
-                <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#E0AE36; text-decoration:underline;">Unsubscribe</a>
-                &nbsp;&middot;&nbsp;<a href="<%asm_preferences_raw_url%>" style="color:#E0AE36; text-decoration:underline;">Preferences</a>
+                {{#if supportUrl}}<a href="{{supportUrl}}" style="color:#DCEFF9; text-decoration:underline;">Support</a>&nbsp;&middot;&nbsp;{{/if}}
+                {{#if legalUrl}}<a href="{{legalUrl}}" style="color:#DCEFF9; text-decoration:underline;">Legal</a>&nbsp;&middot;&nbsp;{{/if}}
+                <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#DCEFF9; text-decoration:underline;">Unsubscribe</a>
+                &nbsp;&middot;&nbsp;<a href="<%asm_preferences_raw_url%>" style="color:#DCEFF9; text-decoration:underline;">Preferences</a>
               </p>
             </td>
           </tr>

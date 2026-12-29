@@ -1,5 +1,6 @@
 import React from "react";
 import { format } from "date-fns";
+import { escapeHtml } from "../escapeHtml";
 import { dateFromValue, formatDecimal } from "./reportEngine";
 const safeFilePart = (value) =>
   String(value || "report")
@@ -65,16 +66,7 @@ const reportStatsForExport = (reportData) =>
 const reportSummarySections = (reportData) =>
   Array.isArray(reportData?.summarySections) ? reportData.summarySections : [];
 
-const reportSummaryRowsForExport = (section) =>
-  (section.rows || []).map((row) => {
-    const exportRow = {};
-    (section.columns || []).forEach((column) => {
-      exportRow[column.label] = displayColumnValue(column, row);
-    });
-    return exportRow;
-  });
-
-const reportSummarySheetRows = (reportData) => {
+const reportSummarySheetLayout = (reportData) => {
   const rows = [
     [reportData.departmentNumber ? `${reportData.departmentNumber}  ${reportExportTitle(reportData)}` : reportExportTitle(reportData)],
     ...(reportData.companyName ? [["Company", reportData.companyName]] : []),
@@ -82,20 +74,26 @@ const reportSummarySheetRows = (reportData) => {
     [reportData.description || ""],
     ...(reportData.warnings || []).map((warning) => ["Review", warning]),
     [],
-    ["Metric", "Value", "Subtitle"],
-    ...reportStatsForExport(reportData).map((stat) => [stat.Metric, stat.Value, stat.Subtitle]),
   ];
+  const sectionRows = [];
+  const headerRows = [rows.length];
+  rows.push(["Metric", "Value", "Subtitle"]);
+  rows.push(...reportStatsForExport(reportData).map((stat) => [stat.Metric, stat.Value, stat.Subtitle]));
 
   reportSummarySections(reportData).forEach((section) => {
     rows.push([], [section.title || "Summary"]);
+    sectionRows.push(rows.length - 1);
+    headerRows.push(rows.length);
     rows.push((section.columns || []).map((column) => column.label));
-    reportSummaryRowsForExport(section).forEach((row) => {
-      rows.push((section.columns || []).map((column) => row[column.label] || ""));
+    (section.rows || []).forEach((row) => {
+      rows.push((section.columns || []).map((column) => displayColumnValue(column, row)));
     });
   });
 
-  return rows;
+  return { rows, sectionRows, headerRows };
 };
+
+const reportSummarySheetRows = reportData => reportSummarySheetLayout(reportData).rows;
 
 const csvCell = (value) => {
   const raw = String(value ?? "");
@@ -103,13 +101,11 @@ const csvCell = (value) => {
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
 
-const escapeHtml = (value) =>
-  String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
+const printableRow = (columns, row) => `
+  <tr${row.statementRole ? ` data-statement-role="${escapeHtml(row.statementRole)}"` : ""}>
+    ${columns.map((column) => `<td${column.align === "right" ? ' class="numeric"' : ""}>${escapeHtml(displayColumnValue(column, row))}</td>`).join("")}
+  </tr>
+`;
 
 const printableAverageLineChartSvg = (item = {}, chartRange = {}) => {
   const points = Array.isArray(item.chartPoints) ? item.chartPoints : [];
@@ -191,7 +187,7 @@ const printableAverageLineChartSvg = (item = {}, chartRange = {}) => {
   `;
 };
 
-const printableReportHtml = (reportData) => {
+const printableReportHtml = (reportData, { renderHeader, renderPhotos, styles = "" } = {}) => {
   const exportTitle = reportExportTitle(reportData);
   const title = [reportData.departmentNumber, reportData.title || "Report"].filter(Boolean).join("  ");
   const period = reportData.periodLabel || reportData.stats?.find((stat) => stat.label === "Date Range")?.value;
@@ -226,11 +222,7 @@ const printableReportHtml = (reportData) => {
               ${column.align === "right" ? ' class="numeric"' : ""}${isDepartmentTable && !column.label.includes(" ") ? ' nowrap' : ""}>${escapeHtml(column.label)}</th>`).join("")}</tr>
           </thead>
           <tbody>
-            ${(section.rows || []).map((row) => `
-              <tr>
-                ${columns.map((column) => `<td${column.align === "right" ? ' class="numeric"' : ""}>${escapeHtml(displayColumnValue(column, row))}</td>`).join("")}
-              </tr>
-            `).join("") || `<tr><td colspan="${section.columns?.length || 1}">No summary rows.</td></tr>`}
+            ${(section.rows || []).map((row) => printableRow(columns, row)).join("") || `<tr><td colspan="${section.columns?.length || 1}">No summary rows.</td></tr>`}
           </tbody>
         </table>
       </section>`;
@@ -261,11 +253,7 @@ const printableReportHtml = (reportData) => {
 
   const groupsHtml = (reportData.groups || [])
     .map((group) => {
-      const tableRows = (group.rows || []).map((row) => `
-        <tr>
-          ${reportData.columns.map((column) => `<td>${escapeHtml(displayColumnValue(column, row))}</td>`).join("")}
-        </tr>
-      `).join("");
+      const tableRows = (group.rows || []).map((row) => printableRow(reportData.columns, row)).join("");
       const footerRow = group.footerRow ? `
         <tr class="footer">
           ${reportData.columns.map((column) => `<td>${escapeHtml(displayColumnValue(column, group.footerRow))}</td>`).join("")}
@@ -277,7 +265,7 @@ const printableReportHtml = (reportData) => {
           <h2>${escapeHtml(group.name)}</h2>
           <table>
             <thead>
-              <tr>${reportData.columns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join("")}</tr>
+              <tr>${reportData.columns.map((column) => `<th scope="col"${column.align === "right" ? ' class="numeric"' : ""}>${escapeHtml(column.label)}</th>`).join("")}</tr>
             </thead>
             <tbody>
               ${tableRows || `<tr><td colspan="${reportData.columns.length}">No rows in this group.</td></tr>`}
@@ -290,7 +278,7 @@ const printableReportHtml = (reportData) => {
     .join("");
 
   const photos = (reportData.photos || []).filter((photo) => /^https?:\/\//i.test(photo.url));
-  const photosHtml = photos.length ? `
+  const defaultPhotosHtml = photos.length && !renderPhotos ? `
     <section>
       <h2>Site Photos</h2>
       <div class="report-photos">${photos.map(({ url, caption }) => `
@@ -298,10 +286,22 @@ const printableReportHtml = (reportData) => {
         <figcaption>${escapeHtml(caption)}</figcaption></figure>`).join("")}</div>
     </section>` : "";
 
+  const company = reportData.companyName || "Drip Drop";
+  const label = reportData.departmentNumber ? "End-of-month" : "Reports";
+  const displayTitle = reportData.departmentNumber ? title : exportTitle;
+  const defaultHeader = `
+    <header>
+      <div class="masthead">${escapeHtml(company)} / ${label}</div>
+      <h1>${escapeHtml(displayTitle)}</h1>
+      <p class="metadata">${metadata.map(([key, value]) =>
+        `<span class="metadata-item"><strong>${escapeHtml(key)}</strong> ${escapeHtml(value)}</span>`).join(" &ensp; ")}</p>
+    </header>`;
+
   return `
     <!doctype html>
-    <html>
+    <html lang="en">
       <head>
+        <meta charset="utf-8">
         <title>${escapeHtml(exportTitle)}</title>
         <style>
           @page { size: letter; margin: 0.65in; }
@@ -336,6 +336,12 @@ const printableReportHtml = (reportData) => {
           th, td { border: 0.5pt solid #8999a4; padding: 3pt 5pt; vertical-align: top; overflow-wrap: anywhere; }
           th { overflow-wrap: normal; }
           .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+          [data-statement-role="section"] td { background: #dceff9; font-weight: 700; }
+          [data-statement-role="line"] td:first-child { padding-left: 12pt; }
+          [data-statement-role="line"]:nth-child(even) td { background: #f5f8fa; }
+          [data-statement-role="subtotal"] td { border-top: 1pt solid #405563; font-weight: 700; }
+          [data-statement-role="total"] td { background: #e9f4fa; border-block: 1pt solid #405563; font-weight: 700; }
+          [data-statement-role] td.numeric { overflow-wrap: normal; }
           .footer td { background: #e8eff3; font-weight: 700; }
           .report-note { color: #405563; font-size: 9pt; margin: 5pt 0; }
           .summary-section td { white-space: pre-wrap; }
@@ -344,26 +350,22 @@ const printableReportHtml = (reportData) => {
           .report-photos img { display: block; width: 100%; height: 124pt; object-fit: contain; }
           .report-photos figcaption { padding: 3pt 5pt; font-size: 9pt; }
           @media print { body { margin: 0; } .chart-grid { grid-template-columns: 1fr; } }
+          ${styles}
         </style>
       </head>
       <body>
-        <header>
-          <div class="masthead">${escapeHtml(reportData.companyName || "Drip Drop")} / ${reportData.departmentNumber ? "End-of-month" : "Reports"}</div>
-          <h1>${escapeHtml(reportData.departmentNumber ? title : exportTitle)}</h1>
-          <p class="metadata">${metadata.map(([label, value]) =>
-            `<span class="metadata-item"><strong>${escapeHtml(label)}</strong> ${escapeHtml(value)}</span>`).join(" &ensp; ")}</p>
-        </header>
+        ${renderHeader ? renderHeader({ company, label, title: displayTitle, metadata }) : defaultHeader}
         ${reportData.description ? `<p class="report-note">${escapeHtml(reportData.description)}</p>` : ""}
         ${(reportData.warnings || []).map((warning) => `<p class="report-note">${escapeHtml(warning)}</p>`).join("")}
         ${statsHtml ? `<div class="stats">${statsHtml}</div>` : ""}
         ${summarySectionsHtml}
         ${chartSectionsHtml}
         ${groupsHtml}
-        ${photosHtml}
+        ${renderPhotos ? renderPhotos(photos, { companyName: company, title: displayTitle }) : defaultPhotosHtml}
       </body>
     </html>
   `;
 };
 
 
-export { safeFilePart, reportModeLabel, reportExportTitle, reportFileName, displayColumnValue, reportRowsForExport, reportStatsForExport, reportSummarySections, reportSummaryRowsForExport, reportSummarySheetRows, csvCell, escapeHtml, printableAverageLineChartSvg, printableReportHtml };
+export { safeFilePart, reportModeLabel, reportExportTitle, reportFileName, displayColumnValue, reportRowsForExport, reportStatsForExport, reportSummarySections, reportSummarySheetLayout, reportSummarySheetRows, csvCell, escapeHtml, printableAverageLineChartSvg, printableReportHtml };

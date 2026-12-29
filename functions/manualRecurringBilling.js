@@ -9,8 +9,38 @@ const {createRecurringChemicalCharges}=require('./recurringChemicalCharges');
 const deliveries = require('./chemicalDeliveryBilling');
 const {agreementTerms,readAgreement}=require('./billingAgreementTerms');
 const {customerBillingResetActive}=require('./companyBillingResetState');
-const { agreementServiceHeld } = require('./agreementServiceState');
+const { agreementServiceHeld, customerBillingEnabled } = require('./agreementServiceState');
+const { linkedPlans } = require('./agreementServiceLifecycle');
 const chemicalReview = require('./chemicalInvoiceReview');
+
+function defaultInvoiceSettings(subscription) {
+  const periodStart = subscription.manualBillingNextPeriodStart || subscription.currentPeriodStart;
+  const nextInvoiceAt = subscription.manualBillingNextInvoiceAt || subscription.firstInvoiceSendAt || periodStart;
+  const sendAt = millis(nextInvoiceAt);
+  if (key(subscription.status) !== 'active' || !subscription.customerId || !(Number(subscription.amountCents) > 0) ||
+      subscription.devMockData || subscription.devMockBillingScenario || subscription.customerDeactivatedAt ||
+      subscription.onboardingWorkflowVersion === 1 || subscription.onboardingCollectionMethod === 'savedMethod' ||
+      subscription.billingReviewRequired || agreementServiceHeld(subscription) ||
+      subscription.autopayEnabled || ['active', 'checkoutstarted', 'pastdue'].includes(key(subscription.autopayStatus)) ||
+      subscription.stripeSubscriptionId || subscription.stripeStatus || subscription.checkoutHold || subscription.checkoutCancellationRequested ||
+      (subscription.checkoutSessionId && !['expired', 'canceled', 'failed'].includes(key(subscription.checkoutStatus))) ||
+      !['', 'manualInvoices', 'manualUntilAutopay'].includes(subscription.billingCollectionMethod || '') ||
+      !['email', 'customerPortal'].includes(subscription.invoiceDeliveryMethod || 'email') ||
+      (subscription.manualBillingScheduleUpdatedAt && subscription.manualBillingAutoSendEnabled === false) ||
+      !Number.isFinite(sendAt) || !sendAt || !millis(periodStart)) return null;
+
+  if (subscription.manualBillingEnabled === true && subscription.manualBillingAutoSendEnabled === true &&
+      subscription.billingCollectionMethod === 'manualInvoices') return null;
+
+  return {
+    billingCollectionMethod: 'manualInvoices',
+    manualBillingEnabled: true,
+    manualBillingAutoSendEnabled: true,
+    manualBillingStatus: subscription.manualBillingLastInvoiceId ? 'invoiceCreated' : 'readyToInvoice',
+    manualBillingNextInvoiceAt: nextInvoiceAt,
+    nextAction: 'sendScheduledInvoice',
+  };
+}
 
 function eligibility(subscription,now,scheduled=false){
   if (agreementServiceHeld(subscription)) return 'This service agreement is paused or ended.';
@@ -28,7 +58,7 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
     const ref=db.collection('salesBillingSubscriptions').doc(subscriptionId);
     return db.runTransaction(async tx=>{
       const snap=await tx.get(ref);if(!snap.exists)fail('not-found','Billing subscription not found.');
-      const subscription={...snap.data(),id:snap.id};
+      let subscription={...snap.data(),id:snap.id};
       if(companyId&&companyId!==subscription.companyId)fail('permission-denied','This subscription belongs to another company.');
       const actor=scheduled?null:await billingActor(db,tx,subscription.companyId,uid);
       const companySnap=await tx.get(db.collection('companies').doc(subscription.companyId));
@@ -38,7 +68,6 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
         if(scheduled)return {skipped:'billingReset'};
         fail('failed-precondition','Customer billing is being reset. Try again after the reset completes.');
       }
-      const period=billingPeriod(subscription,company,now());
       // An operator retries the exact displayed period; it must never advance another period.
       if(!scheduled&&!Number.isSafeInteger(expectedPeriodStartMillis))fail('invalid-argument','Refresh the billing period before generating an invoice.');
       const currentStart=millis(subscription.manualBillingNextPeriodStart||subscription.currentPeriodStart||subscription.agreementSnapshot?.acceptedAt||subscription.createdAt);
@@ -50,9 +79,19 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
       if(!subscription.customerId)fail('failed-precondition','Choose the customer before generating invoices.');
       // Demo plans stay disabled for scheduled runs and the public generation callable.
       const mockRun=devMockScenario&&!scheduled&&subscription.devMockData===true&&subscription.devMockBillingScenario===true;
-      const reason=eligibility(mockRun?{...subscription,manualBillingEnabled:true}:subscription,now(),scheduled);
+      const defaults = scheduled && customerBillingEnabled(company) && defaultInvoiceSettings(subscription);
+      const linkedAgreement = defaults ? await readAgreement(tx, db, subscription) : null;
+      let applyDefaults = Boolean(defaults);
+      if (defaults && subscription.agreementId) {
+        const plans = key(linkedAgreement.status) === 'accepted'
+          ? await linkedPlans(tx, db, { ...linkedAgreement, id: subscription.agreementId }) : [];
+        applyDefaults = plans.length === 1 && plans[0].id === subscriptionId;
+        if (!applyDefaults && subscription.manualBillingEnabled !== true) return { skipped: 'invoiceSetupNeedsReview' };
+      }
+      if (applyDefaults) subscription = { ...subscription, ...defaults };
+      const reason=eligibility(mockRun?{...subscription,manualBillingEnabled:true}:subscription,now(),scheduled && !applyDefaults);
       if(reason){if(scheduled)return {skipped:reason};fail('failed-precondition',reason);}
-      const agreement=await readAgreement(tx,db,subscription),terms=agreementTerms(subscription,agreement,company);
+      const agreement=linkedAgreement||await readAgreement(tx,db,subscription),terms=agreementTerms(subscription,agreement,company);
       if (agreementServiceHeld(agreement)) {
         if (scheduled) return {skipped:'agreementOnHold'};
         fail('failed-precondition','This service agreement is paused or ended.');
@@ -61,6 +100,16 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
         if(!scheduled)fail('failed-precondition','The current service agreement needs acceptance before billing.');
         return {skipped:'agreementNeedsAcceptance'};
       }
+      const period=billingPeriod(subscription,company,now());
+      const mirrorInvoiceDefaults = stamp => {
+        if (applyDefaults && subscription.agreementId && agreement.billingSubscriptionId === subscriptionId) {
+          const { billingCollectionMethod, manualBillingEnabled, manualBillingAutoSendEnabled, nextAction } = defaults;
+          tx.set(db.collection('salesAgreements').doc(subscription.agreementId), {
+            billingCollectionMethod, manualBillingEnabled, manualBillingAutoSendEnabled,
+            billingFlowNextAction: nextAction, billingFlowUpdatedAt: stamp, updatedAt: stamp,
+          }, { merge: true });
+        }
+      };
       if(terms.closed || terms.endAt && period.periodStart.getTime()>=terms.endAt){
         if(!scheduled)fail('failed-precondition','This service agreement has ended. No new billing period can be created.');
         tx.set(ref,{status:'expired',manualBillingEnabled:false,manualBillingAutoSendEnabled:false,manualBillingStatus:'agreementEnded',nextAction:'reviewEndedAgreement',updatedAt:now()},{merge:true});
@@ -70,6 +119,14 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
         if(!scheduled)fail('failed-precondition','This final billing period extends beyond the service agreement. Review its final invoice amount before billing.');
         tx.set(ref,{manualBillingStatus:'finalPeriodReview',billingReviewRequired:true,billingReviewReason:'finalPeriodExtendsBeyondAgreement',nextAction:'reviewFinalInvoice',updatedAt:now()},{merge:true});
         return {skipped:'finalPeriodReview'};
+      }
+      if (scheduled && period.invoiceSendAt > now()) {
+        if (applyDefaults) {
+          const stamp = now();
+          tx.set(ref, { ...defaults, updatedAt: stamp }, { merge: true });
+          mirrorInvoiceDefaults(stamp);
+        }
+        return { skipped: 'notDue' };
       }
       let price=pricing(subscription);
       const initialProration=subscription.onboardingWorkflowVersion===1&&subscription.onboardingProrationApplied===true&&
@@ -122,7 +179,9 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
         chemicalBilling.claimUsage(tx,chemicals,invoiceRef.id,timestamp);
         deliveries.claimManualDeliveries(tx,deliveryRows,invoiceRef.id);
       }
-      tx.set(ref,{billingTimeZone:period.timeZone,billingAnchorDay:period.anchorDay,billingSendAnchorDay:period.sendAnchorDay,
+      mirrorInvoiceDefaults(timestamp);
+      tx.set(ref,{...(applyDefaults ? defaults : {}),
+        billingTimeZone:period.timeZone,billingAnchorDay:period.anchorDay,billingSendAnchorDay:period.sendAnchorDay,
         manualBillingLastInvoiceId:period.invoiceId,manualBillingLastInvoiceNumber:period.invoiceNumber,manualBillingLastInvoiceAt:timestamp,
         manualBillingLastPeriodStart:period.periodStart,manualBillingLastPeriodEnd:period.periodEnd,manualBillingLastInvoiceDueDate:period.dueDate,
         manualBillingNextPeriodStart:period.nextPeriodStart,manualBillingNextPeriodEnd:period.nextPeriodEnd,manualBillingNextInvoiceAt:period.nextInvoiceAt,manualBillingNextDueDate:period.nextDueDate,
@@ -137,27 +196,46 @@ function createManualRecurringBilling(db,now=()=>new Date(),stripeProvider=()=>r
     });
   }
   async function runScheduled(sendEmail){
-    let cursor=null,scanned=0,created=0,failed=0;
-    do{
-      let query=db.collection('salesBillingSubscriptions').where('manualBillingEnabled','==',true).orderBy('__name__').limit(200);
-      if(cursor)query=query.startAfter(cursor.id);
-      const page=await query.get();
-      for(const doc of page.docs){scanned++;try{
-        if(doc.data().checkoutHold&&!doc.data().stripeSubscriptionId)await require('./subscriptionCheckout').createSubscriptionCheckout(db,stripeProvider(),now).releaseExpiredHold(doc.ref);
-        const result=await generate({subscriptionId:doc.id,scheduled:true});
-        if(result.created)created++;
-        if(!agreementServiceHeld(doc.data()) && doc.data().onboardingWorkflowVersion===1&&doc.data().onboardingCollectionMethod==='savedMethod'){
-          const invoices=await db.collection('salesInvoices').where('billingSubscriptionId','==',doc.id).get();
-          const collector=require('./savedCustomerPayments').createSavedCustomerPayments(db,stripeProvider(),now);
-          for(const invoice of invoices.docs){
-            const bill=invoice.data();
-            if(!bill.chemicalCustomerPaymentRequired&&['open','overdue','partiallypaid'].includes(key(bill.status))&&Number(bill.amountDueCents||0)>=50)
-              await collector.collectRecurringInvoice({subscriptionId:doc.id,invoiceId:invoice.id});
+    let scanned = 0, created = 0, failed = 0;
+    async function processSubscriptions(field, value, shouldProcess) {
+      let cursor = null;
+      do {
+        let query = db.collection('salesBillingSubscriptions').where(field, '==', value).orderBy('__name__').limit(200);
+        if (cursor) query = query.startAfter(cursor.id);
+        const page = await query.get();
+        for (const doc of page.docs) {
+          const subscription = doc.data();
+          if (!shouldProcess(subscription)) continue;
+          scanned++;
+          try {
+            if (subscription.checkoutHold && !subscription.stripeSubscriptionId) {
+              await require('./subscriptionCheckout').createSubscriptionCheckout(db, stripeProvider(), now).releaseExpiredHold(doc.ref);
+            }
+            const result = await generate({ subscriptionId: doc.id, scheduled: true });
+            if (result.created) created++;
+            if (!agreementServiceHeld(subscription) && subscription.onboardingWorkflowVersion === 1 &&
+                subscription.onboardingCollectionMethod === 'savedMethod') {
+              const invoices = await db.collection('salesInvoices').where('billingSubscriptionId', '==', doc.id).get();
+              const collector = require('./savedCustomerPayments').createSavedCustomerPayments(db, stripeProvider(), now);
+              for (const invoice of invoices.docs) {
+                const bill = invoice.data();
+                if (!bill.chemicalCustomerPaymentRequired && ['open', 'overdue', 'partiallypaid'].includes(key(bill.status)) &&
+                    Number(bill.amountDueCents || 0) >= 50) {
+                  await collector.collectRecurringInvoice({ subscriptionId: doc.id, invoiceId: invoice.id });
+                }
+              }
+            }
+          } catch (error) {
+            failed++;
+            console.error('Manual billing generation failed', { subscriptionId: doc.id, error: error.message });
           }
         }
-      }catch(error){failed++;console.error('Manual billing generation failed',{subscriptionId:doc.id,error:error.message});}}
-      cursor=page.size===200?page.docs.at(-1):null;
-    }while(cursor);
+        cursor = page.size === 200 ? page.docs.at(-1) : null;
+      } while (cursor);
+    }
+    await processSubscriptions('manualBillingEnabled', true, () => true);
+    await processSubscriptions('status', 'active', subscription =>
+      subscription.manualBillingEnabled !== true && Boolean(defaultInvoiceSettings(subscription)));
     // An interrupted sender may have delivered its email. Recover its state for
     // review instead of leaving it stuck forever or sending a second invoice.
     let deliveryCursor=null;

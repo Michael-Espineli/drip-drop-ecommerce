@@ -8,12 +8,12 @@ if (new Set(ids).size !== ids.length) throw Error('Duplicate permission IDs.');
 const swiftString = value => JSON.stringify(value).replace(/\$\{/g, '${');
 const file = path.resolve(root, '../DripDropIOS/DripDrop/Modules/Roles/Logic/PermissionViewModel.swift');
 const before = fs.readFileSync(file, 'utf8');
-const start = before.indexOf('    @Published private(set) var standrdPermissions:');
-const end = before.indexOf('    func getPermissionsByIdList', start);
+const start = before.indexOf('    static let permissions: [PermissionModel] = [');
+const end = before.indexOf('\n    ]', start) + '\n    ]'.length;
 const rows = scope.permissions.map(p => `        PermissionModel(id: ${swiftString(p.id)}, name: ${swiftString(p.name)}, description: ${swiftString(p.description)}, category: ${swiftString(p.category)}),`).join('\n');
-let result = before.slice(0, start) + `    @Published private(set) var standrdPermissions: [PermissionModel] = [\n${rows}\n    ]\n    var permissionIds: [String] { standrdPermissions.map(\\.id) }\n` + before.slice(end);
+let result = before.slice(0, start) + `    static let permissions: [PermissionModel] = [\n${rows}\n    ]` + before.slice(end);
 const seeds = require('../functions/companyRoleSeeds');
-const enumStart = result.indexOf('enum DefaultCompanyRolePermissions {'), enumEnd = result.indexOf('\n@MainActor', enumStart);
+const enumStart = result.indexOf('enum DefaultCompanyRolePermissions {'), enumEnd = result.indexOf('\nenum CompanyPermissionCatalog', enumStart);
 const cases = ['Owner','Tech','Manager','Admin','Office'].map(name => `        case ${swiftString(name)}: return ${JSON.stringify(seeds.seedPermissions(name))}`).join('\n');
 result = result.slice(0, enumStart) + `enum DefaultCompanyRolePermissions {\n    static func ids(for name: String) -> [String] {\n        switch name {\n${cases}\n        default: return []\n        }\n    }\n}\n` + result.slice(enumEnd);
 if (process.argv.includes('--check')) {

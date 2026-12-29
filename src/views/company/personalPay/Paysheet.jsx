@@ -8,7 +8,7 @@ import './MyPayPage.css';
 
 export const money = value => (Number(value) / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 export const dayLabel = key => key ? new Date(key + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
-export const dateLabel = value => value ? new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Date not recorded';
+export const dateLabel = (value, timeZone) => value ? new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone }) : 'Date not recorded';
 export const periodLabel = sheet => `${dayLabel(sheet.startDateKey)} – ${dayLabel(sheet.endDateKey)}`;
 export function usePaysheet(companyId, options = {}) {
   const [retry, setRetry] = useState(0), [state, setState] = useState({ loading: true, sheet: null, error: '' });
@@ -59,10 +59,11 @@ export function PayLine({ line, hideTitle = false }) {
   </div>;
 }
 export function WorkBreakdown({ sheet }) {
-  return <section className="profile-card paysheet-work" aria-label="Work verification">
-    <WorkspaceSectionHeader title="Verify your work" subtitle="Day → route → stop → tasks. Included work stays visible without a separate earnings line." />
+  return <section className="profile-card paysheet-work" aria-label={sheet.statement ? 'Statement line items' : 'Work verification'}>
+    <WorkspaceSectionHeader title={sheet.statement ? 'Statement line items' : 'Verify your work'}
+      subtitle={sheet.statement ? undefined : 'Day → route → stop → tasks. Included work stays visible without a separate earnings line.'} />
     <div className="profile-card-body">
-      {!sheet.days.length && <p className="profile-empty">No completed work or earnings found for this period.</p>}
+      {!sheet.days.length && <p className="profile-empty">{sheet.statement ? 'No line items are available for this statement.' : 'No completed work or earnings found for this period.'}</p>}
       {sheet.days.map(day => <div key={day.id} className="paysheet-day"><h3>{dayLabel(day.id)}</h3>
         {day.routes.map(route => <div key={route.id} className="paysheet-route"><div className="paysheet-route-heading"><h4>{route.name}</h4><strong>{money(route.totalCents)}</strong></div>
           {route.stops.map(stop => <details key={stop.id} className="paysheet-stop">
@@ -84,9 +85,9 @@ export function WorkBreakdown({ sheet }) {
     </div>
   </section>;
 }
-export function PaysheetSummary({ sheet }) {
+export function PaysheetSummary({ sheet, title }) {
   return <section className="profile-card paysheet-stub" aria-label="Earnings summary">
-    <WorkspaceSectionHeader title={sheet.statement?.reference || 'Earnings summary'} subtitle={sheet.statement ? 'Saved statement' : 'Live paysheet · updates as your work is recorded'} />
+    <WorkspaceSectionHeader title={title || sheet.statement?.reference || 'Earnings summary'} subtitle={sheet.statement ? undefined : 'Live paysheet · updates as your work is recorded'} />
     <div className="profile-card-body">
       <div className="paysheet-identity"><div><strong>{sheet.technicianName}</strong><span>{sheet.companyName}</span></div><div><strong>{periodLabel(sheet)}</strong><span>Work completed in this period</span></div></div>
       {sheet.statement ? <dl className="paysheet-earnings"><div><dt>Work earnings</dt><dd>{money(sheet.statement.subtotalCents)}</dd></div><div><dt>Statement adjustments</dt><dd>{money(sheet.statement.adjustmentCents)}</dd></div><div className="paysheet-total"><dt>Total pay</dt><dd>{money(sheet.statement.totalCents)}</dd></div></dl> : <>

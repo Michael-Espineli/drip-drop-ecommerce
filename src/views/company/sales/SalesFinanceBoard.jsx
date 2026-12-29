@@ -24,7 +24,6 @@ import {
 import { Context } from '../../../context/AuthContext';
 import { db, functions } from '../../../utils/config';
 import {
-  SalesBillingCollectionMethod,
   SalesInvoiceStatus,
   SalesPaymentMethod,
   SalesPaymentStatus,
@@ -37,6 +36,7 @@ import {
   invoiceBalanceCents,
   recordManualSalesPayment,
 } from '../../../utils/sales/manualBilling';
+import { subscriptionBilling } from '../../../utils/sales/subscriptionBilling';
 import FeatureInfoButton from '../../../components/FeatureInfoButton';
 import { newManualPaymentForm, persistManualPaymentDraft, clearManualPaymentDraft, manualPaymentDateMillis } from '../../../utils/sales/invoiceCommands';
 import { canManageCustomerBilling } from '../../../utils/companyPermissionAccess';
@@ -204,13 +204,13 @@ const statusTone = {
   draft: 'border-slate-200 bg-slate-50 text-slate-700',
 };
 
-const StatusBadge = ({ status }) => {
+const StatusBadge = ({ status, label }) => {
   const key = normalizeStatus(status);
   const tone = statusTone[key] || statusTone.draft;
 
   return (
     <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${tone}`}>
-      {labelize(status)}
+      {label || labelize(status)}
     </span>
   );
 };
@@ -749,7 +749,7 @@ const SalesFinanceBoard = ({ defaultView = 'invoices' }) => {
           eyebrow="Company finance"
           title={pageMeta.title}
           description={`${recentlySelectedCompanyName || 'Selected company'} · ${pageMeta.helper}`}
-          backLink={{ to: "/company/sales", label: "Back to Sales Dashboard" }}
+          backLink={{ to: "/company/sales", label: "Back to Finance Dashboard" }}
           actions={activeView !== 'payments' && canManageBilling ? <ChemicalBillingLink /> : undefined}
           titleAccessory={
             <FeatureInfoButton title={pageMeta.infoTitle} align="left">
@@ -1214,15 +1214,16 @@ const SubscriptionsTable = ({
       </thead>
       <tbody className="divide-y divide-slate-100 bg-white">
         {subscriptions.map((subscription) => {
-          const statusKey = normalizeStatus(subscription.stripeStatus || subscription.status);
-          const isActive = ['active', 'trialing'].includes(statusKey);
-          const billingCollectionMethod = subscription.billingCollectionMethod || SalesBillingCollectionMethod.manualUntilAutopay;
-          const isStripeManagedBilling = billingCollectionMethod === SalesBillingCollectionMethod.automaticStripe || isActive;
-          const manualBillingAllowed = subscription.manualBillingEnabled !== false && !isStripeManagedBilling;
-          const workflowLabel = isStripeManagedBilling ? 'Automatic Stripe billing' : 'Manual invoices until autopay';
-          const canCheckout = !isStripeManagedBilling && Number(subscription.amountCents || 0) > 0 && Boolean(subscription.stripeConnectedAccountId);
-          const canCreateInvoice = !subscription.checkoutHold && !subscription.stripeSubscriptionId && manualBillingAllowed && Number(subscription.amountCents || 0) > 0;
-          const manualInvoicePreview = getSubscriptionBillingPeriodPreview(subscription);
+          const { status, statusLabel, workflow, autopay, agreementOnHold, manualBillingAllowed, autoSend } = subscriptionBilling(subscription);
+          const canCheckout = !autopay && !agreementOnHold && !subscription.checkoutCancellationRequested &&
+            !['canceled', 'expired', 'superseded', 'cancellationpending'].includes(normalizeStatus(status)) &&
+            subscription.onboardingWorkflowVersion !== 1 && Number(subscription.amountCents || 0) > 0 &&
+            Boolean(subscription.stripeConnectedAccountId);
+          const canCreateInvoice = manualBillingAllowed && Number(subscription.amountCents || 0) > 0;
+          const manualInvoicePreview = manualBillingAllowed &&
+            (subscription.manualBillingNextInvoiceAt || subscription.manualBillingNextPeriodStart || subscription.currentPeriodStart)
+            ? getSubscriptionBillingPeriodPreview(subscription)
+            : null;
 
           return (
             <tr key={subscription.id} className="transition hover:bg-slate-50">
@@ -1237,7 +1238,6 @@ const SubscriptionsTable = ({
                 <p className="mt-1 text-xs text-slate-500">
                   Every {subscription.intervalCount > 1 ? `${subscription.intervalCount} ` : ''}{subscription.interval || 'month'}
                 </p>
-                <p className="mt-1 text-xs font-semibold text-slate-500">{workflowLabel}</p>
               </td>
               <td className="px-5 py-4">
                 {subscription.agreementId ? (
@@ -1252,22 +1252,26 @@ const SubscriptionsTable = ({
                 {formatDate(subscription.currentPeriodStart)} - {formatDate(subscription.currentPeriodEnd)}
               </td>
               <td className="px-5 py-4">
-                <p className="font-semibold text-slate-900">{formatDate(manualInvoicePreview.invoiceSendAt || subscription.manualBillingNextInvoiceAt)}</p>
-                <p className="mt-1 text-xs text-slate-500">Due {formatDate(subscription.manualBillingNextDueDate || manualInvoicePreview.dueDate)}</p>
-                <p className="mt-1 text-xs font-semibold text-slate-500">
-                  Auto send {subscription.manualBillingAutoSendEnabled ? 'on' : 'off'}
-                </p>
+                {manualInvoicePreview ? (
+                  <>
+                    <p className="font-semibold text-slate-900">{autoSend ? formatDate(manualInvoicePreview.invoiceSendAt) : 'Send manually'}</p>
+                    <p className="mt-1 text-xs text-slate-500">Due {formatDate(subscription.manualBillingNextDueDate || manualInvoicePreview.dueDate)}</p>
+                  </>
+                ) : '—'}
               </td>
               <td className="px-5 py-4">
                 <p className="max-w-44 truncate text-xs text-slate-500">{subscription.stripeSubscriptionId ? 'Connected to Stripe' : 'Not created'}</p>
                 <p className="mt-1 text-xs font-semibold text-slate-500">{labelize(subscription.autopayStatus || 'not setup')}</p>
-                {subscription.checkoutUrl && !isStripeManagedBilling && (
+                {subscription.checkoutUrl && !autopay && !subscription.checkoutCancellationRequested && (
                   <a href={subscription.checkoutUrl} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-900">
                     Existing checkout <FaExternalLinkAlt />
                   </a>
                 )}
               </td>
-              <td className="px-5 py-4"><StatusBadge status={subscription.stripeStatus || subscription.status} /></td>
+              <td className="px-5 py-4">
+                <StatusBadge status={status} label={statusLabel} />
+                {!statusLabel && <p className="mt-1 text-xs text-slate-500">{workflow}</p>}
+              </td>
               <td className="px-5 py-4 text-right">
                 <div className="flex justify-end gap-2">
                   <Link
@@ -1282,7 +1286,7 @@ const SubscriptionsTable = ({
                     disabled={!canManageBilling || !canCheckout || startingCheckoutId === subscription.id}
                     className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {startingCheckoutId === subscription.id ? 'Opening...' : isActive ? 'Active' : 'Start Checkout'}
+                    {startingCheckoutId === subscription.id ? 'Opening...' : 'Start Checkout'}
                   </button>
                   <button
                     type="button"

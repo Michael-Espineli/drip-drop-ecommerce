@@ -1,3 +1,5 @@
+import { jobEstimatePrintStyles, printEstimateSnapshot, printJobEstimateHeader } from "../../../utils/jobEstimatePrint";
+import { customerPrintBrand, customerPrintStyles, openCustomerPrint } from "../../../utils/customerPrint";
 import ServiceOnboardingPanel from './components/ServiceOnboardingPanel';
 import PredictedRouteAssignment from './components/PredictedRouteAssignment';
 import { ChemicalBillingLink } from './components/BillingReviewLinks';
@@ -783,26 +785,6 @@ const buildPrintableJobEstimateHtml = ({ agreement = {}, companyName = '', selec
           .long-blank {
             min-width: 245px;
           }
-          .summary-grid {
-            display: grid;
-            gap: 8px;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-          }
-          .summary-cell {
-            border: 1px solid #d1d5db;
-            padding: 8px;
-          }
-          .summary-cell span {
-            color: #4b5563;
-            display: block;
-            font-size: 9px;
-            font-weight: 700;
-            text-transform: uppercase;
-          }
-          .summary-cell strong {
-            display: block;
-            margin-top: 3px;
-          }
           .option-header {
             align-items: start;
             border-top: 1px solid #111827;
@@ -886,18 +868,17 @@ const buildPrintableJobEstimateHtml = ({ agreement = {}, companyName = '', selec
             body { margin: 0; padding: 0; }
             .page { max-width: none; padding: 0.35in; }
           }
+        ${customerPrintStyles}
+          ${jobEstimatePrintStyles}
         </style>
       </head>
       <body>
         <div class="page">
-          <header>
-            <h1>Job Estimate</h1>
-            <div class="document-meta">
-              <span>${escapeAgreementHtml(documentTitle)}</span>
-              <span>Estimate: ${escapeAgreementHtml(agreement.id || 'Not assigned')}</span>
-              <span>Prepared: ${escapeAgreementHtml(preparedDate)}</span>
-            </div>
-          </header>
+          ${printJobEstimateHeader(providerName, [
+            ['', documentTitle === 'Job Estimate' ? '' : documentTitle],
+            ['Estimate', agreement.id || 'Not assigned'],
+            ['Prepared', preparedDate],
+          ])}
 
           <section>
             <h2>1. The Parties</h2>
@@ -917,12 +898,10 @@ const buildPrintableJobEstimateHtml = ({ agreement = {}, companyName = '', selec
 
           <section>
             <h2>2. Estimate Snapshot</h2>
-            <div class="summary-grid">
-              <div class="summary-cell"><span>Status</span><strong>${escapeAgreementHtml(labelize(agreement.status || 'draft'))}</strong></div>
-              <div class="summary-cell"><span>Review By</span><strong>${escapeAgreementHtml(formatDate(agreement.expiresAt))}</strong></div>
-              <div class="summary-cell"><span>Options</span><strong>${escapeAgreementHtml(planOptions.length || 1)}</strong></div>
-              <div class="summary-cell"><span>Selected Option</span><strong>${escapeAgreementHtml(selectedOption ? salesPlanOptionTitle(selectedOption) : 'Not selected')}</strong></div>
-            </div>
+            ${printEstimateSnapshot([
+              [['Status', labelize(agreement.status || 'draft')], ['Review By', formatDate(agreement.expiresAt)]],
+              [['Options', planOptions.length || 1], ['Selected Option', selectedOption ? salesPlanOptionTitle(selectedOption) : 'Not selected']],
+            ])}
             ${agreement.description ? `<p style="margin-top: 10px;">${agreementHtmlWithBreaks(agreement.description)}</p>` : ''}
           </section>
 
@@ -947,14 +926,13 @@ const buildPrintableJobEstimateHtml = ({ agreement = {}, companyName = '', selec
             ${termsHtml || '<p class="muted">No additional terms were saved with this estimate.</p>'}
           </section>
 
-          <section>
+          <section class="print-acceptance">
             <h2>${planOptions.length ? planOptions.length + 4 : 5}. Acceptance</h2>
             ${signatureHtml}
           </section>
 
           <footer>
             <strong>DripDrop Estimate</strong>
-            <span>Page 1 of 1</span>
           </footer>
         </div>
       </body>
@@ -1183,12 +1161,14 @@ const buildPrintableServiceAgreementHtml = ({ agreement = {}, companyName = '', 
             body { margin: 0; padding: 0; }
             .page { max-width: none; padding: 0.35in; }
           }
+        ${customerPrintStyles}
         </style>
       </head>
       <body>
         <div class="page">
-          <header>
-            <h1>Professional Service Agreement</h1>
+          <header class="blue-tile-header">
+            ${customerPrintBrand(providerName)}
+            <h1>Service Agreement</h1>
             <div class="document-meta">
               <span>${escapeAgreementHtml(documentTitle)}</span>
               <span>Agreement: ${escapeAgreementHtml(agreement.id || 'Not assigned')}</span>
@@ -1265,14 +1245,13 @@ const buildPrintableServiceAgreementHtml = ({ agreement = {}, companyName = '', 
             ${termsHtml || '<p class="muted">No additional terms were saved with this agreement.</p>'}
           </section>
 
-          <section>
+          <section class="print-acceptance">
             <h2>6. Acceptance</h2>
             ${signatureHtml}
           </section>
 
           <footer>
             <strong>DripDrop eSign</strong>
-            <span>Page 1 of 1</span>
           </footer>
         </div>
       </body>
@@ -2998,24 +2977,15 @@ const SalesAgreementDetail = ({ detailMode = 'agreement' }) => {
       return;
     }
 
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      toast.error(`Allow popups to download or print the ${documentLabelLower}.`);
-      return;
-    }
-
-    printWindow.document.open();
-    printWindow.document.write(buildPrintableServiceAgreementHtml({
+    if (!openCustomerPrint(buildPrintableServiceAgreementHtml({
       agreement,
       companyName: recentlySelectedCompanyName,
       includeSignatures: includeSignaturesInDownload,
       selectedPlanId: selectedEstimatePlanId,
-    }));
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => {
-      printWindow.print();
-    }, 250);
+    }))) {
+      toast.error(`Allow popups to download or print the ${documentLabelLower}.`);
+      return;
+    }
     toast.success(`Use Save as PDF in the print dialog to download the ${documentLabelLower}.`);
   };
 

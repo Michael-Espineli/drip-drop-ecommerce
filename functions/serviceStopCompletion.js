@@ -1,4 +1,5 @@
 const { onDocumentWritten } = require("firebase-functions/v2/firestore");
+const { onCall } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 const { FieldValue, Timestamp } = require("firebase-admin/firestore");
 
@@ -7,12 +8,15 @@ if (admin.apps.length === 0) {
 }
 
 const { sendServiceReportOnFinishCore } = require("./sendGrid/general");
+const { companyActor, documentId, fail } = require("./companyActor");
+const { getCompanyCustomerEmailBlock } = require("./emailDelivery");
 
 const db = admin.firestore();
 const payrollApproval = require("./payrollApproval").createPayrollApproval(db);
 const payrollStatements = require("./payrollStatements").createPayrollStatements(db);
 const { createPayrollStopCompletion, SOURCE: PAYROLL_COMPLETION_SOURCE } = require("./payrollStopCompletion");
-const { assertServiceOnboardingReady } = require("./serviceOnboardingGate");
+const { serviceSetupWarning, SERVICE_SETUP_CHECK_FAILED } = require("./serviceOnboardingGate");
+const { createFieldSurveyPublisher } = require("./fieldSurveyProperty");
 
 const SERVICE_STOP_FINISHED = "Finished";
 const ACTIVE_ROUTE_FINISHED = "Finished";
@@ -95,6 +99,10 @@ function resolvedServiceStopCategory(serviceStop = {}) {
     }
   }
 
+  if (["serviceAgreementEstimate", "serviceEstimate", "startup"].includes(serviceStop.serviceStopTypeUseCaseRawValue)) {
+    return SERVICE_STOP_CATEGORIES.serviceAgreementEstimate;
+  }
+
   switch (cleanString(serviceStop.typeId)) {
     case PAYROLL_SOURCE_IDS.recurringServiceStop:
     case PAYROLL_SOURCE_IDS.commercialRoute:
@@ -139,6 +147,22 @@ function resolvedServiceStopCategory(serviceStop = {}) {
   return SERVICE_STOP_CATEGORIES.route;
 }
 
+const publishFieldSurvey = createFieldSurveyPublisher(db, {
+  isSurveyStop: stop => resolvedServiceStopCategory(stop) === SERVICE_STOP_CATEGORIES.serviceAgreementEstimate,
+  bucket: admin.app().options.storageBucket,
+});
+
+exports.publishCompletedFieldSurvey = onDocumentWritten(
+  { document: "companies/{companyId}/serviceStops/{serviceStopId}", retry: true },
+  async event => {
+    const after = event.data?.after;
+    const stop = after?.data();
+    const revision = stop?.fieldSurvey?.propertyDraftRevision;
+    if (!revision || !isFinishedServiceStop(stop) || isFinishedServiceStop(event.data.before?.data())) return;
+    await publishFieldSurvey(after.ref, revision);
+  }
+);
+
 const { createPayrollWorkflow } = require("./payrollWorkflow");
 const { ROUTE_STOP_PAY_COLLECTION } = require("./routeStopPay");
 const payroll = createPayrollWorkflow(db);
@@ -147,6 +171,28 @@ const requirePhoto = (config, stop) => {
   const category = resolvedServiceStopCategory(stop);
   return (config.serviceStopCategorySettings?.[category]?.requirePhotoOnFinish ?? config.requirePhoto) === true;
 };
+
+exports.getTechnicianStopCompletionPolicy = onCall(async (request) => {
+  const uid = request.auth?.uid;
+  if (!uid) fail("unauthenticated", "Sign in first.");
+  const companyId = documentId(request.data?.companyId, "Company");
+  const stopId = documentId(request.data?.serviceStopId, "Service stop");
+  const company = db.collection("companies").doc(companyId);
+  return db.runTransaction(async (transaction) => {
+    await companyActor(db, transaction, companyId, uid, {}, { allowPlatformAdmin: false });
+    const stop = (await transaction.get(company.collection("serviceStops").doc(stopId))).data();
+    if (!stop || stop.techId !== uid) fail("permission-denied", "This stop is not assigned to you.");
+
+    // The client only needs to know whether to require a photo and queue a report.
+    const config = (await transaction.get(company.collection("settings").doc("emailConfiguration"))).data() || {};
+    const category = resolvedServiceStopCategory(stop);
+    const categorySettings = config.serviceStopCategorySettings?.[category];
+    return {
+      requirePhoto: requirePhoto(config, stop),
+      sendReport: !getCompanyCustomerEmailBlock(config) && (categorySettings?.sendEmailOnFinish ?? true) === true,
+    };
+  }, { readOnly: true });
+});
 
 function routeStatus({ route, totalStops, finishedStops }) {
   if (totalStops > 0 && totalStops === finishedStops) {
@@ -227,7 +273,7 @@ async function claimCompletionWork(workRef, requestId) {
   });
 }
 
-async function finishCompletionWork(workRef, stopRef, requestId, attempt, workPatch, stopPatch, pay) {
+async function finishCompletionWork(workRef, stopRef, requestId, attempt, workPatch, stopPatch, pay, warning) {
   await db.runTransaction(async transaction => {
     const [work, stop] = await Promise.all([transaction.get(workRef), transaction.get(stopRef)]);
     const current = work.data();
@@ -244,6 +290,23 @@ async function finishCompletionWork(workRef, stopRef, requestId, attempt, workPa
       transaction.update(workRef, { status: "skipped", skippedReason: reason, finishedAt: FieldValue.serverTimestamp() });
       if (visit) transaction.update(stopRef, { completionWorkStatus: "skipped", completionWorkErrorMessages: [reason] });
       return;
+    }
+    if (warning && workPatch.status.startsWith("completed")) {
+      const company = stopRef.parent.parent;
+      const alert = company.collection("alerts").doc(`completed_stop_service_setup_${stopRef.id}`);
+      if (!(await transaction.get(alert)).exists) {
+        const title = "Completed stop needs service setup review";
+        const label = [cleanString(visit.customerName), cleanString(visit.type)].filter(Boolean).join(" · ") || "Service stop";
+        const message = `${label}: ${warning}`;
+        const createdAt = FieldValue.serverTimestamp();
+        transaction.create(alert, {
+          id: alert.id, companyId: company.id, source: "completedStopServiceSetup", sourceId: stopRef.id,
+          title, name: title, message, description: message, severity: "warning", status: "unread", read: false,
+          managementOnly: true, deliveryTargets: ["web"], createdAt, date: createdAt,
+          route: `/company/serviceStops/detail/${encodeURIComponent(stopRef.id)}`,
+          relatedEntity: { type: "serviceStop", id: stopRef.id, label },
+        });
+      }
     }
     transaction.update(workRef, { ...workPatch, finishedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
     if (stop.exists) transaction.update(stopRef, { ...stopPatch, completionWorkProcessedAt: FieldValue.serverTimestamp() });
@@ -286,7 +349,7 @@ exports.processServiceStopCompletionWork = onDocumentWritten(
     const companyId = cleanString(event.params.companyId || work.companyId);
     const serviceStopId = cleanString(work.serviceStopId || event.params.workId);
     const serviceStopRef = db.collection("companies").doc(companyId).collection("serviceStops").doc(serviceStopId);
-    const finishWork = (workPatch, stopPatch, pay) => finishCompletionWork(workRef, serviceStopRef, requestId, attempt, workPatch, stopPatch, pay);
+    const finishWork = (workPatch, stopPatch, pay, warning) => finishCompletionWork(workRef, serviceStopRef, requestId, attempt, workPatch, stopPatch, pay, warning);
 
     try {
       const serviceStopDoc = await serviceStopRef.get();
@@ -309,24 +372,34 @@ exports.processServiceStopCompletionWork = onDocumentWritten(
         return null;
       }
 
-      await assertServiceOnboardingReady({ get: ref => ref.get() }, db, companyId, serviceStop);
-
       const fromPayroll = work.source === PAYROLL_COMPLETION_SOURCE;
       const shouldSendServiceReport = !fromPayroll && !serviceStop.reopenedVisit && work.sendServiceReport !== false;
+      const reader = { get: ref => ref.get() };
+      const serviceSetup = runCompletionStep("serviceSetup", async () => ({
+        warning: await serviceSetupWarning(reader, db, companyId, serviceStop, { checkRecordedVisit: true }),
+      }));
+      const surveyProperty = serviceStop.fieldSurvey?.propertyDraftRevision
+        ? runCompletionStep("surveyProperty", async () => {
+            const result = await publishFieldSurvey(serviceStopRef, serviceStop.fieldSurvey.propertyDraftRevision);
+            if (result?.status === "error") throw new Error(result.message);
+            return result;
+          })
+        : null;
       const steps = [
+        serviceSetup,
         runCompletionStep("activeRoute", () => syncActiveRouteCounters({ companyId, serviceStopId })),
         runCompletionStep("payroll", async () => {
           if (fromPayroll) await workOfferProgress.reconcile(companyId, serviceStop.workOfferId || serviceStop.payrollAgreement?.offerId);
           return payroll.reconcileStop(companyId, serviceStopId, { includeLineItems: fromPayroll });
         }),
       ];
+      if (surveyProperty) steps.push(surveyProperty);
 
       if (shouldSendServiceReport) {
-        steps.push(runCompletionStep("serviceReportEmail", () => sendServiceReportOnFinishCore({
-          companyId,
-          serviceStopId,
-          serviceReportBaseUrl: work.serviceReportBaseUrl,
-        })));
+        steps.push(runCompletionStep("serviceReportEmail", async () => {
+          if ((await surveyProperty)?.error) return { skipped: true, reason: "Survey property updates require review." };
+          return sendServiceReportOnFinishCore({ companyId, serviceStopId, serviceReportBaseUrl: work.serviceReportBaseUrl });
+        }));
       }
 
       const stepResults = await Promise.all(steps);
@@ -334,6 +407,8 @@ exports.processServiceStopCompletionWork = onDocumentWritten(
         .filter((step) => step.error)
         .map((step) => `${step.name}: ${step.error.message}`);
       const stepResultMap = Object.fromEntries(stepResults.map((step) => [step.name, step.result || step.error]));
+      const warning = stepResultMap.serviceSetup.warning ?? SERVICE_SETUP_CHECK_FAILED;
+      stepResultMap.serviceSetup.warning = warning;
       const status = errors.length > 0 ? "completedWithErrors" : "completed";
       const pay = fromPayroll && stepResultMap.payroll?.lineItems ? stepResultMap.payroll : null;
       if (pay) {
@@ -348,7 +423,7 @@ exports.processServiceStopCompletionWork = onDocumentWritten(
         payrollLastProcessedAt: FieldValue.serverTimestamp(),
         payrollLastResult: stepResultMap.payroll || null,
         activeRouteLastSyncResult: stepResultMap.activeRoute || null,
-      }, pay);
+      }, pay, warning);
 
       return null;
     } catch (error) {
@@ -382,6 +457,9 @@ exports.processPayrollReconcileWork = onDocumentWritten({ document: "companies/{
 // Both apps can await the same authoritative result during explicit payroll actions.
 exports.refreshServiceStopPayroll = require("firebase-functions/v2/https").onCall(
   { timeoutSeconds: 120 }, (request) => payroll.refreshRequestedStop(request)
+);
+exports.updatePayrollLinePay = require("firebase-functions/v2/https").onCall(
+  { timeoutSeconds: 120 }, payroll.updatePayrollLinePay
 );
 exports.clearZeroDollarPayrollTasks = require("firebase-functions/v2/https").onCall(
   { timeoutSeconds: 120 }, (request) => payroll.clearZeroDollarTasks(request)

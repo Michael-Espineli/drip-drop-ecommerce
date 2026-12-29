@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { collection, doc, onSnapshot } from "firebase/firestore";
 import { db } from "../utils/config";
+import { isRideAlongPayType } from "../utils/payroll/payTypeSetup";
 
 const empty = { companyUsers: [], payTypes: [], rates: [], settings: {}, companySettings: {}, companySettingsLoading: true, companySettingsError: "", loading: true, error: "" };
 
@@ -26,7 +27,9 @@ export default function useServicePayrollData(companyId, enabled = true) {
     ];
     const subscriptions = sources.map(([key, ref]) => onSnapshot(ref, (snapshot) => {
       if (canceled) return;
-      data = { ...data, [key]: snapshot.docs ? snapshot.docs.map((snap) => ({ ...snap.data(), id: snap.id })) : snapshot.exists() ? snapshot.data() : {} };
+      const records = snapshot.docs?.map((snap) => ({ ...snap.data(), id: snap.id }));
+      const value = records ? (key === "payTypes" ? records.filter(type => !isRideAlongPayType(type)) : records) : snapshot.exists() ? snapshot.data() : {};
+      data = { ...data, [key]: value };
       if (key === "companySettings") data.companySettingsError = "";
       pending.delete(key);
       publish();

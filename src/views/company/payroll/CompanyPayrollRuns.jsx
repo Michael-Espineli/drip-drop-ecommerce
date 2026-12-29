@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import { userFacingErrorMessage } from "../../../utils/permissionErrors";
+import { EmployeePayrollResultForm } from "./EmployeePayrollResults";
 
 const modes = { manual: "Manual", scheduledReview: "Scheduled review", automatic: "Automatic export" };
 const bases = { legacy: "Existing pay rules", hourly: "Hourly employees", pieceRate: "Piece-rate employees" };
+const overtimePolicies = { external: "Calculate with payroll provider", federal: "Standard U.S. weekly overtime", california: "Standard California overtime" };
+const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const statusLabels = { reviewRequired: "Ready for review", needsReview: "Needs attention", readyForExport: "Ready for export", recordingPayment: "Recording external payment", paidExternally: "Paid externally" };
 const control = "block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm";
 const button = "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold disabled:opacity-50";
@@ -98,10 +101,20 @@ export default function CompanyPayrollRuns({ companyId, setup }) {
         </select></label>
       </div>
       <p className="text-sm text-slate-600">Hourly employees earn wages from the time clock. Piece-rate employees earn per completed visit and also clock their work time.</p>
+      <div className="grid gap-4 md:grid-cols-2">
+        <label>Overtime hours<select className={control} value={settings.overtimePolicy || "external"} onChange={e => update("overtimePolicy", e.target.value)}>
+          {Object.entries(overtimePolicies).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+        {settings.overtimePolicy && settings.overtimePolicy !== "external" && <label>Workweek starts at midnight on
+          <select className={control} value={settings.workweekStartDay ?? 1} onChange={e => update("workweekStartDay", Number(e.target.value))}>
+            {weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}
+          </select>
+        </label>}
+      </div>
       <p className="text-sm text-slate-600">{{
         manual: "Choose a payroll period, prepare it and approve it before exporting.",
         scheduledReview: "Drip Drop prepares each period on schedule. A payroll manager reviews and approves it for export.",
-        automatic: "Drip Drop prepares the report and CSV automatically when payroll data is ready. Pay through your external process and record the payment reference here.",
+        automatic: "Drip Drop prepares each period automatically. Periods with hourly employees require approval before export.",
       }[settings.mode]}</p>
       {settings.mode !== "manual" && <div className="grid gap-4 md:grid-cols-2">
         <label>Frequency<select className={control} value={settings.frequency} onChange={e => update("frequency", e.target.value)}>
@@ -142,7 +155,7 @@ export default function CompanyPayrollRuns({ companyId, setup }) {
         <button className={primary} disabled={busy} type="submit">Prepare payroll</button>
       </form>}
       {initial.runs.length ? <ul className="divide-y divide-slate-200">{initial.runs.map(period => <li key={period.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-        <div><p className="font-semibold">{period.startDay} to {period.endDay} (exclusive)</p><p className="text-sm text-slate-600">{statusLabels[period.status]} · {money(period.totalCents)} gross · {period.workerCount} workers</p></div>
+        <div><p className="font-semibold">{period.startDay} to {period.endDay} (exclusive)</p><p className="text-sm text-slate-600">{statusLabels[period.status]} · {money(period.totalCents)} recorded earnings · {period.workerCount} workers</p></div>
         <button className={button} type="button" disabled={busy} onClick={() => run(() => open(period.id))}>View report</button>
       </li>)}</ul> : <p className="text-sm text-slate-600">No payroll periods yet.</p>}
       {initial.nextPeriodCursor && <button className={button} type="button" disabled={busy} onClick={() => run(async () => {
@@ -153,13 +166,20 @@ export default function CompanyPayrollRuns({ companyId, setup }) {
     </section>
     {detail && <section className={panel}>
       <h2 className="text-lg font-bold">Payroll report</h2>
-      <p className="text-sm text-slate-600">{detail.startDay} to {detail.endDay} (exclusive) · {statusLabels[detail.status]} · {money(detail.totalCents)} gross</p>
-      <p className="text-sm text-slate-600">Use the recorded time and gross earnings in your external payroll process for overtime, wage adjustments, and withholding.</p>
+      <p className="text-sm text-slate-600">{detail.startDay} to {detail.endDay} (exclusive) · {statusLabels[detail.status]} · {money(detail.totalCents)} recorded earnings</p>
+      <p className="text-sm text-slate-600">Use your payroll provider to confirm final wages, overtime premiums, and withholding.</p>
       {detail.problems.map(problem => <p key={problem} className="text-sm font-semibold text-amber-800">{problem}</p>)}
       <div className="space-y-2">{detail.workers.map(worker => <details key={worker.id} className="rounded-md border border-slate-200 px-3 py-2">
-        <summary className="cursor-pointer font-medium">{worker.name} · {worker.workerType} · {hours(worker.timeMs)} tracked hours · {money(worker.totalCents)} gross{worker.reviewCount ? " · Review" : ""}</summary>
-        <ul className="mt-2 space-y-1 text-sm text-slate-600">{worker.daily.map(day => <li key={day.day}>{day.day} · {hours(day.workedMs)} worked · {hours(day.paidBreakMs)} paid break · {hours(day.unpaidBreakMs)} unpaid break · {money(day.hourlyCents + day.pieceCents + day.otherCents)}</li>)}</ul>
+        <summary className="cursor-pointer font-medium">{worker.name} · {worker.workerType} · {hours(worker.timeMs)} tracked hours · {money(worker.totalCents)} recorded earnings{worker.reviewCount ? " · Review" : ""}</summary>
+        <ul className="mt-2 space-y-1 text-sm text-slate-600">{worker.daily.map(day => <li key={day.day}>{day.day} · {hours(day.workedMs)} worked · {hours(day.paidBreakMs)} paid break · {hours(day.unpaidBreakMs)} unpaid break · {money(day.hourlyCents + day.pieceCents + day.otherCents)}
+          {day.workweekStart && <div>{hours(day.regularMs)} regular · {hours(day.overtimeMs)} overtime · {hours(day.doubleTimeMs)} double time</div>}
+        </li>)}</ul>
         {worker.excludedCents !== 0 && <p className="mt-2 text-sm text-slate-600">{money(worker.excludedCents)} already paid or assigned to a statement or export.</p>}
+        {detail.status === "paidExternally" && worker.bases?.includes("hourly") && <EmployeePayrollResultForm
+          key={detail.employeeResults?.[worker.id]?.revision || 0} result={detail.employeeResults?.[worker.id]} disabled={busy}
+          onSave={amounts => updatePeriod("recordEmployeeResults", {
+            workerId: worker.id, amounts, revision: detail.employeeResults?.[worker.id]?.revision || 0,
+          })} />}
       </details>)}</div>
       <div className="flex flex-wrap gap-2">
         {!detail.exportedAt && !detail.exportState && detail.status !== "paidExternally" && <button type="button" className={button} disabled={busy} onClick={() => updatePeriod("refresh")}>Refresh from payroll records</button>}

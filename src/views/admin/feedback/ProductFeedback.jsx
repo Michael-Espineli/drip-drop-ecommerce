@@ -77,6 +77,7 @@ function ProductFeedback() {
         item.description,
         item.requesterName,
         item.requesterEmail,
+        item.id,
         item.companyName,
         item.audience,
       ].filter(Boolean).join(' ').toLowerCase().includes(search);
@@ -162,6 +163,7 @@ function ProductFeedback() {
               <option value="all">All Types</option>
               <option value="bug">Bug Reports</option>
               <option value="feature">Feature Requests</option>
+              <option value="accountDeletion">Account Deletion</option>
             </select>
             <select
               value={selectedStatus}
@@ -199,6 +201,9 @@ function ProductFeedback() {
                   <td className="px-4 py-4 min-w-[320px]">
                     <p className="font-semibold text-slate-100">{item.title || '-'}</p>
                     <p className="mt-1 max-w-xl text-sm text-slate-400 whitespace-pre-wrap">{item.description || '-'}</p>
+                    {item.type === 'accountDeletion' && (
+                      <p className="mt-2 text-xs text-slate-300">Reference {item.id} · Review by {formatDate(item.dueAt)}</p>
+                    )}
                     <p className="mt-2 text-xs text-slate-500">{item.audience || '-'}{item.companyName ? ` • ${item.companyName}` : ''}</p>
                   </td>
                   <td className="px-4 py-4 min-w-[220px]">

@@ -72,7 +72,7 @@ it('opens on direct assignments and removes board tasks when membership changes'
   expect(boardTasks.source.constraints[1]).toEqual({ field: 'boardShared', comparison: '==', value: true });
   deliver(boardTasks, [team]);
 
-  expect(screen.getByRole('button', { name: 'My Todos (1)' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: 'My To Do List (1)' })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByText('Personal inspection')).toBeVisible();
   expect(screen.queryByText('Dispatch handoff')).toBeNull();
 
@@ -82,7 +82,7 @@ it('opens on direct assignments and removes board tasks when membership changes'
 
   deliver(boardQuery, []);
   expect(boardTasks.stop).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('button', { name: 'My Todos (1)' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: 'My To Do List (1)' })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.queryByText('Dispatch handoff')).toBeNull();
   expect(screen.getByText('Personal inspection')).toBeVisible();
 });
@@ -96,7 +96,7 @@ it('shows outgoing assignments separately and scopes board management to member 
   deliver(listenerFor('todoItems', 'assignedByUserId'), [outgoing]);
   deliver(listenerFor('todoItems', 'boardId'), [team, unrelated]);
 
-  expect(screen.getByRole('button', { name: 'My Todos (1)' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: 'My To Do List (1)' })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.queryByText('Customer handoff')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Assigned by Me (1)' }));
   expect(screen.getByText('Customer handoff')).toBeVisible();

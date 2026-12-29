@@ -1,6 +1,7 @@
 const {randomUUID}=require('node:crypto');
 const {id,key,hash,millis,period,invoiceSubscription,paymentIntent,money}=require('./billingMath');
 const {fail}=require('./companyActor');
+const {acknowledgedAchReturn}=require('./achReturnRecovery');
 
 const ownerFields=value=>Object.fromEntries(['companyId','companyName','customerId','customerUserId','customerName','email','agreementId','billingSubscriptionId','relationshipId','customerCompanyRelationshipId'].map(field=>[field,value[field] || '']));
 const stamp=seconds=>seconds?new Date(seconds*1000):null;
@@ -157,8 +158,25 @@ function createStripeLifecycle(db,stripe,now=()=>new Date()){
        issues:[...(chemicals?.issues||[]),...(saved.chemicalDeliveryHoldIds||[])]});
      if(review){fields.chemicalInvoiceReview=review;workflow.reviewAlert(db,tx,invoiceId,subscription.companyId,review,now());}
     }
-    fields.paymentActionRequired=processorIntent?.status==='requires_action' && invoice.status!=='paid';
-    fields.lastPaymentFailure=invoice.last_finalization_error?.message || processorIntent?.last_payment_error?.message || '';
+    const invoiceOpen=invoice.status==='open'&&due>0;
+    const chargeInProgress=invoiceOpen&&processorIntent?.status==='processing';
+    const finalizationFailed=invoice.status==='draft'&&Boolean(invoice.last_finalization_error);
+    const actionRequired=invoiceOpen&&(processorIntent?.status==='requires_action'||!processorIntent&&event.type==='invoice.payment_action_required');
+    const paymentFailed=invoiceOpen&&!chargeInProgress&&(Boolean(processorIntent?.last_payment_error)||
+     (!processorIntent||processorIntent.status==='requires_payment_method')&&
+     (event.type==='invoice.payment_failed'||saved.paymentFailureCode&&Number(invoice.attempt_count||0)===Number(saved.stripePaymentAttemptCount||0)));
+    const failureCode=finalizationFailed?'invoice_finalization_failed':actionRequired?'authentication_required':paymentFailed?
+     processorIntent?.last_payment_error?.decline_code||processorIntent?.last_payment_error?.code||charge?.failure_code||
+     (saved.paymentFailureCode&&Number(invoice.attempt_count||0)===Number(saved.stripePaymentAttemptCount||0)?saved.paymentFailureCode:'payment_failed'):'';
+    fields.paymentProcessing=chargeInProgress;
+    fields.paymentActionRequired=actionRequired;
+    fields.paymentFailureCode=failureCode;
+    fields.paymentFailureAt=failureCode?(failureCode===saved.paymentFailureCode&&Number(invoice.attempt_count||0)===Number(saved.stripePaymentAttemptCount||0)?
+     saved.paymentFailureAt||now():stamp(event.created)||now()):null;
+    fields.stripePaymentAttemptCount=Number(invoice.attempt_count||0);
+    fields.nextPaymentRetryAt=invoiceOpen?stamp(invoice.next_payment_attempt):null;
+    fields.lastPaymentFailure=finalizationFailed?invoice.last_finalization_error.message||'Stripe could not issue this invoice.':
+     paymentFailed?processorIntent?.last_payment_error?.message||'Stripe could not collect this invoice.':'';
     if(grossStripe>0){const row={...base,id:paymentRef.id,method:invoice.paid_out_of_band?(external?.method || 'other'):subscription.paymentMethodType==='ach'?'stripeAch':'stripeCard',source:invoice.paid_out_of_band?'stripeOutOfBand':'stripe',amountCents:grossStripe,grossPosted:true,
       refundedAmountCents:refunded,reversedAmountCents:reversed,netAmountCents:stripeNet,status:reversed>0?'disputed':refunded>=grossStripe?'refunded':refunded>0?'partiallyRefunded':'posted',
       stripePaymentIntentId:invoice.paid_out_of_band?'':intentId,stripeChargeId:charge?.id || oldPayment.stripeChargeId || '',stripeBalanceTransactionId:id(charge?.balance_transaction),
@@ -196,15 +214,20 @@ function createStripeLifecycle(db,stripe,now=()=>new Date()){
     const allRefunds=receipts.docs.filter(doc=>doc.id!==paymentRef.id).reduce((sum,doc)=>sum+Number(doc.data().refundedAmountCents || 0),0)+refunded;
     const allReversed=receipts.docs.filter(doc=>doc.id!==paymentRef.id).reduce((sum,doc)=>sum+Number(doc.data().reversedAmountCents || 0),0)+reversed;
     const amountDue=require('./billingMath').invoiceDue({...invoice,amountPaidCents:paid,refundCreditCents:allRefunds});
-    const otherReview=invoice.paymentReviewRequired&&!['stripeDispute','stripeReversal'].includes(invoice.paymentReviewReason),review=!!(otherReview || allReversed>0);
-    const closed=['void','voided','canceled','cancelled','uncollectible'].includes(key(invoice.status));
-    const invoiceStatus=closed?invoice.status:review?'paymentReview':amountDue>0?paid>0?'partiallyPaid':'open':allRefunds>0?paid>0?'partiallyRefunded':'refunded':'paid';
     const row={...ownerFields(invoice),id:paymentRef.id,invoiceId:invoiceRef.id,amountCents:gross,refundedAmountCents:refunded,reversedAmountCents:reversed,netAmountCents:net,
       status:reversed>0?failed?'reversed':'disputed':refunded>=gross?'refunded':refunded>0?'partiallyRefunded':'posted',grossPosted:true,method:saved.method || 'stripeCard',source:saved.source || 'stripe',currency:charge.currency,
       stripeConnectedAccountId:event.account,stripePaymentIntentId:intent,stripeChargeId:charge.id,stripeBalanceTransactionId:id(charge.balance_transaction),applicationFeeId:id(charge.application_fee),receiptUrl:charge.receipt_url || saved.receiptUrl || '',
       createdAt:saved.createdAt || stamp(charge.created) || now(),receivedAt:saved.receivedAt || stamp(charge.created) || now(),updatedAt:now()};
+    const unreviewedReversals=[row,...receipts.docs.filter(doc=>doc.id!==paymentRef.id).map(doc=>({...doc.data(),id:doc.id}))]
+     .filter(payment=>Number(payment.reversedAmountCents)>0&&!acknowledgedAchReturn(invoice,payment));
+    const otherReview=invoice.paymentReviewRequired&&!['stripeDispute','stripeReversal'].includes(invoice.paymentReviewReason),review=!!(otherReview||unreviewedReversals.length);
+    const reviewReason=otherReview?invoice.paymentReviewReason||'existingReview':
+     unreviewedReversals.some(payment=>payment.status==='disputed')?'stripeDispute':unreviewedReversals.length?'stripeReversal':'';
+    const closed=['void','voided','canceled','cancelled','uncollectible'].includes(key(invoice.status));
+    const invoiceStatus=closed?invoice.status:review?'paymentReview':amountDue>0?paid>0?'partiallyPaid':'open':allRefunds>0?paid>0?'partiallyRefunded':'refunded':'paid';
     tx.set(paymentRef,row,{merge:true});tx.set(invoiceRef,{amountPaidCents:paid,grossAmountPaidCents:legacy+other+gross,amountRefundedCents:allRefunds,amountReversedCents:allReversed,refundCreditCents:allRefunds,legacyExternalPaidCents:legacy,
-      amountDueCents:closed?0:amountDue,status:invoiceStatus,paymentReviewRequired:review,paymentReviewReason:otherReview?invoice.paymentReviewReason || 'existingReview':allReversed>0?failed?'stripeReversal':'stripeDispute':'',updatedAt:now()},{merge:true});
+      amountDueCents:closed?0:amountDue,status:invoiceStatus,paymentReviewRequired:review,paymentReviewReason:reviewReason,
+      ...(failed?{paymentFailureCode:'bank_return',paymentFailureAt:stamp(event.created)||now()}:{}),updatedAt:now()},{merge:true});
     if(failed){
      const movement=typeof charge.failure_balance_transaction==='object'?charge.failure_balance_transaction:null;
      const movementDate=movement?.created?stamp(movement.created):stamp(event.created);

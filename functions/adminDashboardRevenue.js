@@ -2,7 +2,7 @@ const { onCall } = require('firebase-functions/v2/https');
 const { defineSecret } = require('firebase-functions/params');
 const logger = require('firebase-functions/logger');
 const { HttpsError } = require('./appErrors');
-const { isPlatformAdmin } = require('./platformAccess');
+const { hasPlatformAdminAccess } = require('./platformAccess');
 const { CUSTOMER_PAYMENT_FEE_POLICY, stripeSubscriptionApplicationFeePercent } = require('./stripe/applicationFee');
 const { createStripeProxy } = require('./stripe/stripeClient');
 
@@ -101,7 +101,7 @@ function createAdminDashboardRevenue(stripe, now = Date.now) {
 
   return async ({ auth }) => {
     if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in to view platform revenue.');
-    if (!isPlatformAdmin(auth.uid, auth.token)) {
+    if (!(await hasPlatformAdminAccess(auth.uid, auth.token || {}))) {
       throw new HttpsError('permission-denied', 'Only platform admins can view platform revenue.');
     }
 

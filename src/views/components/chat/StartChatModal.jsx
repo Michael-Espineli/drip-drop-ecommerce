@@ -54,11 +54,14 @@ const getCompanyUserName = (companyUser = {}) => (
   || 'Company user'
 );
 
+const normalizeSearch = (value) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
 const targetSearchText = (target = {}) => [
   target.title,
   target.subtitle,
   target.email,
-  target.badge,
+  target.ownerName,
 ].filter(Boolean).join(' ').toLowerCase();
 
 const dedupeTargets = (targets = []) => {
@@ -102,6 +105,7 @@ const buildCompanyTarget = (company, sources = []) => ({
   routeId: company.id,
   title: cleanString(company.name) || 'Company',
   subtitle: sources.length > 0 ? sources.join(' - ') : cleanString(company.ownerName || company.email),
+  ownerName: cleanString(company.ownerName),
   email: cleanString(company.email || company.ownerEmail),
   imageUrl: cleanString(company.logoUrl || company.photoUrl),
   badge: 'Company',
@@ -267,7 +271,7 @@ const StartChatModal = ({ mode = 'company', closeModal }) => {
   }, [isCompanyMode, recentlySelectedCompany, user]);
 
   const filteredTargets = useMemo(() => {
-    const needle = searchTerm.trim().toLowerCase();
+    const needle = normalizeSearch(searchTerm);
     const scopedTargets = isCompanyMode
       ? targets.filter((target) => (
         targetGroup === 'internal'
@@ -278,7 +282,11 @@ const StartChatModal = ({ mode = 'company', closeModal }) => {
 
     if (!needle) return scopedTargets;
 
-    return scopedTargets.filter((target) => targetSearchText(target).includes(needle));
+    const terms = needle.split(/\s+/);
+    return scopedTargets.filter((target) => {
+      const text = normalizeSearch(targetSearchText(target));
+      return terms.every(term => text.includes(term)) || text.replace(/ /g, '').includes(needle.replace(/ /g, ''));
+    });
   }, [isCompanyMode, searchTerm, targetGroup, targets]);
 
   const handleSelectTarget = (target) => {

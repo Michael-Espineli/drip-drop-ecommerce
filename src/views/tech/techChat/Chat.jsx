@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { db } from '../../../utils/config';
 import { Context } from '../../../context/AuthContext';
 import { ChatBubbleLeftRightIcon, MagnifyingGlassIcon, PlusIcon } from '@heroicons/react/24/outline';
@@ -12,7 +12,7 @@ import {
     getChatAvatarText,
     getChatDisplayTitle,
     getChatPreview,
-    isChatUnreadFor,
+    isChatUnreadFor, isClientThread, needsCompanyReply, isChatVisibleTo,
     listenVisibleChats,
     markChatAsRead,
 } from '../../../utils/chatMessaging';
@@ -26,12 +26,22 @@ const filterOptions = [
 
 const Chat = () => {
     const { user, recentlySelectedCompany, companyRoleLoaded, hasCompanyPermission } = useContext(Context);
-    const [chats, setChats] = useState([]);
+    const [records, setChats] = useState([]);
     const [searchTerm, setSearchTerm] = useState('');
     const [audienceFilter, setAudienceFilter] = useState('all');
     const [isNewChatOpen, setIsNewChatOpen] = useState(false);
     const [loading, setLoading] = useState(true);
     const navigate = useNavigate();
+    const [params, setParams] = useSearchParams();
+    const canReview = companyRoleLoaded && hasCompanyPermission(COMPANY_WIDE_MESSAGES_PERMISSION_ID);
+    const inbox = canReview && params.has('inbox');
+    const unanswered = inbox && params.get('inbox') === 'unanswered';
+    const [loadError, setLoadError] = useState(false);
+    const chats = useMemo(() => records.filter(chat =>
+        isChatVisibleTo(chat, user?.uid, recentlySelectedCompany, { includeCompanyWide: canReview })
+        && (!inbox || isClientThread(chat, recentlySelectedCompany))
+    ), [records, user, recentlySelectedCompany, canReview, inbox]);
+    const pending = chats.filter(chat => needsCompanyReply(chat, recentlySelectedCompany)).length;
 
     useEffect(() => {
         if (!user?.uid) {
@@ -47,23 +57,26 @@ const Chat = () => {
         }
 
         setLoading(true);
+        setLoadError(false);
+        setChats([]);
         const unsubscribe = listenVisibleChats({
             db,
             userId: user.uid,
             companyId: recentlySelectedCompany || '',
-            includeCompanyWide: companyRoleLoaded && hasCompanyPermission(COMPANY_WIDE_MESSAGES_PERMISSION_ID),
+            includeCompanyWide: canReview,
             onChange: (visibleChats) => {
                 setChats(visibleChats);
                 setLoading(false);
             },
             onError: (error) => {
+                setLoadError(true);
                 console.error('Error fetching company chats:', error);
                 setLoading(false);
             },
         });
 
         return () => unsubscribe();
-    }, [companyRoleLoaded, hasCompanyPermission, recentlySelectedCompany, user]);
+    }, [canReview, recentlySelectedCompany, user]);
 
     const filteredChats = useMemo(() => (
         chats.filter((chat) => {
@@ -72,12 +85,14 @@ const Chat = () => {
                 audience: 'company',
             });
 
-            if (audienceFilter !== 'all' && getChatAudience(chat) !== audienceFilter) return false;
+            if (unanswered && !needsCompanyReply(chat, recentlySelectedCompany)) return false;
+            if (!inbox && audienceFilter !== 'all' && getChatAudience(chat) !== audienceFilter) return false;
 
-            return title.toLowerCase().includes(searchTerm.toLowerCase())
+            return (chat.participants || []).some(person => person.userName?.toLowerCase().includes(searchTerm.toLowerCase()))
+                || title.toLowerCase().includes(searchTerm.toLowerCase())
                 || getChatPreview(chat).toLowerCase().includes(searchTerm.toLowerCase());
         })
-    ), [audienceFilter, chats, recentlySelectedCompany, searchTerm, user]);
+    ), [inbox, unanswered, audienceFilter, chats, recentlySelectedCompany, searchTerm, user]);
 
     const audienceCounts = useMemo(() => ({
         all: chats.length,
@@ -104,7 +119,7 @@ const Chat = () => {
             console.error('Error marking chat as read:', error);
         }
 
-        navigate(`/companies-chat/detail/${chat.id}`);
+        navigate(`/companies-chat/detail/${chat.id}${inbox ? '?' + params.toString() : ''}`);
     };
 
     return (
@@ -116,12 +131,17 @@ const Chat = () => {
                             <ChatBubbleLeftRightIcon className="h-6 w-6" />
                         </span>
                         <div className="min-w-0">
-                            <h1 className="truncate text-3xl font-bold tracking-tight text-slate-950">Messages</h1>
+                            <h1 className="truncate text-3xl font-bold tracking-tight text-slate-950">{inbox ? 'Company inbox' : 'Messages'}</h1>
                             <p className="mt-1 text-sm font-medium text-slate-500">
                                 {unreadCount} unread - {chats.length} total
                             </p>
                         </div>
                     </div>
+                    {canReview && (
+                        <Link className="font-semibold text-blue-700" to={inbox ? '/company/messages' : '/company/messages?inbox=all'}>
+                            {inbox ? 'Back to Messages' : `Company inbox (${pending} unanswered)`}
+                        </Link>
+                    )}
                     <button
                         type="button"
                         onClick={() => setIsNewChatOpen(true)}
@@ -147,7 +167,17 @@ const Chat = () => {
                             />
                         </div>
 
-                        <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1">
+                        {inbox ? (
+                            <div className="flex gap-2">
+                                {['all', 'unanswered'].map(value => (
+                                    <button key={value} type="button" onClick={() => setParams({ inbox: value })}
+                                        aria-pressed={params.get('inbox') === value}
+                                        className="rounded-lg px-3 py-2 text-sm font-semibold aria-pressed:bg-blue-100">
+                                        {value === 'all' ? `All clients (${chats.length})` : `Unanswered (${pending})`}
+                                    </button>
+                                ))}
+                            </div>
+                        ) : <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1">
                             {filterOptions.map((item) => (
                                 <button
                                     key={item.id}
@@ -159,11 +189,12 @@ const Chat = () => {
                                     <span className="ml-1 text-xs opacity-70">{audienceCounts[item.id] || 0}</span>
                                 </button>
                             ))}
-                        </div>
+                        </div>}
                     </div>
                 </section>
 
                 <section className="-mx-3 overflow-hidden border-y border-slate-200 bg-white shadow-sm sm:mx-0 sm:rounded-lg sm:border">
+                    {loadError && <p role="alert" className="p-4 text-red-700">Some conversations could not load. Refresh to retry.</p>}
                     {loading ? (
                         <ChatListSkeleton />
                     ) : filteredChats.length > 0 ? (
@@ -171,7 +202,7 @@ const Chat = () => {
                             {filteredChats.map(chat => (
                                 <ChatListItem
                                     key={chat.id}
-                                    chat={chat}
+                                    chat={chat} inbox={inbox}
                                     userId={user.uid}
                                     companyId={recentlySelectedCompany}
                                     onClick={() => handleChatClick(chat)}
@@ -179,6 +210,7 @@ const Chat = () => {
                             ))}
                         </ul>
                     ) : (
+                        unanswered && !searchTerm ? <p className="p-6">No unanswered messages.</p> :
                         <EmptyMessagesState hasSearch={Boolean(searchTerm.trim()) || audienceFilter !== 'all'} />
                     )}
                 </section>
@@ -216,12 +248,12 @@ const EmptyMessagesState = ({ hasSearch }) => (
     </div>
 );
 
-const ChatListItem = ({ chat, userId, companyId, onClick }) => {
+const ChatListItem = ({ chat, inbox, userId, companyId, onClick }) => {
     const title = getChatDisplayTitle(chat, userId, { companyId, audience: 'company' });
     const preview = getChatPreview(chat);
     const unread = isChatUnreadFor(chat, userId, companyId);
     const avatarText = getChatAvatarText(chat, userId, { companyId, audience: 'company' });
-    const audienceLabel = getChatAudienceLabel(chat);
+    const audienceLabel = inbox && needsCompanyReply(chat, companyId) ? 'Unanswered' : getChatAudienceLabel(chat);
 
     return (
         <li>
@@ -243,6 +275,7 @@ const ChatListItem = ({ chat, userId, companyId, onClick }) => {
                                     {audienceLabel}
                                 </span>
                             </span>
+                            {inbox && <span className="block truncate text-xs text-slate-600">{(chat.participants || []).map(p => p.userName).filter(Boolean).join(' · ')}</span>}
                             <span className={`mt-1 block truncate text-sm ${unread ? 'font-semibold text-slate-700' : 'text-slate-500'}`}>{preview}</span>
                         </span>
                         <span className="shrink-0 whitespace-nowrap text-xs font-medium text-slate-400">{timeSince(chat.mostRecentChat)}</span>

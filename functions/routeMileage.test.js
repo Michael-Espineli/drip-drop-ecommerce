@@ -76,6 +76,41 @@ test('an employee can start and finish without mileage when the company makes it
   assert.deepEqual([f.read().status, f.read().endTime, f.read().endMileage], ['Finished', endedAt, undefined]);
 });
 
+test('route activity records each working and break interval exactly once and closes the final log with mileage', async () => {
+  const f = fixture('Employee', true, { startTime: null, status: 'Did Not Start' });
+  let clock = startedAt;
+  const command = createRouteMileage(f.db, () => clock);
+  const action = (action, fields = {}, uid = 'tech') => command({
+    auth: { uid }, data: { action, companyId: 'pool', routeId: 'route', recordRouteActivity: true, ...fields },
+  });
+  await action('start', { startMileage: 5000 });
+  const workingLog = f.read().activeRouteLogId;
+  await action('start', { startMileage: 5000 });
+  assert.equal(f.read().activeRouteLogId, workingLog);
+  clock = new Date('2026-11-23T17:00:00Z');
+  await assert.rejects(action('pause', {}, 'owner'), { code: 'permission-denied' });
+  await action('pause');
+  const breakLog = f.read().activeRouteLogId;
+  await action('pause');
+  assert.equal(f.read().activeRouteLogId, breakLog);
+  clock = new Date('2026-11-23T17:15:00Z');
+  await action('resume');
+  clock = endedAt;
+  await assert.rejects(action('finish'), { code: 'failed-precondition' });
+  assert.equal(f.read(company + '/activeRouteLogs/' + f.read().activeRouteLogId).current, true);
+  await action('finish', { endMileage: 5025 });
+  await action('finish');
+  const logs = [...f.db.records].filter(([path]) => path.startsWith(company + '/activeRouteLogs/'))
+    .map(([, log]) => [log.type, log.startTime.toISOString(), log.endTime.toISOString(), log.current]);
+  assert.deepEqual(logs, [
+    ['Working', '2026-11-23T16:00:00.000Z', '2026-11-23T17:00:00.000Z', false],
+    ['On Break', '2026-11-23T17:00:00.000Z', '2026-11-23T17:15:00.000Z', false],
+    ['Working', '2026-11-23T17:15:00.000Z', '2026-11-23T19:00:00.000Z', false],
+  ]);
+  assert.equal(f.read().activeRouteLogId, null);
+  assert.equal(f.read(vehiclePath).miles, 5025);
+});
+
 test('only the assigned technician or a route editor can save mileage and invalid readings are rejected', async () => {
   const f = fixture('Contractor', false, { startMileage: 5000 });
   await assert.rejects(f.call('mileage', { startMileage: 5001 }, 'other'), (error) => error.code === 'permission-denied');

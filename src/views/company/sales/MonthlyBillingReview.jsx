@@ -153,7 +153,7 @@ export default function MonthlyBillingReview({ chemicalOnly = false }) {
           description={chemicalOnly
             ? 'Review chemical pricing, recurring invoice warnings, and bills that need customer payment.'
             : 'Review recurring service agreements, billing subscriptions, and chemical invoice follow-up.'}
-          backLink={{ to: salePath, label: 'Back to Sales Dashboard' }}
+          backLink={{ to: salePath, label: 'Back to Finance Dashboard' }}
           actions={<Link className={buttonClass} to={reviewLink(chemicalOnly ? billingReviewPath : chemicalBillingPath, month)}>
             {chemicalOnly ? 'Monthly Billing Review' : 'Chemical Billing'}
           </Link>}

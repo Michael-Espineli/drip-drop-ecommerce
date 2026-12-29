@@ -1,3 +1,4 @@
+const { billingEmailAmount, renderBillingEmail } = require("./customerBillingEmail");
 const {onCall}=require('firebase-functions/v2/https');
 const {onDocumentWritten}=require('firebase-functions/v2/firestore');
 const {onSchedule}=require('firebase-functions/v2/scheduler');
@@ -8,7 +9,6 @@ const {documentId,fail}=require('./companyActor');
 const {millis,invoiceDue,hash,key}=require('./billingMath');
 const {getCompanyCustomerEmailBlock,resolveCompanyEmailHeaders,resolveEmailDeliveryRecipient}=require('./emailDelivery');
 const day=86400000;
-const escape=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function eligible(invoice,policy,now){
  if(require('./chemicalInvoiceReview').blocksCustomerPayment(invoice))return false;
  if(!policy?.enabled||!invoice||!['open','overdue','partiallypaid'].includes(key(invoice.status))||invoice.stripeInvoiceId||invoice.stripeSubscriptionId||!invoice.sentAt||!invoice.email||!millis(invoice.dueDate)||invoice.paymentProcessing||invoice.billingMutation||invoice.paymentReviewRequired||['pending','sending','reviewRequired'].includes(invoice.collectionReminderState?.status))return false;
@@ -68,7 +68,16 @@ function createCollectionReminders(db,{now=()=>new Date(),send,resolveDelivery}=
    const companyName=job.company.name || 'Your pool company',number=job.invoice.invoiceNumber || invoiceId,amount=new Intl.NumberFormat('en-US',{style:'currency',currency:job.invoice.currency || 'usd'}).format(invoiceDue(job.invoice)/100);
    const {from,replyTo}=resolveCompanyEmailHeaders({companyId:job.value.companyId,company:job.company,settings:job.settings});
    const lines=[`${companyName} payment reminder`,`Invoice ${number} has an outstanding balance of ${amount}.`,'If you have already paid, thank you. Your balance may have changed; view the invoice for current payment status.',`View invoice: ${url}`];
-   const message={to:delivery.actualTo,from:{email:from,name:companyName},replyTo,subject:`Payment reminder — invoice ${number}`,text:lines.join('\n'),html:`<h1>${escape(lines[0])}</h1><p>${escape(lines[1])}</p><p>${escape(lines[2])}</p><a href="${escape(url.toString())}">View invoice</a>`};
+   const message = {
+    to: delivery.actualTo, from: { email: from, name: companyName }, replyTo,
+    subject: `Payment reminder — invoice ${number}`, text: lines.join('\n'),
+    html: renderBillingEmail({
+      companyName, title: 'Payment reminder', intro: lines[1],
+      content: billingEmailAmount('Outstanding balance', amount),
+      actionUrl: url.toString(), actionLabel: 'View invoice',
+      afterAction: `<p style="margin:12px 0 0;color:#4f6575;font-size:14px;">${lines[2]}</p>`,
+    }),
+   };
    const provider=send || (async message=>{if(!process.env.SEND_GRID_API_KEY?.startsWith('SG.'))throw Error('SendGrid is not configured.');const mail=require('@sendgrid/mail');mail.setApiKey(process.env.SEND_GRID_API_KEY);return mail.send(message);});
    const response=await provider(message);
    await db.runTransaction(async tx=>{const [current,invoice]=await Promise.all([tx.get(jobRef),tx.get(invoiceRef)]);if(current.data()?.status!=='sending')return;tx.set(jobRef,{status:'sent',sentAt:now(),to:delivery.actualTo,intendedTo:delivery.intendedTo,testMode:delivery.testMode,messageId:response?.[0]?.headers?.['x-message-id'] || ''},{merge:true});if(invoice.data()?.collectionReminderState?.jobId===jobId)tx.set(invoiceRef,{collectionReminderCount:job.value.sequence,lastCollectionReminderAt:now(),collectionReminderState:{jobId,status:'sent'}},{merge:true});});

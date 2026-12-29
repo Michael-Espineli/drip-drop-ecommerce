@@ -199,6 +199,17 @@ test('keeps signed Alpha credit amounts and flags credits on regular invoices', 
   assert.equal(alphaNeedsCreditReview(alphaReceipt(readMail(invoice()))), false);
 });
 
+test('detects unclear Alpha invoice numbers and unparsed item rows even when totals match', () => {
+  const mail = readMail(invoice());
+  const mismatched = alphaReceipt({ ...mail, subject: 'Alpha Water Systems, Inc.: Invoice #INV101' });
+  assert.equal(mismatched.invoiceNumberMismatch, true);
+  const incomplete = alphaReceipt({
+    ...mail, html: mail.html.replace('</td><td>Yes</td></tr>', '</td><td>Yes</td></tr><tr><td>2</td><td>UNKNOWN</td></tr>'),
+  });
+  assert.equal(incomplete.uncertainLineItems, true);
+  assert.deepEqual(incomplete.lines, alphaReceipt(mail).lines);
+});
+
 test('reads the positive-quantity Alpha credit template and recovers it from saved email text', () => {
   const subject = 'Alpha Water Systems, Inc.: Credit Memo #CM5768';
   const html = '<macro id="nlheader"><table><tr><td>Credit Memo</td></tr><tr><td>#CM5768</td></tr><tr><td>12/16/2026</td></tr></table></macro>'
@@ -652,6 +663,126 @@ test('matches multiple emailed estimate numbers to individual job plans and keep
   } finally {
     await db.recursiveDelete(company);
     await db.recursiveDelete(connection);
+    if (address) await db.doc('emailWorkflowRoutes/' + address.split('@')[0]).delete();
+    await app.delete();
+  }
+});
+
+test('opts in to automatic Alpha receipts, leaves exceptions for review, and alerts once per saved invoice', {
+  skip: !process.env.FIRESTORE_EMULATOR_HOST,
+}, async () => {
+  const app = admin.initializeApp({ projectId: 'demo-email-workflows' }, 'alpha-automation');
+  const db = app.firestore();
+  const company = db.doc('companies/alpha-automation');
+  const connection = db.doc('emailWorkflowConnections/' + company.id);
+  const receipts = company.collection('receipts');
+  const messages = connection.collection('messages');
+  const alerts = company.collection('alerts');
+  const reviewer = { uid: 'alpha-reviewer' };
+  const access = db.doc(`users/${reviewer.uid}/userAccess/${company.id}`);
+  const platform = { uid: 'platform-admin', token: { admin: true } };
+  const call = (data, auth = { uid: 'alpha-owner' }) => ({ auth, data: { companyId: company.id, ...data } });
+  const options = { inboundDomain: () => 'inbound.example.test', publicKey: () => encodedKey };
+  const workflows = createEmailWorkflows(db, options);
+  const settings = (action, mode, auth) => workflows.receipt(call({ action, ...(mode && { mode }) }, auth));
+  const setMode = (mode, auth) => settings('setReconciliationSettings', mode, auth);
+  const getMode = (auth) => settings('getReconciliationSettings', '', auth);
+  const toggle = (enabled) => workflows.admin(call({ action: 'set', type: 'alphaReceipts', enabled }, platform));
+  const makeInvoice = (number, name = 'Gabe Martin') => {
+    const sample = invoice(number);
+    return { ...sample, html: sample.html.replace('GBAE', name) };
+  };
+  let address;
+  try {
+    const batch = db.batch();
+    batch.set(company, { ownerId: 'alpha-owner' });
+    batch.set(access, { roleId: 'receipt-reviewer', roleName: 'Receipt reviewer' });
+    batch.set(company.collection('roles').doc('receipt-reviewer'), { name: 'Receipt reviewer', permissionIdList: ['100', '102', '104'] });
+    batch.set(company.collection('companyUsers').doc('gabe'), { userId: 'gabe', userName: 'Gabe Martin' });
+    batch.set(company.collection('settings').doc('vendors').collection('vendor').doc('alpha'), { name: 'Alpha Water Systems, Inc.' });
+    const vendorItems = company.collection('settings').doc('dataBase').collection('dataBase');
+    batch.set(vendorItems.doc('bleach'), { vendorId: 'alpha', sku: 'BLEACH', name: 'Bleach', billable: true, productId: 'bleach-product' });
+    batch.set(company.collection('settings').doc('genericItems').collection('genericItems').doc('bleach-product'), { name: 'Catalog Bleach', sellPrice: 600 });
+    await batch.commit();
+    await assert.rejects(() => getMode(), { code: 'permission-denied' });
+    address = (await toggle(true)).connections.find(entry => entry.type === 'alphaReceipts').address;
+    assert.deepEqual(await getMode(), { mode: 'reviewAll' });
+    await assert.rejects(() => setMode('autoSave', reviewer), { code: 'permission-denied' });
+    await assert.rejects(() => setMode('unknown'), { code: 'invalid-argument' });
+
+    const forward = async (fields, id = fields.subject) => assert.equal(await deliver(workflows, address, fields, id), 204);
+    const queue = () => workflows.receipt(call({ action: 'list' }));
+    await forward(makeInvoice('INV100'));
+    assert.equal((await receipts.get()).size, 0);
+    assert.deepEqual(await setMode('autoSave'), { mode: 'autoSave' });
+    assert.deepEqual(await getMode(), { mode: 'autoSave' });
+    assert.equal((await connection.get()).data().alphaReceipts.localPart, address.split('@')[0]);
+    assert.equal((await queue()).drafts[0].number, 'INV100');
+
+    const exact = makeInvoice('INV101');
+    await Promise.all([forward(exact, 'exact-1'), forward(exact, 'exact-2')]);
+    const [exactReceipt] = (await receipts.get()).docs;
+    const saved = exactReceipt.data();
+    assert.equal(saved.invoiceNum, 'INV101');
+    assert.equal(saved.techId, 'gabe');
+    assert.equal(saved.emailTechnicianAliasKey, '');
+    assert.equal(saved.costAfterTax, 8611);
+    const purchase = (await company.collection('purchasedItems').doc(saved.purchasedItemIds[0]).get()).data();
+    assert.deepEqual([purchase.techName, purchase.itemId, purchase.productId, purchase.price, purchase.billingRate],
+      ['Gabe Martin', 'bleach', 'bleach-product', 496, 600]);
+    const delivery = (await messages.doc(saved.emailReceiptSourceId).get()).data();
+    assert.deepEqual([delivery.status, delivery.reviewQueue, delivery.savedAutomatically], ['saved', false, true]);
+    assert.equal((await messages.where('status', '==', 'duplicate').get()).size, 1);
+    const alert = (await alerts.doc('email_alpha_receipt_' + saved.emailReceiptSourceId).get()).data();
+    assert.equal(alert.route, '/company/receipts/detail/' + exactReceipt.id);
+    assert.equal(alert.type, 'alpha_receipt_saved');
+    assert.equal(alert.targetScope, 'team');
+    assert.equal((await alerts.get()).size, 2);
+
+    const fuzzy = makeInvoice('INV102', 'GBAE');
+    await forward(fuzzy);
+    await forward(makeInvoice('INV103', 'Gabe'));
+    const math = makeInvoice('INV104');
+    await forward({ ...math, html: math.html.replace('$86.11', '$86.12') });
+    const unmatched = makeInvoice('INV105');
+    await forward({ ...unmatched, html: unmatched.html.replace('BLEACH', 'NEW-ITEM') });
+    const mixed = makeInvoice('INV106');
+    await forward({ ...mixed, html: mixed.html.replace('<td>16</td>', '<td>-16</td>') });
+    await forward(creditMemo());
+    await vendorItems.doc('duplicate-bleach').set({ vendorId: 'alpha', sku: 'BLEACH', name: 'Duplicate bleach' });
+    await forward(makeInvoice('INV107'));
+    const reasons = new Map((await queue()).drafts.map(draft => [draft.number, draft.reasons.join(' ')]));
+    assert.equal(reasons.size, 8);
+    assert.match(reasons.get('INV102'), /technician/);
+    assert.match(reasons.get('INV103'), /technician/);
+    assert.match(reasons.get('INV104'), /totals/);
+    assert.match(reasons.get('INV105'), /unmatched vendor items/);
+    assert.match(reasons.get('INV106'), /Return or vendor credit/);
+    assert.match(reasons.get('CM101'), /Return or vendor credit/);
+    assert.match(reasons.get('INV107'), /unmatched vendor items/);
+    assert.equal((await receipts.get()).size, 1);
+    assert.equal((await alerts.where('type', '==', 'alpha_receipt_received').get()).size, 8);
+
+    await vendorItems.doc('duplicate-bleach').delete();
+    await workflows.receipt(call({ action: 'setAlias', spelling: 'GBAE', userId: 'gabe' }));
+    await connection.set({ deliveryMethod: 'gmail', gmail: { id: 'test-gmail', startedAt: 0 } }, { merge: true });
+    await workflows.ingest({ companyId: company.id, type: 'alphaReceipts', method: 'gmail',
+      gmailConnectionId: 'test-gmail', mail: readMail(makeInvoice('INV108', 'GBAE')) });
+    const [aliasReceipt] = (await receipts.where('invoiceNum', '==', 'INV108').get()).docs;
+    assert.equal(aliasReceipt.data().techId, 'gabe');
+    assert.ok(aliasReceipt.data().emailTechnicianAliasKey);
+    assert.equal((await alerts.where('type', '==', 'alpha_receipt_saved').get()).size, 2);
+    assert.equal((await queue()).drafts.length, 8);
+
+    await setMode('reviewAll');
+    await workflows.ingest({ companyId: company.id, type: 'alphaReceipts', method: 'gmail',
+      gmailConnectionId: 'test-gmail', mail: readMail(makeInvoice('INV109')) });
+    assert.equal((await receipts.get()).size, 2);
+    assert.ok((await queue()).drafts.some(draft => draft.number === 'INV109'));
+    await toggle(false);
+    await assert.rejects(() => setMode('autoSave'), { code: 'permission-denied' });
+  } finally {
+    await Promise.all([db.recursiveDelete(company), db.recursiveDelete(connection), access.delete()]);
     if (address) await db.doc('emailWorkflowRoutes/' + address.split('@')[0]).delete();
     await app.delete();
   }

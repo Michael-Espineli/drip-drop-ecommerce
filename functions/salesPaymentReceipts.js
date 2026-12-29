@@ -1,3 +1,4 @@
+const { billingEmailAmount, billingEmailDetails, renderBillingEmail } = require("./customerBillingEmail");
 const admin=require('firebase-admin');
 const {onCall}=require('firebase-functions/v2/https');
 const {onDocumentWritten}=require('firebase-functions/v2/firestore');
@@ -8,7 +9,6 @@ const {hash,millis}=require('./billingMath');
 const {randomUUID}=require('node:crypto');
 const {getCompanyCustomerEmailBlock,resolveCompanyEmailHeaders,resolveEmailDeliveryRecipient}=require('./emailDelivery');
 const posted=row=>row && (row.grossPosted===true || ['posted','partiallyRefunded','refunded','disputed','reversed'].includes(row.status));
-const escape=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function createSalesPaymentReceipts(db,{now=()=>new Date(),send,resolveDelivery}={}) {
   async function queue({paymentId,automatic=false,uid,companyId,requestId}) {
@@ -64,9 +64,27 @@ function createSalesPaymentReceipts(db,{now=()=>new Date(),send,resolveDelivery}
       const url=new URL(`/customer/invoices/${encodeURIComponent(job.payment.invoiceId)}`,base);
       if(job.invoice.emailDelivery?.reviewAccessToken)url.searchParams.set('accessToken',job.invoice.emailDelivery.reviewAccessToken);
       else url.pathname=`/client/billing/invoices/${encodeURIComponent(job.payment.invoiceId)}`;
-      const lines=[`${companyName} payment receipt`,`Invoice ${number}`,`Original payment: ${money(gross)}`,`Refunded: ${money(returned)}`,`Reversed / disputed: ${money(reversed)}`,`Net payment: ${money(net)}`,`Payment status: ${job.payment.status}`,`Method: ${job.payment.method || 'other'}`,`Invoice: ${url}`];
+      const rows = [
+        ['Invoice', number],
+        ['Original payment', money(gross)],
+        ['Refunded', money(returned)],
+        ['Reversed / disputed', money(reversed)],
+        ['Net payment', money(net)],
+        ['Payment status', job.payment.status],
+        ['Method', job.payment.method || 'other'],
+      ];
+      const lines = [`${companyName} payment receipt`, ...rows.map(([label, value]) => `${label}: ${value}`), `Invoice: ${url}`];
       const {from,replyTo}=resolveCompanyEmailHeaders({companyId:job.payment.companyId,company:job.company,settings:job.settings});
-      const message={to:delivery.actualTo,from:{email:from,name:companyName},replyTo,subject:`${companyName} payment receipt — ${number}`,text:lines.join('\n'),html:`<h1>${escape(companyName)} payment receipt</h1>${lines.slice(1,-1).map(line=>`<p>${escape(line)}</p>`).join('')}<p><a href="${escape(url.toString())}">View invoice and payment history</a></p>`};
+      const message = {
+        to: delivery.actualTo, from: { email: from, name: companyName }, replyTo,
+        subject: `${companyName} payment receipt — ${number}`,
+        text: lines.join('\n'),
+        html: renderBillingEmail({
+          companyName, title: 'Payment receipt', intro: `Payment activity for invoice ${number}.`,
+          content: billingEmailAmount('Net payment', money(net)) + billingEmailDetails(rows.filter(([label]) => label !== 'Net payment')),
+          actionUrl: url.toString(), actionLabel: 'View invoice and payment history',
+        }),
+      };
       const provider=send || (async message=>{if(!process.env.SEND_GRID_API_KEY?.startsWith('SG.'))throw Error('SendGrid is not configured.');const mail=require('@sendgrid/mail');mail.setApiKey(process.env.SEND_GRID_API_KEY);return mail.send(message);});
       const response=await provider(message);
       await db.runTransaction(async tx=>{const saved=await tx.get(ref);if(saved.data()?.status!=='sending')return;tx.set(ref,{status:'sent',sentAt:now(),to:delivery.actualTo,intendedTo:delivery.intendedTo,testMode:delivery.testMode,messageId:response?.[0]?.headers?.['x-message-id'] || ''},{merge:true});tx.set(paymentRef,{receiptEmailStatus:'sent',receiptEmailSentAt:now()},{merge:true});});

@@ -47,7 +47,7 @@ const WORK_TREE_SECTIONS = [
         key: "sales",
         title: "Sales",
         helper: "Leads, estimates, agreements, and the sales board.",
-        titles: ["Sales Dashboard", "Estimates", "Service Agreements", "Leads", "Public Page"],
+        titles: ["Finance Dashboard", "Estimates", "Service Agreements", "Leads", "Public Page"],
     },
     {
         key: "finance",
@@ -58,9 +58,9 @@ const WORK_TREE_SECTIONS = [
     {
         key: "management",
         title: "Management",
-        helper: "People, work logs, todo items, and migration tools.",
+        helper: "People, work logs, to do items, and migration tools.",
         categories: ["Users", "Migration"],
-        titles: ["Todo List", "Messages"],
+        titles: ["To Do List", "Messages"],
     },
     {
         key: "settings",
@@ -706,7 +706,7 @@ export default function CompanyCommandSearch() {
             </form>
 
             {isOpen && (
-                <div className="absolute left-0 top-full mt-2 w-[min(760px,calc(100vw-2rem))] overflow-hidden rounded-md border border-slate-200 bg-white shadow-xl">
+                <div className="app-header-search-results absolute left-0 top-full mt-2 w-[min(760px,calc(100vw-2rem))] overflow-hidden rounded-md border border-slate-200 bg-white shadow-xl">
                     {!terms.length && workTreeSections.length > 0 ? (
                         <div className="max-h-[560px] overflow-y-auto">
                             <div className="border-b border-slate-200 px-4 py-3">

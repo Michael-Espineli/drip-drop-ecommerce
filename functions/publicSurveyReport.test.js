@@ -9,6 +9,7 @@ test('public agreement survey keeps customer observations and excludes access co
       payrollRate: 5000,
       customerNotes: 'Customer instructions',
       fieldSurvey: {
+        propertyDraftRevision: '01234567-89ab-cdef-0123-456789abcdef',
         routeStop: '#5',
         followUp: { customerConversation: 'Office notes' },
         findings: [{ title: 'Replace pump', estimatedAmountCents: 45000 }],
@@ -25,6 +26,7 @@ test('public agreement survey keeps customer observations and excludes access co
   assert.equal(report.serviceStop.payrollRate, undefined);
   assert.equal(report.serviceStop.fieldSurvey.routeStop, undefined);
   assert.equal(report.serviceStop.fieldSurvey.followUp, undefined);
+  assert.equal(report.serviceStop.fieldSurvey.propertyDraftRevision, undefined);
   assert.equal(report.serviceStop.fieldSurvey.waters.pool.readings.pH.reading, '7.5');
   assert.equal(report.serviceStop.fieldSurvey.findings[0].title, 'Replace pump');
 });

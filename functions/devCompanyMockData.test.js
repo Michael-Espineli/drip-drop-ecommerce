@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { MemoryFirestore } = require('./testSupport/memoryFirestore');
-const { createDevCompanyMockData } = require('./devCompanyMockData');
+const { createDevCompanyMockData, mockCompanyKey } = require('./devCompanyMockData');
 
 const owner = 'owner';
 const companyId = 'demo-company';
@@ -65,11 +65,21 @@ test('the requested history uses linked, non-deliverable records and is safe to 
   assert.ok(technicians.every(({ roleId, roleName }) => roleId === 'tech-role' && roleName === 'Tech'));
   assert.equal(routes.length, 15);
   assert.equal(new Set(routes.flatMap(route => route.rssIds)).size, 75);
+  const dailyTotals = [];
   for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']) {
     const daily = routes.filter(route => route.day === day);
     assert.equal(new Set(daily.map(route => route.techId)).size, 3);
-    assert.equal(daily.reduce((count, route) => count + route.rssIds.length, 0), 15);
+    dailyTotals.push(daily.reduce((count, route) => count + route.rssIds.length, 0));
     assert.ok(new Set(daily.map(route => route.rssIds.length)).size > 1);
+  }
+  assert.equal(new Set(dailyTotals).size, 5);
+  assert.equal(dailyTotals.reduce((total, count) => total + count, 0) / 5, 15);
+  const routeSizes = routes.map(route => route.rssIds.length);
+  assert.equal(Math.min(...routeSizes), 2);
+  assert.equal(Math.max(...routeSizes), 7);
+  for (const technician of technicians) {
+    const week = routes.filter(route => route.techId === technician.id);
+    assert.equal(week.reduce((sum, route) => sum + route.rssIds.length, 0) / week.length, 5);
   }
   for (const stop of recurringStops) {
     assert.equal(stop.frequency, 'Weekly');
@@ -77,16 +87,16 @@ test('the requested history uses linked, non-deliverable records and is safe to 
     assert.deepEqual(stop.daysOfWeek, [stop.day]);
   }
   assert.deepEqual(mockRows(db, 'homeownerServiceRequests/').map(row => row.homeownerName), ['Arwen Undómiel', 'Ahsoka Tano', 'Miles Morales']);
-  const [job] = mockRows(db, `companies/${companyId}/workOrders/`);
+  const job = mockRows(db, `companies/${companyId}/workOrders/`).find(row => row.internalId === 'DEMO-JOB-OPEN');
   assert.equal(job.operationStatus, 'Unscheduled');
   assert.equal(job.billingStatus, 'Accepted');
   assert.equal(mockRows(db, `companies/${companyId}/todoItems/`)[0].status, 'open');
   const [repair] = mockRows(db, `companies/${companyId}/repairRequests/`);
-  const [shopping] = mockRows(db, `companies/${companyId}/shoppingList/`);
+  const shopping = mockRows(db, `companies/${companyId}/shoppingList/`).find(row => row.partApprovalRequestId);
   const [approval] = mockRows(db, 'customerPartApprovals/');
   assert.equal(repair.jobIds[0], shopping.jobId);
   assert.equal(approval.shoppingListItemId, shopping.id);
-  const [receipt] = mockRows(db, `companies/${companyId}/receipts/`);
+  const receipt = mockRows(db, `companies/${companyId}/receipts/`).find(row => row.invoiceNum === 'DEMO-RECEIPT-1');
   assert.equal(db.records.get(`companies/${companyId}/purchasedItems/${receipt.purchasedItemIds[0]}`).receiptId, receipt.id);
   const [statement] = mockRows(db, `companies/${companyId}/technicianPayStatements/`);
   const [payLine] = mockRows(db, `companies/${companyId}/technicianPayLineItems/`);
@@ -95,11 +105,12 @@ test('the requested history uses linked, non-deliverable records and is safe to 
   db.set(`companies/${companyId}/customers/${customers[0].id}`, { billingNotes: 'Edited sample' }, { merge: true });
   const dosagePath = `companies/${companyId}/stopData/`;
   const stopPath = `companies/${companyId}/serviceStops/`;
-  assert.equal(mockRows(db, dosagePath).length, 15);
+  assert.equal(mockRows(db, dosagePath).length, 18);
   const result = await generator(db)(request(5));
   assert.ok(result.created > 0);
-  assert.equal(mockRows(db, dosagePath).length, 45);
-  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus === 'Finished').length, 45);
+  assert.equal(mockRows(db, dosagePath).length, 47);
+  const recurringVisits = () => mockRows(db, stopPath).filter(row => row.recurringServiceStopId);
+  assert.equal(recurringVisits().filter(row => row.operationStatus === 'Finished').length, 47);
   assert.equal(mockRows(db, `companies/${companyId}/customers/`)[0].billingNotes, 'Edited sample');
   assert.equal(db.records.get(`companies/${companyId}/customers/real`).billingNotes, 'Keep this');
   const invoices = mockRows(db, 'salesInvoices/');
@@ -107,7 +118,8 @@ test('the requested history uses linked, non-deliverable records and is safe to 
     assert.equal(invoice.amountPaidCents + invoice.amountDueCents + (invoice.refundCreditCents || 0), invoice.totalAmountCents);
     assert.equal(invoice.receiptsEnabled, false);
     assert.equal(invoice.sentAt, undefined);
-    assert.ok(db.records.has(`salesAgreements/${invoice.agreementId}`));
+    if (invoice.jobId) assert.equal(db.records.get(`companies/${companyId}/workOrders/${invoice.jobId}`).salesInvoiceId, invoice.id);
+    else assert.ok(db.records.has(`salesAgreements/${invoice.agreementId}`));
   }
   for (const payment of mockRows(db, 'salesPayments/')) {
     assert.equal(payment.netAmountCents, db.records.get(`salesInvoices/${payment.invoiceId}`).amountPaidCents);
@@ -115,8 +127,8 @@ test('the requested history uses linked, non-deliverable records and is safe to 
   }
   const nextDay = new Date('2026-12-10T03:00:00Z');
   await generator(db, nextDay)(request(5));
-  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus === 'Finished').length, 60);
-  assert.equal(mockRows(db, stopPath).filter(row => row.operationStatus !== 'Finished').length, 75);
+  assert.equal(recurringVisits().filter(row => row.operationStatus === 'Finished').length, 59);
+  assert.equal(recurringVisits().filter(row => row.operationStatus !== 'Finished').length, 75);
   assert.ok(mockRows(db, dosagePath).every(row => db.records.get(stopPath + row.serviceStopId).operationStatus === 'Finished'));
 });
 
@@ -158,14 +170,100 @@ test('reseeding repairs demo technicians and chemistry templates while preservin
   assert.equal((await generate(request(2, owner, 'setup'))).updated, 0);
 });
 
+test('setup seeds the catalogs and maintenance board, and 30 days of history covers all job and purchasing stages', async () => {
+  const db = fixture();
+  const companyPath = `companies/${companyId}/`;
+  const generate = generator(db);
+  await generate(request(30, owner, 'setup'));
+  const products = mockRows(db, `${companyPath}settings/genericItems/genericItems/`);
+  assert.ok(products.length >= 5 && products.every(product => product.active && product.defaultCostCents > 0));
+  const services = mockRows(db, `${companyPath}salesCatalogItems/`);
+  assert.deepEqual(new Set(services.map(item => item.billingBehavior)), new Set(['recurring', 'oneTime']));
+  assert.ok(services.every(item => item.active && item.unitAmountCents > 0));
+  const equipment = mockRows(db, `${companyPath}equipment/`);
+  const filters = equipment.filter(row => row.type === 'Filter');
+  const saltCells = equipment.filter(row => row.type === 'Salt Cell');
+  assert.ok(saltCells.length && saltCells.every(row => row.needsService && row.nextServiceDate));
+  assert.ok(equipment.some(row => row.status === 'Needs Repair'));
+  assert.ok(equipment.some(row => row.status === 'Nonoperational'));
+  assert.ok(equipment.some(row => !row.isActive && row.status === 'Replaced'));
+  assert.ok(filters.some(row => row.isActive && row.status === 'Needs Maintenance'));
+  assert.ok(filters.some(row => row.status === 'Operational' && row.needsService && row.nextServiceDate <= today));
+  assert.ok(filters.some(row => row.status === 'Operational' && row.nextServiceDate > today && row.nextServiceDate - today <= 14 * 86400000));
+  assert.ok(filters.some(row => row.nextServiceDate - today > 14 * 86400000));
+  const customers = mockRows(db, `${companyPath}customers/`);
+  const notes = customers.flatMap(customer => mockRows(db, `${companyPath}customers/${customer.id}/notes/`));
+  assert.ok(notes.length >= 10 && notes.every(row => row.note && row.authorName));
+  assert.deepEqual(new Set(notes.map(note => note.audience)), new Set(['office', 'field']));
+
+  const { historyWeekdays } = await generate(request(30, owner, 'history'));
+  const jobs = mockRows(db, `${companyPath}workOrders/`);
+  assert.deepEqual(new Set(jobs.map(row => row.operationStatus)), new Set([
+    'Draft', 'Estimate Pending', 'Unscheduled', 'Scheduled', 'In Progress', 'Waiting for Parts', 'Finished', 'Canceled',
+  ]));
+  assert.deepEqual(new Set(jobs.map(row => row.billingStatus)), new Set([
+    'Draft', 'Estimate', 'Accepted', 'In Progress', 'Invoiced', 'Paid', 'Comped', 'Customer Resolved', 'Canceled', 'Expired', 'Rejected',
+  ]));
+  const historicalWindowStart = new Date('2026-11-08T08:00:00Z');
+  assert.ok(jobs.every(row => row.dateCreated >= historicalWindowStart && row.dateCreated < today));
+  for (const job of jobs) {
+    for (const id of job.serviceStopIds) assert.equal(db.records.get(`${companyPath}serviceStops/${id}`).jobId, job.id);
+  }
+  const receipts = mockRows(db, `${companyPath}receipts/`);
+  assert.equal(receipts.length, historyWeekdays + 1);
+  for (const receipt of receipts) {
+    let cost = 0;
+    assert.equal(receipt.purchasedItemIds.length, receipt.numberOfItems);
+    for (const id of receipt.purchasedItemIds) {
+      const item = db.records.get(`${companyPath}purchasedItems/${id}`);
+      assert.equal(item.receiptId, receipt.id);
+      assert.ok(products.some(product => product.id === item.productId));
+      cost += item.price * Number(item.quantityString);
+    }
+    assert.equal(receipt.cost, cost);
+    assert.equal(receipt.costAfterTax, cost + receipt.tax);
+  }
+  const shopping = mockRows(db, `${companyPath}shoppingList/`);
+  assert.deepEqual(new Set(shopping.map(item => item.status)), new Set(['Need to Purchase', 'Purchased', 'Installed']));
+  for (const item of shopping.filter(item => item.purchasedItemId)) {
+    const purchase = db.records.get(`${companyPath}purchasedItems/${item.purchasedItemId}`);
+    assert.equal(purchase.shoppingListItemId, item.id);
+    assert.equal(purchase.jobId, item.jobId);
+  }
+  assert.equal((await generate(request(30, owner, 'history'))).created, 0);
+});
+
+test('adding data to an older demo keeps routes intact and fills in untouched demo filter maintenance', async () => {
+  const db = fixture();
+  const prefix = `dev_mock_${mockCompanyKey(companyId)}`;
+  const companyPath = `companies/${companyId}/`;
+  const filterId = `${prefix}_filter_0`;
+  const customizedId = `${prefix}_filter_1`;
+  const existing = { id: filterId, devMockData: true, isActive: true, status: 'Active', type: 'Filter', currentPressure: 15 };
+  db.set(`${companyPath}equipment/${filterId}`, existing);
+  db.set(`${companyPath}equipment/${customizedId}`, { ...existing, id: customizedId, needsService: false });
+  db.set(`${companyPath}recurringServiceStop/${prefix}_recurring_0`, {
+    id: `${prefix}_recurring_0`, devMockData: true, recurringRouteId: `${prefix}_planned_0_0`, day: 'Monday',
+  });
+  const generate = generator(db);
+  await generate(request(30, owner, 'history'));
+  const routes = mockRows(db, `${companyPath}recurringRoutes/`);
+  assert.equal(routes.find(route => route.id === `${prefix}_planned_0_0`).rssIds.length, 6);
+  assert.equal(db.records.get(`${companyPath}equipment/${filterId}`).needsService, true);
+  assert.equal(db.records.get(`${companyPath}equipment/${filterId}`).currentPressure, 15);
+  assert.equal(db.records.get(`${companyPath}equipment/${customizedId}`).needsService, false);
+  assert.equal((await generate(request(30, owner, 'history'))).updated, 0);
+});
+
 test('ninety days of weekday history can span transactions and does not reuse another company’s IDs', async () => {
   const db = fixture();
   const result = await generator(db)(request(90));
   assert.ok(result.created > 2000);
-  assert.equal(mockRows(db, `companies/${companyId}/stopData/`).length, result.historyWeekdays * 15);
+  const visitCount = mockRows(db, `companies/${companyId}/stopData/`).length;
+  assert.ok(visitCount > result.historyWeekdays * 14 && visitCount < result.historyWeekdays * 16);
   db.set('companies/second-company', company);
   await generator(db)({ ...request(90), data: { companyId: 'second-company', days: 90 } });
-  assert.equal(mockRows(db, 'companies/second-company/stopData/').length, result.historyWeekdays * 15);
+  assert.equal(mockRows(db, 'companies/second-company/stopData/').length, visitCount);
   const invoices = mockRows(db, 'salesInvoices/');
   assert.ok(invoices.some(row => row.companyId === companyId));
   assert.ok(invoices.some(row => row.companyId === 'second-company'));

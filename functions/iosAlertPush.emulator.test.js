@@ -26,9 +26,10 @@ function fixture() {
     later: delta => { time += delta; },
     timestamp: delta => Timestamp.fromMillis(time + delta),
     sender: action => { send = action; },
-    async register(userId, token) {
+    async register(userId, token, platform = 'ios') {
       const installationKey = (randomUUID() + randomUUID()).replaceAll('-', '');
-      await push.syncDevice({ auth: { uid: userId }, data: { installationKey, revision: 1, token } });
+      const register = platform === 'android' ? push.syncAndroidDevice : push.syncDevice;
+      await register({ auth: { uid: userId }, data: { installationKey, revision: 1, token } });
       return installationKey;
     },
     async create(path, fields = {}) {
@@ -57,6 +58,34 @@ test('a personal alert targets only its recipient, with a visible APNs payload a
   assert.equal(message.apns.headers['apns-push-type'], 'alert');
   assert.equal(message.apns.payload.aps.sound, 'default');
   assert.doesNotMatch(JSON.stringify(message), /Confidential/);
+});
+
+test('chat alerts route to both mobile platforms without including the message content', { skip }, async () => {
+  const f = fixture();
+  const recipient = f.user('chat-recipient'), sender = f.user('chat-sender'), chatId = f.user('chat');
+  await db.doc('featureFlags/feature_flag_001').set({ enabled: true });
+  await f.create(`chats/${chatId}`, { participantIds: [sender, recipient] });
+  await f.register(recipient, 'example-ios-chat-token-123');
+  await f.register(recipient, 'example-android-chat-token-123', 'android');
+  await f.register(f.user('unrelated'), 'example-unrelated-android-token', 'android');
+  const root = `users/${recipient}/alerts`;
+  const alert = await f.create(`${root}/chat`, {
+    source: 'chat', sourceId: 'message-1', chatId, recipientUserId: recipient,
+    deliveryTargets: ['web', 'ios'], message: 'Confidential chat content.',
+  });
+  await f.push.enqueue(alert);
+  await f.push.enqueue(alert);
+  assert.equal(f.messages.length, 2);
+  const android = f.messages.find(message => message.token === 'example-android-chat-token-123');
+  const ios = f.messages.find(message => message.token === 'example-ios-chat-token-123');
+  assert.equal(android?.data.notificationIntent, 'dripDropAndroidChat');
+  assert.equal(android?.data.recipientUserId, recipient);
+  assert.equal(android?.android.priority, 'high');
+  assert.ok(ios?.apns.payload.aps.alert);
+  assert.doesNotMatch(JSON.stringify(f.messages), /Confidential/);
+  f.messages.length = 0;
+  await f.push.enqueue(await f.create(`${root}/non-chat`, { source: 'other' }));
+  assert.deepEqual(f.messages.map(message => message.token), ['example-ios-chat-token-123']);
 });
 
 test('team alerts use current membership, respect management-only visibility and deduplicate personal copies', { skip }, async () => {

@@ -1,5 +1,6 @@
 <!--
 SendGrid Dynamic Template: Job Estimate Recap
+Template ID: d-566087cd96864db0a07167e8a080cc12
 
 Subject line:
 {{subject}}
@@ -8,6 +9,30 @@ Expected dynamic data comes from the legacy sendJobEstimateEmail callable:
 customer, companyName, technician, address01, city, state, zip, serviceDate,
 serviceTime, customerActionUrl, claimAccountUrl, shouldShowClaimAccountLink,
 photoUrls.
+
+SendGrid Test Data (also available in sendgrid-job-estimate-recap-test-data.json):
+{
+  "subject": "Clearwater Pool Care | Job Estimate Recap",
+  "preHeader": "Your estimate visit recap and site photo are ready.",
+  "customer": "Jamie Rivera",
+  "companyName": "Clearwater Pool Care",
+  "technician": "Alex Morgan",
+  "address01": "123 Sample Lane",
+  "city": "San Diego",
+  "state": "CA",
+  "zip": "92101",
+  "serviceDate": "12/18/2026",
+  "serviceTime": "10:15 AM",
+  "customerActionUrl": "https://example.com/estimate-recap",
+  "claimAccountUrl": "https://example.com/connect-account",
+  "shouldShowClaimAccountLink": true,
+  "photoUrls": [
+    {
+      "imageUrl": "https://upload.wikimedia.org/wikipedia/commons/d/d7/Backyard_Las_Vegas_Pool.jpg",
+      "description": "Pool overview from the estimate visit"
+    }
+  ]
+}
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -17,42 +42,51 @@ photoUrls.
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <title>Job Estimate Recap</title>
 </head>
-<body style="margin:0; padding:0; background-color:#F5F7FB; font-family:Arial, sans-serif; color:#172033;">
+<body style="margin:0; padding:0; background-color:#F1F6FA; font-family:Arial, sans-serif; color:#1E394E;">
   <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">{{preHeader}}</div>
 
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F5F7FB; margin:0; padding:24px 0;">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F1F6FA; margin:0; padding:24px 0;">
     <tr>
       <td align="center" style="padding:0 12px;">
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px; background-color:#FFFFFF; border-radius:12px; overflow:hidden;">
           <tr>
-            <td style="background-color:#1D2E76; padding:30px 34px;">
-              <p style="margin:0 0 8px; color:#E0AE36; font-size:13px; line-height:18px; font-weight:700; text-transform:uppercase;">Job Estimate</p>
-              <h1 style="margin:0; color:#FFFFFF; font-size:28px; line-height:36px; font-weight:700;">Your estimate recap is ready</h1>
-              <p style="margin:12px 0 0; color:#DCE4F6; font-size:15px; line-height:23px;">
-                Hi {{customer}}, here is the visit recap from {{companyName}}.
+            <td style="background-color:#1E394E; padding:30px 34px;background-image:linear-gradient(90deg,#1E394E 42%,transparent 68%),repeating-radial-gradient(ellipse 138px 89px at 88% 54%,transparent 0 16px,#365970 16.25px 17px,transparent 17.5px 18.5px);">
+              <table role="presentation" align="right" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 4px 14px;width:64px;">
+                  <tr><td align="center"><img src="https://dripdrop-poolapp.com/duck192.png" alt="" width="58" height="58" style="display:block;background:#E8F4FC;border:0;border-radius:50%;"></td></tr>
+                  <tr><td align="center" aria-hidden="true" style="color:#81B3DD;font-family:Arial,sans-serif;font-size:17px;line-height:7px;padding-top:6px;">&#8767;&#8767;<br>&#8767;&#8767;</td></tr>
+              </table>
+              <p style="margin:0 0 8px; color:#DCEFF9; font-size:13px; line-height:18px; font-weight:700; text-transform:uppercase;">{{companyName}}</p>
+              <h1 style="margin:0; color:#FFFFFF; font-size:28px; line-height:36px; font-weight:700;">{{#if emailSubject}}{{emailSubject}}{{else}}Your estimate recap is ready{{/if}}</h1>
+              <p style="margin:12px 0 0; color:#DCEFF9; font-size:15px; line-height:23px;">
+                {{#if customer}}Hi {{customer}}, {{/if}}{{#if emailBody}}{{emailBody}}{{else}}here is the visit recap from {{companyName}}.{{/if}}
               </p>
             </td>
           </tr>
 
           <tr>
             <td style="padding:28px 34px 10px;">
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E5E7EB; border-radius:10px;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F5F9FC; border:1px solid #D0DEE7; border-radius:10px;">
                 <tr>
-                  <td style="padding:18px;">
-                    <div style="color:#64748B; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase;">Service Location</div>
-                    <div style="color:#111827; font-size:18px; line-height:26px; font-weight:700; margin-top:4px;">{{address01}}</div>
-                    <div style="color:#475569; font-size:15px; line-height:22px;">{{city}}, {{state}} {{zip}}</div>
-                    <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:14px; border-top:1px solid #E5E7EB;">
+                  <td style="padding:10px 16px;">
+                    <table width="100%" cellpadding="0" cellspacing="0" border="0" style="font-size:14px;line-height:20px;">
                       <tr>
-                        <td width="50%" style="padding:14px 8px 0 0;">
-                          <div style="color:#64748B; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase;">Technician</div>
-                          <div style="color:#111827; font-size:15px; line-height:22px; font-weight:700;">{{technician}}</div>
-                        </td>
-                        <td width="50%" style="padding:14px 0 0 8px;">
-                          <div style="color:#64748B; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase;">Visit</div>
-                          <div style="color:#111827; font-size:15px; line-height:22px; font-weight:700;">{{serviceDate}} {{#if serviceTime}}at {{serviceTime}}{{/if}}</div>
+                        <th scope="row" align="left" width="32%" valign="top" style="padding:6px 8px 6px 0;color:#4F6575;font-weight:normal;">Service location</th>
+                        <td style="padding:6px 0;color:#1E394E;font-weight:700;">
+                          {{#if address01}}{{address01}}<br>{{/if}}{{#if address02}}{{address02}}<br>{{/if}}{{city}} {{state}} {{zip}}
                         </td>
                       </tr>
+                      {{#if technician}}
+                      <tr>
+                        <th scope="row" align="left" valign="top" style="padding:6px 8px 6px 0;border-top:1px solid #D0DEE7;color:#4F6575;font-weight:normal;">Technician</th>
+                        <td style="padding:6px 0;border-top:1px solid #D0DEE7;color:#1E394E;font-weight:700;">{{technician}}</td>
+                      </tr>
+                      {{/if}}
+                      {{#if serviceDate}}
+                      <tr>
+                        <th scope="row" align="left" valign="top" style="padding:6px 8px 6px 0;border-top:1px solid #D0DEE7;color:#4F6575;font-weight:normal;">Visit date</th>
+                        <td style="padding:6px 0;border-top:1px solid #D0DEE7;color:#1E394E;font-weight:700;">{{serviceDate}}{{#if serviceTime}} at {{serviceTime}}{{/if}}</td>
+                      </tr>
+                      {{/if}}
                     </table>
                   </td>
                 </tr>
@@ -64,8 +98,8 @@ photoUrls.
             <td style="padding:18px 34px 8px;">
               <table cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td style="background-color:#E0AE36; border-radius:8px;">
-                    <a href="{{customerActionUrl}}" target="_blank" style="display:inline-block; padding:14px 24px; color:#111827; font-size:15px; line-height:20px; font-weight:700; text-decoration:none;">
+                  <td style="background-color:#28649A; border-radius:8px;">
+                    <a href="{{customerActionUrl}}" target="_blank" style="display:inline-block; padding:14px 24px; color:#FFFFFF; font-size:15px; line-height:20px; font-weight:700; text-decoration:none;">
                       View Estimate Recap
                     </a>
                   </td>
@@ -81,7 +115,7 @@ photoUrls.
                 <tr>
                   <td style="padding:14px 16px; color:#1E3A8A; font-size:14px; line-height:21px;">
                     Connect your homeowner account to keep estimates, service history, and invoices together:
-                    <a href="{{claimAccountUrl}}" target="_blank" style="color:#1D4ED8; font-weight:700; text-decoration:none;">Connect account</a>.
+                    <a href="{{claimAccountUrl}}" target="_blank" style="color:#28649A; font-weight:700; text-decoration:none;">Connect account</a>.
                   </td>
                 </tr>
               </table>
@@ -92,9 +126,9 @@ photoUrls.
           {{#if photoUrls}}
           <tr>
             <td style="padding:8px 34px 24px;">
-              <h2 style="margin:0 0 12px; color:#1D2E76; font-size:20px; line-height:26px;">Visit Photos</h2>
+              <h2 style="margin:0 0 12px; color:#1E394E; font-size:20px; line-height:26px;">Visit Photos</h2>
               {{#each photoUrls}}
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:12px; border:1px solid #E5E7EB; border-radius:10px; overflow:hidden;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:12px; border:1px solid #D0DEE7; border-radius:10px; overflow:hidden;">
                 <tr>
                   <td>
                     <img src="{{this.imageUrl}}" alt="{{this.description}}" width="572" style="display:block; width:100%; max-width:572px; height:auto; border:0;">
@@ -102,7 +136,7 @@ photoUrls.
                 </tr>
                 {{#if this.description}}
                 <tr>
-                  <td style="padding:12px 14px; background-color:#F8FAFC; color:#475569; font-size:14px; line-height:20px;">{{this.description}}</td>
+                  <td style="padding:12px 14px; background-color:#F5F9FC; color:#475569; font-size:14px; line-height:20px;">{{this.description}}</td>
                 </tr>
                 {{/if}}
               </table>
@@ -112,12 +146,13 @@ photoUrls.
           {{/if}}
 
           <tr>
-            <td style="background-color:#172033; padding:24px 34px; color:#D8DEE9; font-size:13px; line-height:20px;">
+            <td style="background-color:#1E394E; padding:24px 34px; color:#D8DEE9; font-size:13px; line-height:20px;">
               <strong style="color:#FFFFFF;">{{companyName}}</strong><br>
+              {{#if emailFooter}}{{emailFooter}}<br>{{/if}}
               <br>
-              <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#E0AE36; text-decoration:none;">Unsubscribe</a>
+              <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#DCEFF9; text-decoration:none;">Unsubscribe</a>
               &nbsp;|&nbsp;
-              <a href="<%asm_preferences_raw_url%>" style="color:#E0AE36; text-decoration:none;">Preferences</a>
+              <a href="<%asm_preferences_raw_url%>" style="color:#DCEFF9; text-decoration:none;">Preferences</a>
             </td>
           </tr>
         </table>

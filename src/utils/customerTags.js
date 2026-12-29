@@ -90,7 +90,7 @@ export const customerMatchesRegionalAccess = (customer, context = {}) => {
   if (context.regionalAccessEnabled === false) return true;
 
   const access = getEffectiveCustomerRegionAccess(context);
-  if (!access.fullAccess && !customerHasAnyTag(customer, access.tags)) return false;
+  if (!access.fullAccess && (!access.tags.length || !customerHasAnyTag(customer, access.tags))) return false;
 
   const selectedRegionTag = normalizeCustomerTag(context.selectedRegionTag);
   if (selectedRegionTag && !customerHasAnyTag(customer, [selectedRegionTag])) return false;

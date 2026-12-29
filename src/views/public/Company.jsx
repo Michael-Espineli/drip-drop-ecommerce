@@ -1,14 +1,18 @@
-import React, { useState, useContext, useEffect, useCallback } from 'react';
+import React, { useContext, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import PublicHeader from '../../layout/PublicHeader';
 import Footer from '../../layout/Footer';
 import { ArrowRightIcon } from '@heroicons/react/24/outline';
 import { Context } from "../../context/AuthContext";
+import useFeatureFlagDocument from '../../hooks/useFeatureFlagDocument';
+import { APP_LIVE_FEATURE_FLAG_ID } from '../../utils/models/FeatureFlag';
+import AppLaunchCountdown from '../components/AppLaunchCountdown';
 
 export default function Company() {
     const navigate = useNavigate();
     
     const { user } = useContext(Context);
+    const { loaded, enabled, releaseDate } = useFeatureFlagDocument(APP_LIVE_FEATURE_FLAG_ID);
     useEffect(() => {
         if (!user) return;
         if (user.accountType === 'Company') {
@@ -17,7 +21,7 @@ export default function Company() {
             navigate('/client/dashboard');
         }
 
-    }, [user]);
+    }, [user, navigate]);
 
     return (
         <div className="bg-gray-50 text-gray-800">
@@ -47,7 +51,7 @@ export default function Company() {
                                     <ArrowRightIcon className="h-5 w-5" />
                                 </Link>
                             </div>
-                            <div className="bg-white p-8 rounded-lg shadow-md hover:shadow-xl transition">
+                            {loaded && enabled ? <div className="bg-white p-8 rounded-lg shadow-md hover:shadow-xl transition">
                                 <h2 className="text-2xl font-bold mb-3">New to Drip Drop?</h2>
                                 <p className="text-gray-600 mb-6">Create a Drip Drop account, then set up your company on the Free plan.</p>
                                 <Link
@@ -57,7 +61,9 @@ export default function Company() {
                                     <span>Sign Up for Free</span>
                                     <ArrowRightIcon className="h-5 w-5" />
                                 </Link>
-                            </div>
+                            </div> : (
+                                <AppLaunchCountdown loading={!loaded} releaseDate={releaseDate} title="Company signup opens soon" />
+                            )}
                         </div>
 
                         <div className="mt-16 max-w-4xl mx-auto">

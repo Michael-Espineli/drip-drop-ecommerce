@@ -669,8 +669,8 @@ const TodoList = () => {
   }, [boardById, boardScopedTodos, filter, recentDoneRange.endDate, recentDoneRange.startDate, searchTerm]);
 
   const selectedBoardLabel = useMemo(() => {
-    if (selectedBoardId === BOARD_FILTER_MINE) return "My Todos";
-    if (selectedBoardId === BOARD_FILTER_ALL) return "Accessible Todos";
+    if (selectedBoardId === BOARD_FILTER_MINE) return "My To Do List";
+    if (selectedBoardId === BOARD_FILTER_ALL) return "Accessible To Do Items";
     if (selectedBoardId === BOARD_FILTER_ASSIGNED_BY) return "Assigned by Me";
     return boardById.get(selectedBoardId)?.name || "Board";
   }, [boardById, selectedBoardId]);
@@ -866,7 +866,7 @@ const TodoList = () => {
 
     const title = editForm.title.trim();
     if (!title) {
-      toast.error("Todo title is required.");
+      toast.error("To Do title is required.");
       return;
     }
 
@@ -882,7 +882,7 @@ const TodoList = () => {
           : null
       );
     if (canEditAssignment && editForm.scope === TODO_SCOPE.me && !assignee) {
-      toast.error("Sign in before assigning a todo to yourself.");
+      toast.error("Sign in before assigning a to do item to yourself.");
       return;
     }
     if (canEditAssignment && editForm.scope === TODO_SCOPE.specific && !assignee) {
@@ -942,10 +942,10 @@ const TodoList = () => {
         updatedAt: serverTimestamp(),
       });
 
-      toast.success("Todo updated.");
+      toast.success("To Do item updated.");
     } catch (error) {
       console.error("Failed to update todo details:", error);
-      toast.error(userFacingErrorMessage(error, "Failed to update todo."));
+      toast.error(userFacingErrorMessage(error, "Failed to update the to do item."));
     } finally {
       setSavingTodoEdit(false);
     }
@@ -955,7 +955,7 @@ const TodoList = () => {
     event.preventDefault();
 
     if (!recentlySelectedCompany || !user) {
-      toast.error("Select a company before creating a todo.");
+      toast.error("Select a company before creating a to do item.");
       return;
     }
 
@@ -1012,10 +1012,10 @@ const TodoList = () => {
       setForm(emptyTodoForm());
       setRelatedEntitySearch("");
       setCreateTodoModalOpen(false);
-      toast.success("Todo created.");
+      toast.success("To Do item created.");
     } catch (error) {
       console.error("Failed to create todo:", error);
-      toast.error(userFacingErrorMessage(error, "Failed to create todo."));
+      toast.error(userFacingErrorMessage(error, "Failed to create the to do item."));
     } finally {
       setSaving(false);
     }
@@ -1032,7 +1032,7 @@ const TodoList = () => {
       });
     } catch (error) {
       console.error("Failed to update todo:", error);
-      toast.error(userFacingErrorMessage(error, "Failed to update todo."));
+      toast.error(userFacingErrorMessage(error, "Failed to update the to do item."));
     }
   };
 
@@ -1044,7 +1044,7 @@ const TodoList = () => {
     <div className="min-h-screen bg-slate-100 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
       <div className="w-full space-y-3">
         <WorkspaceHeader
-          title="Todo Board"
+          title="To Do Board"
           meta={<span className="workspace-header-badge">{selectedBoardLabel}</span>}
           actions={<>
             <button
@@ -1083,7 +1083,7 @@ const TodoList = () => {
         />
 
         <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard icon={FaTasks} label="Open" value={stats.open} helper="Active todo items" tone="blue" />
+          <StatCard icon={FaTasks} label="Open" value={stats.open} helper="Active to do items" tone="blue" />
           <StatCard icon={FaUsers} label="Team Tasks" value={stats.team} helper="General team work" />
           <StatCard icon={FaUserCheck} label="Assigned" value={stats.assigned} helper="Specific owner set" tone="emerald" />
           <StatCard icon={FaBell} label="Needs Attention" value={stats.attention} helper="Due today, overdue, or alerting" tone={stats.attention ? "amber" : "emerald"} />
@@ -1386,7 +1386,7 @@ const TodoList = () => {
                   aria-pressed={selectedBoardId === BOARD_FILTER_MINE}
                   className={`rounded-md px-3 py-2 text-sm font-semibold transition ${selectedBoardId === BOARD_FILTER_MINE ? "bg-blue-600 text-white shadow-sm" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
                 >
-                  My Todos ({boardCounts.mine})
+                  My To Do List ({boardCounts.mine})
                 </button>
                 <button
                   type="button"
@@ -1413,7 +1413,7 @@ const TodoList = () => {
                   aria-pressed={selectedBoardId === BOARD_FILTER_ALL}
                   className={`rounded-md px-3 py-2 text-sm font-semibold transition ${selectedBoardId === BOARD_FILTER_ALL ? "bg-blue-600 text-white shadow-sm" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}
                 >
-                  Accessible Todos ({boardCounts.all})
+                  Accessible To Do Items ({boardCounts.all})
                 </button>
               </div>
             </section>
@@ -1433,7 +1433,7 @@ const TodoList = () => {
                         value={searchTerm}
                         onChange={(event) => setSearchTerm(event.target.value)}
                         className="w-full rounded-md border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-                        placeholder="Search todos"
+                        placeholder="Search to do items"
                       />
                     </div>
                   </div>
@@ -1455,7 +1455,7 @@ const TodoList = () => {
 
                 {filteredTodos.length === 0 ? (
                   <div className="flex flex-col gap-3 p-6 text-sm text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-                    <span>No todos match this view.</span>
+                    <span>No to do items match this view.</span>
                     <button
                       type="button"
                       onClick={openCreateTodoModal}
@@ -1622,7 +1622,7 @@ const TodoList = () => {
                         onClick={closeTodoDetails}
                         disabled={savingTodoEdit}
                         className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white p-2 text-slate-600 transition hover:bg-slate-100"
-                        aria-label="Close todo details"
+                        aria-label="Close to do details"
                       >
                         <FaTimes className="h-3.5 w-3.5" />
                       </button>

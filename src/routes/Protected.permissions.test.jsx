@@ -6,15 +6,15 @@ import { Protected } from './Protected';
 import { sellerRoutes } from './routes/sellerRoutes';
 import { allNav } from '../navigation/allNav';
 import { getCompanyPermissionForPath, getCompanyPermissionIds, roleHasCompanyPermission } from '../utils/companyPermissionAccess';
-import { companyPermissionCategoryGroups, setPermissionCategorySelection } from '../utils/companyPermissions';
+import { companyPermissionCategoryGroups, setPermissionCategorySelection, TECHNICIAN_ROUTES_AND_DASHBOARD_CATEGORY } from '../utils/companyPermissions';
 jest.mock('../utils/config',()=>({db:{}}));
 jest.mock('firebase/auth',()=>({getAuth:()=>({currentUser:{uid:'tech',emailVerified:true}})}));
 
-function mount({permissions=[],audience='company',subscription=null,loading=false,path='/company/payroll',routeConfig,enabledFlags=['feature_flag_006'],content='Authorized payroll',companyId='company'}={}) {
+function mount({permissions=[],audience='company',subscription=null,loading=false,activeMember=true,path='/company/payroll',routeConfig,enabledFlags=['feature_flag_006'],content='Authorized payroll',companyId='company'}={}) {
   const route=routeConfig || {path,role:audience};
   const context={user:{uid:'tech',emailVerified:true},accountType:'Company',recentlySelectedCompany:companyId,companySubscription:subscription,
     companyRoleLoading:loading,companyRoleLoaded:!loading,featureFlagsLoaded:true,isFeatureEnabled:id=>enabledFlags.includes(id),
-    hasCompanyPermission:id=>roleHasCompanyPermission({permissionIdList:permissions, workspacePermissionsConfigured:true},id)};
+    hasCompanyPermission:id=>activeMember && (id === '2' || roleHasCompanyPermission({permissionIdList:permissions, workspacePermissionsConfigured:true},id))};
   return render(<Context.Provider value={context}><MemoryRouter initialEntries={[path]}><Routes>
     <Route path={path} element={<Protected route={route}>{content}</Protected>} />
     {path !== '/company/dashboard' && <Route path="/company/dashboard" element={<div>Dashboard</div>} />}
@@ -63,19 +63,44 @@ test('each company sidebar destination and its deep link use the same catalog gr
   }
 });
 
-test.each(['Operations', 'Management', 'Settings'])('%s sidebar grants can be cleared from the role category', (category) => {
-  const items = allNav.filter(item => item.role === 'Company' && item.category === category);
-  const granted = setPermissionCategorySelection(category, true, []);
-  const cleared = setPermissionCategorySelection(category, false, granted);
-  expect(items.length).toBeGreaterThan(0);
-  for (const item of items) {
-    for (const id of getCompanyPermissionIds(item)) expect(granted).toContain(id);
-  }
-  expect(cleared).toEqual([]);
+test('clearing Office Operations keeps Manager Dashboard and field work grants independent', () => {
+  const fieldGrants = ['934', '23', '27', '248', '320', '322', '326', '334'];
+  const granted = setPermissionCategorySelection('Office Operations', true, fieldGrants);
+  expect(granted).toEqual(expect.arrayContaining(['0', '210', '234', '240', '244', '254']));
+  expect(setPermissionCategorySelection('Office Operations', false, granted)).toEqual(fieldGrants);
+  expect(setPermissionCategorySelection(TECHNICIAN_ROUTES_AND_DASHBOARD_CATEGORY, true, []))
+    .toEqual(expect.arrayContaining(fieldGrants));
+  expect(setPermissionCategorySelection(TECHNICIAN_ROUTES_AND_DASHBOARD_CATEGORY, true, [])).not.toContain('2');
+  expect(companyPermissionCategoryGroups.slice(0, 2).map(group => group.category)).toEqual([
+    TECHNICIAN_ROUTES_AND_DASHBOARD_CATEGORY, 'Office Operations',
+  ]);
+  expect(companyPermissionCategoryGroups.at(-1).category).toBe('Settings');
+});
+
+test('Operations Dashboard requires its own grant even with Manager Dashboard access', () => {
+  const path = '/company/operations-dashboard';
+  const routeConfig = sellerRoutes.find(route => route.path === path);
+  const permissions = ['934', '210', '322'];
+  const content = 'Operations Dashboard workspace';
+  const allowed = mount({ path, routeConfig, permissions: [...permissions, '0'], content });
+  expect(screen.getByText(content)).toBeInTheDocument();
+  allowed.unmount();
+  mount({ path, routeConfig, permissions, content });
+  expect(screen.getByText('Dashboard')).toBeInTheDocument();
+  expect(screen.queryByText(content)).not.toBeInTheDocument();
+});
+
+test('Personal Dashboard is available to active members without a role grant', () => {
+  mount({ path: '/company/dashboard', content: 'Personal Dashboard' });
+  expect(screen.getByText('Personal Dashboard')).toBeInTheDocument();
+});
+
+test('a revoked member cannot open a selected company dashboard', () => {
+  mount({ path: '/company/dashboard', activeMember: false, content: 'Personal Dashboard' });
+  expect(screen.getByText('Profile')).toBeInTheDocument();
 });
 
 test.each([
-  ['/company/dashboard', '2', [], 'Profile'],
   ['/company/settings', '800', [], 'Dashboard'],
   ['/company/settings/job-templates', '920', [], 'Dashboard'],
   ['/company/todo-history', '312', ['feature_flag_010'], 'Dashboard'],

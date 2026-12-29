@@ -14,6 +14,7 @@ import {
     ArrowsPointingOutIcon,
     BriefcaseIcon,
     CheckIcon,
+    ChevronRightIcon,
     ClipboardDocumentIcon,
     DocumentTextIcon,
     DocumentDuplicateIcon,
@@ -42,9 +43,11 @@ import { TODO_LIST_PERMISSION_ID } from '../../../utils/companyPermissions';
 import { TODO_LIST_FEATURE_FLAG_ID } from '../../../utils/models/TodoItem';
 import { createCustomerNote } from '../../../utils/customerNotes';
 import { SERVICE_STOP_TYPE_USE_CASES, serviceStopTypeMatchesUseCase } from '../../../utils/serviceStopTypes/serviceStopTypeResolver';
+import { equipmentDateIsDueThroughToday, equipmentNeedsMaintenance, toEquipmentDateMillis } from '../../../utils/equipmentMaintenance';
 import { deleteCustomerCascade } from '../../../utils/customerCascadeDelete';
 import { normalizeRecurringStopFrequency } from '../../../utils/recurringServiceStopEdit';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
+import CustomerPaymentSetup from '../../../components/billing/CustomerPaymentSetup';
 import CustomerTimelineGraph from './CustomerTimelineGraph';
 import ProfileAttachments from '../../../components/workspace/ProfileAttachments';
 import { salesCollectionNames } from '../../../utils/models/Sales';
@@ -80,6 +83,7 @@ import {
     buildEquipmentNickname,
     displayEquipmentStatus,
     equipmentDefaultsToNeedsService,
+    isFinalInactiveEquipment,
     isFinalInactiveEquipmentStatus,
     isFilterEquipment,
 } from '../../../utils/models/Equipment';
@@ -109,7 +113,7 @@ import {
 } from '../../../utils/companyPermissions';
 
 const customerSections = [
-    { id: 'profile', label: 'Profile', helper: 'Contact, attachments, billing, and account status' },
+    { id: 'profile', label: 'Profile', helper: 'Snapshot, contact, notes, and billing' },
     { id: 'locations', label: 'Service Locations', helper: 'Properties, initial surveys, equipment, and recent stops' },
     { id: 'operations', label: 'Operations', helper: 'Jobs, repair requests, recurring service, and part approvals' },
     { id: 'history', label: 'History', helper: 'Service, job, lead, chemistry, equipment, and notes timeline' },
@@ -401,7 +405,7 @@ const getCustomerNoteAudience = (note = {}) => {
     return customerNoteAudienceOptions.find((option) => option.value === normalized) || customerNoteAudienceOptions[0];
 };
 
-const CustomerNotesSection = ({ customer, compact = false }) => {
+const CustomerNotesSection = ({ customer, compact = false, children }) => {
     const [notes, setNotes] = useState([]);
     const [notesLoading, setNotesLoading] = useState(true);
     const [bodyOfWaterOptions, setBodyOfWaterOptions] = useState([]);
@@ -555,7 +559,7 @@ const CustomerNotesSection = ({ customer, compact = false }) => {
     );
 
     const composer = (
-        <div className={compact ? "mt-3 space-y-2" : "grid gap-3 lg:grid-cols-[minmax(0,1fr)_240px]"}>
+        <div className={compact ? "mt-3 space-y-2" : "grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(10rem,35%)]"}>
             <textarea
                 value={newNote}
                 onChange={(event) => setNewNote(event.target.value)}
@@ -667,7 +671,8 @@ const CustomerNotesSection = ({ customer, compact = false }) => {
     }
 
     return (
-        <InfoCard title="Customer Notes" actions={noteStats}>
+        <InfoCard title="Customer Notes" compact actions={noteStats}>
+            {children}
             {composer}
             {notesList}
         </InfoCard>
@@ -696,8 +701,8 @@ const isCustomerOutstandingJob = (job = {}) => {
     const operationStatus = normalizeStatusText(job.operationStatus || job.status);
     const billingStatus = normalizeStatusText(job.billingStatus);
 
-    if (operationStatus === 'finished') return false;
-    if (['invoiced', 'paid', 'comped'].includes(billingStatus)) return false;
+    if (['finished', 'complete', 'completed', 'canceled', 'cancelled'].includes(operationStatus)) return false;
+    if (['invoiced', 'paid', 'comped', 'customer resolved', 'canceled', 'cancelled', 'expired', 'rejected'].includes(billingStatus)) return false;
 
     return true;
 };
@@ -1007,10 +1012,146 @@ const TimelineEventTable = ({ events }) => (
 );
 
 // Profile Tab
+const snapshotGroups = [
+    { collectionName: 'recurringServiceStop', permission: '240', title: 'Recurring Service', empty: 'No active recurring service' },
+    { collectionName: 'equipment', permission: '60', title: 'Equipment Due for Maintenance', empty: 'No equipment due' },
+    { collectionName: 'workOrders', permission: '20', title: 'Open Jobs', empty: 'No open jobs' },
+];
+
+const CustomerSnapshot = ({ db, companyId, customerId }) => {
+    const { can } = useCompanyPermissions();
+    const canViewRecurring = can('240');
+    const canViewEquipment = can('60');
+    const canViewJobs = can('20');
+    const canViewEquipmentRelations = canViewEquipment && can('40') && can('50');
+    const [records, setRecords] = useState({});
+
+    useEffect(() => {
+        let current = true;
+        setRecords({});
+
+        const load = async (collectionName) => {
+            try {
+                const docs = collectionName === 'equipment' && canViewEquipmentRelations
+                    ? (await loadCustomerRelations({ db, companyId, customerId })).equipmentDocs
+                    : (await getDocs(query(
+                        collection(db, 'companies', companyId, collectionName),
+                        where('customerId', '==', customerId),
+                    ))).docs;
+                if (current) {
+                    setRecords((previous) => ({
+                        ...previous,
+                        [collectionName]: docs.map((item) => ({ ...item.data(), id: item.id })),
+                    }));
+                }
+            } catch (error) {
+                if (current) {
+                    console.error(`Failed to load customer snapshot ${collectionName}:`, error);
+                    setRecords((previous) => ({ ...previous, [collectionName]: null }));
+                }
+            }
+        };
+
+        if (canViewRecurring) load('recurringServiceStop');
+        if (canViewEquipment) load('equipment');
+        if (canViewJobs) load('workOrders');
+
+        return () => { current = false; };
+    }, [db, companyId, customerId, canViewRecurring, canViewEquipment, canViewJobs, canViewEquipmentRelations]);
+
+    const groups = snapshotGroups.filter(({ permission }) => can(permission));
+    if (!groups.length) return null;
+
+    const today = new Date();
+    const todayStart = startOfLocalDayMillis(today);
+    const previews = {
+        recurringServiceStop: records.recurringServiceStop
+            ?.filter((stop) => {
+                const end = toMillis(stop.endDate);
+                const agreementStatus = stop.serviceLifecycle?.status || stop.agreementServiceStatus;
+                return stop.active !== false && stop.isActive !== false && !stop.customerDeactivatedAt &&
+                    !['pausing', 'paused', 'resuming', 'ending', 'ended'].includes(agreementStatus) &&
+                    (stop.noEndDate || !end || end >= todayStart);
+            })
+            .sort((left, right) => String(left.internalId || left.id).localeCompare(String(right.internalId || right.id), undefined, { numeric: true }))
+            .map((stop) => ({
+                id: stop.id,
+                to: `/company/recurringServiceStop/details/${stop.id}`,
+                name: [normalizeRecurringStopFrequency(stop.frequency), formatRecurringDays(stop)].filter(Boolean).join(' · '),
+                detail: [stop.type, stop.serviceLocationName || stop.address?.streetAddress || stop.streetAddress].filter(Boolean).join(' · '),
+            })),
+        equipment: records.equipment
+            ?.filter((item) => isActiveEquipment(item) && !isFinalInactiveEquipment(item) && equipmentNeedsMaintenance(item, today))
+            .sort((left, right) => (toEquipmentDateMillis(left.nextServiceDate) ?? 0) - (toEquipmentDateMillis(right.nextServiceDate) ?? 0))
+            .map((item) => ({
+                id: item.id,
+                to: `/company/equipment/detail/${item.id}`,
+                name: item.name || buildEquipmentNickname(item) || 'Equipment',
+                detail: item.needsService && equipmentDateIsDueThroughToday(item.nextServiceDate, today)
+                    ? `Due ${formatDateValue(toEquipmentDateMillis(item.nextServiceDate))}`
+                    : 'Needs maintenance',
+            })),
+        workOrders: records.workOrders
+            ?.filter(isCustomerOutstandingJob)
+            .sort((left, right) => getOutstandingWorkMillis(right) - getOutstandingWorkMillis(left))
+            .map((job) => ({
+                id: job.id,
+                to: `/company/jobs/detail/${job.id}`,
+                name: job.description || job.type || displayReferenceValue(job.internalId || 'Job', 'Job'),
+                detail: job.operationStatus || job.status || 'Open',
+            })),
+    };
+
+    const renderLink = (item) => (
+        <li key={item.id}>
+            <Link to={item.to} className="group flex min-w-0 items-center justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500">
+                <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-blue-700 group-hover:underline">{item.name}</p>
+                    {item.detail && <p className="truncate text-xs text-slate-500">{item.detail}</p>}
+                </div>
+                <ChevronRightIcon className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+            </Link>
+        </li>
+    );
+
+    return (
+        <InfoCard title="Snapshot" compact>
+            <div className="divide-y divide-slate-200">
+                {groups.map(({ collectionName, title, empty }) => {
+                    const items = previews[collectionName];
+                    return (
+                        <section key={collectionName} className="py-2 first:pt-0 last:pb-0">
+                            <h4 className="flex items-center justify-between gap-2 text-sm font-semibold text-slate-900">
+                                {title}
+                                {items?.length > 0 && <span className="tabular-nums text-slate-500">{items.length}</span>}
+                            </h4>
+                            {!items?.length && (
+                                <p className="mt-1 text-xs text-slate-500">
+                                    {records[collectionName] === null ? 'Could not load' : items ? empty : 'Loading…'}
+                                </p>
+                            )}
+                            {!!items?.length && <ul className="-mx-2 mt-0.5">{renderLink(items[0])}</ul>}
+                            {items?.length > 1 && (
+                                <details className="mt-0.5">
+                                    <summary className="cursor-pointer rounded text-xs font-semibold text-blue-700 hover:underline" aria-label={`Show more ${title.toLowerCase()}`}>
+                                        {items.length - 1} more
+                                    </summary>
+                                    <ul className="-mx-2 mt-1 max-h-48 overflow-y-auto">{items.slice(1).map(renderLink)}</ul>
+                                </details>
+                            )}
+                        </section>
+                    );
+                })}
+            </div>
+        </InfoCard>
+    );
+};
+
 const ProfileTab = ({
     customer,
     db,
     companyId,
+    billingAddress,
     canEditAttachments,
     isEditing,
     formData = customer,
@@ -1022,114 +1163,56 @@ const ProfileTab = ({
     onAddTag,
     onRemoveTag,
 }) => {
+    const tags = normalizeCustomerTags(isEditing ? formData.tags : customer.tags);
+    const { can } = useCompanyPermissions();
+    const fieldClass = 'w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-sm';
+    const headingClass = 'mb-2 text-sm font-semibold text-slate-900';
+
     return (
-        <div className="space-y-8">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                <div className="lg:col-span-2 space-y-8">
-                    <InfoCard title="Contact Information">
+        <div className="space-y-4 sm:space-y-6">
+            <InfoCard title="Customer Information" compact>
+                <div className="grid gap-4 text-sm sm:grid-cols-2 sm:gap-x-6">
+                    <section className="min-w-0">
+                        <h4 className={headingClass}>Contact Information</h4>
                         {isEditing ? (
-                            <div className="space-y-4">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <input name="firstName" value={formData.firstName} onChange={onInputChange} placeholder="First Name" className="w-full px-3 py-2 border rounded-md" />
-                                    <input name="lastName" value={formData.lastName} onChange={onInputChange} placeholder="Last Name" className="w-full px-3 py-2 border rounded-md" />
+                            <div className="space-y-2">
+                                <div className="grid grid-cols-2 gap-2">
+                                    <input name="firstName" value={formData.firstName} onChange={onInputChange} aria-label="First Name" placeholder="First Name" className={fieldClass} />
+                                    <input name="lastName" value={formData.lastName} onChange={onInputChange} aria-label="Last Name" placeholder="Last Name" className={fieldClass} />
                                 </div>
-                                <input type="email" name="email" value={formData.email} onChange={onInputChange} placeholder="Email" className="w-full px-3 py-2 border rounded-md" />
-                                <input name="phoneNumber" value={formData.phoneNumber} onChange={onInputChange} placeholder="Phone Number" className="w-full px-3 py-2 border rounded-md" />
+                                <input type="email" name="email" value={formData.email} onChange={onInputChange} aria-label="Email" placeholder="Email" className={fieldClass} />
+                                <input name="phoneNumber" value={formData.phoneNumber} onChange={onInputChange} aria-label="Phone Number" placeholder="Phone Number" className={fieldClass} />
                             </div>
                         ) : (
-                            <dl className="space-y-2">
-                                <div className="flex justify-between"><dt className="text-gray-500">Name</dt><dd className="text-gray-900 font-medium">{customer.firstName} {customer.lastName}</dd></div>
-                                <div className="flex justify-between"><dt className="text-gray-500">Email</dt><dd className="text-gray-900">{customer.email}</dd></div>
-                                <div className="flex justify-between"><dt className="text-gray-500">Phone</dt><dd className="text-gray-900">{customer.phoneNumber}</dd></div>
+                            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-slate-700">
+                                <dt className="text-slate-500">Name</dt>
+                                <dd className="break-words">{[customer.firstName, customer.lastName].filter(Boolean).join(' ') || '—'}</dd>
+                                <dt className="text-slate-500">Email</dt>
+                                <dd className="break-words">{customer.email || '—'}</dd>
+                                <dt className="text-slate-500">Phone</dt>
+                                <dd className="break-words">{customer.phoneNumber || '—'}</dd>
                             </dl>
                         )}
-                    </InfoCard>
-                    <ProfileAttachments
-                        key={`${companyId}/${customer.id}`}
-                        db={db}
-                        companyId={companyId}
-                        profileCollection="customers"
-                        profileId={customer.id}
-                        canEdit={canEditAttachments}
-                    />
-                    <InfoCard title="Notes">
-                        <textarea name="notes" value={isEditing ? formData.notes : customer.notes} onChange={onInputChange} rows="6" className="w-full px-3 py-2 border rounded-md" readOnly={!isEditing}></textarea>
-                    </InfoCard>
-                    <InfoCard title="Tags">
+                    </section>
+                    <section className="min-w-0 border-t border-slate-200 pt-3 sm:border-t-0 sm:pt-0">
+                        <h4 className={headingClass}>Billing Address</h4>
                         {isEditing ? (
-                            <div className="space-y-3">
-                                <div className="flex gap-2">
-                                    <input
-                                        value={newTag}
-                                        onChange={(event) => onNewTagChange(event.target.value)}
-                                        onKeyDown={(event) => {
-                                            if (event.key === 'Enter') {
-                                                event.preventDefault();
-                                                onAddTag();
-                                            }
-                                        }}
-                                        placeholder="Add tag, e.g. R1"
-                                        className="w-full rounded-md border px-3 py-2 text-sm"
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={onAddTag}
-                                        className="rounded-md bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
-                                    >
-                                        Add
-                                    </button>
-                                </div>
-                                <div className="flex flex-wrap gap-2">
-                                    {normalizeCustomerTags(formData.tags).map((tag) => (
-                                        <button
-                                            key={tag}
-                                            type="button"
-                                            onClick={() => onRemoveTag(tag)}
-                                            className="rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700"
-                                        >
-                                            {tag} x
-                                        </button>
-                                    ))}
-                                    {normalizeCustomerTags(formData.tags).length === 0 && (
-                                        <span className="text-sm text-slate-500">No tags added.</span>
-                                    )}
+                            <div className="space-y-2">
+                                <input name="streetAddress" value={formData.billingAddress?.streetAddress} onChange={onBillingAddressChange} aria-label="Street" placeholder="Street" className={fieldClass} />
+                                <input name="city" value={formData.billingAddress?.city} onChange={onBillingAddressChange} aria-label="City" placeholder="City" className={fieldClass} />
+                                <div className="grid grid-cols-2 gap-2">
+                                    <input name="state" value={formData.billingAddress?.state} onChange={onBillingAddressChange} aria-label="State" placeholder="State" className={fieldClass} />
+                                    <input name="zip" value={formData.billingAddress?.zip} onChange={onBillingAddressChange} aria-label="ZIP Code" placeholder="ZIP Code" className={fieldClass} />
                                 </div>
                             </div>
                         ) : (
-                            <div className="flex flex-wrap gap-2">
-                                {normalizeCustomerTags(customer.tags).map((tag) => (
-                                    <span key={tag} className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
-                                        {tag}
-                                    </span>
-                                ))}
-                                {normalizeCustomerTags(customer.tags).length === 0 && (
-                                    <span className="text-sm text-slate-500">No tags added.</span>
-                                )}
-                            </div>
+                            <address className="break-words not-italic text-slate-700">{billingAddress || 'Not set'}</address>
                         )}
-                    </InfoCard>
-                </div>
-                <div className="space-y-8">
-                    <InfoCard title="Billing Address">
+                    </section>
+                    <section className="border-t border-slate-200 pt-3">
+                        <h4 className={headingClass}>Status</h4>
                         {isEditing ? (
-                            <div className="space-y-4">
-                                <input name="streetAddress" value={formData.billingAddress?.streetAddress} onChange={onBillingAddressChange} placeholder="Street" className="w-full px-3 py-2 border rounded-md" />
-                                <input name="city" value={formData.billingAddress?.city} onChange={onBillingAddressChange} placeholder="City" className="w-full px-3 py-2 border rounded-md" />
-                                <div className="grid grid-cols-2 gap-4">
-                                    <input name="state" value={formData.billingAddress?.state} onChange={onBillingAddressChange} placeholder="State" className="w-full px-3 py-2 border rounded-md" />
-                                    <input name="zip" value={formData.billingAddress?.zip} onChange={onBillingAddressChange} placeholder="ZIP Code" className="w-full px-3 py-2 border rounded-md" />
-                                </div>
-                            </div>
-                        ) : (
-                            <address className="not-italic text-gray-700">
-                                {customer.billingAddress?.streetAddress}<br />
-                                {customer.billingAddress?.city}, {customer.billingAddress?.state} {customer.billingAddress?.zip}
-                            </address>
-                        )}
-                    </InfoCard>
-                    <InfoCard title="Status">
-                        {isEditing ? (
-                            <label className="flex items-center gap-3 text-sm font-semibold text-slate-700">
+                            <label className="flex items-center gap-2 font-semibold text-slate-700">
                                 <input
                                     type="checkbox"
                                     name="active"
@@ -1140,16 +1223,78 @@ const ProfileTab = ({
                                 Active customer
                             </label>
                         ) : (
-                            <div className="flex items-center">
-                                <span className={`px-2 py-1 text-xs font-semibold rounded-full ${customer.active ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-                                    {getCustomerLifecycleLabel(customer)}
-                                </span>
+                            <StatusBadge tone={customer.active ? 'emerald' : 'rose'}>
+                                {getCustomerLifecycleLabel(customer)}
+                            </StatusBadge>
+                        )}
+                    </section>
+                    <section className="min-w-0 border-t border-slate-200 pt-3">
+                        <h4 className={headingClass}>Tags</h4>
+                        {isEditing && (
+                            <div className="mb-2 flex gap-2">
+                                <input
+                                    value={newTag}
+                                    onChange={(event) => onNewTagChange(event.target.value)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter') {
+                                            event.preventDefault();
+                                            onAddTag();
+                                        }
+                                    }}
+                                    aria-label="New tag"
+                                    placeholder="Add tag, e.g. R1"
+                                    className={fieldClass}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={onAddTag}
+                                    className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 font-semibold text-blue-700 hover:bg-blue-100"
+                                >
+                                    Add
+                                </button>
                             </div>
                         )}
-                    </InfoCard>
+                        <div className="flex flex-wrap gap-1.5">
+                            {tags.map((tag) => isEditing ? (
+                                <button
+                                    key={tag}
+                                    type="button"
+                                    aria-label={`Remove tag ${tag}`}
+                                    onClick={() => onRemoveTag(tag)}
+                                    className="max-w-full break-words rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700"
+                                >
+                                    {tag} ×
+                                </button>
+                            ) : (
+                                <span key={tag} className="max-w-full break-words rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{tag}</span>
+                            ))}
+                            {!tags.length && <span className="text-slate-500">No tags added.</span>}
+                        </div>
+                    </section>
                 </div>
-            </div>
+            </InfoCard>
+            <CustomerNotesSection customer={customer}>
+                {(isEditing || customer.notes) && (
+                    <div className="border-b border-slate-200 pb-3">
+                        <h4 className={headingClass}>Profile Note</h4>
+                        {isEditing ? (
+                            <textarea name="notes" value={formData.notes || ''} onChange={onInputChange} rows={3} aria-label="Profile Note" className={fieldClass} />
+                        ) : (
+                            <p className="whitespace-pre-wrap break-words text-sm text-slate-700">{customer.notes}</p>
+                        )}
+                    </div>
+                )}
+            </CustomerNotesSection>
             <SalesActivitySection customer={customer} />
+            {companyId && customer.id && can('404') && <CustomerPaymentSetup key={`${companyId}/${customer.id}`} companyId={companyId} customerId={customer.id} />}
+            <ProfileAttachments
+                key={`${companyId}/${customer.id}`}
+                db={db}
+                companyId={companyId}
+                profileCollection="customers"
+                profileId={customer.id}
+                canEdit={canEditAttachments}
+            />
         </div>
     );
 };
@@ -5854,6 +5999,7 @@ export default function CustomerDetails() {
     }
 
     const customerName = getCustomerName(customer) || 'Customer';
+    const isProfileTab = activeTab === 'profile';
     const selectedSection = customerSections.find((section) => section.id === activeTab) || customerSections[0];
     const billingAddress = [
         customer.billingAddress?.streetAddress || customer.billingStreetAddress,
@@ -5939,22 +6085,26 @@ export default function CustomerDetails() {
                     <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                         <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
-                                <StatusBadge tone={customer.active ? 'emerald' : 'rose'}>
-                                    {getCustomerLifecycleLabel(customer)}
-                                </StatusBadge>
+                                {!isProfileTab && (
+                                    <StatusBadge tone={customer.active ? 'emerald' : 'rose'}>
+                                        {getCustomerLifecycleLabel(customer)}
+                                    </StatusBadge>
+                                )}
                                 {customer.userId ? (
                                     <StatusBadge tone="blue">Homeowner Account Linked</StatusBadge>
                                 ) : (
                                     <StatusBadge>No Homeowner Account</StatusBadge>
                                 )}
-                                {normalizeCustomerTags(customer.tags).map((tag) => (
+                                {!isProfileTab && normalizeCustomerTags(customer.tags).map((tag) => (
                                     <StatusBadge key={tag}>{tag}</StatusBadge>
                                 ))}
                             </div>
 
-                            <p className="mt-2 max-w-3xl break-words text-sm text-slate-600">
-                                {[customer.email, customer.phoneNumber].filter(Boolean).join(' · ') || 'No contact details saved'}
-                            </p>
+                            {!isProfileTab && (
+                                <p className="mt-2 max-w-3xl break-words text-sm text-slate-600">
+                                    {[customer.email, customer.phoneNumber].filter(Boolean).join(' · ') || 'No contact details saved'}
+                                </p>
+                            )}
                             <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-700">
                                 <div>
                                     <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Customer Reference</dt>
@@ -5962,14 +6112,18 @@ export default function CustomerDetails() {
                                         {displayReferenceValue(customer.internalId || customer.company || customer.displayName || customer.email || 'Customer', 'Customer')}
                                     </dd>
                                 </div>
-                                <div>
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Billing Address</dt>
-                                    <dd className="break-words">{billingAddress || 'Not set'}</dd>
-                                </div>
-                                <div>
-                                    <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current View</dt>
-                                    <dd className="font-semibold text-slate-900">{selectedSection.label}</dd>
-                                </div>
+                                {!isProfileTab && (
+                                    <>
+                                        <div>
+                                            <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Billing Address</dt>
+                                            <dd className="break-words">{billingAddress || 'Not set'}</dd>
+                                        </div>
+                                        <div>
+                                            <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current View</dt>
+                                            <dd className="font-semibold text-slate-900">{selectedSection.label}</dd>
+                                        </div>
+                                    </>
+                                )}
                                 {customerInviteLink && (
                                     <div>
                                         <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">Client Invite</dt>
@@ -6038,11 +6192,13 @@ export default function CustomerDetails() {
                     </div>
                 </WorkspaceRecordHeader>
 
-                <section className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-6">
+                <section className={`grid items-start gap-4 lg:gap-6 ${isProfileTab
+                    ? 'lg:grid-cols-[minmax(0,1fr)_minmax(16rem,28%)]'
+                    : 'lg:grid-cols-[minmax(0,1fr)_380px]'}`}>
                     <aside className="min-w-0 space-y-4 lg:order-2">
-                        <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-                            <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">Sections</h2>
-                            <div className="mt-3 space-y-2">
+                        <nav aria-label="Customer sections" className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+                            {!isProfileTab && <h2 className="text-sm font-bold uppercase tracking-wide text-slate-500">Sections</h2>}
+                            <div className={isProfileTab ? 'grid grid-cols-2 gap-2' : 'mt-3 space-y-2'}>
                                 {customerSections.map((section) => {
                                     const active = section.id === activeTab;
                                     return (
@@ -6050,6 +6206,7 @@ export default function CustomerDetails() {
                                             key={section.id}
                                             type="button"
                                             onClick={() => handleTabChange(section.id)}
+                                            aria-current={active ? 'page' : undefined}
                                             className={[
                                                 "w-full rounded-md border px-3 py-2 text-left transition",
                                                 active
@@ -6058,22 +6215,30 @@ export default function CustomerDetails() {
                                             ].join(" ")}
                                         >
                                             <span className="text-sm font-semibold">{section.label}</span>
-                                            <span className="mt-1 block text-xs text-slate-500">{section.helper}</span>
+                                            {!isProfileTab && <span className="mt-1 block text-xs text-slate-500">{section.helper}</span>}
                                         </button>
                                     );
                                 })}
                             </div>
-                        </div>
+                        </nav>
 
-                        <CustomerNotesSection customer={customer} compact />
+                        {isProfileTab ? (
+                            <CustomerSnapshot
+                                key={`${recentlySelectedCompany}/${customer.id}/${customer.active}`}
+                                db={db}
+                                companyId={recentlySelectedCompany}
+                                customerId={customer.id}
+                            />
+                        ) : <CustomerNotesSection customer={customer} compact />}
                     </aside>
 
                     <main className="min-w-0 space-y-4 sm:space-y-6">
-                        {activeTab === 'profile' && (
+                        {isProfileTab && (
                             <ProfileTab
                                 customer={customer}
                                 db={db}
                                 companyId={recentlySelectedCompany}
+                                billingAddress={billingAddress}
                                 canEditAttachments={can('14')}
                                 isEditing={isProfileEditing}
                                 formData={profileFormData || customer}

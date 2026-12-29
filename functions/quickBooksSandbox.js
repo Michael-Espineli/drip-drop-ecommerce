@@ -13,6 +13,7 @@ const {
 } = require('./quickBooksSandboxClient');
 const { browse, compareBackfill } = require('./quickBooksSandboxPreview');
 const { createSandboxEstimateManager } = require('./quickBooksSandboxEstimates');
+const { createSandboxRecordReview } = require('./quickBooksSandboxReviews');
 
 const oauthSecret = defineJsonSecret('QUICKBOOKS_SANDBOX_OAUTH');
 const connections = 'quickBooksSandboxConnections';
@@ -156,7 +157,15 @@ function createQuickBooksSandbox({ db, project, getConfig, hostingPreviewOrigin,
     try {
       const { connection, token } = await getSession(companyId, config, client);
       const query = (entity, statement) => client.query(token, connection.realm, entity, statement);
-      const result = await read(query, connection);
+      const create = async (entity, body, requestId) => {
+        try {
+          return await client.create(token, connection.realm, entity, body, requestId);
+        } catch (error) {
+          if (error instanceof QuickBooksResponseError) warn('QuickBooks Sandbox rejected a create request.', { entity, status: error.status, faultCode: error.faultCode });
+          throw error;
+        }
+      };
+      const result = await read(query, connection, create);
       const latest = await db.collection(connections).doc(companyId).get();
       if (latest.data()?.connectionId !== connection.connectionId) fail('aborted', 'The sandbox connection changed. Reload the preview.');
       return result;
@@ -186,6 +195,7 @@ function createQuickBooksSandbox({ db, project, getConfig, hostingPreviewOrigin,
   }
 
   const { manageEstimate, pollCompanyEstimates } = createSandboxEstimateManager({ db, authorize, enabled, withSandboxQuery, connections, now });
+  const reviewRecords = createSandboxRecordReview({ db, authorize, withSandboxQuery, connections, now });
 
   async function pollEstimates() {
     if (!(await enabled(directReader))) return { failures: 0 };
@@ -206,7 +216,7 @@ function createQuickBooksSandbox({ db, project, getConfig, hostingPreviewOrigin,
     return { failures };
   }
 
-  return { start, callback, status, preview, manageEstimate, pollEstimates };
+  return { start, callback, status, preview, manageEstimate, pollEstimates, reviewRecords };
 }
 
 function callbackLocation(origin, result) {
@@ -221,6 +231,7 @@ function createQuickBooksSandboxFunctions(db, project) {
     quickBooksSandboxStatus: onCall({ cors: true }, integration.status),
     startQuickBooksSandboxConnection: onCall({ ...secretOptions, cors: true }, integration.start),
     quickBooksSandboxPreview: onCall({ ...secretOptions, cors: true, timeoutSeconds: 120 }, integration.preview),
+    reviewQuickBooksSandboxRecords: onCall({ ...secretOptions, cors: true, timeoutSeconds: 120 }, integration.reviewRecords),
     manageQuickBooksSandboxEstimate: onCall({ ...secretOptions, cors: true, timeoutSeconds: 120 }, integration.manageEstimate),
     pollQuickBooksSandboxEstimates: onSchedule({ ...secretOptions, schedule: '* * * * *', timeZone: 'UTC', timeoutSeconds: 120, maxInstances: 1, concurrency: 1 }, async () => {
       const result = await integration.pollEstimates();

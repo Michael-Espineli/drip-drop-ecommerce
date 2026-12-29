@@ -93,7 +93,7 @@ export const COMPANY_CONVERSATION_LINK_OPTIONS = [
   { value: CONVERSATION_LINK_TYPES.databaseItem, label: 'Database Item' },
   { value: CONVERSATION_LINK_TYPES.vendor, label: 'Vendor' },
   { value: CONVERSATION_LINK_TYPES.companyUser, label: 'Company User' },
-  { value: CONVERSATION_LINK_TYPES.todo, label: 'Todo' },
+  { value: CONVERSATION_LINK_TYPES.todo, label: 'To Do' },
 ];
 
 export const CLIENT_CONVERSATION_LINK_OPTIONS = [
@@ -287,6 +287,19 @@ export const getChatAudience = (chat = {}) => {
 
   return CHAT_AUDIENCE.external;
 };
+
+// Opening a conversation changes personal receipts only. A company reply
+// replaces the company targets in the same batch as the outgoing message.
+export const isClientThread = (chat, companyId) => {
+  const companies = getChatCompanyIds(chat);
+  return companies.length === 1 && companies[0] === companyId
+    && chat.visibility !== CHAT_VISIBILITY.companyToCompany
+    && getChatAudience(chat) === CHAT_AUDIENCE.external;
+};
+
+export const needsCompanyReply = (chat, companyId) =>
+  isClientThread(chat, companyId) && Array.isArray(chat.companyIdsWhoHaveNotRead)
+    && chat.companyIdsWhoHaveNotRead.includes(companyId);
 
 export const getChatAudienceLabel = (chat = {}) => {
   if (getChatAudience(chat) === CHAT_AUDIENCE.internal) return 'Internal';

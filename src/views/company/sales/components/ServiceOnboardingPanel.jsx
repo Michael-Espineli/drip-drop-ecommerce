@@ -5,6 +5,7 @@ import {httpsCallable} from 'firebase/functions';
 import {db, functions} from '../../../../utils/config';
 import {getCallableAuthPayload} from '../../../../utils/callableAuth';
 import {onboardingSchedule} from '../../../../utils/sales/onboardingPolicy';
+import CustomerPaymentSetup from '../../../../components/billing/CustomerPaymentSetup';
 
 const money = amount => new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'}).format(Number(amount || 0) / 100);
 const defaults = agreement => ({collectionMethod: 'autopay', scheduleMode: 'signup', billingDay: '1', invoiceSendDay: '1',
@@ -104,6 +105,10 @@ export default function ServiceOnboardingPanel({agreement, canManage}) {
       <button type="button" onClick={save} disabled={!preview || (form.prorationEnabled && !reviewed)} className="min-h-[44px] rounded-md bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50">Save Billing Arrangement</button>
     </fieldset>
     {locked && <p className="mt-3 text-sm text-slate-600">Billing setup is complete. Changes to an active arrangement require a reviewed billing change.</p>}
+    {canManage && status?.paymentSetupPending && agreement.status === 'accepted' && customerId && !locked &&
+      !status.prorationReviewRequired && onboardingBilling?.collectionMethod !== 'invoice' && <div className="mt-4">
+        <CustomerPaymentSetup key={agreementId} companyId={companyId} customerId={customerId} agreementId={agreementId} />
+      </div>}
     {!canManage && <p className="mt-3 text-sm text-slate-600">A billing manager can approve invoice arrangements, proration, and first-service release.</p>}
   </section>;
 }

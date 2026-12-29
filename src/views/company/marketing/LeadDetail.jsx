@@ -1,6 +1,14 @@
+import LeadActionsMenu from './LeadActionsMenu';
 import LeadCustomerLink from './LeadCustomerLink';
 import LeadFollowUp from './LeadFollowUp';
+import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
+import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 import { displayRecordReference } from '../../../utils/displayReferences';
+import {
+    CREATE_SERVICE_AGREEMENTS_PERMISSION_ID,
+    FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID,
+    SERVICE_AGREEMENTS_PERMISSION_ID,
+} from '../../../utils/companyPermissions';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useState, useEffect, useContext } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
@@ -61,9 +69,6 @@ const SERVICE_STOP_OPERATION_STATUS = {
 
 const SERVICE_ESTIMATE_VISIT_LABEL = 'Service Estimate';
 const panelClass = 'min-w-0 rounded-lg border border-slate-200 bg-white p-5 shadow-sm';
-const actionButtonClass = 'inline-flex w-full items-center justify-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50';
-const secondaryActionButtonClass = 'inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';
-const successActionButtonClass = 'inline-flex w-full items-center justify-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50';
 const leadStageButtonClasses = {
     Pending: 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100',
     'In Progress': 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100',
@@ -155,28 +160,6 @@ const jobAmountCents = (job = {}) => (
     ) || 0
 );
 
-const InfoList = ({ title, items }) => (
-    <section className={panelClass}>
-        <h2 className="mb-4 border-b border-slate-200 pb-3 text-lg font-bold text-slate-950">{title}</h2>
-        <dl className="mt-3 divide-y divide-slate-200">
-            {items.map((item) => {
-                const displayValue = item.value === null || item.value === undefined || item.value === ''
-                    ? 'N/A'
-                    : item.value;
-
-                return (
-                    <div key={item.label} className="py-3 first:pt-0 last:pb-0">
-                        <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{item.label}</dt>
-                        <dd className={`mt-1 break-words text-sm font-medium text-slate-900 ${item.className || ''}`}>
-                            {displayValue}
-                        </dd>
-                    </div>
-                );
-            })}
-        </dl>
-    </section>
-);
-
 const PreviewFields = ({ items }) => {
     const visibleItems = items.filter((item) => item.value !== null && item.value !== undefined && item.value !== '');
     if (!visibleItems.length) return null;
@@ -193,38 +176,7 @@ const PreviewFields = ({ items }) => {
     );
 };
 
-const WorkflowAction = ({ action }) => {
-    const Icon = action.icon;
-    const className = action.className || actionButtonClass;
-    const content = (
-        <>
-            {Icon && <Icon className="text-xs" />}
-            {action.label}
-        </>
-    );
-
-    if (action.to) {
-        return (
-            <Link to={action.to} state={action.state} className={className} title={action.title}>
-                {content}
-            </Link>
-        );
-    }
-
-    return (
-        <button
-            type="button"
-            onClick={action.onClick}
-            disabled={action.disabled}
-            title={action.title}
-            className={className}
-        >
-            {content}
-        </button>
-    );
-};
-
-const WorkflowActionRow = ({ icon: Icon, title, badge, helper, children, actions = [] }) => (
+const LinkedWorkRow = ({ icon: Icon, title, badge, helper, actions = [], children }) => (
     <div className="py-4 first:pt-0 last:pb-0">
         <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600">
@@ -232,7 +184,7 @@ const WorkflowActionRow = ({ icon: Icon, title, badge, helper, children, actions
             </div>
             <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-bold text-slate-900">{title}</p>
+                    <h4 className="font-bold text-slate-900">{title}</h4>
                     {badge && (
                         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${badge.className}`}>
                             {badge.label}
@@ -242,11 +194,18 @@ const WorkflowActionRow = ({ icon: Icon, title, badge, helper, children, actions
 
                 {helper && <p className="mt-1 text-sm text-slate-600">{helper}</p>}
                 {children}
-
                 {actions.length > 0 && (
-                    <div className="mt-4 grid gap-2">
-                        {actions.map((action) => (
-                            <WorkflowAction key={action.label} action={action} />
+                    <div className="mt-3 flex flex-wrap gap-2">
+                        {actions.map(({ label, to, onClick }) => (
+                            to ? (
+                                <Link key={to} to={to} className={workspaceButtonClass()}>
+                                    {label}
+                                </Link>
+                            ) : (
+                                <button key={label} type="button" onClick={onClick} className={workspaceButtonClass()}>
+                                    {label}
+                                </button>
+                            )
                         ))}
                     </div>
                 )}
@@ -380,8 +339,8 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
     const [loading, setLoading] = useState(true);
     const [estimateVisit, setEstimateVisit] = useState(null);
     const [linkedAgreement, setLinkedAgreement] = useState(null);
-    const [linkedJob, setLinkedJob] = useState(null);
-    const [linkedJobCount, setLinkedJobCount] = useState(0);
+    const [linkedJobs, setLinkedJobs] = useState([]);
+    const linkedJob = linkedJobs[0];
 
     const [savingDescription, setSavingDescription] = useState(false);
     const [descriptionDraft, setDescriptionDraft] = useState('');
@@ -444,8 +403,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
             setEstimate(null);
             setEstimateVisit(null);
             setLinkedAgreement(null);
-            setLinkedJob(null);
-            setLinkedJobCount(0);
+            setLinkedJobs([]);
             try {
                 const leadRef = doc(db, 'homeownerServiceRequests', leadId);
                 const docSnap = await getDoc(leadRef);
@@ -517,8 +475,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                                 id: visitDoc.id,
                                 ...visitDoc.data(),
                             }));
-                            const firstVisit = visitDocs.find(isLeadServiceEstimateVisit) || visitDocs[0];
-                            matchedEstimateVisit = firstVisit;
+                            matchedEstimateVisit = visitDocs.find(isLeadServiceEstimateVisit) || null;
                         }
                     }
 
@@ -552,13 +509,10 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                         const jobQuerySnaps = await Promise.all(jobQueries.map((jobQuery) => getDocs(jobQuery)));
                         jobQuerySnaps.forEach((jobSnap) => jobSnap.docs.forEach(addJobRecord));
 
-                        const linkedJobs = sortNewestRecords(Array.from(jobRecordsById.values()));
-                        setLinkedJob(linkedJobs[0] || null);
-                        setLinkedJobCount(linkedJobs.length);
+                        setLinkedJobs(sortNewestRecords(Array.from(jobRecordsById.values())));
                     } catch (jobError) {
                         console.warn('Unable to load linked job for lead', jobError);
-                        setLinkedJob(null);
-                        setLinkedJobCount(0);
+                        setLinkedJobs([]);
                     }
 
                     try {
@@ -1108,6 +1062,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
     } = lead;
     const activeLeadSource = lead.leadSource || lead.marketingSource || lead.sourceLabel || source || 'N/A';
     const contactName = compactText(customerName, ownerDetails.displayName, homeownerName);
+    const homeownerDisplayName = compactText(homeownerName, ownerDetails.displayName, customerName);
     const contactEmail = compactText(ownerDetails.email, homeownerEmail);
     const contactPhone = compactText(ownerDetails.phoneNumber, ownerDetails.phone, homeownerPhone);
     const formattedServiceAddress = formatServiceAddress(serviceLocationAddress);
@@ -1193,39 +1148,19 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
         navigate(serviceAgreementDraftPath, { state: leadContextState });
     };
 
-    const renderWorkflowActions = () => {
-        if (!linkedCustomerId) {
-            if (!can("612")) return null;
+    const getLinkedWork = () => {
+        const conversionActions = !linkedCustomerId && can('612')
+            ? [{ label: 'Convert Lead to Customer', to: `/company/customers/create-from-lead/${lead.id}` }]
+            : [];
 
-            return (
-                <div className={panelClass}>
-                    <h3 className="text-lg font-semibold text-gray-800">Linked Work</h3>
-                    <div className="mt-4 divide-y divide-slate-200">
-                        <WorkflowActionRow
-                            icon={FaBriefcase}
-                            title="Lead Conversion"
-                            badge={{ label: 'Needed', className: 'bg-amber-100 text-amber-800' }}
-                            helper="Convert this lead before creating a job, scheduling an estimate, or sending a service agreement."
-                            actions={[
-                                {
-                                    label: 'Convert Lead to Customer',
-                                    onClick: () => navigate(`/company/customers/create-from-lead/${lead.id}`),
-                                },
-                            ]}
-                        />
-                    </div>
-                </div>
-            );
-        }
-
-        const canViewJobs = can("20") || can("22") || can("24");
-        const canViewServiceStops = can("240") || can("242") || can("244");
-        const canViewServiceAgreements = can("400") || can("430") || can("612");
-        const canShowJobRow = canViewJobs || can("22");
-        const canShowEstimateRow = canViewServiceStops || can("242") || estimate?.id || estimateVisit?.id;
-        const canShowAgreementRow = canViewServiceAgreements || can("612");
-
-        if (!canShowJobRow && !canShowEstimateRow && !canShowAgreementRow) return null;
+        const canViewJobs = ['20', '22', '24'].some(can);
+        const canViewServiceStops = ['240', '242', '244'].some(can);
+        const canViewServiceAgreements = ['404', SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID].some(can);
+        const canCreateServiceAgreements = ['404', CREATE_SERVICE_AGREEMENTS_PERMISSION_ID, FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID].some(can);
+        const canShowJobRow = canViewJobs && (linkedCustomerId || linkedJob?.id);
+        const canShowEstimateRow = estimate?.id || (canViewServiceStops && (linkedCustomerId || estimateVisit?.id));
+        const canShowAgreementRow = (canViewServiceAgreements || canCreateServiceAgreements) &&
+            (linkedCustomerId || linkedAgreement?.id);
 
         const jobActions = linkedJob?.id
             ? canViewJobs
@@ -1233,10 +1168,9 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                     label: 'View Job',
                     to: `/company/jobs/detail/${linkedJob.id}`,
                     icon: FaExternalLinkAlt,
-                    className: secondaryActionButtonClass,
                 }]
                 : []
-            : can("22")
+            : linkedCustomerId && can("22")
                 ? [{
                     label: 'Create Job',
                     onClick: handleCreateJobFromLead,
@@ -1249,7 +1183,6 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                 label: 'View Estimate',
                 to: `/company/contract/detail/${estimate.id}`,
                 icon: FaExternalLinkAlt,
-                className: secondaryActionButtonClass,
             });
         }
         if (estimateVisit?.id && canViewServiceStops) {
@@ -1257,92 +1190,68 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                 label: 'View Estimate Visit',
                 to: `/company/serviceStops/detail/${estimateVisit.id}`,
                 icon: FaExternalLinkAlt,
-                className: secondaryActionButtonClass,
             });
         }
-        if (!estimate?.id && !estimateVisit?.id && can("242")) {
+        if (!estimate?.id && !estimateVisit?.id && linkedCustomerId && can("242")) {
             estimateActions.push({
                 label: 'Schedule Estimate',
                 onClick: handleScheduleEstimateVisitFromLead,
             });
         }
 
-        const agreementActions = [];
         const statusKey = normalizeAgreementStatusKey(linkedAgreement?.status);
         const accepted = agreementIsAccepted(linkedAgreement || {});
         const sentAt = linkedAgreement?.sentAt || linkedAgreement?.emailDelivery?.lastSentAt || linkedAgreement?.emailDelivery?.sentAt;
         const acceptedAt = linkedAgreement?.acceptedAt;
-        const sendDisabled = !agreementCanSend(linkedAgreement || {}) || sendingAgreement || acceptingAgreement;
-        const acceptDisabled = !agreementCanAccept(linkedAgreement || {}) || sendingAgreement || acceptingAgreement;
-        const sentBefore = agreementWasSent(linkedAgreement || {});
+        const agreementActions = [];
 
-        if (linkedAgreement?.id) {
-            if (canViewServiceAgreements) {
-                agreementActions.push({
-                    label: 'View Agreement',
-                    to: `/company/sales/agreements/${linkedAgreement.id}`,
-                    icon: FaExternalLinkAlt,
-                    className: secondaryActionButtonClass,
-                });
-            }
-            if (can("400")) {
-                agreementActions.push({
+        if (linkedAgreement?.id && canViewServiceAgreements) {
+            agreementActions.push({
+                label: 'View Agreement',
+                to: `/company/sales/agreements/${linkedAgreement.id}`,
+                icon: FaExternalLinkAlt,
+            });
+        }
+        if (!linkedAgreement?.id && linkedCustomerId && canCreateServiceAgreements) {
+            agreementActions.push({
+                label: 'Create Service Agreement',
+                onClick: handleCreateServiceAgreementFromLead,
+            });
+        }
+        const agreementMenuActions = [...agreementActions];
+        if (linkedAgreement?.id && can('400')) {
+            const sendDisabled = !agreementCanSend(linkedAgreement) || sendingAgreement || acceptingAgreement;
+            const acceptDisabled = !agreementCanAccept(linkedAgreement) || sendingAgreement || acceptingAgreement;
+            const sentBefore = agreementWasSent(linkedAgreement);
+            agreementMenuActions.push(
+                {
                     label: sendingAgreement ? 'Sending...' : sentBefore ? 'Resend Agreement' : 'Send Agreement',
                     onClick: () => setShowAgreementSendDialog(true),
                     disabled: sendDisabled,
                     title: sendDisabled && !sendingAgreement ? 'Agreement must be active and include line items and terms before sending.' : undefined,
                     icon: FaEnvelope,
-                    className: actionButtonClass,
-                });
-                agreementActions.push({
+                },
+                {
                     label: acceptingAgreement ? 'Accepting...' : accepted ? 'Accepted' : 'Mark Accepted',
                     onClick: () => markLinkedAgreementAccepted({ completeLead: true, confirm: true }),
                     disabled: acceptDisabled,
                     title: acceptDisabled && !acceptingAgreement ? 'Agreement is already final.' : undefined,
                     icon: FaCheckCircle,
-                    className: successActionButtonClass,
-                });
-            }
-        } else if (can("612")) {
-            agreementActions.push({
-                label: 'Send Service Agreement',
-                onClick: handleCreateServiceAgreementFromLead,
-            });
+                },
+            );
         }
 
-        return (
-            <div className={panelClass}>
-                <h3 className="text-lg font-semibold text-gray-800">Linked Work</h3>
-                <div className="mt-4 divide-y divide-slate-200">
-                    {canShowJobRow && (
-                        <WorkflowActionRow
-                            icon={FaBriefcase}
-                            title={linkedJob?.id ? displayRecordReference(linkedJob, 'Job') : 'Job'}
-                            badge={linkedJob?.id
-                                ? { label: linkedJob.operationStatus || 'Open', className: 'bg-blue-100 text-blue-800' }
-                                : { label: 'Not created', className: 'bg-slate-100 text-slate-700' }}
-                            helper={linkedJob?.id && linkedJobCount > 1
-                                ? `${linkedJobCount - 1} more linked job${linkedJobCount === 2 ? '' : 's'} on this lead.`
-                                : linkedJob?.id
-                                    ? linkedJob.description || ''
-                                    : 'No linked job yet.'}
-                            actions={jobActions}
-                        >
-                            {linkedJob?.id && (
-                                <PreviewFields
-                                    items={[
-                                        { label: 'Billing', value: linkedJob.billingStatus || 'Draft' },
-                                        { label: 'Created', value: formatDateValue(linkedJob.dateCreated || linkedJob.createdAt) },
-                                        { label: 'Admin', value: linkedJob.adminName || 'Unassigned' },
-                                        { label: 'Price', value: formatCurrency(jobAmountCents(linkedJob)) },
-                                    ]}
-                                />
-                            )}
-                        </WorkflowActionRow>
-                    )}
+        const actions = [...conversionActions, ...estimateActions, ...agreementMenuActions, ...jobActions];
+        if (!canShowJobRow && !canShowEstimateRow && !canShowAgreementRow && !conversionActions.length) {
+            return { actions, panel: null };
+        }
 
+        const panel = (
+            <section className={panelClass} aria-labelledby="lead-linked-work">
+                <h3 id="lead-linked-work" className="text-lg font-semibold text-gray-800">Linked Work</h3>
+                <div className="mt-4 divide-y divide-slate-200">
                     {canShowEstimateRow && (
-                        <WorkflowActionRow
+                        <LinkedWorkRow
                             icon={FaCalendarAlt}
                             title="Estimate"
                             badge={estimate?.id
@@ -1368,13 +1277,13 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                                     ].filter(Boolean)}
                                 />
                             )}
-                        </WorkflowActionRow>
+                        </LinkedWorkRow>
                     )}
 
                     {canShowAgreementRow && (
-                        <WorkflowActionRow
+                        <LinkedWorkRow
                             icon={FaFileSignature}
-                            title={linkedAgreement?.id ? linkedAgreement.title || 'Service Agreement' : 'Service Agreement'}
+                            title="Service Agreement"
                             badge={linkedAgreement?.id
                                 ? {
                                     label: labelize(linkedAgreement.status || 'Draft'),
@@ -1385,7 +1294,7 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                                             : 'bg-blue-100 text-blue-800',
                                 }
                                 : { label: 'Not created', className: 'bg-slate-100 text-slate-700' }}
-                            helper={linkedAgreement?.id ? '' : 'No linked service agreement yet.'}
+                            helper={linkedAgreement?.id ? linkedAgreement.title : 'No linked service agreement yet.'}
                             actions={agreementActions}
                         >
                             {linkedAgreement?.id && (
@@ -1397,67 +1306,98 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                                     ]}
                                 />
                             )}
-                        </WorkflowActionRow>
+                        </LinkedWorkRow>
+                    )}
+
+                    {canShowJobRow && (
+                        <LinkedWorkRow
+                            icon={FaBriefcase}
+                            title="Job"
+                            badge={linkedJob?.id
+                                ? { label: linkedJob.operationStatus || 'Open', className: 'bg-blue-100 text-blue-800' }
+                                : { label: 'Not created', className: 'bg-slate-100 text-slate-700' }}
+                            helper={linkedJob?.id ? linkedJob.description : 'No linked job yet.'}
+                            actions={[
+                                ...jobActions,
+                                ...linkedJobs.slice(1).map((job, index) => ({
+                                    label: `View ${displayRecordReference(job, `Job ${index + 2}`)}`,
+                                    to: `/company/jobs/detail/${job.id}`,
+                                })),
+                            ]}
+                        >
+                            {linkedJob?.id && (
+                                <PreviewFields
+                                    items={[
+                                        { label: 'Job reference', value: displayRecordReference(linkedJob, '') },
+                                        { label: 'Billing', value: linkedJob.billingStatus || 'Draft' },
+                                        { label: 'Created', value: formatDateValue(linkedJob.dateCreated || linkedJob.createdAt) },
+                                        { label: 'Admin', value: linkedJob.adminName || 'Unassigned' },
+                                        { label: 'Price', value: formatCurrency(jobAmountCents(linkedJob)) },
+                                    ]}
+                                />
+                            )}
+                        </LinkedWorkRow>
+                    )}
+
+                    {conversionActions.length > 0 && (
+                        <LinkedWorkRow
+                            icon={FaBriefcase}
+                            title="Lead Conversion"
+                            badge={{ label: 'Needed', className: 'bg-amber-100 text-amber-800' }}
+                            helper="Link this lead to a customer before creating a job, scheduling an estimate, or creating a service agreement."
+                            actions={conversionActions}
+                        />
                     )}
                 </div>
-            </div>
+            </section>
         );
+        return { actions, panel };
     };
+
+    const linkedWork = getLinkedWork();
+    const leadActions = [];
+    if (can("614")) {
+        leadActions.push({ label: 'Edit Lead', to: `/company/leads/${leadId}/edit` });
+    }
+    if (linkedCustomerId) {
+        leadActions.push({ label: 'View Customer Profile', to: `/company/customers/details/${linkedCustomerId}` });
+    }
+    leadActions.push(...linkedWork.actions);
+
+    const headerTitle = contactName || serviceName || 'Lead Detail';
+    const createdDate = formatDateValue(createdAt, 'PP', '');
+    const updatedDate = formatDateValue(lead.updatedAt, 'PPp', '');
+    const headerDescription = [
+        serviceName && serviceName !== headerTitle && serviceName,
+        createdDate && `Created ${createdDate}`,
+        updatedDate && `Last updated ${updatedDate}`,
+    ].filter(Boolean).join(' · ');
+    const contactDetails = [
+        { label: 'Homeowner', value: homeownerDisplayName },
+        { label: 'Phone', value: contactPhone },
+        { label: 'Email', value: contactEmail },
+        { label: 'Service Address', value: formattedServiceAddress },
+    ];
+    if (linkedCustomerId && customerName && customerName !== homeownerDisplayName) {
+        contactDetails.unshift({ label: 'Associated Customer', value: customerName });
+    }
 
     return (
         <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
             <div className="w-full space-y-6">
-                <section className={panelClass}>
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                        <div className="min-w-0">
-                            <h1 className="text-3xl font-bold text-slate-950">Lead Detail</h1>
-                            <div className="mt-2 flex flex-wrap items-center gap-3">
-                                <p className="break-words text-sm text-slate-600">{serviceName || contactName || 'View and manage lead details.'}</p>
-                                <span className="rounded-full bg-blue-100 px-3 py-1 text-xs font-semibold text-blue-800">
-                                    {status}
-                                </span>
-                            </div>
-                        </div>
-                        <div className="flex shrink-0 flex-wrap gap-3">
-                            <Link to="/company/leads" className="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-50">
-                                Back to Leads
-                            </Link>
-                            {can("614") && (
-                                <button
-                                    type="button"
-                                    onClick={() => navigate(`/company/leads/${leadId}/edit`)}
-                                    className="rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100"
-                                >
-                                    Edit Lead
-                                </button>
-                            )}
-                        </div>
+                <WorkspaceRecordHeader title={headerTitle} eyebrow="Lead Detail" description={headerDescription} backLink={{ to: '/company/leads', label: 'Back to Leads' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <span className="workspace-status workspace-status-blue">{status || 'Pending'}</span>
+                        <LeadActionsMenu actions={leadActions} />
                     </div>
-                </section>
+                </WorkspaceRecordHeader>
 
                 <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,0.65fr)]">
-                    <div className="min-w-0 space-y-6">
-                        {linkedCustomerId ? (
-                            <div className={panelClass}>
-                                <h3 className="text-lg font-semibold text-gray-800 mb-4">
-                                    Associated Customer
-                                </h3>
-                                <p className="text-gray-800 mb-3">{customerName || contactName || 'Linked customer'}</p>
-                                <Link
-                                    to={`/company/customers/details/${linkedCustomerId}`}
-                                    className={actionButtonClass}
-                                >
-                                    View Customer Profile
-                                </Link>
-                            </div>
-                        ) : (
-                            can('612') && can('10') && <LeadCustomerLink lead={lead} companyId={recentlySelectedCompany} onLinked={updates => setLead(current => ({...current, ...updates}))} />
-                        )}
-                        <LeadFollowUp leadId={lead.id} companyId={recentlySelectedCompany} canEdit={can("614")} />
+                    <section aria-label="Lead and customer details" className="min-w-0 space-y-6">
                         {can("614") && (
-                            <div className={panelClass}>
-                                <h3 className="text-lg font-semibold text-gray-800">Lead Stage</h3>
-                                <div className="mt-4 grid grid-cols-2 gap-2">
+                            <section className="min-w-0 rounded-lg border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+                                <h3 id="lead-stage-heading" className="text-base font-semibold text-gray-800">Lead Stage</h3>
+                                <div role="group" aria-labelledby="lead-stage-heading" className="mt-2 flex max-w-lg gap-1 sm:gap-2">
                                     {LEAD_STAGE_OPTIONS.map((option) => {
                                         const selected = status === option.value;
                                         return (
@@ -1465,16 +1405,17 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                                                 key={option.value}
                                                 type="button"
                                                 onClick={() => handleStatusChange(option.value)}
+                                                aria-pressed={selected}
                                                 disabled={savingStatus}
+                                                title={option.helper}
                                                 className={[
-                                                    'min-h-[68px] rounded-md border px-3 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-60',
+                                                    'min-h-10 min-w-0 flex-auto rounded-md border px-0.5 py-1.5 text-center text-[11px] font-semibold leading-tight [overflow-wrap:anywhere] transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-1 sm:px-2 sm:text-sm',
                                                     selected
                                                         ? leadStageButtonClasses[option.value]
                                                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
                                                 ].join(' ')}
                                             >
-                                                <span className="block text-sm font-bold">{option.label}</span>
-                                                <span className="mt-1 block text-xs opacity-80">{option.helper}</span>
+                                                {option.label}
                                             </button>
                                         );
                                     })}
@@ -1499,11 +1440,26 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                                         </button>
                                     </div>
                                 ) : null}
-                            </div>
+                            </section>
                         )}
-                        {renderWorkflowActions()}
-                    </div>
-                    <div className="min-w-0 space-y-6">
+                        <section className={panelClass} aria-labelledby="lead-customer-heading">
+                            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                                <h2 id="lead-customer-heading" className="text-lg font-bold text-slate-950">Customer &amp; Service Location</h2>
+                                {linkedCustomerId && <span className="workspace-status workspace-status-emerald">Customer linked</span>}
+                            </div>
+                            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+                                {contactDetails.map(({ label, value }) => (
+                                    <div key={label} className="min-w-0">
+                                        <dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
+                                        <dd className="mt-1 whitespace-pre-line break-words text-sm font-medium text-slate-900">{value || 'N/A'}</dd>
+                                    </div>
+                                ))}
+                            </dl>
+                            {!linkedCustomerId && can('612') && can('10') && (
+                                <LeadCustomerLink lead={lead} companyId={recentlySelectedCompany} onLinked={updates => setLead(current => ({ ...current, ...updates }))} />
+                            )}
+                        </section>
+                        {linkedWork.panel}
                         <section className={panelClass}>
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -1601,21 +1557,9 @@ function LeadDetailView({ leadId, recentlySelectedCompany, user, dataBaseUser })
                                 </div>
                             </dl>
                         </section>
-
-                        <InfoList
-                            title="Homeowner"
-                            items={[
-                                { label: 'Name', value: contactName },
-                                { label: 'Phone', value: contactPhone },
-                                { label: 'Email', value: contactEmail },
-                            ]}
-                        />
-                        <InfoList
-                            title="Service Location"
-                            items={[
-                                { label: 'Service Address', value: formattedServiceAddress, className: 'whitespace-pre-line' },
-                            ]}
-                        />
+                    </section>
+                    <div className="min-w-0 space-y-6">
+                        <LeadFollowUp leadId={lead.id} companyId={recentlySelectedCompany} canEdit={can("614")} />
                     </div>
                 </div>
                         {hasPublicIntakeDetails && (

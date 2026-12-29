@@ -83,8 +83,9 @@ function quickBooksApproval({ from, subject, body, dkim }) {
   return { number, approvedOn, totalCents: cents(body.match(/\bEstimate total\s+\$([\d,.]+)/i)?.[1]) };
 }
 
-function tableRows(html) {
+function tableRows(html, { dataOnly = false } = {}) {
   return [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)]
+    .filter((row) => !dataOnly || /<td\b/i.test(row[1]))
     .map((row) => [...row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]\s*>/gi)]
       .map((cell) => htmlToText(cell[1]).replace(/\s+/g, ' ').trim()))
     .filter((row) => row.length);
@@ -103,8 +104,10 @@ function alphaReceipt({ html, body, subject }) {
   const creditDocument = CREDIT_DOCUMENT.test(subject) || CREDIT_DOCUMENT.test(htmlToText(invoiceHeader)) || CREDIT_DOCUMENT.test(body);
   const creditNumber = (subject + '\n' + htmlToText(invoiceHeader) + '\n' + body)
     .match(/\b(?:Credit\s+(?:Memo|Note)|Return\s+Authorization)\s*(?:#\s*|No\.?\s*)?:?\s*([A-Z]*[- ]?\d+[A-Z0-9-]*)\b/i)?.[1];
-  const number = alphaInvoiceNumber((creditDocument && creditNumber) || compact.match(/\bInvoice\s*#\s*:?\s*(INV\d+)/i)?.[1]
-    || subject.match(/\bInvoice\s*#\s*:?\s*(INV\d+)/i)?.[1]);
+  const invoiceNumbers = /\bInvoice\s*#\s*:?\s*(INV\d+)\b/i;
+  const documentNumber = alphaInvoiceNumber(compact.match(invoiceNumbers)?.[1]);
+  const subjectNumber = alphaInvoiceNumber(subject.match(invoiceNumbers)?.[1]);
+  const number = alphaInvoiceNumber((creditDocument && creditNumber) || documentNumber || subjectNumber);
   const rows = tableRows(html);
   const poHeader = rows.findIndex((row) => row.some((cell) => /^PO\s*#$/i.test(cell)));
   const poColumn = poHeader < 0 ? -1 : rows[poHeader].findIndex((cell) => /^PO\s*#$/i.test(cell));
@@ -121,6 +124,9 @@ function alphaReceipt({ html, body, subject }) {
     return ['1', sku, description.join(' ') || sku, quantity, 'ea', '', rate, amount];
   }) : creditDocument && !table ? plainCreditRows(body) : tableRows(table);
   const items = rowsToParse.filter((row) => row.length >= 8 && /^\d+$/.test(row[0]));
+  const uncertainLineItems = !creditDocument && tableRows(table, { dataOnly: true }).some((row) =>
+    row.some(Boolean) && (row.length < 8 || !/^\d+$/.test(row[0]) || !row[1] || !row[2]
+      || row.slice(6).filter((cell) => cents(cell) !== null).length !== 2 || !/^(yes|no)$/i.test(row.at(-1))));
   const money = (label) => cents(body.match(new RegExp('(?:^|\\n)' + label + '[ \\t\\r\\n]+(' + SIGNED_MONEY.source + ')', 'i'))?.[1]
     || compact.match(new RegExp('(?:^|\\s)' + label + '\\s+(' + SIGNED_MONEY.source + ')', 'i'))?.[1]);
   const lines = items.slice(0, 120).map(([, sku, name, quantity, uom, lotSerial, ...amounts]) => {
@@ -142,6 +148,8 @@ function alphaReceipt({ html, body, subject }) {
       || (creditDocument && (htmlToText(invoiceHeader) || body).match(/\b(\d{1,2}\/\d{1,2}\/\d{4})\b/)?.[1])),
     poValue,
     creditDocument,
+    invoiceNumberMismatch: !creditDocument && Boolean(documentNumber && subjectNumber && documentNumber !== subjectNumber),
+    uncertainLineItems,
     subtotalCents: signed(subtotal), taxCents: tax, totalCents: total,
     lines: creditDocument ? lines.map(line => ({ ...line, quantity: line.quantity.replace(/^(-)?(?=\d)/, '-'),
       priceCents: line.priceCents === null ? null : Math.abs(line.priceCents), amountCents: signed(line.amountCents) })) : lines,

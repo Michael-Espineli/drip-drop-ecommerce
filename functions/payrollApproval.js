@@ -1,6 +1,7 @@
 const { HttpsError } = require('./appErrors');
 const { Timestamp } = require("firebase-admin/firestore");
 const { canClearZeroTask, isTaskPayLine } = require("./payrollCalculation");
+const { isEmployeeClockEarning } = require("./employeePayroll");
 
 const PAGE_SIZE = 200;
 const fail = (code, message) => { throw new HttpsError(code, message); };
@@ -8,6 +9,7 @@ const validId = value => typeof value === "string" && value.trim() === value && 
 const timestamp = value => value instanceof Date ? Timestamp.fromDate(value) : value;
 const compareTimestamp = (left, right) => left.seconds - right.seconds || left.nanoseconds - right.nanoseconds;
 const eligible = line => ["pending", "calculated"].includes(line.calculationStatus) &&
+  !isEmployeeClockEarning(line) &&
   !line.approvedAt && !line.paidAt && !line.voidedAt && !line.payStatementId && !line.exportBatchId &&
   ["number", "string"].includes(typeof line.totalAmountCents) && String(line.totalAmountCents).trim() !== "" && Number.isFinite(Number(line.totalAmountCents));
 

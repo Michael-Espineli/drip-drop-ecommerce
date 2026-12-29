@@ -2,6 +2,7 @@ import { displayReferenceValue } from '../../utils/displayReferences';
 import { jobStatusClass } from '../../utils/statusPresentation';
 import WorkspaceSectionHeader from '../../components/workspace/WorkspaceSectionHeader';
 import WorkspaceHeader from '../../components/workspace/WorkspaceHeader';
+import './Dashboard.css';
 import useAlertInbox from '../../hooks/useAlertInbox';
 import useCompanyRepairRequests from '../../hooks/useCompanyRepairRequests';
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
@@ -27,13 +28,15 @@ import { MdConstruction, MdOutlineLocalOffer } from 'react-icons/md';
 import Chart from 'react-apexcharts';
 import { db } from "../../utils/config";
 import { Context } from "../../context/AuthContext";
-import { MESSAGES_PERMISSION_ID, TODO_LIST_PERMISSION_ID } from '../../utils/companyPermissions';
+import { MANAGER_DASHBOARD_PERMISSION_ID, MESSAGES_PERMISSION_ID, TODO_LIST_PERMISSION_ID } from '../../utils/companyPermissions';
 import { listenCompanyTodos } from '../../utils/companyTodoAccess';
 import { ACCOUNTING_MODE_FEATURE_FLAG_ID, CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from '../../utils/models/FeatureFlag';
-import { getCurrentCompanyUserIds } from '../../utils/companyUsers';
+import { getCompanyUserDisplayName, getCurrentCompanyUserIds } from '../../utils/companyUsers';
 import { isOperationsListJob, JOB_OPERATIONS_STATUSES } from '../../utils/jobStatusFilters';
 import { getJobAdminId } from '../../utils/models/Job';
-import { SalesAgreementSourceType, SalesAgreementStatus, salesCollectionNames } from '../../utils/models/Sales';
+import { SalesAgreementSourceType, salesCollectionNames } from '../../utils/models/Sales';
+import { AgreementStatusFilter, isPendingServiceAgreement } from '../../utils/sales/agreementStatusFilters';
+import { AgreementBillingType, getAgreementBillingType } from '../../utils/sales/agreementRouting';
 import { SERVICE_STOP_TYPE_USE_CASES, normalizeServiceStopTypeBucket } from '../../utils/serviceStopTypes/serviceStopTypeResolver';
 import { normalizeEquipmentStatus } from '../../utils/models/Equipment';
 import { compareRepairRequestsByDate, isOpenRepairRequestStatus, isRepairRequestSubmittedByUser } from '../../utils/models/RepairRequest';
@@ -49,7 +52,13 @@ import {
     getDashboardViewIds,
     getEffectiveDashboardScopeAccess,
     getManagerDashboardArea,
+    getRecordCustomerId,
+    recordMatchesCustomerTags,
+    recordMatchesManagerDashboardArea,
 } from '../../utils/dashboardAccess';
+import { ExpenseOverviewPanel, MoneyMetric } from '../../components/billing/ExpenseOverviewPanel';
+import useCompanyExpensePayroll, { readExpenseCompanyRecords, readExpenseShoppingItems } from '../../hooks/useCompanyExpensePayroll';
+import { buildDashboardExpenses, expenseMonthEnd, expenseMonthKey } from '../../utils/dashboardExpenses';
 import RecentChatsWidget from '../dashboard/components/RecentChatsWidget';
 import MyRoutePanel from './routing/MyRoutePanel';
 import {
@@ -80,11 +89,6 @@ const shortDateFormatter = new Intl.DateTimeFormat('en-US', { month: 'short', da
 const appPaymentMethods = new Set(['stripeCard', 'stripeAch']);
 const activeJobStatuses = new Set(["Estimate Pending", "Unscheduled", "Scheduled", "In Progress"]);
 const finishedRouteStatuses = new Set(['finished', 'complete', 'completed', 'done']);
-const pendingAgreementStatuses = new Set([
-    SalesAgreementStatus.draft,
-    SalesAgreementStatus.sent,
-    SalesAgreementStatus.revised,
-]);
 const agreementMonthlyStatuses = new Set(['accepted', 'active']);
 const serviceAgreementSurveyBuckets = new Set([
     SERVICE_STOP_TYPE_USE_CASES.serviceAgreementEstimate,
@@ -187,15 +191,6 @@ const sortFresh = (records) => (
     ))
 );
 
-const getRecordCustomerId = (record = {}) => (
-    record.customerId ||
-    record.internalCustomerId ||
-    record.customer?.id ||
-    record.clientId ||
-    record.homeownerCustomerId ||
-    ''
-);
-
 const getRecordCustomerIds = (record = {}) => normalizeCustomerTags([
     getRecordCustomerId(record),
     record.customerID,
@@ -277,35 +272,6 @@ const jobAdminAssignedToUser = (job = {}, userIds = [], userTags = []) => {
         jobAdminIds.some((id) => normalizedUserIds.includes(id)) ||
         jobAdminNames.some((name) => normalizedUserTags.includes(name))
     );
-};
-
-const getRecordCustomer = (record = {}, customersById = new Map()) => {
-    const customerId = getRecordCustomerId(record);
-    if (customerId && customersById.has(customerId)) return customersById.get(customerId);
-
-    const customerName = String(record.customerName || record.homeownerName || '').trim().toLowerCase();
-    if (!customerName) return null;
-
-    return [...customersById.values()].find((customer) => {
-        const names = [
-            customer.company,
-            customer.companyName,
-            customer.customerName,
-            `${customer.firstName || ''} ${customer.lastName || ''}`,
-        ].map((value) => String(value || '').trim().toLowerCase()).filter(Boolean);
-
-        return names.includes(customerName);
-    }) || null;
-};
-
-const recordMatchesCustomerTags = (record = {}, customersById = new Map(), tags = []) => {
-    const normalizedTags = normalizeCustomerTags(tags);
-    if (normalizedTags.length === 0) return true;
-
-    const customer = getRecordCustomer(record, customersById);
-    if (customer) return customerHasAnyTag(customer, normalizedTags);
-
-    return customerHasAnyTag({ tags: record.tags || record.customerTags || record.regionalTags }, normalizedTags);
 };
 
 const recordMatchesCustomerIds = (record = {}, customerIds = new Set()) => {
@@ -506,60 +472,23 @@ const isCurrentMonthlyAgreement = (agreement = {}) => {
     return agreementMonthlyStatuses.has(status) && !isOneTime;
 };
 
-const purchaseCostCents = (purchase = {}) => (
-    centsField(
-        purchase.totalCostCents,
-        purchase.costCents,
-        purchase.purchaseTotalCents,
-        purchase.extendedCostCents,
-        purchase.totalAmountCents,
-        purchase.amountCents,
-        purchase.priceCents
-    ) || lineItemsAmountCents(purchase.lineItems || purchase.items)
-);
-
-const workCostCents = (record = {}) => (
-    centsField(
-        record.actualCostCents,
-        record.totalCostCents,
-        record.laborCostCents,
-        record.payrollCostCents,
-        record.approvedPayCents,
-        record.actualPayCents,
-        record.estimatedPayCents,
-        record.estimatedPayTotalCents,
-        record.totalPayCents,
-        record.payCents,
-        record.costCents
-    ) ||
-    centsField(record.estimatedPay?.totalAmountCents, record.paySummary?.totalAmountCents) ||
-    lineItemsAmountCents(record.costLineItems || record.payLines || record.estimatedPay?.lines)
-);
-
-const monthKey = (date) => (
-    date ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` : ''
-);
-
-const monthSeriesSkeleton = (monthsBack = 5) => {
-    const today = startOfLocalDay(new Date());
+const monthSeriesSkeleton = (today, monthsBack = 5) => {
     return Array.from({ length: monthsBack + 1 }, (_, index) => {
         const date = new Date(today.getFullYear(), today.getMonth() - monthsBack + index, 1);
         return {
-            key: monthKey(date),
+            key: expenseMonthKey(date),
             label: monthFormatter.format(date),
             revenueCents: 0,
             collectedCents: 0,
-            costCents: 0,
-            pnlCents: 0,
         };
     });
 };
 
-const buildFinancialMonthSeries = ({ invoices = [], payments = [], purchases = [], jobs = [], serviceStops = [] } = {}) => {
-    const rows = monthSeriesSkeleton(5);
+const buildFinancialMonthSeries = ({ today, invoices, payments, expenses }) => {
+    const rows = monthSeriesSkeleton(today);
     const rowsByKey = new Map(rows.map((row) => [row.key, row]));
     const addCents = (date, key, amountCents) => {
-        const row = rowsByKey.get(monthKey(date));
+        const row = date && rowsByKey.get(expenseMonthKey(date));
         if (!row || !amountCents) return;
         row[key] += amountCents;
     };
@@ -584,62 +513,48 @@ const buildFinancialMonthSeries = ({ invoices = [], payments = [], purchases = [
             );
         });
 
-    purchases.forEach((purchase) => {
-        addCents(
-            getRecordDate(purchase, ['purchasedAt', 'purchaseDate', 'createdAt', 'updatedAt']),
-            'costCents',
-            purchaseCostCents(purchase)
-        );
-    });
-
-    jobs.forEach((job) => {
-        addCents(
-            getRecordDate(job, ['completedDate', 'completedAt', 'serviceDate', 'createdAt', 'updatedAt']),
-            'costCents',
-            workCostCents(job)
-        );
-    });
-
-    serviceStops.forEach((stop) => {
-        addCents(
-            getRecordDate(stop, ['completedDate', 'completedAt', 'serviceDate', 'scheduledDate', 'createdAt']),
-            'costCents',
-            workCostCents(stop)
-        );
-    });
-
     return rows.map((row) => ({
         ...row,
-        pnlCents: row.revenueCents - row.costCents,
+        costCents: expenses.recordedExpenses === null ? null : expenses.costsByMonth.get(row.key) ?? 0,
     }));
 };
 
-const routeTechKey = (record = {}) => (
-    normalizeCustomerTags([
+const routeTechValue = (...values) => (
+    values.filter((value) => typeof value === 'string').map((value) => value.trim())
+        .find((value) => value && value.toLowerCase() !== 'unassigned') || ''
+);
+
+const getRouteTechnician = (record, techniciansById) => {
+    const id = routeTechValue(
         record.techId,
         record.technicianId,
         record.assignedTechId,
         record.workerId,
         record.userId,
         record.assignedToId,
+        record.assignedTo?.userId,
+        record.assignedTo?.id,
         record.assignedUserId,
+    );
+    const technician = techniciansById.get(id);
+    const name = routeTechValue(
+        technician?.name,
         record.techName,
+        record.tech,
         record.technicianName,
-        record.assignedToName,
+        record.assignedTechName,
         record.workerName,
-    ])[0] || 'unassigned'
-);
+        record.userName,
+        record.assignedToName,
+        record.assignedTo?.name,
+        record.adminName,
+    );
+    if (id) return { key: `id:${technician?.id || id}`, name };
+    return { key: name ? `name:${name.toLowerCase()}` : '', name };
+};
 
-const routeTechName = (record = {}) => (
-    record.techName ||
-    record.technicianName ||
-    record.assignedTechName ||
-    record.workerName ||
-    record.userName ||
-    record.assignedToName ||
-    record.assignedTo?.name ||
-    record.adminName ||
-    'Unassigned'
+const routeTechLabel = (key, name) => (
+    name || (key ? 'Technician name unavailable' : 'Unassigned')
 );
 
 const routeStartValue = (record = {}) => (
@@ -659,7 +574,7 @@ const numericRouteField = (record = {}, fields = []) => {
     return null;
 };
 
-const buildTodayRouteRows = ({ activeRoutes = [], serviceStops = [] } = {}) => {
+const buildTodayRouteRows = ({ activeRoutes = [], serviceStops = [], techniciansById = new Map() } = {}) => {
     const today = new Date();
     const todayStops = serviceStops.filter((stop) => {
         const serviceDate = getServiceStopDate(stop);
@@ -668,10 +583,10 @@ const buildTodayRouteRows = ({ activeRoutes = [], serviceStops = [] } = {}) => {
     const stopsByTech = new Map();
 
     todayStops.forEach((stop) => {
-        const key = routeTechKey(stop);
+        const { key, name } = getRouteTechnician(stop, techniciansById);
         const existing = stopsByTech.get(key) || {
             key,
-            techName: routeTechName(stop),
+            techName: name,
             startValue: routeStartValue(stop),
             total: 0,
             completed: 0,
@@ -679,6 +594,7 @@ const buildTodayRouteRows = ({ activeRoutes = [], serviceStops = [] } = {}) => {
 
         existing.total += 1;
         existing.completed += isServiceStopFinished(stop) ? 1 : 0;
+        if (!existing.techName) existing.techName = name;
         if (!existing.startValue) existing.startValue = routeStartValue(stop);
         stopsByTech.set(key, existing);
     });
@@ -689,7 +605,7 @@ const buildTodayRouteRows = ({ activeRoutes = [], serviceStops = [] } = {}) => {
     });
     const usedTechKeys = new Set();
     const routeRows = activeTodayRoutes.map((route) => {
-        const key = routeTechKey(route);
+        const { key, name } = getRouteTechnician(route, techniciansById);
         const stopGroup = stopsByTech.get(key);
         usedTechKeys.add(key);
 
@@ -702,8 +618,8 @@ const buildTodayRouteRows = ({ activeRoutes = [], serviceStops = [] } = {}) => {
             (isRouteFinished(route) ? total : 0);
 
         return {
-            id: route.id || key,
-            techName: routeTechName(route),
+            id: route.id || key || 'unassigned',
+            techName: routeTechLabel(key, name || stopGroup?.techName),
             startLabel: formatTime(routeStartValue(route) || stopGroup?.startValue),
             completed: Math.min(completed, total),
             total,
@@ -714,8 +630,8 @@ const buildTodayRouteRows = ({ activeRoutes = [], serviceStops = [] } = {}) => {
     const stopRows = [...stopsByTech.values()]
         .filter((group) => !usedTechKeys.has(group.key))
         .map((group) => ({
-            id: group.key,
-            techName: group.techName,
+            id: group.key || 'unassigned',
+            techName: routeTechLabel(group.key, group.techName),
             startLabel: formatTime(group.startValue),
             completed: group.completed,
             total: group.total,
@@ -828,13 +744,13 @@ const StatTile = ({ icon: Icon, label, value, helper, to, tone = 'slate' }) => {
     };
 
     const content = (
-        <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm transition hover:border-blue-200">
-            <div className="flex items-start justify-between gap-3">
-                <div>
+        <div className="h-full rounded-lg border border-slate-200 bg-white p-3 shadow-sm transition hover:border-blue-200">
+            <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
                     <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
                     <p className="mt-2 text-2xl font-bold text-slate-950">{value}</p>
                 </div>
-                <span className={`rounded-md p-2 ${tones[tone] || tones.slate}`}>
+                <span className={`shrink-0 rounded-md p-2 ${tones[tone] || tones.slate}`}>
                     <Icon />
                 </span>
             </div>
@@ -842,32 +758,14 @@ const StatTile = ({ icon: Icon, label, value, helper, to, tone = 'slate' }) => {
         </div>
     );
 
-    return to ? <Link to={to}>{content}</Link> : content;
+    return to ? <Link className="min-w-0" to={to}>{content}</Link> : content;
 };
 
 const EmptyRow = ({ children }) => (
     <div className="p-5 text-sm text-slate-500">{children}</div>
 );
 
-const MoneyMetric = ({ label, value, helper, tone = 'slate' }) => {
-    const tones = {
-        slate: 'border-slate-200 bg-slate-50 text-slate-950',
-        blue: 'border-blue-100 bg-blue-50 text-blue-950',
-        emerald: 'border-emerald-100 bg-emerald-50 text-emerald-950',
-        amber: 'border-amber-100 bg-amber-50 text-amber-950',
-        rose: 'border-rose-100 bg-rose-50 text-rose-950',
-    };
-
-    return (
-        <div role="group" aria-label={label} className={`rounded-lg border p-3 ${tones[tone] || tones.slate}`}>
-            <p className="text-xs font-bold uppercase tracking-wide text-slate-500">{label}</p>
-            <p className="mt-1 text-2xl font-bold">{value}</p>
-            {helper && <p className="mt-1 truncate text-xs font-semibold text-slate-500">{helper}</p>}
-        </div>
-    );
-};
-
-const FinancialOverviewPanel = ({ summary, moneySeries }) => {
+const FinancialOverviewPanel = ({ summary, moneySeries, recordedExpenses }) => {
     const { featureFlagsLoaded, isFeatureEnabled, hasCompanyPermission } = useContext(Context);
     const showAccountingLink = featureFlagsLoaded
         && isFeatureEnabled('feature_flag_004')
@@ -877,7 +775,7 @@ const FinancialOverviewPanel = ({ summary, moneySeries }) => {
     const chartSeries = [
         { name: 'Revenue', data: moneySeries.map((row) => Math.round(row.revenueCents / 100)) },
         { name: 'Collected', data: moneySeries.map((row) => Math.round(row.collectedCents / 100)) },
-        { name: 'Known Costs', data: moneySeries.map((row) => Math.round(row.costCents / 100)) },
+        ...(recordedExpenses === null ? [] : [{ name: 'Recorded Expenses', data: moneySeries.map((row) => row.costCents / 100) }]),
     ];
     const hasData = chartSeries.some((series) => series.data.some((value) => value !== 0));
     const options = {
@@ -921,17 +819,17 @@ const FinancialOverviewPanel = ({ summary, moneySeries }) => {
     };
 
     return (
-        <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+        <section className="dashboard-money-panel min-w-0 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
                 <div>
                     <h2 className="text-sm font-bold text-slate-950">Money Overview</h2>
-                    <p className="mt-1 text-xs text-slate-500">Service agreement run rate, business done, and known PNL.</p>
+                    <p className="mt-1 text-xs text-slate-500">Service agreement run rate, issued revenue, and collections.</p>
                 </div>
                 {showAccountingLink && (
-                    <Link to="/company/accounting" className="text-xs font-bold text-blue-700 hover:text-blue-900">Accounting</Link>
+                    <Link to="/company/accounting" className="dashboard-panel-link text-xs font-bold text-blue-700 hover:text-blue-900">Accounting</Link>
                 )}
             </div>
-            <div className="mt-4 grid gap-3 md:grid-cols-3">
+            <div className="dashboard-money-metrics mt-4">
                 <MoneyMetric
                     label="Monthly Agreements"
                     value={formatCurrency(summary.currentMonthlyAgreementCents)}
@@ -944,12 +842,12 @@ const FinancialOverviewPanel = ({ summary, moneySeries }) => {
                     helper={`${formatCurrency(summary.currentMonthInvoiceCents)} this month`}
                     tone="emerald"
                 />
-                <MoneyMetric
-                    label="Company PNL"
-                    value={formatCurrency(summary.currentMonthPnlCents)}
-                    helper={`${formatCurrency(summary.currentMonthKnownCostCents)} known costs this month`}
-                    tone={summary.currentMonthPnlCents >= 0 ? 'slate' : 'rose'}
-                />
+                {recordedExpenses !== null && <MoneyMetric
+                    label="Revenue Less Recorded Expenses"
+                    value={formatCurrency(summary.currentMonthInvoiceCents - recordedExpenses)}
+                    helper="This month's issued invoices and direct expenses"
+                    tone={summary.currentMonthInvoiceCents >= recordedExpenses ? 'slate' : 'rose'}
+                />}
             </div>
             <div className="mt-4">
                 {hasData ? (
@@ -965,13 +863,13 @@ const FinancialOverviewPanel = ({ summary, moneySeries }) => {
 };
 
 const RouteOverviewPanel = ({ routeRows = [] }) => (
-    <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
+    <section aria-labelledby="today-routes-heading" className="rounded-lg border border-slate-200 bg-white shadow-sm">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
             <div>
-                <h2 className="text-sm font-bold text-slate-950">Today's Routes</h2>
+                <h2 id="today-routes-heading" className="text-sm font-bold text-slate-950">Today's Routes</h2>
                 <p className="mt-1 text-xs text-slate-500">Active route and service stop progress.</p>
             </div>
-            <Link to="/company/route-day-management" className="text-xs font-bold text-blue-700 hover:text-blue-900">Routes</Link>
+            <Link to="/company/route-day-management" className="dashboard-panel-link text-xs font-bold text-blue-700 hover:text-blue-900">Routes</Link>
         </div>
         <div className="divide-y divide-slate-100">
             {routeRows.length === 0 ? (
@@ -1010,7 +908,7 @@ const OperationsMetric = ({ label, value, tone = 'slate' }) => {
     };
 
     return (
-        <div className="px-4 py-3">
+        <div className="px-2 py-3 sm:px-3">
             <p className={`text-xl font-bold ${tones[tone] || tones.slate}`}>{value}</p>
             <p className="mt-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">{label}</p>
         </div>
@@ -1035,7 +933,7 @@ const OperationsPreviewPanel = ({ title, helper, count, to, children }) => (
 );
 
 const OperationsOverviewSection = ({ overview }) => (
-    <section className="grid gap-3 xl:grid-cols-3">
+    <section className="dashboard-preview-grid">
         <OperationsPreviewPanel
             title="Equipment"
             helper="Maintenance, repair, and non-operational equipment."
@@ -1121,13 +1019,14 @@ const OperationsOverviewSection = ({ overview }) => (
     </section>
 );
 
-const RegionalCompanyDashboardView = ({ renderStatTile, summary, moneySeries, routeRows, operationsOverview }) => (
-    <div className="space-y-3">
-        <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+const RegionalCompanyDashboardView = ({ renderStatTile, summary, moneySeries, routeRows, operationsOverview, expensePanelProps }) => (
+    <div className="dashboard-stack">
+        <section className="dashboard-metric-grid">
             {REGIONAL_COMPANY_TOP_STAT_IDS.map(renderStatTile)}
         </section>
-        <section className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_390px]">
-            <FinancialOverviewPanel summary={summary} moneySeries={moneySeries} />
+        <ExpenseOverviewPanel {...expensePanelProps} metricsClassName="dashboard-metric-grid" />
+        <section className="dashboard-manager-overview">
+            <FinancialOverviewPanel summary={summary} moneySeries={moneySeries} recordedExpenses={expensePanelProps.expenses.recordedExpenses} />
             <RouteOverviewPanel routeRows={routeRows} />
         </section>
         <OperationsOverviewSection overview={operationsOverview} />
@@ -1146,22 +1045,22 @@ const PersonalStatCard = ({ icon: Icon, title, value, helper, to, tone = 'blue' 
         <div className="h-full rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm transition hover:border-blue-200">
             <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                    <p className="truncate text-xs font-bold uppercase tracking-wide text-slate-500">{title}</p>
+                    <p className="text-xs font-bold uppercase tracking-wide text-slate-500">{title}</p>
                     <p className="mt-1 text-2xl font-bold text-slate-950">{value}</p>
                 </div>
                 <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md ${tones[tone] || tones.blue}`}>
                     <Icon className="h-4 w-4" />
                 </span>
             </div>
-            {helper && <p className="mt-2 truncate text-xs font-medium text-slate-500">{helper}</p>}
+            {helper && <p className="mt-2 text-xs font-medium text-slate-500">{helper}</p>}
         </div>
     );
 
-    return to ? <Link to={to}>{content}</Link> : content;
+    return to ? <Link className="min-w-0" to={to}>{content}</Link> : content;
 };
 
-const PersonalPanel = ({ title, helper, count, to, actionLabel = 'View', className = '', children }) => (
-    <section aria-label={title} className={`rounded-lg border border-slate-200 bg-white shadow-sm ${className}`}>
+const PersonalPanel = ({ title, helper, count, to, actionLabel = 'View', children }) => (
+    <section aria-label={title} className="min-w-0 rounded-lg border border-slate-200 bg-white shadow-sm">
         <WorkspaceSectionHeader title={title} subtitle={helper} icon={dashboardSectionIcons[title] || FaClipboardCheck}
             actions={<>
                 {count !== undefined && <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700">{count}</span>}
@@ -1182,17 +1081,17 @@ const PersonalWeekTimeline = ({ days = [] }) => {
                     <h2 className="text-sm font-bold text-slate-950">Service Stops This Week</h2>
                     <p className="mt-0.5 text-xs text-slate-500">Scheduled stops and completed work, starting today.</p>
                 </div>
-                <Link to="/company/serviceStops" className="text-xs font-bold text-blue-700 hover:text-blue-900">Stops</Link>
+                <Link to="/company/serviceStops" className="dashboard-panel-link text-xs font-bold text-blue-700 hover:text-blue-900">Stops</Link>
             </div>
-            <div className="grid grid-cols-7 gap-2">
+            <div className="grid grid-cols-7 gap-1 sm:gap-2">
                 {days.map((day) => {
                     const totalPercent = `${Math.max(8, Math.round((day.total / maxTotal) * 100))}%`;
                     const finishedPercent = day.total ? `${Math.round((day.finished / day.total) * 100)}%` : '0%';
 
                     return (
                         <div key={day.key} className="min-w-0">
-                            <div className="flex items-baseline justify-between gap-1">
-                                <p className="truncate text-xs font-bold text-slate-700">{day.label}</p>
+                            <div className="dashboard-week-day">
+                                <p className="text-xs font-bold text-slate-700">{day.label}</p>
                                 <p className="text-[11px] font-semibold text-slate-400">{day.dateLabel}</p>
                             </div>
                             <div className="mt-2 flex h-20 items-end rounded-md bg-slate-100 p-1">
@@ -1200,7 +1099,7 @@ const PersonalWeekTimeline = ({ days = [] }) => {
                                     <div className="absolute bottom-0 left-0 w-full bg-emerald-500" style={{ height: finishedPercent }} />
                                 </div>
                             </div>
-                            <p className="mt-1 text-center text-[11px] font-bold text-slate-700">
+                            <p className="mt-1 text-center text-[11px] font-bold text-slate-700 [overflow-wrap:anywhere]">
                                 {day.finished}/{day.total}
                             </p>
                         </div>
@@ -1246,11 +1145,11 @@ const PersonalDashboardView = ({
     );
 
     return (
-        <div className="space-y-3">
+        <div className="dashboard-stack">
             <MyRoutePanel />
-            <section className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
+            <section className="dashboard-personal-overview">
                 <PersonalWeekTimeline days={personalDashboard.weekTimeline} />
-                <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-1">
+                <div className="dashboard-personal-metrics">
                     <PersonalStatCard
                         icon={FaCalendarAlt}
                         title="Today's Stops"
@@ -1269,7 +1168,7 @@ const PersonalDashboardView = ({
                     />
                     {todoListEnabled && <PersonalStatCard
                         icon={FaTasks}
-                        title="Open Todos"
+                        title="Open To Do Items"
                         value={openTodos.length}
                         helper={`${attentionTodos.length} need attention`}
                         to="/company/todo-list"
@@ -1278,13 +1177,12 @@ const PersonalDashboardView = ({
                 </div>
             </section>
 
-            <section className="grid gap-3 xl:grid-cols-12">
+            <section className={`dashboard-preview-grid ${messagesEnabled ? '' : 'dashboard-preview-grid-pair'}`}>
                 <PersonalPanel
                     title="Assigned Jobs"
                     helper="Unfinished jobs where I am the admin"
                     count={personalDashboard.assignedJobCount}
                     to="/company/jobs/operations?assignedTo=me"
-                    className={messagesEnabled ? 'xl:col-span-4' : 'xl:col-span-6'}
                 >
                     <div className="divide-y divide-slate-100">
                         {personalDashboard.assignedJobs.length === 0 ? (
@@ -1310,7 +1208,6 @@ const PersonalDashboardView = ({
                         title="Recent Messages"
                         helper="Unread badge and latest conversations"
                         to="/company/messages"
-                        className="xl:col-span-4"
                     >
                         <div className="p-3">
                             <RecentChatsWidget
@@ -1329,7 +1226,6 @@ const PersonalDashboardView = ({
                     helper={`${unreadAlerts.length} unread notifications`}
                     count={dashboardAlerts.length}
                     to="/company/alerts"
-                    className={messagesEnabled ? 'xl:col-span-4' : 'xl:col-span-6'}
                     actionLabel="All"
                 >
                     <div className="divide-y divide-slate-100">
@@ -1349,17 +1245,19 @@ const PersonalDashboardView = ({
                     </div>
                 </PersonalPanel>
 
+            </section>
+
+            <section className="dashboard-personal-customers">
                 <PersonalPanel
                     title="Equipment"
                     helper="Assigned customer equipment status"
                     to="/company/equipment"
-                    className="xl:col-span-5"
                 >
-                    <div className="grid divide-y divide-slate-100 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                    <div className="grid grid-cols-3 divide-x divide-slate-100">
                         {equipmentRows.map((row) => (
-                            <Link key={row.label} to="/company/equipment" className="px-4 py-3 transition hover:bg-slate-50">
+                            <Link key={row.label} to="/company/equipment" className="px-2 py-3 transition hover:bg-slate-50 sm:px-3">
                                 <p className={`text-xl font-bold ${row.valueClass}`}>{row.count}</p>
-                                <p className="mt-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">{row.label}</p>
+                                <p className="mt-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-500 [overflow-wrap:anywhere]">{row.label}</p>
                             </Link>
                         ))}
                     </div>
@@ -1370,7 +1268,6 @@ const PersonalDashboardView = ({
                     helper="Customers tagged to this user"
                     count={personalDashboard.assignedCustomerCount}
                     to="/company/customers"
-                    className="xl:col-span-7"
                 >
                     <div className="divide-y divide-slate-100">
                         {personalDashboard.assignedCustomers.length === 0 ? (
@@ -1413,9 +1310,12 @@ const Dashboard = () => {
     const [jobs, setJobs] = useState([]);
     const [leads, setLeads] = useState([]);
     const { requests: repairRequests } = useCompanyRepairRequests(recentlySelectedCompany);
-    const [shoppingItems, setShoppingItems] = useState([]);
-    const [purchasedItems, setPurchasedItems] = useState([]);
+    const [shoppingItems, setShoppingItems] = useState(null);
+    const [purchasedItems, setPurchasedItems] = useState(null);
+    const [purchaseReceipts, setPurchaseReceipts] = useState(null);
+    const [dashboardDate, setDashboardDate] = useState(() => new Date());
     const [activeRoutes, setActiveRoutes] = useState([]);
+    const [routeTechnicianDirectory, setRouteTechnicianDirectory] = useState(null);
     const [invoices, setInvoices] = useState([]);
     const [payments, setPayments] = useState([]);
     const [subscriptions, setSubscriptions] = useState([]);
@@ -1423,22 +1323,34 @@ const Dashboard = () => {
     const [recurringServiceStops, setRecurringServiceStops] = useState([]);
     const [routes, setRoutes] = useState([]);
     const [serviceStops, setServiceStops] = useState([]);
+    const [stopScheduleLoaded, setStopScheduleLoaded] = useState(false);
     const [equipmentList, setEquipmentList] = useState([]);
     const [visibleTodoItems, setTodoItems] = useState([]);
 
     const todoListEnabled = featureFlagsLoaded && isFeatureEnabled(TODO_LIST_FEATURE_FLAG_ID) && hasCompanyPermission?.(TODO_LIST_PERMISSION_ID);
     const alertsEnabled = featureFlagsLoaded && isFeatureEnabled(ALERTS_NOTIFICATIONS_FEATURE_FLAG_ID);
     const messagesEnabled = featureFlagsLoaded && isFeatureEnabled('feature_flag_001') && hasCompanyPermission?.(MESSAGES_PERMISSION_ID);
+    const canAccessFinance = featureFlagsLoaded && isFeatureEnabled('feature_flag_004') && hasCompanyPermission?.('400');
+    const canAccessManager = Boolean(hasCompanyPermission?.(MANAGER_DASHBOARD_PERMISSION_ID));
+    const canAccessOperations = Boolean(hasCompanyPermission?.('0'));
     const dashboardScopeAccess = useMemo(
         () => getEffectiveDashboardScopeAccess({ userAccess: companyUserAccess, role: companyRole }),
         [companyRole, companyUserAccess]
     );
     const availableDashboardViews = useMemo(
-        () => DASHBOARD_VIEW_OPTIONS.filter((view) => getDashboardViewIds(dashboardScopeAccess.scopes).includes(view.id)),
-        [dashboardScopeAccess.scopes]
+        () => DASHBOARD_VIEW_OPTIONS.filter((view) => getDashboardViewIds(canAccessManager ? dashboardScopeAccess.scopes : ['personal']).includes(view.id)),
+        [canAccessManager, dashboardScopeAccess.scopes]
     );
     const dashboardView = availableDashboardViews.some((view) => view.id === selectedDashboardView)
         ? selectedDashboardView : availableDashboardViews[0]?.id || '';
+    const canViewPurchases = Boolean(hasCompanyPermission?.('100'));
+    const canViewPayroll = Boolean(featureFlagsLoaded && isFeatureEnabled('feature_flag_006') && hasCompanyPermission?.('420'));
+    const canViewStopSchedule = Boolean(hasCompanyPermission?.('240'));
+    const canLoadCompanyRoutes = canAccessManager && Boolean(hasCompanyPermission?.('210'));
+    const canLoadCompanyStops = canAccessManager && canViewStopSchedule;
+    const canViewBodiesOfWater = Boolean(hasCompanyPermission?.('50'));
+    const canLoadRouteTechnicians = availableDashboardViews.some((view) => view.id === 'manager') &&
+        hasCompanyPermission?.('260');
     const currentUserIds = useMemo(() => normalizeCustomerTags([
         user?.uid,
         dataBaseUser?.uid,
@@ -1458,8 +1370,9 @@ const Dashboard = () => {
             setAllCustomers([]);
             setJobs([]);
             setLeads([]);
-            setShoppingItems([]);
-            setPurchasedItems([]);
+            setShoppingItems(null);
+            setPurchasedItems(null);
+            setPurchaseReceipts(null);
             setActiveRoutes([]);
             setInvoices([]);
             setPayments([]);
@@ -1468,16 +1381,19 @@ const Dashboard = () => {
             setRecurringServiceStops([]);
             setRoutes([]);
             setServiceStops([]);
+            setStopScheduleLoaded(false);
             setEquipmentList([]);
             setLoading(false);
             return;
         }
 
+        let current = true;
         const loadDashboard = async () => {
             setLoading(true);
             try {
-                const todayStart = startOfLocalDay(new Date());
-                const weekEnd = endOfLocalDay(addDays(todayStart, 6));
+                const now = new Date();
+                const todayStart = startOfLocalDay(now);
+                const stopsEnd = new Date(Math.max(addDays(todayStart, 7), expenseMonthEnd(todayStart)));
                 const dashboardLookbackStart = addDays(todayStart, -185);
                 const [
                     customersSnap,
@@ -1491,10 +1407,11 @@ const Dashboard = () => {
                     routesSnap,
                     shoppingSnap,
                     purchasedSnap,
+                    receiptsSnap,
                     activeRoutesSnap,
                     serviceStopsSnap,
                     equipmentSnap,
-                ] = await Promise.all([
+                ] = await Promise.allSettled([
                     getDocs(collection(db, "companies", recentlySelectedCompany, "customers")),
                     getDocs(query(collection(db, "companies", recentlySelectedCompany, "workOrders"), where("operationStatus", "in", JOB_OPERATIONS_STATUSES))),
                     getDocs(query(collection(db, "homeownerServiceRequests"), where("companyId", "==", recentlySelectedCompany), where("status", "==", "Pending"))),
@@ -1504,41 +1421,93 @@ const Dashboard = () => {
                     getDocs(query(collection(db, salesCollectionNames.agreements), where("companyId", "==", recentlySelectedCompany))),
                     getDocs(collection(db, "companies", recentlySelectedCompany, "recurringServiceStop")),
                     getDocs(collection(db, "companies", recentlySelectedCompany, "recurringRoutes")),
-                    getDocs(collection(db, "companies", recentlySelectedCompany, "shoppingList")),
-                    getDocs(collection(db, "companies", recentlySelectedCompany, "purchasedItems")),
-                    getDocs(collection(db, "companies", recentlySelectedCompany, "activeRoutes")),
+                    canViewPurchases ? readExpenseShoppingItems(recentlySelectedCompany).catch(() => null) : null,
+                    canViewPurchases ? readExpenseCompanyRecords(recentlySelectedCompany, 'purchasedItems').catch(() => null) : null,
+                    canViewPurchases ? readExpenseCompanyRecords(recentlySelectedCompany, 'receipts').catch(() => null) : null,
+                    getDocs(query(collection(db, "companies", recentlySelectedCompany, "activeRoutes"),
+                        ...(canLoadCompanyRoutes ? [] : [where("techId", "==", user.uid)]))),
                     getDocs(query(
                         collection(db, "companies", recentlySelectedCompany, "serviceStops"),
+                        ...(canLoadCompanyStops ? [] : [where("techId", "==", user.uid)]),
                         where("serviceDate", ">=", dashboardLookbackStart),
-                        where("serviceDate", "<=", weekEnd),
+                        where("serviceDate", "<", stopsEnd),
                         orderBy("serviceDate", "asc")
                     )),
                     getDocs(query(collection(db, "companies", recentlySelectedCompany, "equipment"), where("isActive", "==", true))),
-                ]);
+                ]).then((results) => results.map((result) => {
+                    if (result.status === 'fulfilled') return result.value;
+                    if (result.reason?.code !== 'permission-denied') console.error('Error loading dashboard records:', result.reason);
+                    return null;
+                }));
 
-                setAllCustomers(customersSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setJobs(jobsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setLeads(leadsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setInvoices(invoicesSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setPayments(paymentsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setSubscriptions(subscriptionsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setServiceAgreements(agreementsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setRecurringServiceStops(recurringStopsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setRoutes(routesSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setShoppingItems(shoppingSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setPurchasedItems(purchasedSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setActiveRoutes(activeRoutesSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setServiceStops(serviceStopsSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
-                setEquipmentList(equipmentSnap.docs.map((itemDoc) => ({ id: itemDoc.id, ...itemDoc.data() })));
+                if (!current) return;
+                const rows = (snapshot) => snapshot?.docs.map((itemDoc) => ({ ...itemDoc.data(), id: itemDoc.id })) || [];
+                setDashboardDate(now);
+                setAllCustomers(rows(customersSnap));
+                setJobs(rows(jobsSnap));
+                setLeads(rows(leadsSnap));
+                setInvoices(rows(invoicesSnap));
+                setPayments(rows(paymentsSnap));
+                setSubscriptions(rows(subscriptionsSnap));
+                setServiceAgreements(rows(agreementsSnap));
+                setRecurringServiceStops(rows(recurringStopsSnap));
+                setRoutes(rows(routesSnap));
+                setShoppingItems(shoppingSnap);
+                setPurchasedItems(purchasedSnap);
+                setPurchaseReceipts(receiptsSnap);
+                setActiveRoutes(rows(activeRoutesSnap));
+                setServiceStops(rows(serviceStopsSnap));
+                setStopScheduleLoaded(Boolean(serviceStopsSnap));
+                setEquipmentList(rows(equipmentSnap));
             } catch (error) {
-                console.error("Error loading company dashboard:", error);
+                if (current) {
+                    setShoppingItems(null);
+                    setPurchasedItems(null);
+                    setPurchaseReceipts(null);
+                    setStopScheduleLoaded(false);
+                    console.error("Error loading company dashboard:", error);
+                }
             } finally {
-                setLoading(false);
+                if (current) setLoading(false);
             }
         };
 
         loadDashboard();
-    }, [recentlySelectedCompany, user]);
+        return () => { current = false; };
+    }, [canLoadCompanyRoutes, canLoadCompanyStops, canViewPurchases, recentlySelectedCompany, user]);
+
+    const expenseCustomersById = useMemo(() => new Map(allCustomers.map((customer) => [customer.id, customer])), [allCustomers]);
+
+    useEffect(() => {
+        const companyId = recentlySelectedCompany;
+        const userId = user?.uid;
+        if (!companyId || !userId || !canLoadRouteTechnicians) {
+            setRouteTechnicianDirectory(null);
+            return undefined;
+        }
+
+        let current = true;
+        getDocs(collection(db, 'companies', companyId, 'companyUsers')).then(({ docs }) => {
+            if (!current) return;
+            const byId = new Map();
+            docs.forEach((userDoc) => {
+                const profile = userDoc.data();
+                const ids = [profile.userId, profile.uid, userDoc.id, profile.id, profile.companyUserId]
+                    .map((id) => routeTechValue(id)).filter(Boolean);
+                const technician = {
+                    id: ids[0],
+                    name: getCompanyUserDisplayName({ ...profile, email: '' }, ''),
+                };
+                ids.forEach((id) => byId.set(id, technician));
+            });
+            setRouteTechnicianDirectory({ companyId, userId, byId });
+        }).catch((error) => {
+            if (current && error.code !== 'permission-denied') {
+                console.error('Error loading dashboard technician names:', error);
+            }
+        });
+        return () => { current = false; };
+    }, [canLoadRouteTechnicians, recentlySelectedCompany, user?.uid]);
 
     useEffect(() => {
         setTodoItems([]);
@@ -1595,13 +1564,30 @@ const Dashboard = () => {
         selectedTag: selectedCustomerRegionTag,
     }), [availableCustomerTags, customerRegionAccess, dashboardScopeAccess.scopes, selectedCustomerRegionTag]);
     const matchesManagerArea = useCallback((record) => (
-        managerArea.hasAccess &&
-        (customerRegionAccess.fullAccess || recordMatchesCustomerTags(record, customersById, customerRegionAccess.tags)) &&
-        (!managerArea.selectedTag || recordMatchesCustomerTags(record, customersById, [managerArea.selectedTag]))
+        recordMatchesManagerDashboardArea(record, customersById, customerRegionAccess, managerArea)
     ), [customerRegionAccess, customersById, managerArea]);
+    const matchesExpenseArea = useCallback((record) => (
+        recordMatchesManagerDashboardArea(record, expenseCustomersById, customerRegionAccess, managerArea)
+    ), [customerRegionAccess, expenseCustomersById, managerArea]);
+
+    const { payrollLines, rateInputs, payrollLoading } = useCompanyExpensePayroll({
+        companyId: recentlySelectedCompany,
+        userId: user?.uid,
+        enabled: dashboardView === 'manager' && managerArea.hasAccess && canViewPayroll,
+        canPlanLabor: canViewStopSchedule,
+        canViewBodiesOfWater,
+    });
+
     const scopeLabel = dashboardView === 'personal'
         ? 'Personal'
         : `Manager: ${managerArea.selectedTag || managerArea.allAreasLabel}`;
+    const operationalStops = useMemo(() => {
+        const weekEnd = addDays(dashboardDate, 7);
+        return serviceStops.filter((stop) => {
+            const date = getServiceStopDate(stop);
+            return !date || date < weekEnd;
+        });
+    }, [dashboardDate, serviceStops]);
 
     const scopedData = useMemo(() => {
         if (dashboardView === 'manager') {
@@ -1612,16 +1598,16 @@ const Dashboard = () => {
                 jobs: filterByRegion(jobs.filter((job) => activeJobStatuses.has(job.operationStatus))),
                 leads: filterByRegion(leads),
                 repairRequests: filterByRegion(repairRequests),
-                shoppingItems: filterByRegion(shoppingItems),
-                purchasedItems: filterByRegion(purchasedItems),
-                activeRoutes: filterByRegion(activeRoutes),
+                shoppingItems: filterByRegion(canViewPurchases ? shoppingItems || [] : []),
+                purchasedItems: filterByRegion(canViewPurchases ? purchasedItems || [] : []),
+                activeRoutes: canLoadCompanyRoutes ? filterByRegion(activeRoutes) : [],
                 invoices: filterByRegion(invoices),
                 payments: filterByRegion(payments),
                 subscriptions: filterByRegion(subscriptions),
                 serviceAgreements: filterByRegion(serviceAgreements),
                 recurringServiceStops: filterByRegion(recurringServiceStops),
                 routes: filterByRegion(routes),
-                serviceStops: filterByRegion(serviceStops),
+                serviceStops: canLoadCompanyStops ? filterByRegion(operationalStops) : [],
                 equipment: filterByRegion(equipmentList),
             };
         }
@@ -1641,8 +1627,8 @@ const Dashboard = () => {
             jobs: personalJobs,
             leads: personalRecordFilter(leads),
             repairRequests: repairRequests.filter((request) => isRepairRequestSubmittedByUser(request, currentUserIds)),
-            shoppingItems: personalRecordFilter(shoppingItems),
-            purchasedItems: personalRecordFilter(purchasedItems),
+            shoppingItems: personalRecordFilter(canViewPurchases ? shoppingItems || [] : []),
+            purchasedItems: personalRecordFilter(canViewPurchases ? purchasedItems || [] : []),
             activeRoutes: personalRecordFilter(activeRoutes),
             invoices: personalRecordFilter(invoices),
             payments: personalRecordFilter(payments),
@@ -1650,11 +1636,14 @@ const Dashboard = () => {
             serviceAgreements: personalRecordFilter(serviceAgreements),
             recurringServiceStops: personalRecordFilter(recurringServiceStops),
             routes: personalRecordFilter(routes),
-            serviceStops: personalRecordFilter(serviceStops),
+            serviceStops: personalRecordFilter(operationalStops),
             equipment: personalRecordFilter(equipmentList),
         };
     }, [
         activeRoutes,
+        canLoadCompanyRoutes,
+        canLoadCompanyStops,
+        canViewPurchases,
         currentUserIds,
         currentUserTagAliases,
         customers,
@@ -1665,6 +1654,7 @@ const Dashboard = () => {
         jobs,
         personalJobs,
         leads,
+        operationalStops,
         payments,
         personalAssignedCustomers,
         personalCustomerIdSet,
@@ -1674,7 +1664,6 @@ const Dashboard = () => {
         repairRequests,
         routes,
         serviceAgreements,
-        serviceStops,
         shoppingItems,
         subscriptions,
     ]);
@@ -1740,20 +1729,6 @@ const Dashboard = () => {
         const currentMonthlyAgreements = scopedData.serviceAgreements.filter(isCurrentMonthlyAgreement);
         const currentMonthlyAgreementCents = currentMonthlyAgreements
             .reduce((total, agreement) => total + agreementMonthlyAmountCents(agreement), 0);
-        const knownPurchaseCostCents = scopedData.purchasedItems.reduce((total, item) => total + purchaseCostCents(item), 0);
-        const knownJobCostCents = scopedData.jobs.reduce((total, job) => total + workCostCents(job), 0);
-        const knownServiceStopCostCents = scopedData.serviceStops.reduce((total, stop) => total + workCostCents(stop), 0);
-        const currentMonthPurchaseCostCents = scopedData.purchasedItems
-            .filter((item) => isCurrentMonth(item, ['purchasedAt', 'purchaseDate', 'createdAt', 'updatedAt']))
-            .reduce((total, item) => total + purchaseCostCents(item), 0);
-        const currentMonthJobCostCents = scopedData.jobs
-            .filter((job) => isCurrentMonth(job, ['completedDate', 'completedAt', 'serviceDate', 'createdAt', 'updatedAt']))
-            .reduce((total, job) => total + workCostCents(job), 0);
-        const currentMonthServiceStopCostCents = scopedData.serviceStops
-            .filter((stop) => isCurrentMonth(stop, ['completedDate', 'completedAt', 'serviceDate', 'scheduledDate', 'createdAt']))
-            .reduce((total, stop) => total + workCostCents(stop), 0);
-        const knownCostCents = knownPurchaseCostCents + knownJobCostCents + knownServiceStopCostCents;
-        const currentMonthKnownCostCents = currentMonthPurchaseCostCents + currentMonthJobCostCents + currentMonthServiceStopCostCents;
         const openShoppingItems = scopedData.shoppingItems.filter(isOpenShoppingItem);
         const unassignedPurchasedItems = scopedData.purchasedItems.filter(isUnassignedPurchasedItem);
         const finishedRoutes = scopedData.activeRoutes.filter(isRouteFinished);
@@ -1770,13 +1745,6 @@ const Dashboard = () => {
             recurringCents,
             currentMonthlyAgreementCents,
             currentMonthlyAgreementCount: currentMonthlyAgreements.length,
-            knownCostCents,
-            knownPurchaseCostCents,
-            knownJobCostCents,
-            knownServiceStopCostCents,
-            currentMonthKnownCostCents,
-            currentMonthPnlCents: currentMonthInvoiceCents - currentMonthKnownCostCents,
-            pnlCents: issuedInvoiceCents - knownCostCents,
             openShoppingItems,
             unassignedPurchasedItems,
             activeRouteCount,
@@ -1825,9 +1793,12 @@ const Dashboard = () => {
         return !agreement.recurringServiceStopId && !hasLocationMatch && !hasCustomerFallbackMatch;
     }), [recurringStopsByCustomer, recurringStopsByServiceLocation, scopedData.serviceAgreements]);
 
-    const pendingServiceAgreements = useMemo(() => scopedData.serviceAgreements.filter((agreement) => (
-        pendingAgreementStatuses.has(normalizeStatus(agreement.status || SalesAgreementStatus.draft))
-    )), [scopedData.serviceAgreements]);
+    const pendingServiceAgreements = useMemo(
+        () => scopedData.serviceAgreements.filter((agreement) => (
+            getAgreementBillingType(agreement) === AgreementBillingType.recurring && isPendingServiceAgreement(agreement)
+        )),
+        [scopedData.serviceAgreements]
+    );
 
     const linkedSurveyServiceStopIds = useMemo(() => {
         const linkedIds = new Set();
@@ -1854,24 +1825,35 @@ const Dashboard = () => {
         pendingSurveys.filter(isServiceStopFinished)
     ), [pendingSurveys]);
 
+    const canPlanLabor = canViewStopSchedule && stopScheduleLoaded && !payrollLoading;
+    const expenses = useMemo(() => buildDashboardExpenses({
+        now: dashboardDate,
+        payrollLines,
+        purchases: dashboardView === 'manager' && canViewPurchases ? purchasedItems : null,
+        receipts: dashboardView === 'manager' && canViewPurchases ? purchaseReceipts : null,
+        shoppingItems: dashboardView === 'manager' && canViewPurchases ? shoppingItems : null,
+        jobs,
+        serviceStops,
+        rateInputs,
+        matchesArea: matchesExpenseArea,
+        canPlanLabor,
+    }), [canPlanLabor, canViewPurchases, dashboardDate, dashboardView, jobs, matchesExpenseArea, payrollLines,
+        purchaseReceipts, purchasedItems, rateInputs, serviceStops, shoppingItems]);
+
     const moneySeries = useMemo(() => buildFinancialMonthSeries({
+        today: dashboardDate,
         invoices: scopedData.invoices,
         payments: scopedData.payments,
-        purchases: scopedData.purchasedItems,
-        jobs: scopedData.jobs,
-        serviceStops: scopedData.serviceStops,
-    }), [
-        scopedData.invoices,
-        scopedData.jobs,
-        scopedData.payments,
-        scopedData.purchasedItems,
-        scopedData.serviceStops,
-    ]);
+        expenses,
+    }), [dashboardDate, expenses, scopedData.invoices, scopedData.payments]);
 
+    const techniciansById = canLoadRouteTechnicians && routeTechnicianDirectory?.companyId === recentlySelectedCompany &&
+        routeTechnicianDirectory?.userId === user?.uid ? routeTechnicianDirectory?.byId : undefined;
     const routeRows = useMemo(() => buildTodayRouteRows({
         activeRoutes: scopedData.activeRoutes,
         serviceStops: scopedData.serviceStops,
-    }), [scopedData.activeRoutes, scopedData.serviceStops]);
+        techniciansById,
+    }), [scopedData.activeRoutes, scopedData.serviceStops, techniciansById]);
 
     const routedCoverage = useMemo(() => (
         buildRoutedCustomerCoverage(scopedData.recurringServiceStops, scopedData.customers.length)
@@ -1995,8 +1977,15 @@ const Dashboard = () => {
                 return <StatTile key={statId} icon={MdOutlineLocalOffer} label="Leads" value={scopedData.leads.length} helper="New homeowner requests" to="/company/leads" tone="blue" />;
             case 'surveys':
                 return <StatTile key={statId} icon={FaClipboardCheck} label="Initial Surveys" value={pendingSurveys.length} helper={`${completedPendingSurveys.length} completed awaiting agreement`} to="/company/initial-estimates" tone={pendingSurveys.length ? "amber" : "emerald"} />;
-            case 'pendingServiceAgreements':
-                return <StatTile key={statId} icon={FaFileContract} label="Pending Service Agreements" value={pendingServiceAgreements.length} helper="Draft, sent, or revised" to="/company/sales/agreements" tone="blue" />;
+            case 'pendingServiceAgreements': {
+                const params = new URLSearchParams({
+                    status: AgreementStatusFilter.pending,
+                    type: AgreementBillingType.recurring,
+                    scope: 'manager',
+                });
+                if (managerArea.selectedTag) params.set('area', managerArea.selectedTag);
+                return <StatTile key={statId} icon={FaFileContract} label="Pending Recurring Service Agreements" value={pendingServiceAgreements.length} helper="Draft, sent, or revised" to={`/company/sales/agreements?${params}`} tone="blue" />;
+            }
             case 'needsRouting':
                 return <StatTile key={statId} icon={FaFileContract} label="Needs Routing" value={agreementsNeedRouting.length} helper="Accepted service agreements" to="/company/route-dashboard" tone={agreementsNeedRouting.length ? "amber" : "emerald"} />;
             case 'routedCustomers':
@@ -2016,41 +2005,45 @@ const Dashboard = () => {
         return <div className="min-h-screen bg-slate-50 p-8 text-sm text-slate-500">Loading dashboard...</div>;
     }
 
-    if (!availableDashboardViews.length) {
-        return <div className="min-h-screen bg-slate-50 p-8 text-sm text-slate-500">No dashboard access. Ask your company administrator to enable a dashboard scope for your role.</div>;
-    }
-
     return (
-        <div className="min-h-screen bg-slate-100 px-3 py-3 text-slate-900 sm:px-4 lg:px-5">
-            <div className="w-full space-y-6">
+        <div className="company-dashboard min-h-screen bg-slate-100 px-3 py-3 text-slate-900 sm:px-4 lg:px-5">
+            <div className="dashboard-stack">
                 <WorkspaceHeader
                     title="Dashboard"
                     eyebrow="My workspace"
                     description="Your work, team activity, and company overview."
                     meta={<span className="workspace-header-badge">{scopeLabel}</span>}
                     actions={
-                        <div className="flex flex-wrap items-center gap-2">
-                            {availableDashboardViews.map((scope) => (
-                                <ScopeButton
-                                    key={scope.id}
-                                    scope={scope}
-                                    isActive={dashboardView === scope.id}
-                                    onClick={() => setSelectedDashboardView(scope.id)}
-                                />
-                            ))}
-                            <Link to="/company/operations-dashboard" className="inline-flex h-9 items-center rounded-md border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50">
-                                Operations
-                            </Link>
-                            <Link to="/company/sales" className="inline-flex h-9 items-center rounded-md bg-blue-600 px-3 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700">
-                                Sales
-                            </Link>
+                        <div className="dashboard-toolbar">
+                            {availableDashboardViews.length > 1 && <div role="group" aria-label="Dashboard view" className="flex flex-wrap gap-2">
+                                {availableDashboardViews.map((scope) => (
+                                    <ScopeButton
+                                        key={scope.id}
+                                        scope={scope}
+                                        isActive={dashboardView === scope.id}
+                                        onClick={() => setSelectedDashboardView(scope.id)}
+                                    />
+                                ))}
+                            </div>}
+                            <div className="flex flex-wrap gap-2">
+                                {canAccessOperations && (
+                                    <Link to="/company/operations-dashboard" className="inline-flex h-9 items-center rounded-md border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50">
+                                        Operations
+                                    </Link>
+                                )}
+                                {canAccessFinance && (
+                                    <Link to="/company/sales" className="inline-flex h-9 items-center rounded-md bg-blue-600 px-3 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700">
+                                        Finance
+                                    </Link>
+                                )}
+                            </div>
                         </div>
                     }
                 />
 
                 {dashboardView === 'manager' && (
                     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-                        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                        <div className="dashboard-area-filter">
                             <div>
                                 <label htmlFor="manager-dashboard-area" className="text-sm font-bold text-slate-950">Customer area</label>
                                 <p className="mt-1 text-xs text-slate-500">
@@ -2062,7 +2055,7 @@ const Dashboard = () => {
                                 value={managerArea.selectedTag}
                                 onChange={(event) => setSelectedCustomerRegionTag(event.target.value)}
                                 disabled={!managerArea.hasAccess}
-                                className="h-10 min-w-[220px] rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                className="h-10 w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
                             >
                                 {managerArea.canViewAllAreas && <option value="">{managerArea.allAreasLabel}</option>}
                                 {!managerArea.hasAccess && !managerArea.canViewAllAreas && <option value="">No areas available</option>}
@@ -2096,6 +2089,7 @@ const Dashboard = () => {
                         moneySeries={moneySeries}
                         routeRows={routeRows}
                         operationsOverview={operationsOverview}
+                        expensePanelProps={{ expenses, today: dashboardDate, canViewPayroll, canViewPurchases, payrollLoading }}
                     />
                 )}
             </div>

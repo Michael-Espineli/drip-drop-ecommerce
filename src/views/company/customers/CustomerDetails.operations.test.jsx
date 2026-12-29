@@ -68,8 +68,8 @@ beforeEach(() => {
     });
 });
 
-const renderCustomerHistory = () => render(
-    <MemoryRouter initialEntries={['/company/customers/details/customer/history']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+const renderCustomer = (tab) => render(
+    <MemoryRouter initialEntries={[`/company/customers/details/customer/${tab}`]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Context.Provider value={{
             recentlySelectedCompany: 'company',
             user: { uid: 'worker' },
@@ -83,6 +83,73 @@ const renderCustomerHistory = () => render(
         </Context.Provider>
     </MemoryRouter>
 );
+
+const renderCustomerHistory = () => renderCustomer('history');
+
+test('the profile groups details, puts attachments last, and links relevant snapshot records', async () => {
+    mockPermissions = ['14', '20', '40', '50', '60', '240'];
+    const past = new Date(2020, 0, 1, 12);
+    const future = new Date(2099, 0, 1, 12);
+    const equipment = (id, data) => ({ ...record(id, data), ref: { path: `equipment/${id}` } });
+    const pool = { ...record('pool', {}), ref: { path: 'bodiesOfWater/pool' } };
+    const docs = {
+        'bodiesOfWater': [pool],
+        'recurringServiceStop': [
+            record('weekly', { internalId: 'RSS-1', frequency: { times: 1, type: 'Week' }, day: 'Monday' }),
+            record('ended', { internalId: 'RSS-2', endDate: past, day: 'Tuesday' }),
+            record('paused', { internalId: 'RSS-3', agreementServiceStatus: 'paused', day: 'Friday' }),
+        ],
+        'equipment': [
+            equipment('future', { isActive: true, needsService: true, nextServiceDate: future, name: 'Future filter' }),
+            equipment('removed', { status: 'Replaced', needsService: true, nextServiceDate: past, name: 'Removed filter' }),
+            equipment('salt-cell', { status: 'Needs Maintenance', name: 'Salt cell' }),
+        ],
+        'equipment?body=pool': [equipment('filter', { active: true, needsService: true, nextServiceDate: past, name: 'Pool filter' })],
+        'workOrders': [
+            record('light', { description: 'Fix the pool light', operationStatus: 'In Progress', updatedAt: future }),
+            record('pump', { description: 'Replace the pump', operationStatus: 'Waiting for Parts', updatedAt: past }),
+            record('done', { description: 'Finished job', status: 'Finished' }),
+            record('canceled', { description: 'Canceled job', operationStatus: 'Canceled' }),
+        ],
+    };
+    getDocs.mockImplementation(async (reference) => ({ docs: docs[reference.replace('companies/company/', '')] || [] }));
+
+    renderCustomer('profile');
+
+    const recurring = await screen.findByRole('link', { name: /Weekly · Monday/ });
+    expect(recurring).toHaveAttribute('href', '/company/recurringServiceStop/details/weekly');
+    expect(await screen.findByRole('link', { name: /Fix the pool light/ })).toHaveAttribute('href', '/company/jobs/detail/light');
+    expect(await screen.findByRole('link', { name: /Salt cell/ })).toHaveAttribute('href', '/company/equipment/detail/salt-cell');
+    expect(screen.getByLabelText('Show more open jobs').closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('Replace the pump').closest('a')).toHaveAttribute('href', '/company/jobs/detail/pump');
+    expect(screen.getByText('Pool filter').closest('a')).toHaveAttribute('href', '/company/equipment/detail/filter');
+    expect(screen.queryByText(/Tuesday|Friday|Future filter|Removed filter|Finished job|Canceled job/)).not.toBeInTheDocument();
+
+    const main = within(screen.getByRole('main'));
+    const infoCard = main.getByRole('heading', { name: 'Customer Information' }).parentElement.parentElement;
+    for (const name of ['Contact Information', 'Billing Address', 'Status', 'Tags']) {
+        expect(within(infoCard).getByRole('heading', { name })).toBeInTheDocument();
+    }
+    const headings = main.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
+    expect(headings.slice(0, 3)).toEqual(['Customer Information', 'Customer Notes', 'Sales & Billing']);
+    expect(main.getByRole('heading', { name: 'Attachments' }).closest('section')).toBe(screen.getByRole('main').firstElementChild.lastElementChild);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit', exact: true }));
+    expect(main.getByRole('textbox', { name: 'First Name' })).toHaveValue('Taylor');
+    expect(main.getByRole('textbox', { name: 'Profile Note' })).toBeInTheDocument();
+});
+
+test('the profile only loads snapshot categories the current role can view', async () => {
+    mockPermissions = ['240'];
+
+    renderCustomer('profile');
+
+    expect(await screen.findByText('No active recurring service')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Open Jobs|Equipment Due/ })).not.toBeInTheDocument();
+    expect(getDocs).toHaveBeenCalledWith('companies/company/recurringServiceStop');
+    expect(getDocs).not.toHaveBeenCalledWith('companies/company/workOrders');
+    expect(getDocs).not.toHaveBeenCalledWith('companies/company/equipment');
+});
 
 test('customer history shows accessible follow-ups linked to the current customer', async () => {
     mockPermissions = ['312'];

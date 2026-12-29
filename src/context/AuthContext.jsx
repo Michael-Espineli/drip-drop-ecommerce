@@ -3,12 +3,14 @@ import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { db, firebaseEnvironment, useFirebaseEmulators } from "../utils/config";
 import { getDoc, doc, getDocs, where, query, collection, onSnapshot } from "firebase/firestore";
 import { roleHasCompanyPermission } from "../utils/companyPermissionAccess";
+import { DASHBOARD_PERMISSION_ID, MANAGER_DASHBOARD_PERMISSION_ID } from "../utils/companyPermissions";
 import { normalizeEmail } from "../utils/email";
 import { isCompanyAccessInactive } from "../utils/invites";
 import { FIREBASE_NETWORK_FALLBACK_MS, isFirebaseNetworkError } from "../utils/firebaseNetwork";
 import { normalizeCustomerTag } from "../utils/customerTags";
 import { normalizeAccountType } from "../utils/accountTypes";
-import { ACCOUNTING_MODE_FEATURE_FLAG_ID, CHEMICAL_DISPENSERS_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
+import { ACCOUNTING_MODE_FEATURE_FLAG_ID, CHEMICAL_DISPENSERS_FEATURE_FLAG_ID, DEVELOPER_MODE_FEATURE_FLAG_ID, EMPLOYEE_PAYROLL_FEATURE_FLAG_ID, MANAGEMENT_ROUTES_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, PNL_VIEWER_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, TESTER_STRIPS_FEATURE_FLAG_ID } from "../utils/models/FeatureFlag";
+import { MANAGE_API_INTEGRATIONS_PERMISSION_ID } from "../utils/companyPermissions";
 import {
     isCustomerBillingEnabled,
     isSalesBillingAutomationEnabled,
@@ -90,7 +92,9 @@ export function AuthContext({ children }) {
     // Company Information
     const [recentlySelectedCompany, setRecentlySelectedCompany] = useState(null);
     const [recentlySelectedCompanyName, setRecentlySelectedCompanyName] = useState(null);
-    const [companyOwnerId, setCompanyOwnerId] = useState(null);
+    const [companyOwner, setCompanyOwner] = useState(null);
+    const companyOwnerId = companyOwner && companyOwner.companyId === recentlySelectedCompany ? companyOwner.id : null;
+    const [ownershipTransfer, setOwnershipTransfer] = useState(null);
     const [companyJobAdminDefault, setCompanyJobAdminDefault] = useState(null);
     const [stripeConnectedAccountId, setStripeConnectedAccountId] = useState(null);
     const [customerBillingEnabled, setCustomerBillingEnabled] = useState(false);
@@ -111,6 +115,7 @@ export function AuthContext({ children }) {
     const [companySubscription, setCompanySubscription] = useState(null);
     const [companyCustomerLimitOverride, setCompanyCustomerLimitOverride] = useState(null);
     const [companyEmailWorkflowFlags, setCompanyEmailWorkflowFlags] = useState(null);
+    const [companyApiAccess, setCompanyApiAccess] = useState(null);
 
     // Invite Information
     const [pendingInvite, setPendingInvite] = useState(null);
@@ -346,18 +351,20 @@ export function AuthContext({ children }) {
         let accessData;
         let loadedRoleId;
         const clearAccess = () => {
-            setCompanyOwnerId(null);
+            setCompanyOwner(null);
             setCompanyUserAccess(null);
             setCompanyRole(null);
             setCompanyRoleLoading(false);
             setCompanyRoleLoaded(true);
         };
-        setCompanyOwnerId(null);
+        setCompanyOwner(null);
+        setOwnershipTransfer(null);
         setCompanyJobAdminDefault(null);
         setCompanyUserAccess(null);
         setCompanyRole(null);
         setCompanyCustomerLimitOverride(null);
         setCompanyEmailWorkflowFlags(null);
+        setCompanyApiAccess(null);
         setCompanyRoleLoaded(false);
         setCompanyRoleLoading(Boolean(user && accountType === "Company" && recentlySelectedCompany));
         if (!user || accountType !== "Company" || !recentlySelectedCompany) {
@@ -374,7 +381,7 @@ export function AuthContext({ children }) {
                 clearAccess();
                 return;
             }
-            setCompanyOwnerId(companyData.ownerId || null);
+            setCompanyOwner({ companyId: recentlySelectedCompany, id: companyData.ownerId || null });
             setCompanyUserAccess(accessData);
             const roleId = accessData?.roleId;
             if (!roleId) {
@@ -400,13 +407,16 @@ export function AuthContext({ children }) {
             }, error => {
                 if (cancelled || generation !== roleGeneration) return;
                 console.error("Company role access unavailable", error);
-                clearAccess();
+                setCompanyRole(null);
+                setCompanyRoleLoading(false);
+                setCompanyRoleLoaded(true);
             });
         };
         const stopCompany = onSnapshot(doc(db, "companies", recentlySelectedCompany), snapshot => {
             if (cancelled) return;
             companyData = snapshot.exists() ? snapshot.data() : null;
-            setCompanyOwnerId(companyData?.ownerId || null);
+            setCompanyOwner({ companyId: recentlySelectedCompany, id: companyData?.ownerId || null });
+            setOwnershipTransfer({ companyId: recentlySelectedCompany, id: companyData?.ownershipTransferId || null });
             setCompanyJobAdminDefault({ companyId: recentlySelectedCompany, adminId: companyData?.defaultAdminId || "" });
             setRecentlySelectedCompanyName(companyData ? getCompanyDisplayName(companyData) : null);
             setStripeConnectedAccountId(companyData ? getStripeConnectedAccountId(companyData) : null);
@@ -416,13 +426,17 @@ export function AuthContext({ children }) {
             setPayrollEnabled(companyData ? isPayrollEnabled(companyData) : true);
             setCompanyCustomerLimitOverride({ id: recentlySelectedCompany, override: companyData?.customerLimitOverride });
             setCompanyEmailWorkflowFlags({ id: recentlySelectedCompany, flags: companyData?.emailWorkflowFlags });
+            setCompanyApiAccess({ id: recentlySelectedCompany, enabled: companyData?.apiAccessEnabled === true });
             reconcile();
         }, () => {
             if (cancelled) return;
             companyData = null;
+            setCompanyOwner(null);
+            setOwnershipTransfer(null);
             setCompanyJobAdminDefault(null);
             setCompanyCustomerLimitOverride(null);
             setCompanyEmailWorkflowFlags(null);
+            setCompanyApiAccess({ id: recentlySelectedCompany, enabled: false });
             reconcile();
         });
         const stopAccess = onSnapshot(doc(db, "users", user.uid, "userAccess", recentlySelectedCompany), snapshot => {
@@ -471,6 +485,10 @@ export function AuthContext({ children }) {
         if (companyRoleLoading || !companyRoleLoaded) return false;
         if (companyOwnerId === user?.uid && String(permissionId) !== "300") return true;
         if (!companyUserAccess || isCompanyAccessInactive(companyUserAccess)) return false;
+        if (String(permissionId) === DASHBOARD_PERMISSION_ID) return true;
+        if ([MANAGE_API_INTEGRATIONS_PERMISSION_ID, MANAGER_DASHBOARD_PERMISSION_ID, "248", "249"].includes(String(permissionId))) {
+            return roleHasCompanyPermission(companyRole, permissionId);
+        }
         if (Array.isArray(companyRole?.permissionIdList) && String(companyRole?.name || "").toLowerCase() === String(companyUserAccess.roleName || "").toLowerCase() && ["owner", "admin", "manager"].includes(String(companyUserAccess.roleName || "").toLowerCase()) && String(permissionId) !== "300") return true;
         return roleHasCompanyPermission(companyRole, permissionId);
     }, [companyRole, companyUserAccess, companyOwnerId, user?.uid, companyRoleLoading, companyRoleLoaded]);
@@ -479,7 +497,7 @@ export function AuthContext({ children }) {
         if (featureFlagId === "feature_flag_001") {
             return Boolean(user?.uid && messagingFlagUserId === user.uid && featureFlags[featureFlagId]?.enabled === true);
         }
-        if ([TESTER_STRIPS_FEATURE_FLAG_ID, ACCOUNTING_MODE_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, CHEMICAL_DISPENSERS_FEATURE_FLAG_ID].includes(featureFlagId)) {
+        if ([TESTER_STRIPS_FEATURE_FLAG_ID, ACCOUNTING_MODE_FEATURE_FLAG_ID, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID, PERFORMANCE_HISTORY_UPLOAD_FEATURE_FLAG_ID, CHEMICAL_DISPENSERS_FEATURE_FLAG_ID, EMPLOYEE_PAYROLL_FEATURE_FLAG_ID, DEVELOPER_MODE_FEATURE_FLAG_ID, MANAGEMENT_ROUTES_FEATURE_FLAG_ID].includes(featureFlagId)) {
             return featureFlags[featureFlagId]?.enabled === true;
         }
 
@@ -520,6 +538,7 @@ export function AuthContext({ children }) {
         setRole,
         companyUserAccess,
         companyOwnerId,
+        ownershipTransferId: ownershipTransfer?.companyId === recentlySelectedCompany ? ownershipTransfer?.id : null,
         setCompanyUserAccess,
         companyRole,
         setCompanyRole,
@@ -540,6 +559,8 @@ export function AuthContext({ children }) {
             ? companyCustomerLimitOverride?.override ?? null : null,
         emailWorkflowFlags: companyEmailWorkflowFlags?.id === recentlySelectedCompany
             ? companyEmailWorkflowFlags?.flags ?? null : null,
+        apiAccessEnabled: companyApiAccess && companyApiAccess.id === recentlySelectedCompany
+            ? companyApiAccess.enabled : null,
         pendingInvite, // Pass invite data down
         setPendingInvite, // Pass setter function down
     };

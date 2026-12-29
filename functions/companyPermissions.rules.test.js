@@ -58,6 +58,49 @@ const seeded = (async () => {
 })();
 const denied = fn => assert.rejects(fn, error => error.code === 'permission-denied');
 
+test('company ownership and transfer records can only be changed by the server', async () => {
+  await seeded;
+  const transfer = `${p}ownershipTransfers/server-record`;
+  await db.doc(transfer).set({ fromUserId: 'owner', toUserId: 'tech', status: 'pending' });
+  await updateDoc(doc(owner, 'companies/company'), { name: 'Company' });
+  for (const store of [owner, tech, superMaster]) {
+    await denied(() => updateDoc(doc(store, 'companies/company'), { ownerId: 'tech' }));
+    await denied(() => updateDoc(doc(store, 'companies/company'), { ownershipTransferId: 'server-record' }));
+    await denied(() => getDoc(doc(store, transfer)));
+    await denied(() => updateDoc(doc(store, transfer), { status: 'accepted' }));
+  }
+});
+
+test('the ownership callable transfers both roles and owner privileges in Firestore', async () => {
+  const companyId = 'ownership-transfer';
+  const path = `companies/${companyId}`;
+  const batch = db.batch();
+  const records = {
+    [path]: { ownerId: 'owner', name: 'Ownership Test' },
+    [`${path}/roles/1`]: { name: 'Owner', permissionIdList: ['814'] },
+    [`${path}/roles/office`]: { name: 'Office', permissionIdList: ['260'] },
+    [`${path}/companyUsers/owner-record`]: { userId: 'owner', roleId: '1', status: 'Active' },
+    [`${path}/companyUsers/tech-record`]: { userId: 'tech', roleId: 'office', status: 'Active' },
+    [`users/owner/userAccess/${companyId}`]: { roleId: '1', roleName: 'Owner' },
+    [`users/tech/userAccess/${companyId}`]: { roleId: 'office', roleName: 'Office' },
+  };
+  Object.entries(records).forEach(([key, value]) => batch.set(db.doc(key), value));
+  await batch.commit();
+  const { createCompanyOwnershipTransfer } = require('./companyOwnershipTransfer');
+  const handler = createCompanyOwnershipTransfer(db, {
+    getUser: async uid => ({ uid, email: `${uid}@example.test`, emailVerified: true }),
+  });
+  const { transfer } = await handler({ auth: { uid: 'owner' }, data: {
+    companyId, action: 'request', recipientId: 'tech', formerOwnerRoleId: 'office',
+  } });
+  await handler({ auth: { uid: 'tech' }, data: { companyId, action: 'accept', transferId: transfer.id } });
+  assert.equal((await db.doc(path).get()).data().ownerId, 'tech');
+  assert.equal((await db.doc(`users/owner/userAccess/${companyId}`).get()).data().roleId, 'office');
+  assert.equal((await db.doc(`users/tech/userAccess/${companyId}`).get()).data().roleId, '1');
+  await denied(() => updateDoc(doc(owner, path), { name: 'Former owner change' }));
+  await updateDoc(doc(tech, path), { name: 'New owner change' });
+});
+
 test('a stop editor can add a scoped task to an existing recurring checklist', async () => {
   await seeded;
   const task = { name: 'Skim', status: 'Not Finished', bodyOfWaterId: 'spa' };
@@ -215,11 +258,32 @@ test('role creation, editing and deletion are distinct and cannot increase autho
   await denied(() => updateDoc(doc(editor, p + 'roles/1'), { name: 'Changed' }));
   await setDoc(doc(owner, p + 'roles/owner-created'), { name: 'Payroll', permissionIdList: ['420','424'] });
 });
+test('role alert preferences follow the existing role edit rules', async () => {
+  await seeded;
+  const role = p + 'roles/existing';
+  const mute = { 'mutedAlertCategories.repairRequests': true };
+  await denied(() => updateDoc(doc(tech, role), mute));
+  await denied(() => updateDoc(doc(editor, p + 'roles/editor'), mute));
+  await denied(() => updateDoc(doc(editor, p + 'roles/1'), mute));
+  await denied(() => updateDoc(doc(owner, role), { mutedAlertCategories: ['repairRequests'] }));
+  await denied(() => updateDoc(doc(owner, role), { mutedAlertCategories: { repairRequests: false } }));
+  await denied(() => updateDoc(doc(owner, role), { mutedAlertCategories: { unknownCategory: true } }));
+  await updateDoc(doc(editor, role), mute);
+  assert.deepEqual((await getDoc(doc(editor, role))).data().mutedAlertCategories, { repairRequests: true });
+});
 test('seeded technician has no role administration, payroll management or invitation grants', async () => {
   await seeded; const ids = require('./companyRoleSeeds').seedPermissions('Tech');
   for (const id of ['262','264','266','862','864','866','420','424','890']) assert.ok(!ids.includes(id));
   await denied(() => updateDoc(doc(tech, p + 'roles/tech'), { permissionIdList: ['424'] }));
 });
+test('only the new Owner role has company inbox access by default', () => {
+  const { seedPermissions } = require('./companyRoleSeeds');
+  assert.equal(seedPermissions('Owner').includes('300'), true);
+  for (const name of ['Tech', 'Office', 'Manager', 'Admin']) {
+    assert.equal(seedPermissions(name).includes('300'), false);
+  }
+});
+
 test('chat participants and 300 readers cannot alter other senders or rewrite chat identity', async () => {
   await seeded; await denied(() => getDoc(doc(empty, 'chats/private'))); await denied(() => getDoc(doc(empty, 'messages/private')));
   for (const store of [tech, reader]) {
@@ -271,6 +335,10 @@ test('messaging flag gates whole sends, and permission 300 supports authored com
     const companyInbox = await getDocs(query(collection(reader, 'chats'), where('receiverCompanyId', '==', 'company')));
     assert.ok(companyInbox.docs.some((record) => record.id === 'customer-thread'));
 
+    await updateDoc(doc(reader, 'chats/customer-thread'), { readByUserIds: arrayUnion('reader') });
+    assert.deepEqual((await getDoc(chatRef)).data().companyIdsWhoHaveNotRead, ['company']);
+    await denied(() => updateDoc(doc(reader, 'chats/customer-thread'), { companyIdsWhoHaveNotRead: [] }));
+    await denied(() => getDocs(query(collection(tech, 'chats'), where('companyId', '==', 'company'))));
     const batch = writeBatch(reader);
     batch.update(doc(reader, 'chats/customer-thread'), {
       lastMessage: 'Reply from staff', lastMessageId: 'staff-reply',
@@ -280,6 +348,9 @@ test('messaging flag gates whole sends, and permission 300 supports authored com
       chatId: message.chatId, senderId: 'reader', senderCompanyId: 'company', message: 'Reply from staff',
     });
     await batch.commit();
+    const answered = (await getDoc(chatRef)).data();
+    assert.deepEqual(answered.participantIds, ['outsider', 'author']);
+    assert.deepEqual(answered.companyIdsWhoHaveNotRead, []);
     assert.equal((await getDoc(doc(outsider, 'messages/staff-reply'))).data().senderId, 'reader');
   } finally {
     await flag.update({ enabled: true });

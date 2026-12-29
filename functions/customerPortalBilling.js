@@ -323,7 +323,35 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
   }
   async function reconcile(event) {
     const session = event.data?.object;
-    if (session?.metadata?.flow !== 'customer_invoice_payment' || !['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired'].includes(event.type)) return false;
+    if (session?.metadata?.flow !== 'customer_invoice_payment') return false;
+    if (event.type === 'payment_intent.payment_failed') {
+      const connected = text(event.account);
+      if (!connected || session.metadata.stripeConnectedAccountId !== connected) fail('permission-denied', 'Payment account mismatch.');
+      const intent = await stripe.paymentIntents.retrieve(session.id, {}, {stripeAccount: connected});
+      const meta = intent.metadata || {};
+      if (intent.status !== 'requires_payment_method' || !intent.last_payment_error) return true;
+      const invoiceRef = db.collection('salesInvoices').doc(documentId(meta.salesInvoiceId, 'Invoice'));
+      const attemptRef = invoiceRef.collection('portalPaymentAttempts').doc(documentId(meta.paymentAttemptId, 'Payment attempt'));
+      await db.runTransaction(async tx => {
+        const [invoiceSnap, attemptSnap] = await Promise.all([tx.get(invoiceRef), tx.get(attemptRef)]);
+        const invoice = invoiceSnap.data(), attempt = attemptSnap.data();
+        if (!invoice || !attempt || meta.flow !== 'customer_invoice_payment' || connected !== attempt.connectedAccount ||
+            meta.companyId !== invoice.companyId || intent.amount !== attempt.balanceCents ||
+            normalized(intent.currency) !== normalized(attempt.params.line_items[0].price_data.currency)) {
+          fail('permission-denied', 'Payment does not match this invoice and company.');
+        }
+        if (invoice.portalPaymentAttemptId !== attemptRef.id || ['posted', 'expired', 'failed'].includes(attempt.status) ||
+            !['open', 'overdue', 'partiallypaid'].includes(normalized(invoice.status)) || invoiceBalance(invoice) <= 0) return;
+        tx.set(invoiceRef, {
+          lastPaymentFailure: 'The customer’s payment attempt did not complete.',
+          paymentFailureCode: intent.last_payment_error.decline_code || intent.last_payment_error.code || 'payment_failed',
+          paymentFailureAt: event.created ? new Date(event.created * 1000) : now(),
+          updatedAt: now(),
+        }, {merge: true});
+      });
+      return true;
+    }
+    if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired'].includes(event.type)) return false;
     const invoiceId = documentId(session.metadata.salesInvoiceId, 'Invoice'),
       attemptId = documentId(session.metadata.paymentAttemptId, 'Payment attempt');
     const connected = text(event.account),
@@ -351,6 +379,7 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
         existing = paymentSnap.data() || {};
       if (!connected || connected !== attempt.connectedAccount || session.metadata.companyId !== invoice.companyId || attempt.sessionId !== session.id || session.amount_total !== attempt.balanceCents || normalized(session.currency) !== normalized(attempt.params.line_items[0].price_data.currency)) fail('permission-denied', 'Payment does not match this invoice and company.');
       if (existing.grossPosted || ['posted', 'partiallyRefunded', 'refunded', 'disputed', 'reversed'].includes(existing.status)) return; // A late confirmation/failure cannot overwrite a refund or reversal.
+      if (attempt.status === 'failed' && status === 'processing') return;
       const effectiveStatus = status === 'expired' ? 'failed' : status;
       tx.set(attemptRef, {
         status,
@@ -410,15 +439,21 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
           paidAt: !closed && due === 0 ? now() : null,
           paymentReviewRequired: closed || settled > total,
           lastPaymentAt: now(),
-          paymentProcessing: false,
+          ...(invoice.portalPaymentAttemptId === attemptId || due === 0 ? {
+            paymentProcessing: false, lastPaymentFailure: '', paymentFailureCode: '', paymentFailureAt: null,
+          } : {}),
           overpaymentCents: Math.max(0, settled - total),
           updatedAt: now()
         }, {
           merge: true
         });
-      } else tx.set(invoiceRef, {
+      } else if (invoice.portalPaymentAttemptId === attemptId) tx.set(invoiceRef, {
         paymentProcessing: status === 'processing',
-        lastPaymentFailure: status === 'failed' ? 'Your payment did not complete. Please try again.' : '',
+        ...(status === 'failed' ? {
+          lastPaymentFailure: 'Your payment did not complete. Please try again.',
+          paymentFailureCode: invoice.paymentFailureCode || 'bank_debit_failed',
+          paymentFailureAt: invoice.paymentFailureAt || now(),
+        } : {}),
         updatedAt: now()
       }, {
         merge: true
@@ -433,6 +468,7 @@ function createCustomerPortalBilling(db, stripe, now = () => new Date()) {
   };
 }
 exports.createCustomerPortalBilling = createCustomerPortalBilling;
+exports.customerBillingReturnUrl = returnUrl;
 exports.invoiceBalance = invoiceBalance;
 exports.createCustomerInvoiceCheckout = onCall({
   cors: true

@@ -11,8 +11,11 @@ import { getCallableAuthPayload } from "../../../utils/callableAuth";
 import { getCompanyServiceLabels } from "../../../utils/companyServices";
 import { db, functions } from "../../../utils/config";
 import { Company } from "../../../utils/models/Company";
+import { DEVELOPER_MODE_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { userFacingErrorMessage } from "../../../utils/permissionErrors";
+import { CompanyDemoDataSettings } from "../../company/setup/DevMockDataOptions";
 import CompanyBillingReset from "./CompanyBillingReset";
+import CompanyApiUsage from "./CompanyApiUsage";
 import CompanyEmailConnections from "./CompanyEmailConnections";
 import CustomerLimitOverride from "./CustomerLimitOverride";
 
@@ -146,7 +149,8 @@ function ActivityList({ activity, emptyMessage, label, olderLabel }) {
 }
 
 function CompanyProfile({ companyId }) {
-  const { user, name } = useContext(Context);
+  const { user, name, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
+  const developerModeReleased = featureFlagsLoaded && isFeatureEnabled(DEVELOPER_MODE_FEATURE_FLAG_ID);
   const [company, setCompany] = useState(null);
   const [profileError, setProfileError] = useState("");
   const adminNotes = useCompanyActivity(companyId, "adminNotes", Boolean(company));
@@ -170,7 +174,8 @@ function CompanyProfile({ companyId }) {
           setProfileError("Company could not be found.");
           return;
         }
-        setCompany({ ...Company.fromFirestore(snapshot), customerLimitOverride: snapshot.data().customerLimitOverride });
+        const data = snapshot.data();
+        setCompany({ ...Company.fromFirestore(snapshot), customerLimitOverride: data.customerLimitOverride, apiAccessEnabled: data.apiAccessEnabled === true });
       } catch (error) {
         if (!cancelled) setProfileError(userFacingErrorMessage(error, "Could not load the company profile."));
       }
@@ -224,11 +229,11 @@ function CompanyProfile({ companyId }) {
     }
   }
 
-  async function updateCompanyAdminFlags(fields, successMessage) {
+  async function updateCompanyAdminFlags(fields, successMessage, callableName = "updateCompanyAdminFlags") {
     setIsSavingCompanyFlags(true);
     try {
       const authPayload = await getCallableAuthPayload();
-      const result = await httpsCallable(functions, "updateCompanyAdminFlags")({ companyId, ...fields, ...authPayload });
+      const result = await httpsCallable(functions, callableName)({ companyId, ...fields, ...authPayload });
       const updatedFields = result.data?.company || fields;
       setCompany((current) => ({
         ...current,
@@ -330,6 +335,26 @@ function CompanyProfile({ companyId }) {
                   </label>
                   <CustomerLimitOverride override={company.customerLimitOverride} saving={isSavingCompanyFlags}
                     onSave={(customerLimitOverride) => updateCompanyAdminFlags({ customerLimitOverride }, "Customer limit override saved.")} />
+                  <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-800/60 bg-slate-900/40 p-3">
+                    <span>
+                      <span className={`block ${fieldLabel}`}>API Access</span>
+                      <span className="mt-1 block text-xs text-slate-400">
+                        {developerModeReleased
+                          ? "Allow this company to open Developer Mode and use the read-only API."
+                          : "Developer Mode becomes available when feature flag 25 is on."}
+                      </span>
+                    </span>
+                    <input type="checkbox" checked={company.apiAccessEnabled === true} disabled={isSavingCompanyFlags}
+                      className="h-5 w-5 shrink-0 accent-[#efb12f]"
+                      onChange={(event) => {
+                        const apiAccessEnabled = event.target.checked;
+                        updateCompanyAdminFlags({ apiAccessEnabled }, apiAccessEnabled ? "Company API access enabled." : "Company API access disabled.",
+                          "setCompanyDeveloperApiAccess");
+                      }} />
+                  </label>
+                  <CompanyApiUsage companyId={companyId} />
+                  <CompanyDemoDataSettings adminDemo companyId={companyId} companyName={company.name || "this company"}
+                    onDemoChange={() => setCompany(current => ({ ...current, hideFromBrowse: true }))} />
                 </section>
 
                 <CompanyEmailConnections companyId={companyId} />

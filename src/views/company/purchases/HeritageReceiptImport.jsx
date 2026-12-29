@@ -395,7 +395,7 @@ const parseHeritageInvoiceText = (rawText) => {
 
 const extractTextFromPdfFile = async (file) => {
   const data = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data });
+  const loadingTask = pdfjsLib.getDocument({ data, isEvalSupported: false });
   const pdf = await loadingTask.promise;
   const pageTexts = [];
 

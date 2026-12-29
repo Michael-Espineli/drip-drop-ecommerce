@@ -64,41 +64,45 @@ function companyPolicy(alert) {
     case 'salesAgreements': {
       const record = alertRecord(alert, key(alert.category) === 'estimate' || key(alert.relatedEntity?.type) === 'estimate'
         ? 'estimate' : 'serviceAgreement', alert.sourceId);
-      return { record, permissions: [record.permission, '404'] };
+      return { category: 'salesAcceptances', record, permissions: [record.permission, '404'] };
     }
     case 'repairRequests':
-      return { record: alertRecord(alert, 'repairRequest', alert.sourceId), permissions: ['30'] };
+      return { category: 'repairRequests', record: alertRecord(alert, 'repairRequest', alert.sourceId), permissions: ['30'] };
     case 'homeownerRepairRequests':
-      return { record: { collection: 'homeownerRepairRequests', id: alertId(alert.sourceId), root: true, regional: true }, permissions: ['30'] };
+      return { category: 'repairRequests', record: { collection: 'homeownerRepairRequests', id: alertId(alert.sourceId), root: true, regional: true }, permissions: ['30'] };
     case 'murdockHqEmail':
-      return { record: alertRecord(alert, 'serviceRequest', alert.sourceId), permissions: ['610'] };
+      return { category: 'leads', record: alertRecord(alert, 'serviceRequest', alert.sourceId), permissions: ['610'] };
     case 'emailAlphaReceipts':
-      return { permissions: ['100'] };
+      return { category: 'receiptReview', permissions: ['100'] };
     case 'emailQuickBooksEstimates':
     case 'quickBooksSandbox':
-      return { permissions: ['410'], record: { ...alertRecord(alert, 'job'), regional: true } };
+      return { category: 'quickBooksApprovals', permissions: ['410'], record: { ...alertRecord(alert, 'job'), regional: true } };
     case 'monthlyBillingReview':
-      return { permissions: ['404'] };
+      return { category: 'billingReview', permissions: ['404'] };
     case 'chemicalInvoiceReview':
-      return { permissions: ['404'], record: alertRecord(alert, 'invoice', alert.sourceId) };
+      return { category: 'billingReview', permissions: ['404'], record: alertRecord(alert, 'invoice', alert.sourceId) };
     case 'chemicalDelivery':
       return alert.relatedEntity?.type === 'equipment'
-        ? { permissions: ['64', '244'], record: alertRecord(alert, 'equipment') }
-        : { permissions: ['404'], record: alertRecord(alert, 'customer', alert.customerId) };
+        ? { category: 'chemicalDeliveries', permissions: ['64', '244'], record: alertRecord(alert, 'equipment') }
+        : { category: 'chemicalDeliveries', permissions: ['404'], record: alertRecord(alert, 'customer', alert.customerId) };
     case 'universalEquipmentSuggestions':
-      return { permissions: ['64'], record: { collection: 'universalEquipmentSuggestions',
+      return { category: 'equipmentMatches', permissions: ['64'], record: { collection: 'universalEquipmentSuggestions',
         id: alertId(alert.sourceId), root: true, regional: true } };
     case 'workOffer':
-      return { permissions: ['324', '332'] };
+      return { category: 'workOffers', permissions: ['324', '332'] };
     case 'payChangeRequest':
-      return { permissions: ['424'] };
+      return { category: 'payrollRequests', permissions: ['424'] };
+    case 'completedStopServiceSetup':
+      return { category: 'serviceSetupReview', adminOnly: true, record: alertRecord(alert, 'serviceStop', alert.sourceId) };
     case 'legacyContract':
-      return { permissions: ['600'] };
+      return { category: 'contracts', permissions: ['600'] };
+    case 'chat':
+      return { category: 'companyMessages' };
     case 'alerts':
       return alert.manualAudienceConfigured || alert.targetScope === 'specific' ? {} : { adminOnly: true };
     default:
-      if (key(alert.category) === 'receivedlaborcontracts') return { permissions: ['260'] };
-      return { adminOnly: true };
+      if (key(alert.category) === 'receivedlaborcontracts') return { category: 'contracts', permissions: ['260'] };
+      return { category: 'other', adminOnly: true };
   }
 }
 
@@ -152,6 +156,12 @@ function createAlertAudience(db, get = ref => ref.get()) {
 
   const messagingEnabled = async () => (await read('featureFlags/feature_flag_001'))?.enabled === true;
 
+  async function receivesCategory(actor, category) {
+    if (!category) return true;
+    const role = actor.role || (actor.uid === actor.company.ownerId && await read(`companies/${actor.companyId}/roles/1`));
+    return role?.mutedAlertCategories?.[category] !== true;
+  }
+
   function namedRecipients(alert) {
     return new Set([...(Array.isArray(alert.recipientUserIds) ? alert.recipientUserIds : []),
       alert.recipientUserId, alert.assignedToUserId].map(alertId).filter(Boolean));
@@ -189,6 +199,9 @@ function createAlertAudience(db, get = ref => ref.get()) {
     if (key(alert.targetScope) === 'role' &&
       (!actor.role || !alertId(alert.recipientRoleId) || actor.access.roleId !== alert.recipientRoleId)) return false;
 
+    const policy = companyPolicy(alert);
+    if (!await receivesCategory(actor, policy.category)) return false;
+
     if (alert.source === 'chat') {
       const id = alertId(alert.chatId);
       return Boolean(id && await messagingEnabled() && canReadCompanyChat(actor, await read(`chats/${id}`)));
@@ -196,7 +209,6 @@ function createAlertAudience(db, get = ref => ref.get()) {
 
     if (alert.source === 'todoList' || alert.type === 'todo_reminder') return false;
     if (alert.source === 'alerts' && alert.relatedEntity) return canReadLinkedRecord(actor, alertRecord(alert));
-    const policy = companyPolicy(alert);
     if (policy.permissions && !policy.permissions.some(permission => hasAlertPermission(actor, permission))) return false;
     if ((policy.adminOnly || (alert.managementOnly && !policy.permissions)) && !actor.admin) return false;
     return inCustomerArea(actor, policy.record || policy);
@@ -225,7 +237,8 @@ function createAlertAudience(db, get = ref => ref.get()) {
           return hasAlertPermission(actor, '30') || !alert.relatedEntity?.label?.startsWith('Repair request for ');
         }
         case 'payChangeRequest':
-          return String(alert.route || '').startsWith('/company/my-pay') || hasAlertPermission(actor, '424');
+          return String(alert.route || '').startsWith('/company/my-pay') ||
+            (hasAlertPermission(actor, '424') && await receivesCategory(actor, 'payrollRequests'));
         case 'workOffer':
           return true; // These copies are addressed to the owner or offer creator by the workflow.
         default:

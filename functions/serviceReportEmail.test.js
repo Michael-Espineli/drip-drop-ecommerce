@@ -37,22 +37,67 @@ test("a new customer with no preference record gets a report through the existin
   assert.equal(messages[0].dynamicTemplateData.intendedCustomerEmail, "customer@example.test");
   assert.deepEqual(messages[0].dynamicTemplateData.photoUrls, []);
   assert.deepEqual(messages[0].dynamicTemplateData.stopData.tasks, []);
+  assert.deepEqual(messages[0].dynamicTemplateData.stopData.completedTasks, []);
 });
 
-test("the report includes the names and customer-facing statuses of the current stop's tasks", async () => {
+test("the weekly service report includes only named, completed tasks from the current stop", async () => {
   const tasks = `${company}/serviceStops/stop/tasks`;
   fixture({
     [`${tasks}/basket`]: { name: "Empty skimmer basket", status: "Finished", workerId: "tech", notes: "Internal note" },
     [`${tasks}/deck`]: { title: "Rinse pool deck", operationStatus: "Skipped" },
+    [`${tasks}/pump`]: { name: "Check pump", status: "Pending" },
     [`${tasks}/unnamed`]: { name: " ", status: "Finished" },
     [`${company}/serviceStops/other/tasks/filter`]: { name: "Clean filter", status: "Finished" },
   });
 
   assert.equal((await send()).account, "Successfully Sent");
-  assert.deepEqual(messages[0].dynamicTemplateData.stopData.tasks, [
+  assert.equal(messages[0].templateId, "d-a987a065df0e43378dafd14c1b7ee419");
+  const { tasks: reportTasks, completedTasks } = messages[0].dynamicTemplateData.stopData;
+  assert.deepEqual(completedTasks, [
     { name: "Empty skimmer basket", status: "Completed" },
-    { name: "Rinse pool deck", status: "Skipped" },
   ]);
+  assert.deepEqual(reportTasks, completedTasks);
+});
+
+test("the service agreement visit recap lists only completed tasks", async () => {
+  const stop = `${company}/serviceStops/stop`;
+  fixture({
+    [stop]: { customerId: "customer", typeId: "system_service_agreement_estimate_service_stop" },
+    [`${stop}/tasks/equipment`]: { name: "Inspect pool equipment", status: "Finished" },
+    [`${stop}/tasks/dimensions`]: { taskName: "Record pool dimensions", operationStatus: "Done" },
+    [`${stop}/tasks/reading`]: { name: "Take a water reading", status: "Skipped" },
+    [`${stop}/tasks/deck`]: { name: "Inspect pool deck", status: "Pending" },
+  });
+
+  assert.equal((await send()).account, "Successfully Sent");
+  assert.equal(messages[0].templateId, "d-866f4368544048aeabf108413f8b8c52");
+  const { tasks, completedTasks } = messages[0].dynamicTemplateData.stopData;
+  assert.deepEqual(completedTasks, [
+    { name: "Record pool dimensions", status: "Completed" },
+    { name: "Inspect pool equipment", status: "Completed" },
+  ]);
+  assert.deepEqual(tasks, completedTasks);
+});
+
+test("a service agreement visit with no completed tasks sends an empty list to a custom template", async () => {
+  const stop = `${company}/serviceStops/stop`;
+  const customTemplateId = "d-00000000000000000000000000000001";
+  fixture({
+    [settings]: {
+      ...verifiedInbox,
+      emailIsOn: true,
+      serviceStopCategorySettings: {
+        "Service Agreement Estimate": { sendEmailOnFinish: true, sendGridTemplateId: customTemplateId },
+      },
+    },
+    [stop]: { customerId: "customer", category: "Service Agreement Estimate" },
+    [`${stop}/tasks/reading`]: { name: "Take a water reading", status: "Skipped" },
+  });
+
+  assert.equal((await send()).account, "Successfully Sent");
+  assert.equal(messages[0].templateId, customTemplateId);
+  assert.deepEqual(messages[0].dynamicTemplateData.stopData.tasks, []);
+  assert.deepEqual(messages[0].dynamicTemplateData.stopData.completedTasks, []);
 });
 
 test("blank visit details are omitted and zero measurements still appear", async () => {

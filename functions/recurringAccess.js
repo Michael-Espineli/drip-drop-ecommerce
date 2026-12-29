@@ -1,4 +1,5 @@
 const { HttpsError } = require('./appErrors');
+const { recurringServiceLinksMatch } = require('./agreementServiceState');
 
 const text = (value) => typeof value === 'string' ? value.trim() : '';
 const key = (value) => text(value).replace(/[^a-z0-9]/gi, '').toLowerCase();
@@ -80,7 +81,7 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
       db.collection('users').doc(auth.uid).get(),
     ]);
     if (!co.exists) fail('permission-denied', 'Company access is required.');
-    const globalAdmin = require('./platformAccess').isPlatformAdmin(auth.uid, auth.token);
+    const globalAdmin = await require('./platformAccess').hasPlatformAdminAccess(auth.uid, auth.token || {}, db);
     const owner = co.data().ownerId === auth.uid;
     const membership = access.data() || {};
     if (!globalAdmin && !owner && (!access.exists || !active(membership))) fail('permission-denied', 'Active company access is required.');
@@ -120,13 +121,16 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
     return source;
   }
   async function salesReference(companyId, collectionName, value, rss) {
-    const id = identifier(value, collectionName, false);
+    const label = collectionName === 'salesAgreements' ? 'Service agreement' : 'Billing plan';
+    const id = identifier(value, label, false);
     if (!id) return null;
     const snap = await db.collection(collectionName).doc(id).get();
     const data = snap.data() || {};
-    if (!snap.exists || data.companyId !== companyId || (data.customerId && data.customerId !== rss.customerId) ||
+    if (!snap.exists) fail('failed-precondition', `${label} could not be found. Select an existing record for this recurring stop.`);
+    if (data.companyId !== companyId) fail('permission-denied', `${label} is unavailable in this company.`);
+    if ((data.customerId && data.customerId !== rss.customerId) ||
         (Array.isArray(data.serviceLocationIds) && data.serviceLocationIds.length && !data.serviceLocationIds.includes(rss.serviceLocationId))) {
-      fail('permission-denied', `The ${collectionName} reference does not match this company and customer.`);
+      fail('failed-precondition', `${label} does not match the selected customer or service location.`);
     }
     return { ...data, id: snap.id };
   }
@@ -148,15 +152,14 @@ function createRecurringAccess(db, { verifyIdToken } = {}) {
       owned(source, 'customers', next.customerId), owned(source, 'serviceLocations', next.serviceLocationId), technician(companyId, next.techId),
     ]);
     if (location.customerId !== customer.id) fail('failed-precondition', 'The service location does not belong to the selected customer.');
-    const [agreement, subscription] = await Promise.all([
-      salesReference(companyId, 'salesAgreements', next.salesAgreementId, next),
-      salesReference(companyId, 'salesBillingSubscriptions', next.salesBillingSubscriptionId, next),
-    ]);
-    // The legacy edit handler falls back to saved links when a client sends an
-    // empty link. Validate those references too, before it can write to Sales.
-    if (previous.salesAgreementId && previous.salesAgreementId !== next.salesAgreementId) await salesReference(companyId, 'salesAgreements', previous.salesAgreementId, next);
-    if (previous.salesBillingSubscriptionId && previous.salesBillingSubscriptionId !== next.salesBillingSubscriptionId) await salesReference(companyId, 'salesBillingSubscriptions', previous.salesBillingSubscriptionId, next);
-    if (subscription?.agreementId && agreement && subscription.agreementId !== agreement.id) fail('failed-precondition', 'The billing subscription belongs to a different agreement.');
+    // Existing links are reviewed by the Sales sync after an operational edit.
+    if (create || !recurringServiceLinksMatch(previous, next)) {
+      const [agreement, subscription] = await Promise.all([
+        salesReference(companyId, 'salesAgreements', next.salesAgreementId, next),
+        salesReference(companyId, 'salesBillingSubscriptions', next.salesBillingSubscriptionId, next),
+      ]);
+      if (subscription?.agreementId && agreement && subscription.agreementId !== agreement.id) fail('failed-precondition', 'The billing plan belongs to a different service agreement.');
+    }
     // Denormalized customer/worker labels come from company records. Preserve the
     // server cursor and creation timestamp when older clients resubmit a template.
     const result = { ...pick(next, recurringFields), id, techId: worker.userId, tech: worker.userName,

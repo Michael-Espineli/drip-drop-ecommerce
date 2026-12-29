@@ -5,10 +5,12 @@ const assert = require("node:assert/strict");
 const { setTimeout: pause } = require("node:timers/promises");
 const admin = require("firebase-admin");
 const { initializeApp, deleteApp } = require("firebase/app");
-const { getAuth, connectAuthEmulator, createUserWithEmailAndPassword } = require("firebase/auth");
+const { getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signInWithEmailAndPassword } = require("firebase/auth");
 const { getFunctions, connectFunctionsEmulator, httpsCallable } = require("firebase/functions");
 const { getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, serverTimestamp, writeBatch } = require("firebase/firestore");
 const { COMPANY_ID } = require("./payrollStopCompletion");
+const { createPayrollWorkflow } = require("./payrollWorkflow");
+const { createAlertAudience } = require("./alertAudience");
 
 const projectId = "demo-payroll-stop-completion";
 const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST;
@@ -31,13 +33,17 @@ const clockIn = new Date("2026-10-27T17:00:00Z");
 const clockOut = new Date("2026-10-27T17:30:00Z");
 const range = { startDate: "2026-10-27", endDate: "2026-10-27" };
 const restrictedEmail = "michaelespineli@murdockpoolservice.com";
+const restrictedUid = "tFkiKf61vdgcUD3wR6CP6qf30od2";
 
-async function client(email) {
+async function client(email, uid) {
   const app = initializeApp({ apiKey: "demo-key", appId: "payroll-demo", projectId }, randomUUID());
   clients.push(app);
   const auth = getAuth(app);
   connectAuthEmulator(auth, `http://${authHost}`, { disableWarnings: true });
-  const { user } = await createUserWithEmailAndPassword(auth, email || `${app.name}@example.test`, "local-test-password");
+  const password = "local-test-password";
+  if (uid) await sandbox.auth().createUser({ uid, email, password });
+  const { user } = uid ? await signInWithEmailAndPassword(auth, email, password)
+    : await createUserWithEmailAndPassword(auth, `${app.name}@example.test`, password);
   const [, firestorePort] = firestoreHost.split(":");
   const [, functionsPort] = functionsHost.split(":");
   const firestore = getFirestore(app);
@@ -45,7 +51,9 @@ async function client(email) {
   const functions = getFunctions(app);
   connectFunctionsEmulator(functions, "127.0.0.1", Number(functionsPort));
   const invoke = httpsCallable(functions, "managePayrollStopCompletion");
-  return { user, uid: user.uid, firestore, call: async (action, data = {}) => (await invoke({ companyId: COMPANY_ID, action, ...data })).data };
+  const editLine = httpsCallable(functions, "updatePayrollLinePay");
+  return { user, uid: user.uid, firestore, call: async (action, data = {}) => (await invoke({ companyId: COMPANY_ID, action, ...data })).data,
+    editLine: async data => (await editLine(data)).data };
 }
 
 async function verifyEmail({ user }) {
@@ -66,8 +74,8 @@ async function until(check, label) {
 const comparablePay = line => [line.technicianId, line.completedDate?.toMillis?.() ?? line.completedDateMillis,
   line.rateAmountCents, line.quantity, line.quantityUnit, line.totalAmountCents, line.calculationStatus];
 
-test("only the verified designated account can access stop payroll", { skip: !enabled, timeout: 30000 }, async () => {
-  const [owner, manager] = await Promise.all([client(restrictedEmail), client()]);
+test("the designated account can preview without an email verification flag, and another manager is denied", { skip: !enabled, timeout: 30000 }, async () => {
+  const [owner, manager] = await Promise.all([client(restrictedEmail, restrictedUid), client()]);
   try {
     const company = db.collection("companies").doc(COMPANY_ID);
     const batch = db.batch();
@@ -76,8 +84,8 @@ test("only the verified designated account can access stop payroll", { skip: !en
     batch.set(db.doc(`users/${manager.uid}/userAccess/${COMPANY_ID}`), { roleId: "pay-manager", status: "Active" });
     await batch.commit();
 
-    await assert.rejects(owner.call("preview", range), { code: "functions/permission-denied" });
-    await Promise.all([verifyEmail(owner), verifyEmail(manager)]);
+    assert.equal(owner.user.emailVerified, false);
+    await verifyEmail(manager);
     for (const action of ["preview", "finish", "status", "retry", "clearClosedHistory", "overridePay"]) {
       await assert.rejects(manager.call(action, range), error =>
         error.code === "functions/permission-denied" && /designated account/.test(error.message));
@@ -88,11 +96,34 @@ test("only the verified designated account can access stop payroll", { skip: !en
   }
 });
 
+test("the line pay callable writes a fixed amount to the stop and ledger together", { skip: !enabled, timeout: 30000 }, async () => {
+  const [owner, otherUser] = await Promise.all([client(), client()]);
+  const companyId = "line-pay-edit-test";
+  const company = db.collection("companies").doc(companyId);
+  const stop = company.collection("serviceStops").doc("visit");
+  const ledger = company.collection("technicianPayLineItems");
+  const batch = db.batch();
+  batch.set(company, { ownerId: owner.uid });
+  batch.set(company.collection("paySettings").doc("main"), { routePaySource: "serviceStop" });
+  batch.set(company.collection("companyPayTypes").doc("service"), { name: "Service", defaultRateType: "flatPerStop" });
+  batch.set(stop, { techId: "test-tech", payTypeId: "service", operationStatus: "Finished", serviceDate });
+  await batch.commit();
+  const workflow = createPayrollWorkflow(db);
+  await workflow.reconcileStop(companyId, stop.id);
+  const [line] = (await ledger.get()).docs;
+  const expected = { payTypeId: "service", technicianId: "test-tech", totalAmountCents: 0, calculationStatus: "needsReview" };
+  const changes = { companyId, lineItemId: line.id, amountCents: 4175, expected };
+  await assert.rejects(otherUser.editLine(changes), { code: "functions/permission-denied" });
+  const saved = await owner.editLine(changes);
+  assert.equal((await stop.get()).data().manualPayOverrideCents, 4175);
+  assert.equal((await ledger.doc(saved.lineItemId).get()).data().totalAmountCents, 4175);
+  assert.equal((await ledger.doc(line.id).get()).data().calculationStatus, "voided");
+});
+
 test("real callable and mobile completion trigger agree on actual pay and route progress for test stops", { skip: !enabled, timeout: 90000 }, async () => {
   const reset = await fetch(`http://${firestoreHost}/emulator/v1/projects/${projectId}/databases/(default)/documents`, { method: "DELETE" });
   assert.ok(reset.ok, "reset the dedicated Firestore demo before seeding");
-  const [owner, tech] = await Promise.all([client(restrictedEmail), client()]);
-  await verifyEmail(owner);
+  const [owner, tech] = await Promise.all([client(restrictedEmail, restrictedUid), client()]);
   const company = db.collection("companies").doc(COMPANY_ID);
   const stops = company.collection("serviceStops");
   const batch = db.batch();
@@ -117,6 +148,8 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   put("bodiesOfWater/spa", { serviceLocationId: "site", isActive: true });
   put("customers/onboarding", { onboardingRequired: true });
   put("serviceLocations/onboarding", { serviceOnboarding: { required: true, status: "pending" } });
+  put("recurringServiceStop/missing-agreement", { salesAgreementId: "not-in-this-project" });
+  batch.set(db.collection("salesAgreements").doc("other-company-agreement"), { companyId: "other-company", status: "accepted" });
   put("workOrders/bulk-job", { operationStatus: "In Progress" });
   batch.set(company.collection("workOrders").doc("bulk-job").collection("tasks").doc("canonical"),
     { status: "Scheduled", workerId: tech.uid, payTypeId: "extra", serviceStopId: "linked" });
@@ -124,15 +157,15 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   const routine = { operationStatus: "Scheduled", techId: tech.uid, tech: "Field tech", serviceLocationId: "site",
     type: "Pool service", payTypeId: "pools", serviceDate, category: "Route" };
   const fixtures = {
-    mobile: { ...routine, startTime: clockIn, actualDuration: 30 },
-    bulk: { ...routine, startTime: clockIn, actualDuration: 30 },
+    mobile: { ...routine, startTime: clockIn, actualDuration: 30, salesAgreementId: "other-company-agreement" },
+    bulk: { ...routine, startTime: clockIn, actualDuration: 30, recurringServiceStopId: "missing-agreement" },
     hourly: { ...routine, payTypeId: "hourly", estimatedDuration: 45, duration: 45 },
     unpaid: { ...routine, payrollMode: "unpaid" },
     linked: { ...routine, jobId: "bulk-job" },
     skipped: { ...routine, operationStatus: "Skipped" },
     cancelled: { ...routine, operationStatus: "Cancelled" },
     photo: { ...routine, category: "Job" },
-    onboarding: { ...routine, customerId: "onboarding", serviceLocationId: "onboarding" },
+    onboarding: { ...routine, customerId: "onboarding", serviceLocationId: "onboarding", bodyOfWaterCount: 2 },
     future: { ...routine, serviceDate: new Date("2099-11-28T20:00:00Z") },
   };
   for (const [id, data] of Object.entries(fixtures)) batch.set(stops.doc(id), data);
@@ -164,9 +197,17 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   await until(async () => (await company.collection("serviceStopCompletionWork").doc("mobile").get()).data()?.status === "completed", "native completion");
 
   const parked = await owner.call("preview", range);
+  const alertFor = id => company.collection("alerts").doc(`completed_stop_service_setup_${id}`);
   assert.deepEqual(parked.items.map(row => row.stopId).sort(), ["bulk", "hourly", "linked", "onboarding", "photo", "unpaid"]);
   assert.match(parked.items.find(row => row.stopId === "photo").blockedReason, /photo/i);
-  assert.match(parked.items.find(row => row.stopId === "onboarding").blockedReason, /release/i);
+  const onboarding = parked.items.find(row => row.stopId === "onboarding");
+  assert.equal(onboarding.blockedReason, "");
+  assert.match(onboarding.serviceSetupWarning, /release/i);
+  const bulkPreview = parked.items.find(row => row.stopId === "bulk");
+  assert.equal(bulkPreview.blockedReason, "");
+  assert.match(bulkPreview.serviceSetupWarning, /linked service agreement could not be verified/i);
+  assert.equal(bulkPreview.pay.lineItems[0].totalAmountCents, 5000);
+  assert.equal((await alertFor("bulk").get()).exists, false);
   assert.deepEqual((await owner.call("preview", { startDate: "2099-11-28", endDate: "2099-11-28" })).items, []);
   await assert.rejects(tech.call("preview", range), error => error.code === "functions/permission-denied");
   assert.equal((await stops.doc("bulk").get()).data().operationStatus, "Scheduled");
@@ -194,6 +235,9 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   const row = id => result.items.find(item => item.stopId === id);
   assert.equal(row("bulk").status, "recorded");
   assert.equal(row("bulk").finishedTaskCount, 1);
+  assert.match(row("bulk").serviceSetupWarning, /linked service agreement could not be verified/i);
+  assert.equal(row("onboarding").status, "recorded");
+  assert.match(row("onboarding").serviceSetupWarning, /release/i);
   assert.equal(row("hourly").status, "needsReview");
   assert.equal(row("unpaid").status, "noPay");
   assert.equal(row("linked").status, "recorded");
@@ -208,6 +252,18 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   assert.equal(work.sendServiceReport, false);
   assert.equal(work.result.serviceReportEmail, undefined);
   assert.equal(work.result.payroll.lineItems, undefined);
+  const audience = createAlertAudience(db);
+  for (const id of ["bulk", "mobile", "onboarding"]) {
+    const alert = (await alertFor(id).get()).data();
+    assert.equal(alert.status, "unread");
+    assert.equal(alert.relatedEntity.id, id);
+    assert.equal(alert.route, `/company/serviceStops/detail/${id}`);
+    assert.equal(alert.managementOnly, true);
+    assert.equal(await audience.forCompany(COMPANY_ID, owner.uid, alert), true);
+    assert.equal(await audience.forCompany(COMPANY_ID, tech.uid, alert), false);
+  }
+  assert.equal((await alertFor("linked").get()).exists, false);
+  assert.equal((await company.collection("customers").doc("onboarding").get()).data().firstServiceCompletedAt, undefined);
   const receipt = company.collection("payrollStopCompletionRuns").doc(payload.runId).collection("results").doc("bulk");
   await assert.rejects(getDoc(doc(tech.firestore, receipt.path)), error => error.code === "permission-denied");
   const ledger = id => company.collection("technicianPayLineItems").where("serviceStopId", "==", id).get();
@@ -224,6 +280,7 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   await owner.call("finish", payload);
   assert.equal((await ledger("bulk")).size, 1);
   const finishedStop = (await stops.doc("bulk").get()).data();
+  await alertFor("bulk").update({ status: "read", read: true });
   await workRef.update({ status: "completedWithErrors", result: { payroll: { message: "Injected transient emulator failure" } },
     errorMessages: ["payroll: Injected transient emulator failure"], attempts: 2 });
   assert.equal((await status()).items.find(item => item.stopId === "bulk").status, "failed");
@@ -235,6 +292,7 @@ test("real callable and mobile completion trigger agree on actual pay and route 
   assert.deepEqual(retried.pay.lineItems.map(comparablePay).sort(), details(bulkLedger));
   assert.equal((await stops.doc("bulk").get()).data().completedAt.toMillis(), finishedStop.completedAt.toMillis());
   assert.equal((await ledger("bulk")).size, 1);
+  assert.equal((await alertFor("bulk").get()).data().status, "read");
   const override = { runId: payload.runId, stopId: "hourly", amountCents: 4200, reason: "Verified hourly earnings for this visit" };
   await assert.rejects(owner.call("overridePay", { ...override, stopId: "bulk" }), error => error.code === "functions/failed-precondition");
   const attempts = await Promise.all([owner.call("overridePay", override), owner.call("overridePay", override)]);

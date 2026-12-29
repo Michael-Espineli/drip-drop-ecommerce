@@ -93,6 +93,62 @@ test('P&L avoids duplicate job labor snapshots and ignores unaccepted agreement 
   const report = generateReport(options('pnl'), data);
   expect(stat(report, 'Revenue')).toBe('$310.00'); expect(stat(report, 'Costs')).toBe('$71.00');
 });
+test('P&L presents categorized statement lines and formats a loss', () => {
+  const data = sources();
+  data.purchases.push({ id: 'equipment', date, totalAfterTaxCents: 65000 });
+  data.jobs.push({ id: 'other-job', dateCreated: date, laborCostCents: 2500 });
+  const report = generateReport(options('pnl'), data);
+  const statement = report.summarySections[0];
+  expect(statement.columns.map((column) => column.label)).toEqual(['Line item', 'Amount']);
+  expect(statement.rows.map(({ label, amount }) => [label, amount])).toEqual([
+    ['Revenue', null], ['Recurring service agreements', 30000], ['Jobs', 31000], ['Separately billed chemicals', 0],
+    ['Total revenue', 61000], ['Costs', null], ['Purchases', 67100], ['Earned payroll', 5000],
+    ['Recorded job labor', 2500], ['Total costs', 74600], ['Estimated profit (loss)', -13600],
+  ]);
+  expect(reportSummarySheetRows(report)).toContainEqual(['Estimated profit (loss)', '($136.00)']);
+  const grouped = generateReport(options('pnl', { groupBy: 'customer' }), data);
+  expect(grouped.groups.find((group) => group.id === 'customer').rows).toContainEqual(
+    expect.objectContaining({ label: 'Estimated profit (loss)', amount: 53900 })
+  );
+});
+test('regional P&L compares tagged activity, resolves linked costs, and counts overlapping customers once in the total', () => {
+  const data = sources();
+  data.customers[0].tags.push('South');
+  data.customers.push({ id: 'south', tags: ['South'] }, { id: 'east', tags: ['East'] });
+  data.jobs.push(
+    { id: 'south-job', customerId: 'south', dateCreated: date, totalAmountCents: 10000 },
+    { id: 'east-job', customerId: 'east', dateCreated: date, totalAmountCents: 91000 },
+  );
+  const [jobPurchase] = data.purchases;
+  const [jobPayroll] = data.payrollLines;
+  delete jobPurchase.customerId;
+  delete jobPayroll.customerId;
+  data.purchases.push({ id: 'unassigned', date, totalAfterTaxCents: 9900 });
+  const config = options('pnl', { groupBy: 'region', selectedCustomerTags: ['North', 'South', ' north '] });
+  const report = generateReport(config, data);
+  expect(report.summarySections[0].columns.map((column) => column.label))
+    .toEqual(['Line item', 'North', 'South', 'Combined total']);
+  expect(reportSummarySheetRows(report)).toEqual(expect.arrayContaining([
+    ['Total revenue', '$610.00', '$710.00', '$710.00'],
+    ['Purchases', '$21.00', '$21.00', '$21.00'],
+    ['Earned payroll', '$50.00', '$50.00', '$50.00'],
+    ['Recorded job labor', '$0.00', '$0.00', '$0.00'],
+    ['Estimated profit (loss)', '$539.00', '$639.00', '$639.00'],
+  ]));
+  expect(report.warnings.join()).toContain('combined total counts it once');
+  expect(stat(report, 'Net')).toBe(stat(generateReport({ ...config, groupBy: 'company' }, data), 'Net'));
+  const input = JSON.stringify({ options: config, sources: data });
+  expect(exportJSON(input, 'csv')).toContain('Total revenue,$610.00,$710.00,$710.00');
+  expect(printableReportHtml(report)).toMatch(/data-statement-role="total">\s*<td>Estimated profit \(loss\)<\/td>/);
+  expect(JSON.parse(generateJSON(input)).sections[0].columns.map(({ label }) => label))
+    .toEqual(['Line item', 'North', 'South', 'Combined total']);
+
+  const limited = generateReport({
+    ...config, regionalAccessEnabled: true, userAccess: { regionalAccessMode: 'limited', customerRegionTags: ['North'] },
+  }, data);
+  expect(reportSummarySheetRows(limited)).toContainEqual(['Total revenue', '$610.00', '$610.00', '$610.00']);
+  expect(() => reportSourcePlan({ ...config, selectedCustomerTags: [] })).toThrow('Select at least one customer tag');
+});
 test('tax uses canonical invoice amounts and excludes drafts and voids', () => {
   const data = sources(); data.salesInvoices.push({ ...data.salesInvoices[0], status: 'void', taxAmountCents: 99999 });
   expect(stat(generateReport(options('tax'), data), 'Revenue Tax')).toBe('$10.00');

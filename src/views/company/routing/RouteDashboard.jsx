@@ -35,7 +35,9 @@ import {
 } from '../../../utils/models/CompanyUser';
 import { sortCompanyUsersByName } from '../../../utils/companyUsers';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
-import { endReading, isRouteContractor, routeHasClosed, routeMileageMode, routeVehicleSelection, startReading, updateRouteMileage, useRequireEmployeeRouteMileage, useRouteMileagePreference } from '../../../utils/routeMileage';
+import { endReading, isRouteContractor, routeHasClosed, routeHasStarted, routeMileageMode, routeVehicleSelection, startReading, updateRouteMileage, useRequireEmployeeRouteMileage, useRouteMileagePreference } from '../../../utils/routeMileage';
+import { MANAGEMENT_ROUTES_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
+import ManagementRideAlong from './ManagementRideAlong';
 import RouteMileageControls from './RouteMileageControls';
 import { moveRouteStops } from '../../../utils/routeMoves';
 import { mergeStopsIntoRouteOrder } from '../../../utils/routeOrdering';
@@ -1095,8 +1097,9 @@ const useNow = () => {
 };
 
 const RouteDashboard = () => {
-    const { recentlySelectedCompany, recentlySelectedCompanyName, user, companyUserAccess } = useContext(Context);
+    const { recentlySelectedCompany, recentlySelectedCompanyName, user, companyUserAccess, featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
     const { can } = useCompanyPermissions();
+    const ridesEnabled = featureFlagsLoaded && isFeatureEnabled?.(MANAGEMENT_ROUTES_FEATURE_FLAG_ID);
     const requireEmployeeMileage = useRequireEmployeeRouteMileage(recentlySelectedCompany);
     const mileagePreference = useRouteMileagePreference();
     const now = useNow();
@@ -1121,6 +1124,7 @@ const RouteDashboard = () => {
     const [routeCustomersById, setRouteCustomersById] = useState({});
     const [routeServiceLocationsById, setRouteServiceLocationsById] = useState({});
     const [selectedRouteId, setSelectedRouteId] = useState('');
+    const [rideAlongRouteId, setRideAlongRouteId] = useState('');
     const [isSeedingDemoRoute, setIsSeedingDemoRoute] = useState(false);
     const [vehicleUpdatingRouteId, setVehicleUpdatingRouteId] = useState('');
     const [selectedStopIds, setSelectedStopIds] = useState([]);
@@ -2211,17 +2215,17 @@ const RouteDashboard = () => {
     ) : null;
 
     return (
-        <div className='min-h-screen bg-gray-50 p-4 pb-28 sm:p-6 sm:pb-28 lg:p-8 lg:pb-28'>
-            <div className=" mx-auto">
+        <div className="daily-route-page min-h-screen bg-gray-50 p-4">
+            <div className="company-board daily-route-board">
                 <WorkspaceHeader
                     title="Daily Route Board"
                     eyebrow="Company management"
                     description="Manage today's routes, stops, technician locations, and route activity."
-                    className="mb-6"
-                    actions={<div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+                    className="mb-4"
+                    actions={<div className="daily-route-actions flex flex-wrap items-center gap-2">
                         <Link
                             to="/company/serviceStops"
-                            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-center text-sm font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50"
+                            className="inline-flex items-center rounded-lg border border-gray-300 bg-white px-3 py-2 text-center text-sm font-semibold text-gray-700 shadow-sm transition hover:bg-gray-50"
                         >
                             Service Stops
                         </Link>
@@ -2244,13 +2248,17 @@ const RouteDashboard = () => {
                                 {isSeedingDemoRoute ? 'Adding Demo...' : 'Add Demo Route'}
                             </button>
                         )}
-                        <DatePicker
-                            selected={serviceDate}
-                            onChange={handleServiceDateChange}
-                            maxDate={maxSelectableDate}
-                            className="bg-white border border-gray-300 rounded-lg p-2 shadow-sm text-gray-700"
-                            calendarClassName="route-day-calendar"
-                        />
+                        <div className="daily-route-service-date flex flex-wrap items-center gap-2">
+                            <label htmlFor="daily-route-service-date" className="text-sm font-semibold text-gray-700">Service date</label>
+                            <DatePicker
+                                id="daily-route-service-date"
+                                selected={serviceDate}
+                                onChange={handleServiceDateChange}
+                                maxDate={maxSelectableDate}
+                                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-gray-700 shadow-sm"
+                                calendarClassName="route-day-calendar"
+                            />
+                        </div>
                     </div>}
                 />
 
@@ -2281,7 +2289,17 @@ const RouteDashboard = () => {
                         <p className="text-gray-500">Loading dashboard...</p>
                     </div>
                 ) : (
-                    <main className="space-y-4">
+                    <div className="company-board-stack">
+                            {ridesEnabled && can('249') && selectedRoute && selectedRoute.techId !== user?.uid &&
+                                routeHasStarted(selectedRoute) && !routeHasClosed(selectedRoute) && (
+                                <div className="flex justify-end">
+                                    <button type="button" className="rounded-md bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+                                        onClick={() => setRideAlongRouteId(selectedRoute.id)}>Ride Along &amp; Audit</button>
+                                </div>
+                            )}
+                            {ridesEnabled && can('249') && rideAlongRouteId && <ManagementRideAlong key={`${recentlySelectedCompany}:${rideAlongRouteId}`}
+                                companyId={recentlySelectedCompany} uid={user?.uid} routeId={rideAlongRouteId} mode="audit"
+                                onClose={() => setRideAlongRouteId('')} />}
                             <RouteWorkloadBoard
                                 routes={displayActiveRoutes}
                                 stops={serviceStops}
@@ -2302,7 +2320,7 @@ const RouteDashboard = () => {
 	                            />
 
                             <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                                <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                                <div className="flex flex-wrap items-start justify-between gap-3">
                                     <div>
                                         <h2 className="text-lg font-bold text-gray-800">Map & Activity</h2>
                                         <p className="text-sm text-gray-500">
@@ -2312,11 +2330,12 @@ const RouteDashboard = () => {
                                         </p>
                                     </div>
 
-                                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                    <div className="daily-route-map-controls flex flex-wrap items-center gap-2">
                                         <select
+                                            aria-label="Route map technician"
                                             value={selectedRouteId}
                                             onChange={(event) => setSelectedRouteId(event.target.value)}
-                                            className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 shadow-sm sm:w-72"
+                                            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 shadow-sm"
                                             disabled={displayActiveRoutes.length === 0}
                                         >
                                             {displayActiveRoutes.length === 0 ? (
@@ -2344,7 +2363,7 @@ const RouteDashboard = () => {
 
                                 {showMapPanel && (
                                     <>
-                                        <div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-4">
+                                        <div className="daily-route-pulse-metrics mt-4">
                                             <RouteMapMetric
                                                 label={isAllRoutesSelected ? 'Total Stops' : 'Stops'}
                                                 value={selectedRouteStops.length}
@@ -2385,7 +2404,7 @@ const RouteDashboard = () => {
                                                 Showing service stops only across all technicians.
                                             </div>
                                         ) : (
-                                            <div className="mt-4 flex flex-wrap gap-2">
+                                            <div className="daily-route-map-controls mt-4 flex flex-wrap gap-2">
                                                 <OverlayButton
                                                     label="Stops"
                                                     colorClass="blue"
@@ -2407,7 +2426,7 @@ const RouteDashboard = () => {
                                             </div>
                                         )}
 
-                                        <div className="mt-4 h-80 w-full overflow-hidden rounded-lg border border-gray-200 md:h-[420px]">
+                                        <div className="daily-route-map mt-4 w-full overflow-hidden rounded-lg border border-gray-200">
                                             {(isAllRoutesSelected || selectedRoute) && (selectedRouteStops.length > 0 || selectedRouteLocations.length > 0) ? (
                                                 <RouteActivityMap
                                                     route={selectedRoute}
@@ -2493,7 +2512,7 @@ const RouteDashboard = () => {
                             )}
 
                             <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                                <h2 className='text-lg font-bold text-gray-800'>
+                                <h2 id="daily-route-service-stops" className="text-lg font-bold text-gray-800">
                                     Service Stops ({serviceStops.length})
                                 </h2>
                                 <ServiceStopTable
@@ -2504,31 +2523,31 @@ const RouteDashboard = () => {
                                     onOpenStop={openStopPreview}
                                 />
                             </section>
-                    </main>
-                )}
-
-                <ServiceStopQuickView
-                    stop={previewStop}
-                    route={previewStopRoute}
-                    now={now}
-                    isSelected={Boolean(previewStop && selectedStopIds.includes(previewStop.id))}
-                    onToggleStop={previewStop ? () => toggleSelectedStop(previewStop) : undefined}
-                    onClose={() => setPreviewStopId('')}
-                />
-
-                {!isLoading && !isAllRoutesSelected && selectedRoute && (
-                    <RouteActionFooter
-                        route={selectedRoute}
-                        stops={selectedRouteStops}
-                        templates={activeTextMessageTemplates}
-                        isLoadingTemplates={isLoadingTextMessageTemplates}
-                        customersById={routeCustomersById}
-                        serviceLocationsById={routeServiceLocationsById}
-                        company={{ id: recentlySelectedCompany, name: recentlySelectedCompanyName }}
-                        serviceDate={serviceDate}
-                    />
+                    </div>
                 )}
             </div>
+
+            <ServiceStopQuickView
+                stop={previewStop}
+                route={previewStopRoute}
+                now={now}
+                isSelected={Boolean(previewStop && selectedStopIds.includes(previewStop.id))}
+                onToggleStop={previewStop ? () => toggleSelectedStop(previewStop) : undefined}
+                onClose={() => setPreviewStopId('')}
+            />
+
+            {!isLoading && !isAllRoutesSelected && selectedRoute && (
+                <RouteActionFooter
+                    route={selectedRoute}
+                    stops={selectedRouteStops}
+                    templates={activeTextMessageTemplates}
+                    isLoadingTemplates={isLoadingTextMessageTemplates}
+                    customersById={routeCustomersById}
+                    serviceLocationsById={routeServiceLocationsById}
+                    company={{ id: recentlySelectedCompany, name: recentlySelectedCompanyName }}
+                    serviceDate={serviceDate}
+                />
+            )}
         </div>
     );
 };
@@ -2643,8 +2662,8 @@ const RouteActionFooter = ({
 
     return (
         <>
-            <footer className="sticky bottom-0 z-30 mt-6 rounded-lg border border-slate-200 bg-white/95 p-3 shadow-[0_-10px_30px_rgba(15,23,42,0.12)] backdrop-blur">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <footer className="daily-route-text-footer sticky z-30 mt-4 rounded-lg border border-slate-200 bg-white/95 p-3 shadow-[0_-10px_30px_rgba(15,23,42,0.12)] backdrop-blur">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
                         <p className="truncate text-sm font-bold text-slate-950">{route.techName || route.name || "Selected Route"}</p>
                         <p className="text-xs font-semibold text-slate-500">
@@ -2675,7 +2694,7 @@ const RouteActionFooter = ({
 
             {isPretextOpen && (
                 <div className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-4">
-                    <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
+                    <div className="daily-route-modal flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-lg bg-white shadow-2xl sm:rounded-lg">
                         <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
                             <div className="flex min-w-0 items-center gap-3">
                                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-blue-50 text-blue-700">
@@ -2697,7 +2716,7 @@ const RouteActionFooter = ({
                         </div>
 
                         <div className="min-h-0 overflow-y-auto p-5">
-                            <div className="grid gap-5 lg:grid-cols-[minmax(260px,0.8fr)_minmax(0,1.2fr)]">
+                            <div className="daily-route-pretext-fields">
                                 <div className="space-y-4">
                                     <label className="block space-y-1.5">
                                         <span className="text-sm font-semibold text-slate-700">Customer Stop</span>
@@ -2819,8 +2838,8 @@ const RouteWeekNavigator = ({
     onNextWeek,
     onSelectDate,
 }) => (
-    <section className="mb-4 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-        <div className="mb-3 flex flex-col gap-3 border-b border-gray-100 pb-3 lg:flex-row lg:items-center lg:justify-between">
+    <section aria-label="Route week" className="mb-4 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+        <div className="daily-route-week-header mb-3 border-b border-gray-100 pb-3">
             <div>
                 <p className="text-xs font-bold uppercase tracking-wide text-gray-500">Week Total</p>
                 <div className="mt-1 flex items-end gap-2">
@@ -2830,7 +2849,7 @@ const RouteWeekNavigator = ({
                     <p className="pb-1 text-sm font-semibold text-gray-500">stops</p>
                 </div>
             </div>
-            <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:justify-end">
+            <div className="daily-route-week-totals grid grid-cols-3 gap-2">
                 <WeekBucketStat
                     label="Routes"
                     value={isLoading ? '...' : weekTotals.routes}
@@ -2847,85 +2866,85 @@ const RouteWeekNavigator = ({
                     className="border-violet-100 bg-violet-50 text-violet-700"
                 />
             </div>
-        </div>
-        <div className="flex items-stretch gap-2">
-            <button
-                type="button"
-                onClick={onPreviousWeek}
-                className="flex w-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-35"
-                aria-label="Previous week"
-            >
-                <ChevronLeftIcon className="h-4 w-4" />
-            </button>
-
-            <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
-                {weekDays.map(({ dayName, date }) => {
-                    const key = dayKey(date);
-                    const metric = weekMetrics[key] || {};
-                    const isSelected = sameCalendarDate(date, selectedDate);
-                    const isToday = sameCalendarDate(date, todayDate);
-                    const routeCount = metric.routeCount ?? 0;
-                    const serviceStopCount = metric.serviceStopCount ?? 0;
-
-                    return (
-                        <button
-                            key={key}
-                            type="button"
-                            onClick={() => onSelectDate(date)}
-                            className={`min-w-0 rounded-lg border px-3 py-2 text-left transition ${isSelected
-                                    ? 'border-[#0e245c] bg-[#0e245c] text-white shadow-md hover:bg-[#163579]'
-                                    : isToday
-                                        ? 'border-blue-200 bg-blue-50 text-gray-900 hover:bg-blue-100'
-                                        : 'border-gray-200 bg-gray-50 text-gray-800 hover:border-gray-300 hover:bg-white'
-                                }`}
-                        >
-                            <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                    <p className={`truncate text-sm font-bold ${isSelected ? 'text-white' : 'text-gray-900'}`}>
-                                        {dayName}
-                                    </p>
-                                    <p className={`text-xs font-semibold ${isSelected ? 'text-slate-200' : 'text-gray-500'}`}>
-                                        {format(date, 'MMM d')}
-                                    </p>
-                                </div>
-                                {isToday && (
-                                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${isSelected ? 'bg-white text-[#0e245c]' : 'bg-blue-100 text-blue-700'}`}>
-                                        Today
-                                    </span>
-                                )}
-                            </div>
-                            <div className="mt-2 grid grid-cols-2 gap-1">
-                                <div className={`rounded-md px-2 py-1 ${isSelected ? 'bg-white/15' : 'bg-white'}`}>
-                                    <p className={`text-[10px] font-semibold uppercase ${isSelected ? 'text-slate-200' : 'text-gray-500'}`}>
-                                        Stops
-                                    </p>
-                                    <p className={`text-sm font-bold ${isSelected ? 'text-white' : 'text-gray-900'}`}>
-                                        {isLoading ? '...' : serviceStopCount}
-                                    </p>
-                                </div>
-                                <div className={`rounded-md px-2 py-1 ${isSelected ? 'bg-white/15' : 'bg-white'}`}>
-                                    <p className={`text-[10px] font-semibold uppercase ${isSelected ? 'text-slate-200' : 'text-gray-500'}`}>
-                                        Routes
-                                    </p>
-                                    <p className={`text-sm font-bold ${isSelected ? 'text-white' : 'text-gray-900'}`}>
-                                        {isLoading ? '...' : routeCount}
-                                    </p>
-                                </div>
-                            </div>
-                        </button>
-                    );
-                })}
+            <div className="daily-route-week-navigation flex items-center gap-2">
+                <button
+                    type="button"
+                    onClick={onPreviousWeek}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 text-gray-600 transition hover:bg-gray-50"
+                    aria-label="Previous week"
+                >
+                    <ChevronLeftIcon aria-hidden="true" className="h-4 w-4" />
+                </button>
+                <button
+                    type="button"
+                    onClick={onNextWeek}
+                    disabled={!canNavigateNextWeek}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-35"
+                    aria-label="Next week"
+                >
+                    <ChevronRightIcon aria-hidden="true" className="h-4 w-4" />
+                </button>
             </div>
+        </div>
+        <div className="daily-route-week-days">
+            {weekDays.map(({ dayName, date }) => {
+                const key = dayKey(date);
+                const metric = weekMetrics[key] || {};
+                const isSelected = sameCalendarDate(date, selectedDate);
+                const isToday = sameCalendarDate(date, todayDate);
+                const routeCount = metric.routeCount ?? 0;
+                const serviceStopCount = metric.serviceStopCount ?? 0;
 
-            <button
-                type="button"
-                onClick={onNextWeek}
-                disabled={!canNavigateNextWeek}
-                className="flex w-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-35"
-                aria-label="Next week"
-            >
-                <ChevronRightIcon className="h-4 w-4" />
-            </button>
+                return (
+                    <button
+                        key={key}
+                        type="button"
+                        onClick={() => onSelectDate(date)}
+                        aria-pressed={isSelected}
+                        aria-current={isToday ? 'date' : undefined}
+                        className={`flex min-w-0 flex-col justify-between rounded-lg border px-2 py-2 text-left transition ${isSelected
+                                ? 'border-[#0e245c] bg-[#0e245c] text-white shadow-md hover:bg-[#163579]'
+                                : isToday
+                                    ? 'border-blue-200 bg-blue-50 text-gray-900 hover:bg-blue-100'
+                                    : 'border-gray-200 bg-gray-50 text-gray-800 hover:border-gray-300 hover:bg-white'
+                            }`}
+                    >
+                        <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+                            <div className="min-w-0">
+                                <p className={`text-[13px] font-bold ${isSelected ? 'text-white' : 'text-gray-900'}`}>
+                                    {dayName}
+                                </p>
+                                <p className={`text-xs font-semibold ${isSelected ? 'text-slate-200' : 'text-gray-500'}`}>
+                                    {format(date, 'MMM d')}
+                                </p>
+                            </div>
+                            {isToday && (
+                                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${isSelected ? 'bg-white text-[#0e245c]' : 'bg-blue-100 text-blue-700'}`}>
+                                    Today
+                                </span>
+                            )}
+                        </div>
+                        <div className="mt-2 grid w-full gap-1">
+                            <div className={`flex flex-wrap items-baseline justify-between gap-x-1 rounded-md px-1.5 py-0.5 ${isSelected ? 'bg-white/15' : 'bg-white'}`}>
+                                <span className={`whitespace-nowrap text-[10px] font-semibold uppercase ${isSelected ? 'text-slate-200' : 'text-gray-500'}`}>
+                                    Stops
+                                </span>
+                                <span className={`text-xs font-bold tabular-nums ${isSelected ? 'text-white' : 'text-gray-900'}`}>
+                                    {isLoading ? '...' : serviceStopCount}
+                                </span>
+                            </div>
+                            <div className={`flex flex-wrap items-baseline justify-between gap-x-1 rounded-md px-1.5 py-0.5 ${isSelected ? 'bg-white/15' : 'bg-white'}`}>
+                                <span className={`whitespace-nowrap text-[10px] font-semibold uppercase ${isSelected ? 'text-slate-200' : 'text-gray-500'}`}>
+                                    Routes
+                                </span>
+                                <span className={`text-xs font-bold tabular-nums ${isSelected ? 'text-white' : 'text-gray-900'}`}>
+                                    {isLoading ? '...' : routeCount}
+                                </span>
+                            </div>
+                        </div>
+                    </button>
+                );
+            })}
         </div>
     </section>
 );
@@ -2940,9 +2959,9 @@ const DailyPulseStat = ({ label, value, helper, tone = 'slate' }) => {
 
     return (
         <div className={`min-w-0 rounded-lg border px-2 py-2 sm:px-3 sm:py-3 ${tones[tone] || tones.slate}`}>
-            <p className="min-h-[1.6rem] text-[9px] font-bold uppercase leading-tight opacity-65 sm:min-h-0 sm:text-[10px]">{label}</p>
-            <p className="mt-1 truncate text-base font-bold leading-none sm:text-xl">{value}</p>
-            {helper && <p className="mt-1 hidden truncate text-xs font-semibold opacity-70 sm:block">{helper}</p>}
+            <p className="text-[10px] font-bold uppercase leading-tight opacity-65">{label}</p>
+            <p className="mt-1 text-xl font-bold leading-none">{value}</p>
+            {helper && <p className="mt-1 text-xs font-semibold opacity-70">{helper}</p>}
         </div>
     );
 };
@@ -2958,9 +2977,9 @@ const DailyRoutePulse = ({ summary, followUpItems, onOpenStop, onSelectRoute }) 
     };
 
     return (
-        <section className="mb-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
-            <div className="self-start rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <section className="daily-route-dispatch-grid mb-4">
+            <div className="daily-route-pulse-main rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                         <p className="text-xs font-bold uppercase tracking-wide text-blue-700">Daily Route Pulse</p>
                         <h2 className="mt-1 text-xl font-bold text-slate-950">Execution status</h2>
@@ -2972,7 +2991,7 @@ const DailyRoutePulse = ({ summary, followUpItems, onOpenStop, onSelectRoute }) 
                     </div>
                 </div>
 
-                <div className="mt-4 grid grid-cols-4 gap-2 sm:gap-3">
+                <div className="daily-route-pulse-metrics mt-4">
                     <DailyPulseStat
                         label="Stops Finished"
                         value={`${summary.finishedStops}/${summary.totalStops}`}
@@ -3016,7 +3035,7 @@ const DailyRoutePulse = ({ summary, followUpItems, onOpenStop, onSelectRoute }) 
                 </div>
             </div>
 
-            <aside className="flex max-h-[360px] min-h-0 flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm xl:sticky xl:top-4">
+            <aside className="daily-route-follow-up flex max-h-[360px] min-h-0 flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                 <div className="flex items-start justify-between gap-3">
                     <div>
                         <p className="text-xs font-bold uppercase tracking-wide text-amber-700">Follow-up Queue</p>
@@ -3047,8 +3066,8 @@ const DailyRoutePulse = ({ summary, followUpItems, onOpenStop, onSelectRoute }) 
                             >
                                 <div className="flex items-start justify-between gap-3">
                                     <span className="min-w-0">
-                                        <span className="block truncate text-sm font-bold text-slate-900">{item.title}</span>
-                                        <span className="mt-0.5 block truncate text-xs text-slate-500">{item.helper}</span>
+                                        <span className="block text-sm font-bold text-slate-900">{item.title}</span>
+                                        <span className="mt-0.5 block text-xs text-slate-500">{item.helper}</span>
                                     </span>
                                     <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${followUpToneClass[item.tone] || followUpToneClass.slate}`}>
                                         {item.type}
@@ -3199,8 +3218,8 @@ const RouteWorkloadBoard = ({
         : 0;
 
     return (
-        <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-            <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <section className="daily-route-workload rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                 <div>
                     <h2 className="text-lg font-bold text-gray-800">Daily Routes & Technicians</h2>
                     <p className="text-sm text-gray-500">Route stops, technician status, vehicle assignment, and move tools in one dispatch view.</p>
@@ -3225,12 +3244,9 @@ const RouteWorkloadBoard = ({
                 </div>
             </div>
 
-            <div className={`grid gap-4 ${showMoveStopsPanel
-                    ? 'xl:grid-cols-[minmax(440px,0.95fr)_minmax(500px,1.05fr)]'
-                    : showRouteStops
-                        ? 'xl:grid-cols-[minmax(0,1.6fr)_minmax(320px,1fr)]'
-                        : ''
-                }`}>
+            <div className={`daily-route-workload-grid ${showMoveStopsPanel
+                ? 'daily-route-workload-moving'
+                : showRouteStops ? 'daily-route-workload-focused' : ''}`}>
                 <div className="min-w-0 space-y-3">
                     <div className="flex items-center justify-between gap-3">
                         <div>
@@ -3255,7 +3271,7 @@ const RouteWorkloadBoard = ({
                         return (
                             <article
                                 key={group.id}
-                                className={`overflow-hidden rounded-xl border bg-white shadow-sm transition ${isFocused ? 'border-blue-300 ring-2 ring-blue-100' : 'border-gray-200 hover:border-gray-300'}`}
+                                className={`daily-route-workload-card overflow-hidden rounded-xl border bg-white shadow-sm transition ${isFocused ? 'border-blue-300 ring-2 ring-blue-100' : 'border-gray-200 hover:border-gray-300'}`}
                             >
                                 <div className="h-1.5 opacity-50" style={{ backgroundColor: group.routeColor }} />
                                 <div className="p-4">
@@ -3288,7 +3304,7 @@ const RouteWorkloadBoard = ({
                                     />
 
                                     {group.route && (
-                                        <div className="mt-4 grid gap-2 lg:grid-cols-[minmax(220px,1fr)_140px_170px] lg:items-start">
+                                        <div className="daily-route-vehicle-actions mt-4">
                                             <RouteTechnicianSummary
                                                 route={group.route}
                                                 technicians={technicians}
@@ -3299,7 +3315,7 @@ const RouteWorkloadBoard = ({
                                             <button
                                                 type="button"
                                                 onClick={() => onSelectRoute(group.route.id)}
-                                                className={`rounded-lg border px-3 py-2 text-sm font-semibold transition lg:mt-5 ${isFocused
+                                                className={`rounded-lg border px-3 py-2 text-sm font-semibold transition ${isFocused
                                                         ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
                                                         : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100'
                                                     }`}
@@ -3309,7 +3325,7 @@ const RouteWorkloadBoard = ({
                                             <button
                                                 type="button"
                                                 onClick={() => onSelectRouteStops(group.route)}
-                                                className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100 lg:mt-5"
+                                                className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100"
                                             >
                                                 {selectedInRoute ? `${selectedInRoute} Selected` : 'Select Open Stops'}
                                             </button>
@@ -3330,8 +3346,8 @@ const RouteWorkloadBoard = ({
                         {moveStopsPanel}
 
                         {showRouteStops && (
-                            <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
-                                <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                            <div className="daily-route-stop-panel rounded-lg border border-gray-200 bg-gray-50 p-3 sm:p-4">
+                                <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
                                     <div>
                                         <h3 className="text-sm font-bold uppercase tracking-wide text-gray-500">Route Stops</h3>
                                         <p className="text-sm font-semibold text-gray-900">{selectedRouteGroup.techName}</p>
@@ -3360,35 +3376,37 @@ const RouteWorkloadBoard = ({
                                         return (
                                             <div
                                                 key={stop.id}
-                                                className={`grid grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-center gap-2 border-l-4 px-3 py-2 ${stopKindMeta.rowClassName} ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}
+                                                className={`daily-route-stop-row border-l-4 px-2 py-2 sm:px-3 ${stopKindMeta.rowClassName} ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}
                                             >
                                                 <button
                                                     type="button"
                                                     onClick={() => onToggleStop(stop)}
                                                     disabled={!movable}
-                                                    className={`flex h-7 w-7 items-center justify-center rounded-full border text-xs font-bold ${isSelected
+                                                    className={`daily-route-stop-select flex h-8 w-8 items-center justify-center rounded-full border text-xs font-bold ${isSelected
                                                             ? 'border-blue-600 bg-blue-600 text-white'
                                                             : movable
                                                                 ? 'border-blue-100 bg-blue-50 text-blue-700 hover:border-blue-400'
                                                                 : 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400'
                                                         }`}
                                                     title={movable ? 'Select stop to move' : 'Finished stops cannot be moved'}
+                                                    aria-label={`${isSelected ? 'Remove' : 'Select'} ${stop.customerName || 'service stop'} for move`}
+                                                    aria-pressed={isSelected}
                                                 >
                                                     {isSelected ? '✓' : routeIndex}
                                                 </button>
-                                                <span className="min-w-0 flex-1">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => onOpenStop(stop)}
-                                                        className="block min-w-0 text-left"
-                                                    >
-                                                        <span className="block truncate text-sm font-semibold text-gray-900">{stop.customerName || 'Service Stop'}</span>
-                                                        <span className="block truncate text-xs text-gray-500">{stop.address?.streetAddress || 'No address'}</span>
-                                                    </button>
-                                                </span>
-                                                <ServiceStopKindBadge stop={stop} compact />
-                                                <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold ${status.className}`}>
-                                                    {status.label}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onOpenStop(stop)}
+                                                    className="daily-route-stop-name min-w-0 text-left"
+                                                >
+                                                    <span className="block text-sm font-semibold text-gray-900">{stop.customerName || 'Service Stop'}</span>
+                                                    <span className="block text-xs text-gray-500">{stop.address?.streetAddress || 'No address'}</span>
+                                                </button>
+                                                <span className="daily-route-stop-badges flex flex-wrap items-center gap-1.5">
+                                                    <ServiceStopKindBadge stop={stop} compact />
+                                                    <span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${status.className}`}>
+                                                        {status.label}
+                                                    </span>
                                                 </span>
                                             </div>
                                         );
@@ -3428,7 +3446,7 @@ const MoveStopsPanel = ({
     const selectedPreview = selectedStops.slice(0, 4);
 
     return (
-        <section className="rounded-xl border border-blue-200 bg-white p-3 shadow-sm">
+        <section className="daily-route-move-panel rounded-xl border border-blue-200 bg-white p-3 shadow-sm">
             <div className="flex flex-col gap-3">
                 <div className="min-w-0">
                     <h2 className="text-lg font-bold text-gray-800">Move Stops</h2>
@@ -3438,7 +3456,7 @@ const MoveStopsPanel = ({
                     </span>
                 </div>
 
-                <div className="grid flex-1 gap-3 md:grid-cols-2">
+                <div className="daily-route-form-grid">
                     <div>
                         <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Move Type</span>
                         <div className="mt-1 grid grid-cols-2 rounded-lg border border-gray-200 bg-gray-50 p-1">
@@ -3553,7 +3571,7 @@ const MoveStopsPanel = ({
             {selectedPreview.length > 0 && (
                 <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
                     <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Selected</p>
-                    <div className="mt-2 grid gap-2 md:grid-cols-2">
+                    <div className="daily-route-form-grid mt-2">
                         {selectedPreview.map(stop => (
                             <div key={stop.id} className="min-w-0 text-sm">
                                 <p className="truncate font-semibold text-gray-900">{stop.customerName || 'Service Stop'}</p>
@@ -3708,8 +3726,8 @@ const ActiveRouteDetailPanel = ({
     };
 
     return (
-        <div className="mt-5 rounded-xl border border-gray-200 bg-white p-4">
-            <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <div className="daily-route-detail rounded-xl border border-gray-200 bg-white p-4">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                 <div>
                     <h3 className="text-lg font-bold text-gray-800">Active Route Detail</h3>
                     <p className="text-sm text-gray-500">
@@ -3730,9 +3748,9 @@ const ActiveRouteDetailPanel = ({
                 </div>
             )}
 
-            <div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
-                <div className="rounded-lg border border-gray-200">
-                    <div className="flex flex-col gap-3 border-b border-gray-200 bg-gray-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="daily-route-detail-grid">
+                <div className="daily-route-edit-panel rounded-lg border border-gray-200">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-gray-50 px-4 py-3">
                         <div>
                             <p className="font-semibold text-gray-800">Route Stops</p>
                             <p className="text-xs text-gray-500">{unfinishedStops.length} unfinished stop(s) can be selected for one-time or permanent moves.</p>
@@ -3773,7 +3791,7 @@ const ActiveRouteDetailPanel = ({
 
                     {isEditingOrder && (
                         <div className="border-b border-blue-100 bg-blue-50/70 p-4">
-                            <div className="grid gap-3 lg:grid-cols-[180px_180px_minmax(220px,1fr)_auto] lg:items-end">
+                            <div className="daily-route-form-grid items-end">
                                 <div>
                                     <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Optimize From</span>
                                     <div className="mt-1 grid grid-cols-2 rounded-lg border border-blue-200 bg-white p-1">
@@ -3903,7 +3921,7 @@ const ActiveRouteDetailPanel = ({
                             const stopKindMeta = getServiceStopKindMeta(stop);
 
                             return (
-                                <div key={stop.id} className={`flex items-center gap-3 border-l-4 px-4 py-3 ${stopKindMeta.rowClassName}`}>
+                                <div key={stop.id} className={`daily-route-detail-stop flex flex-wrap items-center gap-2 border-l-4 px-3 py-3 ${stopKindMeta.rowClassName}`}>
                                     {isEditingOrder && (
                                         <div className="flex shrink-0 gap-2">
                                             <button
@@ -3930,7 +3948,7 @@ const ActiveRouteDetailPanel = ({
                                         type="button"
                                         onClick={() => onToggleStop(stop)}
                                         disabled={!movable}
-                                        className={`h-8 w-8 rounded-full border text-sm font-bold ${isSelected
+                                        className={`daily-route-stop-select h-8 w-8 shrink-0 rounded-full border text-sm font-bold ${isSelected
                                                 ? 'border-blue-600 bg-blue-600 text-white'
                                                 : !movable
                                                     ? 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400'
@@ -3944,10 +3962,10 @@ const ActiveRouteDetailPanel = ({
                                     <button
                                         type="button"
                                         onClick={() => onOpenStop(stop)}
-                                        className="min-w-0 flex-1 text-left"
+                                        className="daily-route-detail-stop-name min-w-0 text-left"
                                     >
-                                        <p className="truncate font-semibold text-gray-900">{stop.customerName || 'Service Stop'}</p>
-                                        <p className="truncate text-sm text-gray-500">{stop.address?.streetAddress || 'No address'}</p>
+                                        <p className="font-semibold text-gray-900">{stop.customerName || 'Service Stop'}</p>
+                                        <p className="text-sm text-gray-500">{stop.address?.streetAddress || 'No address'}</p>
                                     </button>
                                     <ServiceStopKindBadge stop={stop} />
                                     <span className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${status.className}`}>
@@ -4102,9 +4120,9 @@ const CurrentTimeMarker = ({ now, rangeStart, rangeEnd }) => {
 const TimelineRow = ({ label, sublabel, children, timelineWidth }) => (
     <div
         className="grid min-w-max gap-3 border-t border-gray-100 py-2 first:border-t-0"
-        style={{ gridTemplateColumns: `190px ${timelineWidth}px` }}
+        style={{ gridTemplateColumns: `var(--daily-route-timeline-label) ${timelineWidth}px` }}
     >
-        <div className="flex flex-col justify-center">
+        <div className="daily-route-timeline-label flex flex-col justify-center">
             <div className="text-sm font-semibold text-gray-800">{label}</div>
             {sublabel && <div className="text-xs text-gray-500">{sublabel}</div>}
         </div>
@@ -4142,7 +4160,7 @@ const RouteProgressTimeline = ({ route, stops, areaEstimates, routeLogs, now }) 
         <div className="mt-5 rounded-xl border border-gray-200 bg-white p-4">
             <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
                 <div>
-                    <h3 className="text-lg font-bold text-gray-800">Route Timeline</h3>
+                    <h3 id="daily-route-timeline" className="text-lg font-bold text-gray-800">Route Timeline</h3>
                     <p className="text-sm text-gray-500">
                         Time areas, service stop work windows, and route log modes for the selected technician.
                     </p>
@@ -4152,13 +4170,13 @@ const RouteProgressTimeline = ({ route, stops, areaEstimates, routeLogs, now }) 
                 </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="daily-route-scroll daily-route-timeline-scroll" role="region" aria-labelledby="daily-route-timeline" tabIndex={0}>
                 <div className="min-w-max">
                     <div
                         className="grid gap-3 pb-2"
-                        style={{ gridTemplateColumns: `190px ${timelineWidth}px` }}
+                        style={{ gridTemplateColumns: `var(--daily-route-timeline-label) ${timelineWidth}px` }}
                     >
-                        <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">Time</div>
+                        <div className="daily-route-timeline-label text-xs font-semibold uppercase tracking-wide text-gray-400">Time</div>
                         <div className="relative h-6">
                             {timeMarks.map(mark => (
                                 <div
@@ -4686,7 +4704,7 @@ const ServiceStopQuickView = ({ stop, route, now, isSelected, onToggleStop, onCl
 
     return (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/45 px-3 py-4 sm:items-center">
-            <div className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white shadow-2xl">
+            <div className="daily-route-modal daily-route-stop-preview max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white shadow-2xl">
                 <div className="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 py-3">
                     <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -4696,7 +4714,7 @@ const ServiceStopQuickView = ({ stop, route, now, isSelected, onToggleStop, onCl
                                     {status.label}
                                 </span>
                             </div>
-                            <h3 className="truncate text-lg font-bold text-slate-950">{stop.customerName || 'Service Stop'}</h3>
+                            <h3 className="text-lg font-bold text-slate-950">{stop.customerName || 'Service Stop'}</h3>
                             <p className="mt-1 text-sm text-slate-500">{addressText}</p>
                         </div>
                         <button
@@ -4757,18 +4775,13 @@ const ServiceStopQuickView = ({ stop, route, now, isSelected, onToggleStop, onCl
 };
 
 const ServiceStopTable = ({ stops, now, selectedStopIds = [], onToggleStop, onOpenStop }) => (
-    <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-gray-200">
+    <div className="daily-route-scroll" role="region" aria-labelledby="daily-route-service-stops" tabIndex={stops.length ? 0 : undefined}>
+        <table className={`w-full divide-y divide-gray-200 ${stops.length ? 'daily-route-stop-table' : ''}`}>
             <thead className="bg-gray-50">
                 <tr>
-                    <th className='px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider'>Move</th>
-                    <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider'>Customer</th>
-                    <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider'>Type</th>
-                    <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider'>Address</th>
-                    <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider'>Technician</th>
-                    <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider'>Status</th>
-                    <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider'>Start Time</th>
-                    <th className='px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider'>Duration</th>
+                    {['Move', 'Customer', 'Type', 'Address', 'Technician', 'Status', 'Start Time', 'Duration'].map(label => (
+                        <th key={label} scope="col" className="px-2 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">{label}</th>
+                    ))}
                 </tr>
             </thead>
 
@@ -4785,7 +4798,7 @@ const ServiceStopTable = ({ stops, now, selectedStopIds = [], onToggleStop, onOp
                             onClick={() => onOpenStop(stop)}
                             className="cursor-pointer hover:bg-gray-50"
                         >
-                            <td className='px-4 py-3 whitespace-nowrap'>
+                            <td className="whitespace-nowrap px-2 py-3">
                                 <button
                                     type="button"
                                     onClick={(event) => {
@@ -4793,44 +4806,48 @@ const ServiceStopTable = ({ stops, now, selectedStopIds = [], onToggleStop, onOp
                                         onToggleStop(stop);
                                     }}
                                     disabled={!movable}
-                                    className={`flex h-7 w-7 items-center justify-center rounded-full border text-xs font-bold ${isSelected
+                                    className={`daily-route-stop-select flex h-8 w-8 items-center justify-center rounded-full border text-xs font-bold ${isSelected
                                             ? 'border-blue-600 bg-blue-600 text-white'
                                             : movable
                                                 ? 'border-blue-100 bg-blue-50 text-blue-700 hover:border-blue-400'
                                                 : 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400'
                                         }`}
                                     title={movable ? 'Select stop to move' : 'Finished stops cannot be moved'}
+                                    aria-label={`${isSelected ? 'Remove' : 'Select'} ${stop.customerName || 'service stop'} for move`}
+                                    aria-pressed={isSelected}
                                 >
                                     {isSelected ? '✓' : '+'}
                                 </button>
                             </td>
-                            <td className='px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900'>
-                                {stop.customerName}
+                            <td className="px-2 py-3 text-sm font-medium text-gray-900">
+                                <button type="button" className="daily-route-table-customer text-left hover:text-blue-700">
+                                    {stop.customerName || 'Service Stop'}
+                                </button>
                             </td>
 
-                            <td className='px-6 py-4 whitespace-nowrap'>
+                            <td className="px-2 py-3">
                                 <ServiceStopKindBadge stop={stop} />
                             </td>
 
-                            <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-600'>
+                            <td className="px-2 py-3 text-sm text-gray-600">
                                 {stop.address?.streetAddress || 'No Address'}
                             </td>
 
-                            <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-600'>
+                            <td className="px-2 py-3 text-sm text-gray-600">
                                 {stop.tech || 'Unassigned'}
                             </td>
 
-                            <td className='px-6 py-4 whitespace-nowrap'>
+                            <td className="px-2 py-3">
                                 <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${status.className}`}>
                                     {status.label}
                                 </span>
                             </td>
 
-                            <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-600'>
+                            <td className="whitespace-nowrap px-2 py-3 text-sm text-gray-600">
                                 {formatTimeValue(start)}
                             </td>
 
-                            <td className='px-6 py-4 whitespace-nowrap text-sm text-gray-600'>
+                            <td className="whitespace-nowrap px-2 py-3 text-sm text-gray-600">
                                 {start ? formatElapsedDuration(start, end || now) : 'N/A'}
                             </td>
                         </tr>

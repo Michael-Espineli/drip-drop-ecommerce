@@ -7,11 +7,13 @@ import { Context } from "../../../context/AuthContext";
 import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import { appConfirm } from "../../../utils/appDialog";
 import { buildStatementCandidateGroups, statementPreviewSummary } from "../../../utils/payroll/statementCandidates";
+import { createPayStatementPdf, payStatementPdfFilename } from "../../../utils/payroll/payStatementPdf";
 import Payroll from "./Payroll";
 
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext({}) }));
 jest.mock("../../../utils/config", () => ({ db: {} }));
 jest.mock("../../../utils/technicianWorkflow", () => ({ technicianWorkflow: jest.fn() }));
+jest.mock("../../../utils/payroll/payStatementPdf", () => ({ createPayStatementPdf: jest.fn(), payStatementPdfFilename: jest.fn() }));
 jest.mock("../../../utils/appDialog", () => ({ appConfirm: jest.fn() }));
 jest.mock("./PayRequestsPanel", () => () => null);
 jest.mock("../../../components/FeatureInfoButton", () => () => null);
@@ -147,6 +149,83 @@ test("entry and date/filter changes fetch no pay-item candidates or payroll cata
     companyId: "company", startDateMillis: new Date(2026, 9, 1).getTime(), endDateExclusiveMillis: new Date(2026, 10, 1).getTime(), technicianId: "tech", cursor: null,
   });
   expect(appConfirm).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Generate statement previews", message: expect.stringContaining("Review the previews before creating statements") }));
+});
+
+test("saved statement work history expands on demand and retries without closing the statement", async () => {
+  mockStatements = [savedStatement("PS-OLDER", "approved", new Date(2026, 7, 3), new Date(2026, 7, 9))];
+  technicianWorkflow.mockRejectedValueOnce(new Error("Temporary issue")).mockResolvedValueOnce({
+    mode: "workHistory", statementId: "PS-OLDER", startDateKey: "2026-08-03", endDateKey: "2026-08-09",
+    days: [{ id: "2026-08-04", routes: [{ routeId: "route", name: "Tuesday route", stops: [{ id: "stop", name: "Completed without a pay line" }] }] }],
+  });
+  await openStatements();
+  fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "PS-OLDER" }));
+  expect(technicianWorkflow).not.toHaveBeenCalled();
+  const toggle = dialog.getByRole("button", { name: "Show Work History" });
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(technicianWorkflow).toHaveBeenCalledWith("getTechnicianPaysheet", {
+    companyId: "company", mode: "workHistory", audience: "payroll", statementId: "PS-OLDER", timeZone: expect.any(String),
+  });
+  fireEvent.click(await dialog.findByRole("button", { name: "Retry work history" }));
+  expect(await dialog.findByText("Completed without a pay line")).toBeInTheDocument();
+  expect(dialog.getByRole("region", { name: "Work history" })).toHaveTextContent("Aug 3, 2026 – Aug 9, 2026");
+  fireEvent.click(dialog.getByRole("button", { name: "Hide Work History" }));
+  expect(dialog.queryByRole("region", { name: "Work history" })).not.toBeInTheDocument();
+  expect(dialog.getByRole("heading", { name: "Line Items" })).toBeInTheDocument();
+});
+
+test("the comparison for an unsaved preview uses its generated pay period and specific technician", async () => {
+  await openStatements();
+  fireEvent.change(screen.getByLabelText("Preview start date"), { target: { value: "2026-10-01" } });
+  fireEvent.change(screen.getByLabelText("Preview end date"), { target: { value: "2026-10-31" } });
+  fireEvent.click(await generate());
+  const dialog = within(await screen.findByRole("dialog", { name: "Alex Statement Preview" }));
+  const period = { startDateMillis: new Date(2026, 9, 1).getTime(), endDateExclusiveMillis: new Date(2026, 10, 1).getTime() };
+  technicianWorkflow.mockResolvedValueOnce({ mode: "workHistory", ...period, startDateKey: "2026-10-01", endDateKey: "2026-10-31", days: [] });
+  fireEvent.click(dialog.getByRole("button", { name: "Show Work History" }));
+  expect(technicianWorkflow).toHaveBeenLastCalledWith("getTechnicianPaysheet", {
+    companyId: "company", mode: "workHistory", audience: "payroll", technicianId: "tech", ...period, timeZone: expect.any(String),
+  });
+  expect(await dialog.findByText("No completed service stops or routes in this period.")).toBeInTheDocument();
+
+  const save = jest.fn();
+  createPayStatementPdf.mockResolvedValue({ save });
+  payStatementPdfFilename.mockReturnValue("pay-statement-preview-Alex.pdf");
+  fireEvent.click(dialog.getByRole("button", { name: "Download PDF" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith("pay-statement-preview-Alex.pdf"));
+  expect(createPayStatementPdf).toHaveBeenCalledWith(expect.objectContaining({
+    preview: true, status: "Preview", technicianName: "Alex", totalCents: 5000,
+  }));
+});
+
+test("saved company statement downloads use the loaded line items and authoritative totals", async () => {
+  const start = new Date(2026, 9, 1), end = new Date(2026, 9, 31);
+  mockStatements = [savedStatement("PS-200", "approved", start, end, {
+    lineItemIds: ["custom"], subtotalCents: 5000, adjustmentCents: -650, totalCents: 4350,
+  })];
+  const initialGetDocs = getDocs.getMockImplementation();
+  let loadLines;
+  getDocs.mockImplementation(ref => ref.endsWith("technicianPayLineItems")
+    ? new Promise(resolve => { loadLines = resolve; }) : initialGetDocs(ref));
+  const save = jest.fn();
+  createPayStatementPdf.mockResolvedValue({ save });
+  payStatementPdfFilename.mockReturnValue("pay-statement-PS-200.pdf");
+  await openStatements();
+  fireEvent.click(await screen.findByRole("button", { name: "Inspect" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "PS-200" }));
+  const download = dialog.getByRole("button", { name: "Download PDF" });
+  expect(download).toBeDisabled();
+  await act(async () => loadLines(docs([line("custom", {
+    payStatementId: "PS-200", statementLineDescription: "Edited description", statementLineDateKey: "2026-10-28",
+    statementLineCustomer: { name: "Saved customer" },
+  })])));
+  fireEvent.click(download);
+  await waitFor(() => expect(save).toHaveBeenCalledWith("pay-statement-PS-200.pdf"));
+  expect(createPayStatementPdf).toHaveBeenCalledWith(expect.objectContaining({
+    reference: "PS-200", preview: false, period: "10/1/2026 - 10/31/2026", subtotalCents: 5000, adjustmentCents: -650, totalCents: 4350,
+    lines: [expect.objectContaining({ title: "Edited description", date: "10/28/2026", customer: "Saved customer", amountCents: 5000 })],
+  }));
 });
 
 test("manual generation waits for every page, reports completion, and invalidates previews on scope changes", async () => {

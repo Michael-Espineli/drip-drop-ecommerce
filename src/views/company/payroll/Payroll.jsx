@@ -3,16 +3,19 @@ import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
 import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 import { technicianWorkflow } from "../../../utils/technicianWorkflow";
-import { buildCompanyPayType, defaultStopPayCategories, emptyWorkTypeForm, rateTypeOptions, resolveStopPayCategories, stackBehaviorOptions, supportedRateType, workCategoryOptions } from "../../../utils/payroll/payTypeSetup";
+import { buildCompanyPayType, defaultStopPayCategories, emptyWorkTypeForm, isRideAlongPayType, rateTypeOptions, resolveStopPayCategories, stackBehaviorOptions, supportedRateType, workCategoryOptions } from "../../../utils/payroll/payTypeSetup";
 import PayRequestsPanel from './PayRequestsPanel';
+import CreatePayrollPayItemDialog from "./CreatePayrollPayItemDialog";
 import PayStatementDailySummary from "./PayStatementDailySummary";
 import PayStatementPayTypeSummary from "./PayStatementPayTypeSummary";
 import StatementLineItemForm from "./StatementLineItemForm";
 import StatementLineRemovalDialog from "./StatementLineRemovalDialog";
 import StatementNotes from "./StatementNotes";
+import StatementWorkHistory, { PayLoading } from "./StatementWorkHistory";
+import DownloadPayStatementButton from "./DownloadPayStatementButton";
 import PayrollStopCompletion from "./PayrollStopCompletion";
 import CompanyPayrollRuns from "./CompanyPayrollRuns";
-import { EMPLOYEE_PAYROLL_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
+import { EMPLOYEE_PAYROLL_FEATURE_FLAG_ID, MANAGEMENT_ROUTES_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { buildStatementCandidateGroups, statementPreviewSummary, statementPreviewSummaryState } from "../../../utils/payroll/statementCandidates";
 import { statementLineCustomerLabel, statementLineDate } from "../../../utils/payroll/payStatementSummary";
 import { canClearZeroTask, isTaskPayLine, normalizePaySources, suggestedBasis } from "../../../utils/payroll/payCalculation";
@@ -89,6 +92,7 @@ import {
 } from "react-icons/io5";
 
 const SERVICE_STOP_BACKFILL_COMPANY_ID = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
+const SERVICE_STOP_BACKFILL_UID = "tFkiKf61vdgcUD3wR6CP6qf30od2";
 const SERVICE_STOP_BACKFILL_EMAIL = "michaelespineli@murdockpoolservice.com";
 const BASE_TECHNICIAN_RATE_ID = "base_technician_default";
 const BASE_TECHNICIAN_RATE_PLAN_ID = "base_technician_rate_template";
@@ -705,6 +709,7 @@ const rateTypeLabel = (item) => {
 };
 
 const isLineItemPaid = (item) => Boolean(item?.paidAt) || item?.calculationStatus === "paid";
+const isEmployeeClockEarning = item => item?.employeePayBasis === "hourly" && item?.payrollSource === "workLogs";
 
 const isLineItemApproved = (item) =>
   Boolean(item?.approvedAt) || item?.calculationStatus === "approved" || isLineItemPaid(item);
@@ -878,6 +883,13 @@ const payrollLineStatus = item => isLineItemVoided(item) ? "voided" : isLineItem
 const payrollDetailButton = (tone = "slate") => workspaceButtonClass({
   tone, className: "justify-center disabled:cursor-not-allowed disabled:opacity-50",
 });
+const editablePayrollLinePay = item => ["pending", "calculated", "needsReview", "approved"].includes(item.calculationStatus) &&
+  !isLineItemPaid(item) && !isLineItemVoided(item) && !item.payStatementId && !item.exportBatchId && !item.statementLineChangedAt &&
+  !isTaskPayLine(item) && (!item.payrollSource || ["manualAdjustment", "serviceStop"].includes(item.payrollSource)) &&
+  (item.serviceStopId
+    ? ["manualAdjustment", "serviceStop"].includes(item.source) && !item.workOfferId &&
+      (!item.payrollComponentId || item.payrollComponentId === `stop:${item.serviceStopId}:base`)
+    : item.source === "manualAdjustment" && !item.shiftId && !item.activeRouteId && !item.workOfferId);
 
 const PayrollDetailSection = ({ title, details }) => {
   const headingId = useId();
@@ -899,19 +911,97 @@ const PayrollDetailSection = ({ title, details }) => {
   );
 };
 
+function PayrollLinePayForm({ companyId, item, saving, onCancel, onSave }) {
+  const amountHintId = useId();
+  const originalPayType = item.payTypeId || item.workTypeId || "";
+  const originalAmount = item.payrollMode === "custom" || !item.serviceStopId || item.source === "manualAdjustment"
+    ? (Number(item.totalAmountCents || 0) / 100).toFixed(2) : "";
+  const [payType, setPayType] = useState(originalPayType);
+  const [amount, setAmount] = useState(originalAmount);
+  const [catalog, setCatalog] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    getDocs(collection(db, "companies", companyId, "companyPayTypes")).then(snapshot => {
+      if (active) setCatalog(snapshot.docs.map(row => ({ ...row.data(), id: row.id }))
+        .filter(type => type.isActive !== false && type.active !== false && type.archived !== true)
+        .sort((left, right) => (left.name || left.label || left.id).localeCompare(right.name || right.label || right.id)));
+    }).catch(() => { if (active) setCatalog([]); });
+    return () => { active = false; };
+  }, [companyId]);
+
+  const enteredAmount = amount.trim();
+  const amountChanged = enteredAmount !== originalAmount;
+  const payTypeChanged = payType !== originalPayType;
+  const submit = async event => {
+    event.preventDefault();
+    if (saving || (!payTypeChanged && !amountChanged)) return;
+    const match = enteredAmount.match(/^(\d*)(?:\.(\d{1,2}))?$/);
+    const cents = match && (match[1] || match[2]) ? Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0")) : null;
+    if ((enteredAmount || !item.serviceStopId) && !Number.isSafeInteger(cents)) {
+      setError("Enter a non-negative dollar amount with up to two decimal places.");
+      return;
+    }
+    setError("");
+    try {
+      await onSave({ ...(payTypeChanged ? { payTypeId: payType } : {}), ...(amountChanged ? { amountCents: cents } : {}) });
+    } catch (err) {
+      setError(userFacingErrorMessage(err, err.message || "Could not update line pay."));
+    }
+  };
+
+  return (
+    <form onSubmit={submit} aria-label="Edit pay" className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
+      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+        <label className="block text-sm font-semibold text-slate-700">
+          Pay type
+          <select value={payType} onChange={event => setPayType(event.target.value)} disabled={Boolean(saving) || !catalog?.length}
+            className="theme-field mt-1 block w-full rounded-md border px-3 py-2 text-sm">
+            <option value="" disabled>{catalog ? "Select a pay type" : "Loading pay types…"}</option>
+            {originalPayType && !catalog?.some(type => type.id === originalPayType) && (
+              <option value={originalPayType}>{item.payTypeName || item.workTypeName || "Current pay type"}</option>
+            )}
+            {catalog?.map(type => <option key={type.id} value={type.id}>{type.name || type.label || type.id}</option>)}
+          </select>
+        </label>
+        <label className="block text-sm font-semibold text-slate-700">
+          Amount (USD)
+          <input inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} disabled={Boolean(saving)}
+            aria-describedby={amountHintId} placeholder={item.serviceStopId ? "Automatic" : undefined}
+            className="theme-field mt-1 block w-full rounded-md border px-3 py-2 text-sm" />
+        </label>
+      </div>
+      <p id={amountHintId} className="text-sm text-slate-600">
+        {item.serviceStopId ? "Enter a fixed amount for this stop, or leave it blank to use automatic pay." : "Enter the total amount for this line."}
+        {isLineItemApproved(item) && " Saving sends this line back for approval."}
+      </p>
+      {catalog?.length === 0 && <p className="text-sm text-slate-600">No active pay types are available to select.</p>}
+      {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" disabled={Boolean(saving) || (!payTypeChanged && !amountChanged)} className={payrollDetailButton("blue")}>
+          {saving === "save-line-pay" ? "Saving…" : "Save pay"}
+        </button>
+        <button type="button" onClick={onCancel} disabled={Boolean(saving)} className={payrollDetailButton()}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 const PayrollLineDetailDialog = ({
-  item, canManage, saving, onClose, onSaveNote, onRefresh, onClear, onApprove, onMarkPaid,
+  companyId, item, canManage, saving, onClose, onSavePay, onSaveNote, onRefresh, onClear, onApprove, onMarkPaid,
   approvalDisabledReason, paymentDisabledReason,
 }) => {
   const [note, setNote] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [editingPay, setEditingPay] = useState(false);
   const closeButton = useRef(null);
   const status = payrollLineStatus(item);
   const needsReview = status === "needsReview";
   const canReview = canManage && payrollLineNeedsReview(item);
   const canClear = canManage && canClearZeroTask(item);
+  const canEditPay = canManage && editablePayrollLinePay(item);
   const isLocked = Boolean(item.payStatementId || item.exportBatchId);
   const canRecalculate = canReview && Boolean(item.serviceStopId);
   const calculationNote = payrollLineReviewReason(item);
@@ -1012,6 +1102,13 @@ const PayrollLineDetailDialog = ({
             {error && <p role="alert" className="break-words rounded-lg border border-rose-200 bg-white p-3 text-sm text-rose-700">{error}</p>}
             {message && <p role="status" className="break-words rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">{message}</p>}
 
+            {canEditPay && (editingPay ? (
+              <PayrollLinePayForm companyId={companyId} item={item} saving={saving} onCancel={() => setEditingPay(false)}
+                onSave={async changes => {
+                  await onSavePay(changes);
+                  setEditingPay(false);
+                }} />
+            ) : <button type="button" onClick={() => setEditingPay(true)} disabled={Boolean(saving)} className={payrollDetailButton("blue")}>Edit pay</button>)}
             <PayrollDetailSection title="Pay breakdown" details={[
               ["Pay type", item.payTypeName || item.workTypeName],
               ["Pay basis", item.payBasis && statusLabel(item.payBasis)],
@@ -1042,7 +1139,7 @@ const PayrollLineDetailDialog = ({
             {isLocked && <p className="text-sm text-slate-600">This line is part of a pay statement or payroll export.</p>}
           </div>
 
-          {canManage && (canClear || !needsReview && (!approvalDisabledReason || !paymentDisabledReason) && !isLocked) && (
+          {canManage && !editingPay && (canClear || !needsReview && (!approvalDisabledReason || !paymentDisabledReason) && !isLocked) && (
             <footer className="shrink-0 border-t border-slate-200 px-4 py-3 sm:px-6">
               {confirmClear && canClear ? (
                 <div className="space-y-2">
@@ -1092,7 +1189,8 @@ const PayrollProgressDialog = ({ progress }) => {
 
 const Payroll = ({ mode = "payroll" }) => {
   const isSetupMode = mode === "setup";
-  const { recentlySelectedCompany, setPayrollEnabled, user, companyOwnerId, companyUserAccess } = useContext(Context);
+  const { recentlySelectedCompany, recentlySelectedCompanyName, setPayrollEnabled, user, companyOwnerId, companyUserAccess,
+    featureFlagsLoaded, isFeatureEnabled } = useContext(Context);
   const { can, permissionsReady } = useCompanyPermissions();
   const notifyPayroll = usePayrollNotifications(recentlySelectedCompany);
   const location = useLocation();
@@ -1133,6 +1231,7 @@ const Payroll = ({ mode = "payroll" }) => {
   const [companyUsers, setCompanyUsers] = useState([]);
   const [technicianRates, setTechnicianRates] = useState([]);
   const [companyRateTimeZone, setCompanyRateTimeZone] = useState("");
+  const [quickAddPayTypeCompany, setQuickAddPayTypeCompany] = useState("");
   const rateDateFormatter = useMemo(() => makeRateDateFormatter(companyRateTimeZone), [companyRateTimeZone]);
   const [advancedRatesOpen, setAdvancedRatesOpen] = useState(false);
   const [rateFeedback, setRateFeedback] = useState(null);
@@ -1193,6 +1292,7 @@ const Payroll = ({ mode = "payroll" }) => {
   const [detailLineItem, setDetailLineItem] = useState(null);
   const lineReviewActionRef = useRef(false);
   const [detailStatement, setDetailStatement] = useState(null);
+  const statementWorkHistoryId = useId();
   const statementDetailLoadRef = useRef(0);
   const [showZeroAmountStatementLines, setShowZeroAmountStatementLines] = useState(false);
   const [stopPayModal, setStopPayModal] = useState(null);
@@ -1246,6 +1346,7 @@ const Payroll = ({ mode = "payroll" }) => {
     setStatementGenerationInfo({});
     payrollCatalogCache.current.clear();
     appliedCatalogKey.current = null;
+    setQuickAddPayTypeCompany("");
     setDetailStatement(null);
     lineItemPageCursorsRef.current = [];
     setLineItemPage(0);
@@ -1492,6 +1593,7 @@ const Payroll = ({ mode = "payroll" }) => {
     const statementCandidateItems = activeItems.filter(
       (item) =>
         isLineItemApproved(item) &&
+        !isEmployeeClockEarning(item) &&
         !isLineItemPaid(item) &&
         !item.payStatementId
     );
@@ -1505,15 +1607,7 @@ const Payroll = ({ mode = "payroll" }) => {
     ["owner", "admin", "manager"].includes(String(companyUserAccess?.roleName || "").trim().toLowerCase());
   // Match the clearance callable's existing owner/admin/manager or 424 policy.
   const canManagePayroll = permissionsReady && (payrollAdministrator || can("424"));
-  const [employeePayrollEnabled, setEmployeePayrollEnabled] = useState(null);
-  useEffect(() => {
-    if (!canManagePayroll || !recentlySelectedCompany) return undefined;
-    let current = true;
-    getDoc(doc(db, "featureFlags", EMPLOYEE_PAYROLL_FEATURE_FLAG_ID)).then(snapshot => {
-      if (current) setEmployeePayrollEnabled(snapshot.exists() && snapshot.data()?.enabled === true);
-    }).catch(() => { if (current) setEmployeePayrollEnabled(false); });
-    return () => { current = false; };
-  }, [canManagePayroll, recentlySelectedCompany]);
+  const employeePayrollEnabled = featureFlagsLoaded ? isFeatureEnabled?.(EMPLOYEE_PAYROLL_FEATURE_FLAG_ID) === true : null;
   const showEmployeePayroll = canManagePayroll && employeePayrollEnabled === true;
   useEffect(() => {
     if (activeTab === "periods" && (employeePayrollEnabled === false || (permissionsReady && !canManagePayroll))) setActiveTab("statements");
@@ -1534,7 +1628,7 @@ const Payroll = ({ mode = "payroll" }) => {
       if (lineItemFilters.status === "voided") return isLineItemVoided(item);
       if (lineItemFilters.status === "needsApproval") {
         return APPROVAL_PENDING_LINE_STATUSES.includes(item.calculationStatus) &&
-          !isLineItemVoided(item) && !isLineItemApproved(item) && !item.payStatementId && !item.exportBatchId;
+          !isEmployeeClockEarning(item) && !isLineItemVoided(item) && !isLineItemApproved(item) && !item.payStatementId && !item.exportBatchId;
       }
       return !isLineItemVoided(item);
     });
@@ -1714,8 +1808,8 @@ const Payroll = ({ mode = "payroll" }) => {
         : source?.statementReference || source?.technicianName || "Pay Statement",
       technicianName: source?.technicianName || "Technician",
       workerType: source?.workerType || "notAssigned",
-      startDate: detail.type === "candidate" ? startDate : source?.startDate,
-      endDate: detail.type === "candidate" ? endDate : source?.endDate,
+      startDate: detail.type === "candidate" ? source.scope.startDateMillis : source?.startDate,
+      endDate: detail.type === "candidate" ? source.scope.endDateExclusiveMillis - 1 : source?.endDate,
       subtotalCents: detail.type === "candidate" ? source?.subtotalCents : source?.subtotalCents,
       adjustmentCents: detail.type === "candidate" ? 0 : source?.adjustmentCents,
       totalCents: detail.type === "candidate" ? source?.subtotalCents : source?.totalCents,
@@ -1781,12 +1875,13 @@ const Payroll = ({ mode = "payroll" }) => {
   };
 
   const activeCompanyServiceStopTypes = useMemo(
-    () => companyServiceStopTypes.filter(isActiveCompanyServiceStopType),
+    () => companyServiceStopTypes.filter((type) => isActiveCompanyServiceStopType(type) && !isRideAlongPayType(type)),
     [companyServiceStopTypes]
   );
+  const rideAlongPaySetupEnabled = featureFlagsLoaded && isFeatureEnabled?.(MANAGEMENT_ROUTES_FEATURE_FLAG_ID) === true;
   const activeCompanyWorkTypes = useMemo(
-    () => companyWorkTypes.filter(isActiveCompanyWorkType),
-    [companyWorkTypes]
+    () => companyWorkTypes.filter((type) => isActiveCompanyWorkType(type) && (rideAlongPaySetupEnabled || !isRideAlongPayType(type))),
+    [companyWorkTypes, rideAlongPaySetupEnabled]
   );
 
   const stopPayCategories = useMemo(() => resolveStopPayCategories(companyStopPayBuckets), [companyStopPayBuckets]);
@@ -2123,7 +2218,7 @@ const Payroll = ({ mode = "payroll" }) => {
   };
 
   const deleteCompanyWorkType = async (workType) => {
-    if (!recentlySelectedCompany || !workType?.id) return;
+    if (!recentlySelectedCompany || !workType?.id || isRideAlongPayType(workType)) return;
 
     const actionKey = `delete-work-type-${workType.id}`;
     setSavingAction(actionKey);
@@ -2313,7 +2408,10 @@ const Payroll = ({ mode = "payroll" }) => {
       const category = stopPayCategories.find((item) => item.id === workTypeForm.stopPayCategoryId) || stopPayCategories[1];
       const existingWorkType = companyWorkTypes.find((workType) => workType.id === editingWorkTypeId);
       const workTypeId = existingWorkType?.id || `comp_work_type_${uuidv4()}`;
-      const payload = buildCompanyPayType({
+      const payload = isRideAlongPayType(existingWorkType) ? {
+        name: cleanName, iconName: workTypeForm.iconName || existingWorkType.iconName,
+        imageName: workTypeForm.iconName || existingWorkType.imageName, updatedAt: new Date(), updatedByUserId: currentUserId,
+      } : buildCompanyPayType({
         id: workTypeId,
         companyId: recentlySelectedCompany,
         form: { ...workTypeForm, name: cleanName },
@@ -2325,7 +2423,7 @@ const Payroll = ({ mode = "payroll" }) => {
 
       await setDoc(doc(db, "companies", recentlySelectedCompany, "companyPayTypes", workTypeId), payload, { merge: true });
       setCompanyWorkTypes((workTypes) =>
-        [payload, ...workTypes.filter((workType) => workType.id !== workTypeId)]
+        [{ ...existingWorkType, ...payload }, ...workTypes.filter((workType) => workType.id !== workTypeId)]
           .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || String(a.name || "").localeCompare(String(b.name || "")))
       );
       resetWorkTypeForm();
@@ -2654,7 +2752,7 @@ const Payroll = ({ mode = "payroll" }) => {
   };
 
   const showServiceStopBackfillPanel = recentlySelectedCompany === SERVICE_STOP_BACKFILL_COMPANY_ID &&
-    user?.emailVerified === true && user.email?.toLowerCase() === SERVICE_STOP_BACKFILL_EMAIL &&
+    user?.uid === SERVICE_STOP_BACKFILL_UID && user.email?.toLowerCase() === SERVICE_STOP_BACKFILL_EMAIL &&
     (isSetupMode || activeTab === "lineItems");
 
   const serviceStopTypeForStop = (stop = {}) => {
@@ -2744,7 +2842,8 @@ const Payroll = ({ mode = "payroll" }) => {
     const ids = new Set(createdStatement.lineItemIds);
     setLineItems(items => items.map(item => ids.has(item.id) ? { ...item, payStatementId: createdStatement.id } : item));
     setDetailStatement(current => current?.type === "candidate" && current?.group?.requestId === group.requestId
-      ? { type: "statement", statement: createdStatement, lineItems: group.lineItems.map(item => ({ ...item, payStatementId: createdStatement.id })) } : current);
+      ? { type: "statement", statement: createdStatement, showWorkHistory: current.showWorkHistory,
+        lineItems: group.lineItems.map(item => ({ ...item, payStatementId: createdStatement.id })) } : current);
     setShowZeroAmountStatementLines(false);
     return createdStatement;
   };
@@ -2889,7 +2988,8 @@ const Payroll = ({ mode = "payroll" }) => {
       if (result.changedLine) changedLines.set(result.changedLine.id, result.changedLine);
       setStatements(items => items.map(item => item.id === statement.id ? result.statement : item));
       setDetailStatement(current => current?.type === "statement" && current.statement.id === statement.id
-        ? { type: "statement", statement: result.statement, lineItems: [...result.lineItems].sort(sortStatementLinesByDate) } : current);
+        ? { type: "statement", statement: result.statement, showWorkHistory: current.showWorkHistory,
+          lineItems: [...result.lineItems].sort(sortStatementLinesByDate) } : current);
       setLineItems(items => items.map(item => changedLines.get(item.id) || item));
       setDetailLineItem(item => changedLines.get(item?.id) || item);
       if (result.changedLine) {
@@ -3045,6 +3145,37 @@ const Payroll = ({ mode = "payroll" }) => {
     }
   });
 
+  const savePayrollLinePay = changes => runLineReviewAction("save-line-pay", async () => {
+    const item = detailLineItem;
+    if (!canManagePayroll || !item || !editablePayrollLinePay(item)) {
+      throw new Error("This payroll line can no longer be edited.");
+    }
+    const scope = previewScopeKey;
+    const { lineItemId, noPay } = await technicianWorkflow("updatePayrollLinePay", {
+      companyId: recentlySelectedCompany, lineItemId: item.id, ...changes,
+      expected: { technicianId: item.technicianId || "", payTypeId: item.payTypeId || item.workTypeId || "",
+        totalAmountCents: Number(item.totalAmountCents || 0), calculationStatus: item.calculationStatus },
+    });
+    if (previewScopeRef.current !== scope) return;
+    setStatementPreview(null);
+    resetLineItemPaging();
+    setLineItemCountVersion(version => version + 1);
+    reloadProcessedPayroll();
+    try {
+      const snapshot = await getDocFromServer(doc(db, "companies", recentlySelectedCompany, "technicianPayLineItems", lineItemId));
+      if (previewScopeRef.current !== scope) return;
+      const updated = snapshot.data();
+      if (!updated) throw new Error("Updated payroll line is unavailable.");
+      setDetailLineItem(current => current?.id === item.id ? { ...updated, id: lineItemId } : current);
+      setActionNotice(noPay ? "Pay saved. The stop has no payable line."
+        : updated.calculationStatus === "needsReview" ? "Pay saved. This line still needs review." : "Pay updated. Review the line before approving it.");
+    } catch {
+      if (previewScopeRef.current !== scope) return;
+      setDetailLineItem(current => current?.id === item.id ? null : current);
+      setActionNotice("Pay saved. Reopen the line to see the updated pay.");
+    }
+  });
+
   const refreshLineDetail = recalculate => runLineReviewAction("refresh-line-detail", async () => {
     const { id } = detailLineItem;
     const scope = previewScopeKey;
@@ -3085,7 +3216,8 @@ const Payroll = ({ mode = "payroll" }) => {
     const canClear = canClearZeroTask(item);
     const reviewReason = payrollLineReviewReason(item);
     const reviewDetail = reviewReason ? ` ${reviewReason}` : "";
-    const lockReason = item.payStatementId ? "Manage this line through its pay statement."
+    const lockReason = isEmployeeClockEarning(item) ? "Review this earning in Payroll Periods."
+      : item.payStatementId ? "Manage this line through its pay statement."
       : item.exportBatchId ? "This payroll line has already been exported." : "";
     const unavailable = savingAction ? "Wait for the current payroll action to finish."
       : !permissionsReady ? "Payroll permissions are still loading. Please wait."
@@ -3138,7 +3270,7 @@ const Payroll = ({ mode = "payroll" }) => {
       const nextLines = [...linesById.values()].sort(sortStatementLinesByDate);
       setStatements(items => items.map(item => item.id === statement.id ? fresh : item));
       setDetailStatement(current => current?.type === "statement" && current.statement.id === statement.id
-        ? { type: "statement", statement: fresh, lineItems: nextLines, lineLoadFailed: missingLineIds.some(id => !linesById.has(id)) }
+        ? { ...current, statement: fresh, lineItems: nextLines, loadingLineItems: false, lineLoadFailed: missingLineIds.some(id => !linesById.has(id)) }
         : current);
     } catch (err) {
       if (!currentLoad()) return;
@@ -3681,8 +3813,36 @@ const Payroll = ({ mode = "payroll" }) => {
     const isCandidate = detail.type === "candidate";
     const statement = detail.statement || {};
     const group = detail.group || {};
+    const statementPeriod = `${shortDate(summary.startDate)} – ${shortDate(summary.endDate)}`;
+    const workHistoryScope = isCandidate ? { audience: "payroll", technicianId: group.technicianId,
+      startDateMillis: group.scope.startDateMillis, endDateExclusiveMillis: group.scope.endDateExclusiveMillis }
+      : { audience: "payroll", statementId: statement.id };
     const isPaid = !isCandidate && isStatementPaid(statement);
     const isApproved = !isCandidate && isStatementApproved(statement);
+    const getStatement = () => ({
+      reference: isCandidate ? "" : statement.statementReference || (statement.statementNumber ? `Paysheet #${statement.statementNumber}` : ""),
+      preview: isCandidate,
+      companyName: recentlySelectedCompanyName || statement.companyName,
+      technicianName: summary.technicianName,
+      period: `${shortDate(summary.startDate)} - ${shortDate(summary.endDate)}`,
+      status: isCandidate ? "Preview" : isPaid && summary.status === "paid" ? "Recorded paid" : statusLabel(summary.status),
+      subtotalCents: summary.subtotalCents,
+      adjustmentCents: summary.adjustmentCents,
+      totalCents: summary.totalCents,
+      paidDate: statement.paidAt ? shortDate(statement.paidAt) : "",
+      paymentReference: statement.paymentReference || statement.externalReferenceId
+        ? displayReferenceValue(statement.paymentReference || statement.externalReferenceId, "Payment recorded") : "",
+      notes: statement.notes,
+      paidNotes: statement.paidNotes,
+      lines: summary.lines.filter(item => !isLineItemVoided(item)).map(item => ({
+        date: shortDate(statementLineDate(item)),
+        title: displayWorkTitle(item),
+        customer: statementLineCustomerLabel(item),
+        detail: item.locationPayAdjustment ? item.notes : undefined,
+        status: isLineItemPaid(item) ? "Recorded paid" : statusLabel(item.calculationStatus),
+        amountCents: item.totalAmountCents,
+      })),
+    });
     const canEditItems = !isCandidate && canManagePayroll && canReviseStatement(statement) && !detail.loadingLineItems &&
       !detail.lineLoadFailed && !summary.lines.some(item => isLineItemPaid(item) || item.exportBatchId);
     const statementActionsDisabled = !canManagePayroll || Boolean(savingAction || detail.editor || detail.loadingLineItems || detail.lineLoadFailed) || isEmptyRevisedStatement(statement);
@@ -3708,18 +3868,26 @@ const Payroll = ({ mode = "payroll" }) => {
 
     return (
       <Dialog open onClose={closeStatementDetail} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-        <DialogPanel className="company-theme max-h-[90vh] w-full max-w-7xl overflow-y-auto rounded-xl bg-white shadow-xl">
-          <div className="sticky top-0 z-10 flex flex-col gap-4 border-b border-slate-200 bg-white p-5 lg:flex-row lg:items-start lg:justify-between">
+        <DialogPanel className={`company-theme flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl bg-white shadow-xl ${detail.showWorkHistory ? "payroll-statement-expanded" : "max-w-7xl"}`}>
+          <div className="flex shrink-0 flex-col gap-4 border-b border-slate-200 bg-white p-5 lg:flex-row lg:items-start lg:justify-between">
             <div>
               <p className="text-xs font-bold uppercase tracking-wide text-blue-700">
                 {isCandidate ? "Statement Preview" : "Statement Detail"}
               </p>
               <DialogTitle as="h2" className="mt-1 text-xl font-bold text-slate-900">{summary.title}</DialogTitle>
               <p className="mt-1 text-sm text-slate-500">
-                {summary.technicianName} · {shortDate(summary.startDate)} - {shortDate(summary.endDate)}
+                {summary.technicianName} · {statementPeriod}
               </p>
             </div>
             <div className="flex flex-wrap justify-end gap-2">
+              <DownloadPayStatementButton disabled={Boolean(savingAction || detail.loadingLineItems || detail.lineLoadFailed)} getStatement={getStatement} />
+              <button type="button" aria-expanded={Boolean(detail.showWorkHistory)}
+                aria-controls={detail.showWorkHistory ? statementWorkHistoryId : undefined}
+                onClick={() => setDetailStatement(current => ({ ...current, showWorkHistory: !current.showWorkHistory }))}
+                className={workspaceButtonClass({ active: detail.showWorkHistory })}>
+                <IoTimeOutline aria-hidden="true" />
+                {detail.showWorkHistory ? "Hide Work History" : "Show Work History"}
+              </button>
               {isCandidate ? (
                 <button
                   type="button"
@@ -3764,7 +3932,11 @@ const Payroll = ({ mode = "payroll" }) => {
             </div>
           </div>
 
-          <div className="p-5">
+          <div className={`overflow-y-auto ${detail.showWorkHistory ? "payroll-statement-columns" : ""}`}>
+            {detail.showWorkHistory && <aside className="payroll-statement-history">
+              <StatementWorkHistory id={statementWorkHistoryId} companyId={recentlySelectedCompany} scope={workHistoryScope} period={statementPeriod} />
+            </aside>}
+          <div className="payroll-statement-main p-5">
             <div className="grid gap-3 sm:grid-cols-2">
               <DetailField label="Status"><StatusPill status={summary.status} /></DetailField>
               <DetailField label="Line Items">{lineItemCountLabel}</DetailField>
@@ -3817,11 +3989,7 @@ const Payroll = ({ mode = "payroll" }) => {
                 {detail.lineLoadFailed && <p role="alert" className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
                   Some statement items could not be loaded. Close and reopen the statement to try again.
                 </p>}
-                {detail.loadingLineItems ? (
-                  <div className="mb-3 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700">
-                    Loading statement line items...
-                  </div>
-                ) : null}
+                {detail.loadingLineItems && <div className="mb-3"><PayLoading>Loading statement line items…</PayLoading></div>}
                 {!editorAtBottom && lineItemForm}
                 {renderStatementLineItemsTable(visibleStatementLines, lineItemsEmptyMessage, canEditItems ? openLineEditor : null, detail.editor)}
                 {editorAtBottom ? <div className="mt-3">{lineItemForm}</div> : (
@@ -3849,6 +4017,7 @@ const Payroll = ({ mode = "payroll" }) => {
                 </div>
               </div>
             ) : null}
+          </div>
           </div>
         </DialogPanel>
         {removingLine && <StatementLineRemovalDialog editor={detail.editor} saving={Boolean(savingAction)} resetsApproval={isApproved}
@@ -4289,7 +4458,7 @@ const Payroll = ({ mode = "payroll" }) => {
 
             <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                {editingWorkTypeId ? (
+                {editingWorkTypeId && !isRideAlongPayType(editingWorkTypeId) ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -4786,7 +4955,7 @@ const Payroll = ({ mode = "payroll" }) => {
                       }));
                     }} className={controlClass}>
                       <option value="">General hourly</option>
-                      {activeCompanyWorkTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
+                      {activeCompanyWorkTypes.filter((type) => !isRideAlongPayType(type)).map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
                     </select>
                   </label>
                   <label className="text-sm font-semibold text-slate-700">
@@ -4899,12 +5068,22 @@ const Payroll = ({ mode = "payroll" }) => {
             : isStatementHistory ? "Find paid statements by pay period."
               : "Review payroll line items, create statements from approved pay, and mark technician pay as paid."}
           actions={isSetupMode ? (
+            <div className="flex flex-wrap gap-2">
+              {canManagePayroll && recentlySelectedCompany && (
+                <button type="button" onClick={() => setQuickAddPayTypeCompany(recentlySelectedCompany)}
+                  disabled={loading || Boolean(savingAction) || rateMatrixEditMode}
+                  className={payrollDetailButton("blue")}>
+                  <IoAddOutline className="h-4 w-4" aria-hidden="true" />
+                  Quick Add Pay Type &amp; Rates
+                </button>
+              )}
               <Link
                 to="/company/payroll"
                 className="inline-flex items-center justify-center rounded-md bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
               >
                 Open Payroll
               </Link>
+            </div>
             ) : isStatementHistory ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="text-sm font-semibold text-slate-700">
@@ -5033,6 +5212,20 @@ const Payroll = ({ mode = "payroll" }) => {
         {!loading && !error && isSetupMode && activeTab === "settings" ? renderSettings() : null}
         {showEmployeePayroll && isSetupMode && activeTab === "settings" && <CompanyPayrollRuns key={recentlySelectedCompany} companyId={recentlySelectedCompany} setup />}
       </div>
+      {isSetupMode && canManagePayroll && quickAddPayTypeCompany && quickAddPayTypeCompany === recentlySelectedCompany && (
+        <CreatePayrollPayItemDialog
+          companyId={quickAddPayTypeCompany}
+          onClose={() => setQuickAddPayTypeCompany("")}
+          onCreated={() => {
+            const catalogKey = `${quickAddPayTypeCompany}:setup`;
+            payrollCatalogCache.current.delete(catalogKey);
+            if (appliedCatalogKey.current === catalogKey) appliedCatalogKey.current = null;
+            setQuickAddPayTypeCompany("");
+            reloadProcessedPayroll();
+            setActionNotice("Pay type and rates created.");
+          }}
+        />
+      )}
       {renderStopPayEditorModal()}
       {renderAdvancedRatesDialog()}
       {renderStatementDetailModal()}
@@ -5104,11 +5297,12 @@ const Payroll = ({ mode = "payroll" }) => {
       ) : null}
       {detailLineItem ? (
         <PayrollLineDetailDialog
-          key={detailLineItem.id}
+          companyId={recentlySelectedCompany}
           item={detailLineItem}
           canManage={canManagePayroll}
           saving={savingAction}
           onClose={closeDetailModal}
+          onSavePay={savePayrollLinePay}
           onSaveNote={saveLineReviewNote}
           onRefresh={refreshLineDetail}
           onClear={clearLineFromDetail}

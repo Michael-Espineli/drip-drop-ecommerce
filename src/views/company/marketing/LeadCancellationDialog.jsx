@@ -12,14 +12,14 @@ const formatDate = (value) => {
   return date.toLocaleDateString();
 };
 
-const stopLabel = (serviceStop = {}) => (
+const stopLabel = (serviceStop) => (
   [
     serviceStop.type || serviceStop.serviceStopType || serviceStop.serviceStopTypeName || "Service estimate",
     formatDate(serviceStop.serviceDate || serviceStop.scheduledDate || serviceStop.date || serviceStop.startTime),
   ].filter(Boolean).join(" - ")
 );
 
-const customerLabel = (customer = {}) => (
+const customerLabel = (customer) => (
   customer.customerName ||
   customer.name ||
   [customer.firstName, customer.lastName].filter(Boolean).join(" ") ||
@@ -27,7 +27,7 @@ const customerLabel = (customer = {}) => (
   "Linked customer"
 );
 
-const agreementLabel = (agreement = {}) => (
+const agreementLabel = (agreement) => (
   agreement.title ||
   agreement.serviceAgreementTitle ||
   "Service Agreement"
@@ -91,7 +91,7 @@ export default function LeadCancellationDialog({
     title,
     available,
     disabledReason,
-    detail,
+    renderDetail,
   }) => (
     <label className={available ? optionBoxClass : disabledOptionBoxClass}>
       <input
@@ -104,7 +104,7 @@ export default function LeadCancellationDialog({
       <span>
         <span className="block text-sm font-semibold text-slate-900">{title}</span>
         <span className="mt-1 block text-xs leading-5 text-slate-600">
-          {available ? detail : disabledReason}
+          {available ? renderDetail() : disabledReason}
         </span>
       </span>
     </label>
@@ -158,7 +158,7 @@ export default function LeadCancellationDialog({
                 disabledReason: targets.serviceStop?.id
                   ? "You do not have permission to delete service stops."
                   : "No linked service stop was found for this lead.",
-                detail: stopLabel(targets.serviceStop),
+                renderDetail: () => stopLabel(targets.serviceStop),
               })}
               {renderOption({
                 keyName: "makeCustomerInactive",
@@ -169,7 +169,7 @@ export default function LeadCancellationDialog({
                     ? "The linked customer is already inactive."
                     : "You do not have permission to update customers.")
                   : "No linked customer was found for this lead.",
-                detail: customerLabel(targets.customer),
+                renderDetail: () => customerLabel(targets.customer),
               })}
               {renderOption({
                 keyName: "rejectAgreement",
@@ -180,7 +180,7 @@ export default function LeadCancellationDialog({
                     ? "You do not have permission to update service agreements."
                     : `Agreement status is already ${targets.agreement.status || "final"}.`)
                   : "No linked service agreement was found for this lead.",
-                detail: agreementLabel(targets.agreement),
+                renderDetail: () => agreementLabel(targets.agreement),
               })}
             </>
           )}

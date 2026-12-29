@@ -3,6 +3,7 @@ import { estimateServiceStopPaySummary } from "../payroll/payEstimate";
 import { ChemicalBillingTreatment, classifyAgreementChemicalBilling } from "../sales/chemicalBilling";
 import { AgreementBillingType, getAgreementBillingType } from "../sales/agreementRouting";
 import { serviceStopIsRecurringRoute } from "../serviceStops/operationsServiceStops";
+import { getCustomerTagOptions, normalizeCustomerTags } from "../customerTags";
 const dateInputValue = (date) => format(date, "yyyy-MM-dd");
 
 const dateRangeFromDates = (start, end) => ({
@@ -4264,32 +4265,100 @@ const buildPnlPerPoolReport = ({
   };
 };
 
-const buildPnlReport = ({ jobs, purchases, payrollLines, salesInvoices = [], serviceAgreements = [], databaseItemById = new Map(), groupBy, dateRangeStart, dateRangeEnd }) => {
+const pnlLines = [
+  { label: "Revenue", statementRole: "section" },
+  { label: "Recurring service agreements", statementRole: "line", key: "agreementRevenueCents" },
+  { label: "Jobs", statementRole: "line", key: "jobRevenueCents" },
+  { label: "Separately billed chemicals", statementRole: "line", key: "chemicalInvoiceRevenueCents" },
+  { label: "Total revenue", statementRole: "subtotal", key: "revenueCents" },
+  { label: "Costs", statementRole: "section" },
+  { label: "Purchases", statementRole: "line", key: "purchaseCents" },
+  { label: "Earned payroll", statementRole: "line", key: "payrollCents" },
+  { label: "Recorded job labor", statementRole: "line", key: "jobLaborCents" },
+  { label: "Total costs", statementRole: "subtotal", key: "costsCents" },
+  { label: "Estimated profit (loss)", statementRole: "total", key: "netCents" },
+];
+
+const pnlAmounts = (metrics) => {
+  const revenueCents = (metrics.agreementRevenueCents || 0) + (metrics.jobRevenueCents || 0) + (metrics.chemicalInvoiceRevenueCents || 0);
+  const costsCents = (metrics.purchaseCents || 0) + (metrics.payrollCents || 0) + (metrics.jobLaborCents || 0);
+  return { ...metrics, revenueCents, costsCents, netCents: revenueCents - costsCents };
+};
+
+const pnlCurrency = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", currencySign: "accounting",
+});
+
+const pnlAmountColumn = (key, label) => ({
+  key, label, align: "right", render: (row) => row[key] == null ? "" : pnlCurrency.format(row[key] / 100),
+});
+
+const pnlStatementRows = (amountColumns) => pnlLines.map(({ label, statementRole, key }) => ({
+  label,
+  statementRole,
+  ...Object.fromEntries(amountColumns.map(([columnKey, amounts]) => [columnKey, key ? amounts[key] ?? 0 : null])),
+}));
+
+const buildPnlReport = ({
+  jobs, purchases, payrollLines, salesInvoices = [], serviceAgreements = [], databaseItemById = new Map(),
+  customersById = new Map(), selectedCustomerTags, groupBy, dateRangeStart, dateRangeEnd,
+}) => {
   const groups = new Map();
+  const total = { metrics: {} };
+  const byRegion = groupBy === "region";
+  const byUserOrCustomer = groupBy === "user" || groupBy === "customer";
+  const regionGroups = new Map((byRegion ? normalizeCustomerTags(selectedCustomerTags) : [])
+    .map((tag) => [tag.toLowerCase(), { name: tag, metrics: {} }]));
+  const regionsByCustomer = new Map();
+  if (byRegion) {
+    for (const tag of getCustomerTagOptions([...customersById.values()])) {
+      const region = regionGroups.get(tag.toLowerCase());
+      if (region) region.name = tag;
+    }
+    for (const [id, customer] of customersById) {
+      const regions = normalizeCustomerTags(customer.tags).map((tag) => regionGroups.get(tag.toLowerCase())).filter(Boolean);
+      regionsByCustomer.set(id, regions);
+    }
+  }
+
+  let hasOverlappingActivity = false;
+  const recordAmount = (record, key, amount) => {
+    if (byRegion) {
+      const regions = regionsByCustomer.get(record.customerId) || [];
+      if (!regions.length) return;
+      if (regions.length > 1 && amount !== 0) hasOverlappingActivity = true;
+      regions.forEach((region) => addMetric(region, key, amount));
+    } else if (byUserOrCustomer) {
+      addMetric(ensureGroup(groups, groupKey(record, groupBy)), key, amount);
+    }
+    addMetric(total, key, amount);
+  };
+
+  const earnedPayroll = payrollLines.filter((line) => !isPayrollLineVoided(line));
+  const payrollJobIds = new Set(earnedPayroll.map(reportJobId).filter(Boolean));
+  const jobIds = new Set(jobs.map((job) => job.id).filter(Boolean));
+  const jobInvoiceIds = new Set(jobs.map((job) => job.salesInvoiceId).filter(Boolean));
   jobs.forEach((job) => {
-    const group = ensureGroup(groups, groupKey(job, groupBy));
-    addMetric(group, "revenueCents", jobRevenueCents(job));
-    addMetric(group, "jobLaborCents", payrollLines.some((line) => !isPayrollLineVoided(line) && reportJobId(line) === job.id) ? 0 : jobLaborCostCents(job));
+    recordAmount(job, "jobRevenueCents", jobRevenueCents(job));
+    if (!payrollJobIds.has(job.id)) recordAmount(job, "jobLaborCents", jobLaborCostCents(job));
   });
   serviceAgreements.forEach((agreement) => {
     const revenueCents = agreementRevenueCentsForRange(agreement, dateRangeStart, dateRangeEnd);
     if (!revenueCents) return;
 
-    const group = ensureGroup(groups, groupKey({
+    recordAmount({
       customerId: agreement.customerId,
       customerName: agreement.customerName,
       userId: agreement.createdByUserId,
       userName: agreement.createdByUserName || agreement.acceptedByUserName || "Unassigned",
-    }, groupBy));
-    addMetric(group, "agreementRevenueCents", revenueCents);
+    }, "agreementRevenueCents", revenueCents);
   });
   salesInvoices.forEach((invoice) => {
-    if (jobs.some((job) => reportJobId(invoice) === job.id || job.salesInvoiceId === invoice.id)) return;
+    if (jobIds.has(reportJobId(invoice)) || jobInvoiceIds.has(invoice.id)) return;
     const chemicalRevenueCents = invoiceChemicalRevenueCentsForPnl(invoice, serviceAgreements);
     if (!chemicalRevenueCents) return;
 
-    const group = ensureGroup(groups, groupKey(invoice, groupBy));
-    addMetric(group, "chemicalInvoiceRevenueCents", chemicalRevenueCents);
+    recordAmount(invoice, "chemicalInvoiceRevenueCents", chemicalRevenueCents);
   });
   purchases.forEach((purchase) => {
     const databaseItem = purchaseDatabaseItem(purchase, databaseItemById) || {};
@@ -4300,40 +4369,46 @@ const buildPnlReport = ({ jobs, purchases, payrollLines, salesInvoices = [], ser
     );
     if (shouldExcludePnlChemicalCost({ agreement: costAgreement, record: purchase, linkedRecord: databaseItem })) return;
 
-    const group = ensureGroup(groups, groupKey(purchase, groupBy));
-    addMetric(group, "purchaseCents", purchaseTotalCents(purchase));
+    recordAmount(purchase, "purchaseCents", purchaseTotalCents(purchase));
   });
-  payrollLines.filter((line) => !isPayrollLineVoided(line)).forEach((line) => {
-    const group = ensureGroup(groups, groupKey(line, groupBy));
-    addMetric(group, "payrollCents", payrollLineCents(line));
+  earnedPayroll.forEach((line) => {
+    recordAmount(line, "payrollCents", payrollLineCents(line));
   });
 
-  const resultGroups = [...groups.values()].map((group) => {
-    const jobRevenueCents = group.metrics.revenueCents || 0;
-    const agreementRevenueCents = group.metrics.agreementRevenueCents || 0;
-    const chemicalInvoiceRevenueCents = group.metrics.chemicalInvoiceRevenueCents || 0;
-    const revenueCents = jobRevenueCents + agreementRevenueCents + chemicalInvoiceRevenueCents;
-    const costCents = (group.metrics.purchaseCents || 0) + (group.metrics.payrollCents || 0) + (group.metrics.jobLaborCents || 0);
-    group.rows = [{ jobRevenueCents, agreementRevenueCents, chemicalInvoiceRevenueCents, revenueCents, costCents, netCents: revenueCents - costCents }];
-    return group;
-  });
+  const amounts = pnlAmounts(total.metrics);
+  const statementColumns = [{ key: "label", label: "Line item" }];
+  const amountColumn = pnlAmountColumn("amount", "Amount");
+  const regions = [...regionGroups.values()];
+  const regionalColumns = regions.map((region, index) => pnlAmountColumn(`region${index}`, region.name));
+  const summaryColumns = byRegion ? regionalColumns : [amountColumn];
+  const summaryAmounts = byRegion
+    ? regions.map((region, index) => [regionalColumns[index].key, pnlAmounts(region.metrics)])
+    : [["amount", amounts]];
+  if (regions.length > 1) {
+    summaryColumns.push(pnlAmountColumn("combined", "Combined total"));
+    summaryAmounts.push(["combined", amounts]);
+  }
 
   return {
     title: "P.N.L. Report",
+    warnings: [
+      ...(byRegion ? ["Regional amounts include activity linked to customers with the selected tags."] : []),
+      ...(hasOverlappingActivity ? ["Activity for customers with multiple selected tags appears in each matching region. The combined total counts it once."] : []),
+    ],
     stats: [
-      moneyMetric("Revenue", resultGroups.reduce((total, group) => total + group.rows[0].revenueCents, 0)),
-      moneyMetric("Costs", resultGroups.reduce((total, group) => total + group.rows[0].costCents, 0)),
-      moneyMetric("Net", resultGroups.reduce((total, group) => total + group.rows[0].netCents, 0)),
+      moneyMetric("Revenue", amounts.revenueCents),
+      moneyMetric("Costs", amounts.costsCents),
+      moneyMetric("Net", amounts.netCents),
     ],
-    columns: [
-      { key: "agreementRevenueCents", label: "Agreement Revenue", align: "right", render: (row) => moneyFromCents(row.agreementRevenueCents) },
-      { key: "chemicalInvoiceRevenueCents", label: "Chemical Revenue", align: "right", render: (row) => moneyFromCents(row.chemicalInvoiceRevenueCents) },
-      { key: "jobRevenueCents", label: "Job Revenue", align: "right", render: (row) => moneyFromCents(row.jobRevenueCents) },
-      { key: "revenueCents", label: "Total Revenue", align: "right", render: (row) => moneyFromCents(row.revenueCents) },
-      { key: "costCents", label: "Costs", align: "right", render: (row) => moneyFromCents(row.costCents) },
-      { key: "netCents", label: "Net", align: "right", render: (row) => moneyFromCents(row.netCents) },
-    ],
-    groups: resultGroups,
+    columns: byUserOrCustomer ? [...statementColumns, amountColumn] : [],
+    summarySections: byUserOrCustomer ? [] : [{
+      title: "Profit and Loss Statement",
+      columns: [...statementColumns, ...summaryColumns],
+      rows: pnlStatementRows(summaryAmounts),
+    }],
+    groups: [...groups.values()].map(({ id, name, metrics }) => ({
+      id, name, rows: pnlStatementRows([["amount", pnlAmounts(metrics)]]),
+    })),
   };
 };
 

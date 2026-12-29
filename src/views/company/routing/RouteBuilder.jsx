@@ -23,6 +23,7 @@ import {
 } from '../../../utils/serviceStopTypes/serviceStopTypeResolver';
 import { appConfirm } from '../../../utils/appDialog';
 import { getCompanyUserDisplayName, sortCompanyUsersByName } from '../../../utils/companyUsers';
+import { isDurationOnlyRecurringStop } from '../../../utils/recurringServiceStopEdit';
 import {
   getPlannedRouteOrder,
   getPlannedRouteRssIds,
@@ -220,7 +221,8 @@ const RouteBuilder = () => {
               "recurringServiceStop",
               orderedStop.recurringServiceStopId
             ));
-            return [orderedStop.recurringServiceStopId, snap.exists() ? snap.data() : null];
+            const stop = snap.data();
+            return [orderedStop.recurringServiceStopId, stop && !isDurationOnlyRecurringStop(stop) ? stop : null];
           } catch (error) {
             console.warn("Unable to load recurring service stop for route stop.", {
               recurringServiceStopId: orderedStop.recurringServiceStopId,
@@ -586,7 +588,9 @@ const RouteBuilder = () => {
         });
         setCompanyServiceStopTypes(typeList);
 
-        const recurringStopList = recurringStopsSnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+        const recurringStopList = recurringStopsSnapshot.docs
+          .map(doc => ({ ...doc.data(), id: doc.id }))
+          .filter(stop => !isDurationOnlyRecurringStop(stop));
         setAllRecurringStops(recurringStopList);
 
         // If editing, set the technician and stops

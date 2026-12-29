@@ -40,7 +40,6 @@ const emptyCounts = {
   termsTemplates: 0,
   catalogItems: 0,
   agreements: 0,
-  billingProfiles: 0,
   billingSubscriptions: 0,
   activeBillingSubscriptions: 0,
   invoices: 0,
@@ -295,7 +294,6 @@ const CompanySetupGuide = () => {
           termsTemplates,
           catalogItems,
           agreements,
-          billingProfiles,
           billingSubscriptionCounts,
           invoices,
           payments,
@@ -321,7 +319,6 @@ const CompanySetupGuide = () => {
           countSnapshot(collection(db, "companies", companyId, "termsTemplates"), "terms templates"),
           countSnapshot(query(collection(db, salesCollectionNames.catalogItems), where("companyId", "==", companyId)), "sales catalog items"),
           countSnapshot(query(collection(db, salesCollectionNames.agreements), where("companyId", "==", companyId)), "sales agreements"),
-          countSnapshot(query(collection(db, salesCollectionNames.billingProfiles), where("companyId", "==", companyId)), "billing profiles"),
           getBillingSubscriptionCounts(companyId),
           countSnapshot(query(collection(db, salesCollectionNames.invoices), where("companyId", "==", companyId)), "sales invoices"),
           countSnapshot(query(collection(db, salesCollectionNames.payments), where("companyId", "==", companyId)), "sales payments"),
@@ -352,7 +349,6 @@ const CompanySetupGuide = () => {
           termsTemplates,
           catalogItems,
           agreements,
-          billingProfiles,
           billingSubscriptions: billingSubscriptionCounts.billingSubscriptions,
           activeBillingSubscriptions: billingSubscriptionCounts.activeBillingSubscriptions,
           invoices,
@@ -1080,8 +1076,8 @@ const CompanySetupGuide = () => {
 
                 {showBillingReadiness ? (
                   <BillingReadinessCard
+                    key={`${recentlySelectedCompany}/${setupStripeConnectedAccountId}`}
                     activeSubscriptionCount={counts.activeBillingSubscriptions}
-                    billingProfileCount={counts.billingProfiles}
                     companyId={recentlySelectedCompany}
                     connectedAccountId={setupStripeConnectedAccountId}
                   />

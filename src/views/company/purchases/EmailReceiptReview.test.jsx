@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { Context } from "../../../context/AuthContext";
 import EmailReceiptReview from "./EmailReceiptReview";
+import ReceiptReconciliationSettings from "./ReceiptReconciliationSettings";
 import { emailReceiptRequest } from "./emailReceiptApi";
 
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext() }));
@@ -47,14 +48,15 @@ function openDraft(saveResult = { receiptId: "saved-receipt" }) {
   return openReview("/company/receipts/review/draft-1");
 }
 
-function openReview(path = "/company/receipts/review") {
+function openReview(path = "/company/receipts/review", alphaReceipts = true) {
   return render(
     <MemoryRouter initialEntries={[path]}
       future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <Context.Provider value={{ recentlySelectedCompany: "pool-co", emailWorkflowFlags: { alphaReceipts: true } }}>
+      <Context.Provider value={{ recentlySelectedCompany: "pool-co", emailWorkflowFlags: { alphaReceipts } }}>
         <Routes>
           <Route path="/company/receipts/review/:draftId?" element={<EmailReceiptReview />} />
           <Route path="/company/receipts/review/ignored" element={<EmailReceiptReview ignored />} />
+          <Route path="/company/settings/receipt-reconciliation" element={<ReceiptReconciliationSettings />} />
           <Route path="/company/receipts/detail/:id" element={<p>Saved receipt details</p>} />
         </Routes>
       </Context.Provider>
@@ -63,6 +65,35 @@ function openReview(path = "/company/receipts/review") {
 }
 
 beforeEach(() => jest.clearAllMocks());
+
+test("opens reconciliation settings, keeps the aliases link, and saves the company's automatic mode", async () => {
+  emailReceiptRequest.mockImplementation(async (_, action, input) => ({
+    list: { drafts: [], cursor: "" },
+    getReconciliationSettings: { mode: "reviewAll" },
+    setReconciliationSettings: { mode: input?.mode },
+  }[action]));
+  openReview();
+  await screen.findByText("No emailed receipts to review.");
+  fireEvent.click(screen.getByRole("link", { name: "Receipt Reconciliation Settings" }));
+  expect(await screen.findByRole("radio", { name: /Require verification/ })).toBeChecked();
+  expect(screen.getByRole("link", { name: "Manage Technician Aliases" }))
+    .toHaveAttribute("href", "/company/receipts/review/technician-aliases");
+  const save = screen.getByRole("button", { name: "Save settings" });
+  expect(save).toBeDisabled();
+  const automatic = screen.getByRole("radio", { name: /Automatically save/ });
+  fireEvent.click(automatic);
+  fireEvent.click(save);
+  await screen.findByText("Receipt reconciliation settings saved.");
+  expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "setReconciliationSettings", { mode: "autoSave" });
+  expect(automatic).toBeChecked();
+  expect(save).toBeDisabled();
+});
+
+test("blocks the direct reconciliation settings route while Email Alpha Receipts is off", () => {
+  openReview("/company/settings/receipt-reconciliation", false);
+  expect(screen.getByText(/Receipt Reconciliation Settings are unavailable/)).toBeInTheDocument();
+  expect(emailReceiptRequest).not.toHaveBeenCalled();
+});
 
 test("searches the invoice vendor's SKU, adds a catalog item, and returns to the review queue", async () => {
   openDraft();
@@ -178,7 +209,10 @@ test("links a credit memo line to the original purchase and submits only the ret
       subtotal: "29.20", tax: "2.48", total: "31.68", lines: [
         { sku: "UNION-200", name: "Union", quantity: "2", price: "14.60", amount: "29.20" },
       ] },
-    returnCandidates: { candidates: [{ id: "original", sku: "UNION-200", invoice: "INV123", name: "Union", quantity: 5 }] },
+    returnCandidates: { candidates: [{
+      id: "original", sku: "UNION-200", invoice: "INV123", name: "Union", quantity: 5,
+      date: "2026-12-15", technician: "Sample Tech",
+    }] },
     save: { receiptId: "credit-receipt" },
     list: { drafts: [], cursor: "" },
   }[action]));
@@ -190,9 +224,13 @@ test("links a credit memo line to the original purchase and submits only the ret
   expect(screen.queryByRole("combobox", { name: "Search vendor items for line 1" })).not.toBeInTheDocument();
   await screen.findByRole("option", { name: /INV123.*5 available/ });
   const invoicePicker = screen.getByRole("combobox", { name: "Original invoice for line 1" });
+  const invoiceLabel = "INV123 · 2026-12-15 · Sample Tech";
+  fireEvent.keyDown(invoicePicker, { key: "ArrowDown" });
+  expect(await screen.findByRole("option", { name: invoiceLabel })).toBeInTheDocument();
   fireEvent.change(invoicePicker, { target: { value: "INV12" } });
-  fireEvent.click(await screen.findByRole("option", { name: "INV123", exact: true }));
-  expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "returnCandidates", expect.objectContaining({ invoicePrefix: "INV12" }));
+  await waitFor(() => expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "returnCandidates", expect.objectContaining({ invoicePrefix: "INV12" })));
+  fireEvent.click(await screen.findByRole("option", { name: invoiceLabel }));
+  expect(screen.getByText(invoiceLabel)).toBeInTheDocument();
   await waitFor(() => expect(emailReceiptRequest).toHaveBeenCalledWith("pool-co", "returnCandidates", expect.objectContaining({ invoice: "INV123" })));
   await screen.findByRole("option", { name: /INV123.*5 available/ });
   fireEvent.change(screen.getByRole("combobox", { name: "Original purchase for line 1" }), { target: { value: "original" } });

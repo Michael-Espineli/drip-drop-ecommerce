@@ -1,3 +1,4 @@
+import { customerPhotoPages, customerPhotoStyles, customerPrintBrand, customerPrintStyles, openCustomerPrint } from "../../../utils/customerPrint";
 import JobStopMaterialUsage from "./JobStopMaterialUsage";
 import ServiceStopTodos from "./ServiceStopTodos";
 import { TODO_LIST_FEATURE_FLAG_ID } from "../../../utils/models/TodoItem";
@@ -7,6 +8,7 @@ import FieldSurveyDetails from "../../../components/fieldSurvey/FieldSurveyDetai
 import { displayReferenceValue, linkedReferenceText } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { hasServiceStopStarted, moveRouteStops } from '../../../utils/routeMoves';
+import { isCancelledVisit } from "../../../utils/plannedVisitSchedule";
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
 import { JobVisitBillableTime } from '../jobs/JobEstimatePricing';
 import React, { useState, useEffect, useContext, useMemo, useCallback } from "react";
@@ -638,29 +640,12 @@ const reportTableHtml = (columns = [], rows = [], emptyMessage = "No records.") 
     </table>
 `;
 
-const reportPhotoGridHtml = (title, photos = []) => {
-    const normalizedPhotos = (Array.isArray(photos) ? photos : [])
-        .map((photo, index) => ({
-            url: photoUrl(photo),
-            caption: photoCaption(photo, `${title} ${index + 1}`),
-        }))
-        .filter((photo) => photo.url);
-
-    if (!normalizedPhotos.length) return "";
-
-    return `
-        <div class="photo-section">
-            <h3>${escapeHtml(title)}</h3>
-            <div class="photo-grid">
-                ${normalizedPhotos.map((photo) => (
-        isWebUrl(photo.url)
-            ? `<figure><img src="${escapeHtml(photo.url)}" alt="${escapeHtml(photo.caption)}" /><figcaption>${escapeHtml(photo.caption)}</figcaption></figure>`
-            : `<figure class="photo-note"><figcaption>${escapeHtml(photo.caption)}</figcaption><p>${escapeHtml(photo.url)}</p></figure>`
-    )).join("")}
-            </div>
-        </div>
-    `;
-};
+const reportPhotos = (title, photos) => (Array.isArray(photos) ? photos : [])
+    .map((photo, index) => ({
+        url: photoUrl(photo),
+        caption: photoCaption(photo, `${title} ${index + 1}`),
+    }))
+    .filter(photo => photo.url);
 
 const reportLineItems = (items = [], formatter) => (
     items.length ? items.map(formatter).filter(Boolean).join("; ") : "—"
@@ -815,11 +800,11 @@ const buildPrintableServiceReportHtml = ({
         ].filter(Boolean).join(" - ")),
     ];
 
-    const serviceStopPhotosHtml = reportPhotoGridHtml("Service Photos", serviceStop.photoUrls || []);
-    const locationPhotosHtml = reportPhotoGridHtml(
-        "Location Photos",
-        serviceLocation?.photoUrls || serviceLocation?.photos || serviceLocation?.serviceLocationPhotos || []
-    );
+    const companyName = serviceStop.companyName || 'Drip Drop';
+    const photos = [
+        ...reportPhotos("Service Photo", serviceStop.photoUrls || serviceStop.photos),
+        ...reportPhotos("Location Photo", serviceLocation?.photoUrls || serviceLocation?.photos || serviceLocation?.serviceLocationPhotos),
+    ];
 
     return `
         <!doctype html>
@@ -844,21 +829,14 @@ const buildPrintableServiceReportHtml = ({
                     table { border-collapse: collapse; font-size: 11px; width: 100%; }
                     th { background: #f1f5f9; color: #475569; font-size: 10px; text-align: left; text-transform: uppercase; }
                     th, td { border: 1px solid #cbd5e1; padding: 6px; vertical-align: top; }
-                    .photo-grid { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-                    figure { border: 1px solid #cbd5e1; border-radius: 6px; margin: 0; overflow: hidden; }
-                    figure img { display: block; height: 130px; object-fit: cover; width: 100%; }
-                    figcaption { color: #475569; font-size: 10px; padding: 6px; }
-                    .photo-note { padding: 8px; }
-                    .photo-note p { font-size: 10px; margin: 4px 0 0; word-break: break-all; }
-                    @media print {
-                        body { margin: 18px; }
-                        .details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-                        .photo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-                    }
+                    ${customerPrintStyles}
+                    ${customerPhotoStyles}
+                    @media print { .details { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
                 </style>
             </head>
             <body>
-                <header>
+                <header class="blue-tile-header">
+                    ${customerPrintBrand(companyName)}
                     <h1>${escapeHtml(reportTitle)}</h1>
                     <p class="subtitle">Generated ${escapeHtml(generatedAt)}${serviceStop.internalId ? ` | Stop #${escapeHtml(serviceStop.internalId)}` : ""}</p>
                 </header>
@@ -957,8 +935,8 @@ const buildPrintableServiceReportHtml = ({
     ], equipmentRows, "No equipment information was captured for this stop.")}
                 </section>
 
-                ${serviceStopPhotosHtml}
-                ${locationPhotosHtml}
+                ${photos.length ? `<p class="report-photo-summary">Site Photos · ${photos.length}</p>` : ''}
+                ${customerPhotoPages(photos, { companyName, title: reportTitle })}
             </body>
         </html>
     `;
@@ -1704,9 +1682,24 @@ const ServiceStopDetails = () => {
     const serviceStopBucket = useMemo(() => getServiceStopBucket(serviceStop), [serviceStop]);
     const serviceStopDeleteLocked = isServiceStopFinished(serviceStop);
     const stopHasStarted = hasServiceStopStarted(serviceStop);
-    const isJobVisit = Boolean(serviceStop?.jobId?.id || serviceStop?.jobId || serviceStop?.workOrderId);
+    const linkedJobId = [serviceStop?.jobId, serviceStop?.workOrderId, serviceStop?.assignedJobId]
+        .map((reference) => typeof reference === "string" ? reference : reference?.id)
+        .find(Boolean);
+    const isJobVisit = Boolean(linkedJobId);
+    const linkedJobPath = isJobVisit ? `/company/jobs/detail/${linkedJobId}` : "";
+    const canFinishLinkedJob = can("24");
+    const canScheduleLinkedStop = canFinishLinkedJob && can("242");
+    const visitStatus = serviceStop?.operationStatus || serviceStop?.status;
+    const canFinishStop = can("244") && !isCancelledVisit(visitStatus);
+    const stopCompletionConfirmed = isFinishedStatus(visitStatus) || (!visitStatus && serviceStopDeleteLocked);
+    const jobFollowUpState = (action) => ({ [action]: true, fromServiceStopId: serviceStopId });
     const visitHasEnd = Boolean(serviceStop?.endTime || serviceStop?.completedAt || serviceStop?.finishedAt || serviceStop?.reopenedVisit?.endTime);
     const isServiceAgreementEstimate = serviceStopBucket.id === SERVICE_STOP_TYPE_USE_CASES.serviceAgreementEstimate;
+    const onboarding = serviceLocation?.serviceOnboarding;
+    const setupPending = serviceStop?.agreementServiceHold == null && !isJobVisit && !isServiceAgreementEstimate &&
+        !/estimate|inspection|survey|start\s?up|new pool|new service/i.test(serviceStop?.type || '') &&
+        (customerRecord?.onboardingRequired === true || onboarding?.required === true) &&
+        !customerRecord?.firstServiceCompletedAt && !['ready', 'active'].includes(onboarding?.status);
     const fieldSurvey = serviceStop?.fieldSurvey || null;
     const canViewServiceAgreement = featureFlagsLoaded && isFeatureEnabled("feature_flag_004") && (
         can(SERVICE_AGREEMENTS_PERMISSION_ID) || can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) || can("400")
@@ -1849,14 +1842,7 @@ const ServiceStopDetails = () => {
             return;
         }
 
-        const printWindow = window.open("", "_blank");
-        if (!printWindow) {
-            toast.error("Allow popups to print the service report.");
-            return;
-        }
-
-        printWindow.document.open();
-        printWindow.document.write(buildPrintableServiceReportHtml({
+        const reportHtml = buildPrintableServiceReportHtml({
             serviceStop,
             customerRecord,
             serviceLocation,
@@ -1870,12 +1856,8 @@ const ServiceStopDetails = () => {
             technicianServiceNotes,
             surveyNotes,
             equipmentSurveyFindings,
-        }));
-        printWindow.document.close();
-        printWindow.focus();
-        setTimeout(() => {
-            printWindow.print();
-        }, 250);
+        });
+        if (!openCustomerPrint(reportHtml)) toast.error("Allow popups to print the service report.");
     }, [
         bodiesOfWater,
         customerRecord,
@@ -2920,19 +2902,11 @@ const ServiceStopDetails = () => {
         if (!requirePermission("244", "update service stops")) return;
         if (!recentlySelectedCompany || !serviceStopId || !serviceStop) return;
 
-        if (!serviceStop.jobId && !/estimate|survey|inspection/i.test(serviceStop.type || serviceStop.serviceStopTypeUseCaseRawValue || '') && serviceStop.serviceLocationId) {
-            const location = await getDoc(doc(db, 'companies', recentlySelectedCompany, 'serviceLocations', serviceStop.serviceLocationId));
-            const gate = location.data()?.serviceOnboarding;
-            if (gate?.required && !['ready', 'active'].includes(gate.status)) {
-                toast.error('The office must complete onboarding and release the first routine service.');
-                return;
-            }
-        }
         const selectedTaskIdSet = new Set(manualFinishTaskIds);
         const tasksToFinish = unfinishedManualFinishTasks.filter((task) => selectedTaskIdSet.has(task.id));
-        const linkedJobId = serviceStop.jobId?.id || serviceStop.jobId || "";
         const followUpAction = linkedJobId ? manualFinishFollowUpAction : "stay";
         if (followUpAction !== "stay" && !requirePermission("24", "update the linked job")) return;
+        if (followUpAction === "scheduleNextStop" && !requirePermission("242", "create service stops")) return;
         const taskPlans = [];
         for (const task of tasksToFinish) {
             const completionContext = validateTaskCompletionPrerequisites(task);
@@ -2951,6 +2925,9 @@ const ServiceStopDetails = () => {
                     current.techId !== serviceStop.techId || getDateValue(current.serviceDate)?.getTime() !== getDateValue(serviceStop.serviceDate)?.getTime() ||
                     isFinishedStatus(current.operationStatus) || current.followUpServiceStopId) {
                     throw new Error("This visit changed. Refresh it before finishing.");
+                }
+                if (current.agreementServiceHold != null) {
+                    throw new Error("This visit is on hold because its service agreement is paused or ended.");
                 }
             };
             verifyCurrentStop(await getDoc(stopRef));
@@ -3081,22 +3058,16 @@ const ServiceStopDetails = () => {
 
             if (followUpAction === "finishJob") {
                 toast.success("Service stop finished. Opening the linked job finish options.");
-                navigate(`/company/jobs/detail/${linkedJobId}/actual`, {
-                    state: {
-                        openFinishJobConfirm: true,
-                        fromServiceStopId: serviceStopId,
-                    },
+                navigate(`${linkedJobPath}/actual`, {
+                    state: jobFollowUpState("openFinishJobConfirm"),
                 });
                 return;
             }
 
             if (followUpAction === "scheduleNextStop") {
                 toast.success("Service stop finished. Opening the linked job scheduler.");
-                navigate(`/company/jobs/detail/${linkedJobId}/actual`, {
-                    state: {
-                        openScheduleServiceStop: true,
-                        fromServiceStopId: serviceStopId,
-                    },
+                navigate(`${linkedJobPath}/actual`, {
+                    state: jobFollowUpState("openScheduleServiceStop"),
                 });
                 return;
             }
@@ -3104,7 +3075,7 @@ const ServiceStopDetails = () => {
             toast.success("Service stop finished");
         } catch (error) {
             console.error("Failed to finish service stop:", error);
-            toast.error(userFacingErrorMessage(error, "Failed to finish service stop"));
+            toast.error(userFacingErrorMessage(error));
         } finally {
             setFinishingStop(false);
         }
@@ -4104,7 +4075,12 @@ const ServiceStopDetails = () => {
     return (
         <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
             <div className="w-full space-y-6">
-                {serviceLocation?.serviceOnboarding?.required && serviceLocation.serviceOnboarding.status === 'pending' && !serviceStop.jobId && !/estimate|survey|inspection/i.test(serviceStop.type || '') && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">First routine service is awaiting office release. <Link to={`/company/sales/agreements/${serviceLocation.serviceOnboarding.agreementId}`} className="font-semibold underline">Review onboarding</Link></div>}
+                {setupPending && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                    Customer setup is pending. This visit can still be completed.{' '}
+                    {onboarding?.agreementId
+                        ? <Link to={`/company/sales/agreements/${onboarding.agreementId}`} className="font-semibold underline">Review onboarding</Link>
+                        : stopCustomerId && <Link to={`/company/customers/details/${stopCustomerId}`} className="font-semibold underline">Review customer setup</Link>}
+                </div>}
                 <WorkspaceRecordHeader
                     title="Service Stop Details"
                     eyebrow="Company operations"
@@ -4125,6 +4101,12 @@ const ServiceStopDetails = () => {
                             )}
                             {currentAgreementLookup?.error && (
                                 <p role="status" className="text-sm text-slate-600">{currentAgreementLookup.error}</p>
+                            )}
+                            {isJobVisit && canFinishStop && !stopCompletionConfirmed && !serviceStop.followUpServiceStopId && (
+                                <button type="button" onClick={openManualFinishConfirm} disabled={finishingStop}
+                                    className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+                                    Finish Service Stop
+                                </button>
                             )}
                             {(can("244") || can("246")) && (
                                 <button
@@ -4175,6 +4157,26 @@ const ServiceStopDetails = () => {
                     </div>
                 </WorkspaceRecordHeader>
 
+                {isJobVisit && stopCompletionConfirmed && (canFinishLinkedJob || canScheduleLinkedStop) && (
+                    <section aria-label="Linked job follow-up" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+                        <h2 className="text-sm font-semibold text-emerald-950">Service stop finished</h2>
+                        <div className="flex flex-wrap gap-2">
+                            {canFinishLinkedJob && (
+                                <Link to={`${linkedJobPath}/actual`} state={jobFollowUpState("openFinishJobConfirm")}
+                                    className="rounded-md bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800">
+                                    Finish Job
+                                </Link>
+                            )}
+                            {canScheduleLinkedStop && (
+                                <Link to={`${linkedJobPath}/actual`} state={jobFollowUpState("openScheduleServiceStop")}
+                                    className="rounded-md border border-emerald-300 bg-white px-3 py-2 text-sm font-semibold text-emerald-900 hover:bg-emerald-100">
+                                    {serviceStop.followUpServiceStopId ? "Schedule Additional Stop" : "Schedule Next Stop"}
+                                </Link>
+                            )}
+                        </div>
+                    </section>
+                )}
+
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
                     <div className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm lg:col-span-3">
                             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4218,7 +4220,7 @@ const ServiceStopDetails = () => {
                                 <Field label="Recurring Service Stop">
                                     {serviceStop.recurringServiceStopId ? (
                                         <Link
-                                            to={`/company/recurringServiceStop/details/${linkedReferenceText("Recurring Service Stop", serviceStop.recurringServiceStopId, serviceStop.recurringServiceStopInternalId)}`}
+                                            to={`/company/recurringServiceStop/details/${encodeURIComponent(serviceStop.recurringServiceStopId)}`}
                                             className="text-blue-600 hover:underline"
                                         >
                                             {linkedReferenceText("Recurring Service Stop", serviceStop.recurringServiceStopId, serviceStop.recurringServiceStopInternalId)}
@@ -4253,9 +4255,9 @@ const ServiceStopDetails = () => {
                                 </Field>
 
                                 <Field label="Job">
-                                    {serviceStop.jobId ? (
+                                    {isJobVisit ? (
                                         <Link
-                                            to={`/company/jobs/detail/${serviceStop.jobId}`}
+                                            to={linkedJobPath}
                                             className="text-blue-600 hover:underline"
                                         >
                                             {serviceStop.jobInternalId || "Open Job"}
@@ -4319,7 +4321,7 @@ const ServiceStopDetails = () => {
                                 <div className="mt-4">
                                     <JobVisitBillableTime key={`${recentlySelectedCompany}/${serviceStopId}`}
                                         companyId={recentlySelectedCompany} serviceStopId={serviceStopId}
-                                        materialsVersion={materialsVersion} />
+                                        materialsVersion={materialsVersion} stopStatus={serviceStop.operationStatus} />
                                 </div>
                             )}
                             {loadingPartWorkflow ? (
@@ -5769,7 +5771,7 @@ const ServiceStopDetails = () => {
                             </div>
                         )}
 
-                        {serviceStop.jobId && (
+                        {isJobVisit && (
                             <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
                                 <p className="text-sm font-bold text-slate-900">
                                     After this stop is finished
@@ -5778,20 +5780,23 @@ const ServiceStopDetails = () => {
                                     {[
                                         {
                                             value: "stay",
+                                            allowed: true,
                                             title: "Keep job open",
                                             helper: "Finish only this service stop and stay on this page.",
                                         },
                                         {
                                             value: "finishJob",
+                                            allowed: canFinishLinkedJob,
                                             title: "Finish linked job",
                                             helper: "Continue to review and finish all remaining job services, tasks, visits, and products.",
                                         },
                                         {
                                             value: "scheduleNextStop",
+                                            allowed: canScheduleLinkedStop,
                                             title: "Schedule next stop",
                                             helper: "Open the linked job scheduler after the stop is finished.",
                                         },
-                                    ].filter((option) => option.value === "stay" || can("24")).map((option) => (
+                                    ].filter((option) => option.allowed).map((option) => (
                                         <label
                                             key={option.value}
                                             className={[

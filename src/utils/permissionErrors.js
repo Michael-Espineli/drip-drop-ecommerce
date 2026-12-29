@@ -22,7 +22,10 @@ export const permissionErrorInfo = error => {
 export const userFacingErrorMessage = (error, fallback = '') => {
   const info = permissionErrorInfo(error);
   const message = messageOf(error);
-  if (!info) return fallback || message || 'Something went wrong. Please try again.';
+  if (!info) {
+    const actionError = ['functions/failed-precondition', 'functions/invalid-argument', 'functions/not-found', 'functions/already-exists'].includes(error?.code);
+    return (actionError && message) || fallback || message || 'Something went wrong. Please try again.';
+  }
   const detail = info.source === 'drip-drop'
     ? `${message || 'Your company role does not allow this action.'} Ask a company administrator to review your access.${info.permissionId ? ` Required permission: ${info.permissionId}.` : ''}`
     : info.source === 'unconfirmed'

@@ -1,0 +1,38 @@
+.role-details-content {
+    container: role-details / inline-size;
+}
+
+@container role-details (min-width: 1300px) {
+    .role-details-columns {
+        grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+    }
+}
+
+.role-permissions {
+    container: role-permissions / inline-size;
+}
+
+.role-permission-categories {
+    column-count: 1;
+    column-gap: 1rem;
+}
+
+.role-permission-category {
+    display: inline-block;
+    width: 100%;
+    margin-bottom: 1rem;
+    break-inside: avoid;
+    vertical-align: top;
+}
+
+@container role-permissions (min-width: 800px) {
+    .role-permission-categories {
+        column-count: 2;
+    }
+}
+
+@container role-permissions (min-width: 1152px) {
+    .role-permission-categories {
+        column-count: 3;
+    }
+}

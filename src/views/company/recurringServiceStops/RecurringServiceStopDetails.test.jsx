@@ -67,7 +67,7 @@ beforeEach(() => {
 
 afterEach(() => jest.useRealTimers());
 
-const openDetails = async (stops, search = "") => {
+const renderDetails = (stops, search = "") => {
   getDocs.mockImplementation(async (ref) => (
     ref.path?.endsWith("/serviceStops") ? queryStops(stops, ref.constraints) : { docs: [] }
   ));
@@ -80,9 +80,26 @@ const openDetails = async (stops, search = "") => {
       </Context.Provider>
     </MemoryRouter>
   );
+};
+
+const openDetails = async (stops, search = "") => {
+  renderDetails(stops, search);
   await screen.findByRole("heading", { name: "Recent Service" });
   return screen.getByRole("complementary");
 };
+
+test("a duration-only record opened in edit mode shows an unavailable message", async () => {
+  getDoc.mockResolvedValue(snapshot("recurring", {
+    adaptiveDurationUpdatedAt: new Date(),
+    durationEstimateSource: "manual",
+    durationStats: { sampleCount: 0 },
+  }));
+  renderDetails([], "?edit=1");
+
+  expect(await screen.findByRole("heading", { name: "Recurring service stop unavailable" })).toBeVisible();
+  expect(screen.getByText(/Only duration data remains/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+});
 
 test.each(["", "?edit=1"])("a structured weekly frequency displays on the recurring stop details route%s", async (search) => {
   getDoc.mockResolvedValue(snapshot("recurring", {

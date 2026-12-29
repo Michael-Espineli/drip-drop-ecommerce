@@ -1,6 +1,9 @@
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-const STOPS_PER_TECHNICIAN = [
+const LEGACY_ROUTE_COUNTS = [
   [6, 5, 4], [4, 7, 4], [5, 4, 6], [7, 4, 4], [4, 5, 6],
+];
+const STOPS_PER_TECHNICIAN = [
+  [7, 6, 5], [4, 2, 6], [6, 7, 3], [2, 5, 7], [6, 5, 4],
 ];
 const technicians = [
   ['Maya', 'Chen'], ['Jordan', 'Rivera'], ['Avery', 'Patel'],
@@ -34,4 +37,4 @@ function weekdayIndex(stamp) {
   return new Date(utc).getUTCDay() - 1;
 }
 
-module.exports = { WEEKDAYS, STOPS_PER_TECHNICIAN, technicians, customers, weekdayIndex };
+module.exports = { WEEKDAYS, STOPS_PER_TECHNICIAN, LEGACY_ROUTE_COUNTS, technicians, customers, weekdayIndex };

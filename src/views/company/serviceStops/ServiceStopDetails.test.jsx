@@ -54,7 +54,7 @@ const Destination = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockPermissions = ['244', '24'];
+  mockPermissions = ['244', '24', '242'];
   mockRouteFailure = false;
   updateDoc.mockResolvedValue(undefined);
   runTransaction.mockImplementation((_, work) => work({ get: getDoc, update: mockTransactionUpdate }));
@@ -116,7 +116,7 @@ test('shows open customer and location to-dos on the current stop and links to t
     return unsubscribe;
   });
   renderStop(['feature_flag_010'], undefined, 'alex');
-  const followUps = within(await screen.findByRole('region', { name: 'Follow-up to-dos' }));
+  const followUps = within(await screen.findByRole('region', { name: 'Follow-up to do items' }));
   expect(followUps.getByRole('link', { name: 'Check the gate latch' })).toHaveAttribute('href', '/company/todo-list?todoId=gate');
   expect(followUps.getByRole('link', { name: 'Check the filter' })).toBeInTheDocument();
   expect(followUps.getByRole('link', { name: 'Bring a brush' })).toBeInTheDocument();
@@ -125,7 +125,7 @@ test('shows open customer and location to-dos on the current stop and links to t
   const { onTodos, userId } = listenCompanyTodos.mock.calls[0][0];
   expect(userId).toBe('alex');
   act(() => onTodos([snapshot('gate', { ...customerTodo, status: 'done' })]));
-  expect(screen.queryByRole('region', { name: 'Follow-up to-dos' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Follow-up to do items' })).not.toBeInTheDocument();
 });
 
 test.each(['fixed', 'updating'])('the assigned tech can record materials on a %s job', async (mode) => {
@@ -331,6 +331,40 @@ test('Keep job open finishes the selected stop tasks without deriving job comple
   expect(updateDoc).not.toHaveBeenCalledWith('companies/company/workOrders/job', expect.objectContaining({ operationStatus: 'Finished' }));
 });
 
+test('pending customer setup shows a warning and allows manual finish', async () => {
+  getDoc.mockImplementation(async path => {
+    if (path.endsWith('/serviceStops/visit')) return snapshot('visit', {
+      ...stop, jobId: '', type: 'Residential Pool Service', customerId: 'prospect', serviceLocationId: 'site', recurringServiceStopId: 'comp_rss_prospect',
+    });
+    if (path.endsWith('/customers/prospect')) return snapshot('prospect', { onboardingRequired: true });
+    if (path.endsWith('/serviceLocations/site')) return snapshot('site', { serviceOnboarding: { required: true, status: 'pending' } });
+    return snapshot(path.split('/').pop(), null);
+  });
+  const dialog = await openFinishStop();
+  expect(await screen.findByText(/Customer setup is pending\. This visit can still be completed/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Open Recurring Service Stop' })).toHaveAttribute('href', '/company/recurringServiceStop/details/comp_rss_prospect');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Finish Stop', exact: true }));
+  await waitFor(() => expect(mockTransactionUpdate).toHaveBeenCalledWith('companies/company/serviceStops/visit',
+    expect.objectContaining({ operationStatus: 'Finished' })));
+});
+
+test.each([
+  ['Finish Job', 'openFinishJobConfirm'],
+  ['Schedule Next Stop', 'openScheduleServiceStop'],
+])('a finished stop offers %s without saving the stop again', async (label, stateKey) => {
+  getDoc.mockImplementation(async path => snapshot('visit', path.endsWith('/serviceStops/visit')
+    ? { ...stop, operationStatus: 'Finished', jobId: { id: 'job' } }
+    : null));
+  renderStop();
+  const actions = within(await screen.findByRole('region', { name: 'Linked job follow-up' }));
+  fireEvent.click(actions.getByRole('link', { name: label, exact: true }));
+  const destination = await screen.findByTestId('job-destination');
+  expect(JSON.parse(destination.textContent)).toEqual({
+    path: '/company/jobs/detail/job/actual', state: { [stateKey]: true, fromServiceStopId: 'visit' },
+  });
+  expect(mockTransactionUpdate).not.toHaveBeenCalled();
+});
+
 test.each(['reopen history', 'legacy finish fields'])('finishing a stop with %s preserves its original recorded duration and avoids a second report', async shape => {
   const endTime = new Date('2026-10-28T18:30:00Z');
   getDoc.mockImplementation(async path => snapshot(path.split('/').pop(), path.endsWith('/serviceStops/visit') ? {
@@ -368,6 +402,15 @@ test('stop editors without job edit permission only see the keep-open option', a
   const dialog = await openFinishStop();
   expect(within(dialog).queryByRole('radio', { name: /^Finish linked job/ })).not.toBeInTheDocument();
   expect(within(dialog).queryByRole('radio', { name: /^Schedule next stop/ })).not.toBeInTheDocument();
+});
+
+test('the stop finish dialog offers job closeout to a job editor without scheduling permission', async () => {
+  mockPermissions = ['244', '24'];
+  renderStop();
+  fireEvent.click(await screen.findByRole('button', { name: 'Finish Service Stop', exact: true }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Finish Service Stop' }));
+  expect(dialog.getByRole('radio', { name: /^Finish linked job/ })).toBeInTheDocument();
+  expect(dialog.queryByRole('radio', { name: /^Schedule next stop/ })).not.toBeInTheDocument();
 });
 
 test.each([

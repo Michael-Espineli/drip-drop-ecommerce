@@ -11,12 +11,15 @@ function createJobCloseout(db,now=()=>new Date()) {
  return async request=>{
   if(!request.auth?.uid) throw new HttpsError('unauthenticated','Sign in first.');
   const d=request.data || {},companyId=id(d.companyId),jobId=id(d.jobId);
-  if(!companyId || !jobId || !d.requestId || typeof d.finishJob!=='boolean') throw new HttpsError('invalid-argument','Job and a completion request ID are required.');
+  const preview = d.action === 'preview';
+  if(!companyId || !jobId || (!preview && (!d.requestId || typeof d.finishJob!=='boolean'))) throw new HttpsError('invalid-argument','Job and a completion request ID are required.');
   return db.runTransaction(async t=>{
    const c=work.company(companyId),a=await work.actorFor(t,companyId,request.auth.uid),ref=c.collection('workOrders').doc(jobId);
-   const eventId='closeout_'+stable(String(d.requestId));
-   const previous=await t.get(ref.collection('history').doc(eventId));
-   if(previous.exists)return previous.data().result || {jobId,alreadyApplied:true};
+   const eventId=preview ? '' : 'closeout_'+stable(String(d.requestId));
+   if (!preview) {
+    const previous=await t.get(ref.collection('history').doc(eventId));
+    if(previous.exists)return previous.data().result || {jobId,alreadyApplied:true};
+   }
    const [jobSnap,tasksSnap,productsSnap,servicesSnap,stopsSnap,plannedSnap,offersSnap]=await Promise.all([t.get(ref),t.get(ref.collection('tasks')),t.get(c.collection('shoppingList').where('jobId','==',jobId)),t.get(ref.collection('laborLineItems')),t.get(c.collection('serviceStops').where('jobId','==',jobId)),t.get(ref.collection('plannedServiceStops')),t.get(c.collection('workOffers').where('jobId','==',jobId))]);
    const job=record(jobSnap);if(!job) throw new HttpsError('not-found','Job no longer exists.');
    // Closeout must see the same legacy references as the job detail screen.
@@ -29,6 +32,12 @@ function createJobCloseout(db,now=()=>new Date()) {
    const distinct=values=>[...new Map(values.map(value=>[value.id,value])).values()];
    const tasks=rows(tasksSnap),products=distinct([...rows(productsSnap),...extraProducts.flatMap(rows)]),services=servicesSnap.empty?(job.laborLineItems || []):rows(servicesSnap),stops=distinct([...rows(stopsSnap),...extraStops.flatMap(rows),...referencedStops.filter(value=>value.exists).map(record)]).filter(stop=>!id(stop.jobId) || id(stop.jobId)===jobId);
    if(!work.can(a,'24') && !tasks.some(v=>v.workerId===a.uid) && !stops.some(v=>v.techId===a.uid)) throw new HttpsError('permission-denied','Only assigned technicians or job managers can close this job.');
+   if (preview) return {
+    products: products.filter(item=>!closedMaterial(item) && !item.returned && !item.planWorkspaceOnly && item.shoppingListActive!==false)
+     .map(item=>({id:item.id,name:item.name || 'Material',quantity:String(item.quantity ?? item.quantityString ?? 1),
+      linkedTaskId:id(item.linkedTaskId || item.jobTaskId),canInstall:purchaseRecorded(item) && !item.actualUsageReviewRequired})),
+    scheduledVisitCount: stops.filter(stop=>!closedStop(stop)).length,
+   };
    if(d.serviceStopIds!==undefined && (!Array.isArray(d.serviceStopIds) || d.serviceStopIds.some(value=>typeof value!=='string' || !value || value.includes('/')))) throw new HttpsError('invalid-argument','Select valid service stops.');
    const selected=new Set(d.serviceIds || []),at=now(),taskIds=new Set(d.taskIds || []),productIds=new Set(d.productIds || []),selectedStopIds=new Set(d.serviceStopIds || []);
    if([...selectedStopIds].some(value=>!stops.some(stop=>stop.id===value))) throw new HttpsError('failed-precondition','A selected service stop no longer belongs to this job. Refresh before finishing.');

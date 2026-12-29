@@ -49,10 +49,11 @@ function tokenCipher(clientSecret) {
 }
 
 class QuickBooksResponseError extends Error {
-  constructor(status, reconnect = false) {
+  constructor(status, reconnect = false, faultCode = '') {
     super('QuickBooks Sandbox request failed.');
     this.status = status;
     this.reconnect = reconnect;
+    this.faultCode = faultCode;
   }
 }
 
@@ -66,7 +67,8 @@ function createSandboxClient(config, fetchRequest = fetch) {
     }
     const payload = await response.json().catch(() => null);
     if (!response.ok || !payload || payload.Fault) {
-      throw new QuickBooksResponseError(response.status, payload?.error === 'invalid_grant');
+      const code = String(payload?.Fault?.Error?.[0]?.code ?? '');
+      throw new QuickBooksResponseError(response.status, payload?.error === 'invalid_grant', /^\d{1,8}$/.test(code) ? code : '');
     }
     return payload;
   }
@@ -110,12 +112,25 @@ function createSandboxClient(config, fetchRequest = fetch) {
     return response[entity];
   }
 
+  async function create(token, realm, entity, body, requestId) {
+    if (!realmId(realm) || !['Invoice', 'Customer', 'Item', 'Payment', 'RefundReceipt'].includes(entity) || !/^[a-z0-9-]{1,50}$/.test(requestId)) {
+      fail('invalid-argument', 'Choose a valid QuickBooks sandbox request.');
+    }
+    const url = new URL(`${SANDBOX_URL}/${realm}/${entity.toLowerCase()}`);
+    url.searchParams.set('requestid', requestId);
+    const response = await request(url, { method: 'POST', body: JSON.stringify(body), headers: {
+      Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${token}`,
+    } });
+    if (!realmId(response[entity]?.Id)) fail('unavailable', 'QuickBooks Sandbox did not confirm the saved record.');
+    return response[entity];
+  }
+
   return {
     exchange: code => tokens({ grant_type: 'authorization_code', code, redirect_uri: CALLBACK_URL }),
     refresh: refreshToken => tokens({ grant_type: 'refresh_token', refresh_token: refreshToken }),
     company: (token, realm) => getEntity(token, realm, `companyinfo/${realm}`, 'CompanyInfo'),
     preferences: (token, realm) => getEntity(token, realm, 'preferences', 'Preferences'),
-    query,
+    query, create,
   };
 }
 

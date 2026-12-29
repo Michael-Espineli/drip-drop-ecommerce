@@ -9,7 +9,7 @@ import Payroll from "./Payroll";
 jest.mock("../../../context/AuthContext", () => ({ Context: require("react").createContext({}) }));
 jest.mock("../../../utils/config", () => ({ db: {}, functions: {} }));
 jest.mock("../../../utils/technicianWorkflow", () => ({ technicianWorkflow: jest.fn() }));
-jest.mock("../../../hooks/useCompanyPermissions", () => () => ({ can: () => true, permissionsReady: true }));
+jest.mock("../../../hooks/useCompanyPermissions", () => () => ({ can: () => true, requirePermission: () => true, permissionsReady: true }));
 jest.mock("./PayRequestsPanel", () => () => null);
 jest.mock("firebase/firestore", () => ({
   collection: (_, ...parts) => parts.join("/"), doc: (_, ...parts) => parts.join("/"), query: (ref) => ref,
@@ -22,26 +22,56 @@ const hourlyType = { id: "diagnostic", name: "Hourly diagnostic", category: "est
 const document = (record) => ({ id: record.id, data: () => record });
 const taskRate = { technicianId: "tech", payTypeId: taskType.id, payBasis: "serviceStop", rateType: "flatPerStop" };
 let rates;
+let payTypes;
 
 beforeEach(() => {
   jest.clearAllMocks();
   rates = [];
+  payTypes = [taskType, hourlyType];
   window.matchMedia = jest.fn(() => ({ matches: false, addEventListener: jest.fn(), removeEventListener: jest.fn() }));
   getDoc.mockResolvedValue({ exists: () => false });
-  getDocs.mockImplementation(async (ref) => ({ docs: (ref.endsWith("/companyPayTypes") ? [taskType, hourlyType]
+  getDocs.mockImplementation(async (ref) => ({ docs: (ref.endsWith("/companyPayTypes") ? payTypes
     : ref.endsWith("/companyUsers") ? [{ id: "membership", userId: "tech", userName: "Alex" }]
     : ref.endsWith("/technicianRates") ? rates : []).map(document) }));
   technicianWorkflow.mockResolvedValue({ rateIds: ["saved-rate"] });
 });
 
 const openRates = async () => {
-  render(<MemoryRouter initialEntries={["/company/payroll/setup?tab=rates"]}>
+  render(<MemoryRouter initialEntries={["/company/settings/payroll-setup?tab=rates"]}>
     <Context.Provider value={{ recentlySelectedCompany: "company", user: { uid: "owner" }, setPayrollEnabled: jest.fn() }}>
       <Payroll mode="setup" />
     </Context.Provider>
   </MemoryRouter>);
   await screen.findByRole("heading", { name: "Technician Rates" });
 };
+
+test("Payroll Setup quick add refreshes the matrix with the new worker and default rates", async () => {
+  const payType = { id: "pump", name: "Pump repair", category: "repair", defaultRateType: "flatPerStop" };
+  technicianWorkflow.mockImplementationOnce(async () => {
+    payTypes.push(payType);
+    for (const technicianId of ["tech", "base_technician_default"]) {
+      rates.push({ ...taskRate, id: technicianId, technicianId, payTypeId: payType.id, amountCents: 6300,
+        effectiveStartDate: new Date("2020-01-01"), status: "active" });
+    }
+    return { payType };
+  });
+  await openRates();
+  fireEvent.click(screen.getByRole("button", { name: "Quick Add Pay Type & Rates" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Quick Add Pay Type & Rates" }));
+  const amount = dialog.getByLabelText(/Pay amount/);
+  await waitFor(() => expect(amount).toBeEnabled());
+  fireEvent.change(dialog.getByLabelText("Name"), { target: { value: payType.name } });
+  fireEvent.change(amount, { target: { value: "63" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Create pay type and rates" }));
+  const column = await screen.findByRole("columnheader", { name: /Pump repair/ });
+  for (const worker of [/Alex/, /Base Technician Defaults/]) {
+    const row = screen.getByRole("row", { name: worker });
+    expect(within(row).getAllByRole("cell")[column.cellIndex]).toHaveTextContent("$63.00");
+  }
+  expect(technicianWorkflow).toHaveBeenCalledWith("manageTechnicianRates", expect.objectContaining({
+    companyId: "company", quickAdd: expect.objectContaining({ name: payType.name, amountCents: 6300 }),
+  }));
+});
 
 const technicianTaskCell = () => {
   const technicianRow = screen.getByRole("row", { name: /Alex/ });

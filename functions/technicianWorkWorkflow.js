@@ -4,7 +4,7 @@ const { calculatePayLines, normalizePaySources } = require('./payrollCalculation
 const { loadPayrollBodyOfWaterScope } = require('./payrollBodyOfWaterScope');
 const { started:workStarted, newActiveRoute } = require('./routeState');
 const { workOfferRouteSummary } = require('./workOfferRouteSummary');
-const { employeePayBasis, isEmployee, scheduleRef } = require('./employeePayroll');
+const { employeePayBasis, hourlyPayrollFlag, isEmployee, scheduleRef } = require('./employeePayroll');
 const str = v => String(v ?? '').trim();
 const id = v => str(typeof v === 'object' ? v?.id : v);
 const list = v => Array.isArray(v) ? v : [];
@@ -47,8 +47,13 @@ function createTechnicianWorkWorkflow(db, now = () => new Date()) {
   }
   const can = (a, permission) => a.admin || a.permissions.includes(permission);
   async function context(t, c, a) {
-    const [wide, settings, types, rates, schedule] = await Promise.all([t.get(c.collection('settings').doc('companyWide')), t.get(c.collection('paySettings').doc('main')), t.get(c.collection('companyPayTypes')), t.get(c.collection('technicianRates').where('technicianId','==',a.uid)), isEmployee(a.user) ? t.get(scheduleRef(c)) : null]);
-    return { wide: wide.data() || {}, settings: { ...(settings.data() || {}), ...((wide.data()?.payrollEnabled === false || wide.data()?.companyPayrollEnabled === false || wide.data()?.payrollDisabled === true) ? { payrollEnabled:false } : {}) }, workTypes: rows(types), rates: rows(rates), workers:[{ ...a.user, userId:a.uid, userName:a.name }], employeeSchedule:schedule?.data() };
+    const employee = isEmployee(a.user);
+    const [wide, settings, types, rates, schedule, flag] = await Promise.all([
+      t.get(c.collection('settings').doc('companyWide')), t.get(c.collection('paySettings').doc('main')),
+      t.get(c.collection('companyPayTypes')), t.get(c.collection('technicianRates').where('technicianId','==',a.uid)),
+      employee ? t.get(scheduleRef(c)) : null, employee ? t.get(hourlyPayrollFlag(db)) : null,
+    ]);
+    return { wide: wide.data() || {}, settings: { ...(settings.data() || {}), ...((wide.data()?.payrollEnabled === false || wide.data()?.companyPayrollEnabled === false || wide.data()?.payrollDisabled === true) ? { payrollEnabled:false } : {}) }, workTypes: rows(types), rates: rows(rates), workers:[{ ...a.user, userId:a.uid, userName:a.name }], employeeSchedule:schedule?.data(), hourlyPayrollEnabled:flag?.data()?.enabled === true };
   }
   async function scopeFor(t, c, offer) {
     const jobId = id(offer.jobId);
@@ -86,7 +91,7 @@ function createTechnicianWorkWorkflow(db, now = () => new Date()) {
     ctx = { ...ctx, bodyOfWaterIdsByServiceLocation: await loadPayrollBodyOfWaterScope(t, c, [job, ...scope.stops], ctx.rates) };
     const selectedIds = unique(scope.stops.map(v=>v.id));
     ctx={...ctx,settings:paySettingsForOffer(offer,ctx.settings)};
-    const employeeBasis=employeePayBasis(ctx.employeeSchedule,actor.user,offer.proposedStartDate || scope.stops[0]?.serviceDate || now(),actor.uid);
+    const employeeBasis=employeePayBasis(ctx.employeeSchedule,actor.user,offer.proposedStartDate || scope.stops[0]?.serviceDate || now(),actor.uid,ctx.hourlyPayrollEnabled);
     const allIds = selectedIds.length ? selectedIds : ['job'];
     const fixed = offer.paySource === 'Offered Amount' && employeeBasis!=='hourly';
     const incentive = employeeBasis==='hourly' ? {} : offer.incentive || {};

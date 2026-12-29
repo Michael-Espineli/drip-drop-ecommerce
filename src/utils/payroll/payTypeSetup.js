@@ -1,5 +1,7 @@
 export const rateTypeOptions = ["flatPerStop", "hourly", "perBodyOfWater", "perServiceLocation", "percentage", "manual"];
 export const supportedRateType = (value) => rateTypeOptions.includes(value) ? value : "flatPerStop";
+export const isRideAlongPayType = (type) => Boolean(type?.rideAlongMode) ||
+  ["system_trainee_ride_along", "system_manager_ride_along"].includes(type?.id || type);
 
 export const stackBehaviorOptions = ["stackable", "exclusive", "replacesBase", "modifier"];
 

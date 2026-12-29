@@ -570,7 +570,7 @@ const Sidebar = ({ showSidebar, setShowSidebar, isCollapsed, setIsCollapsed, loa
                 ? counts.leads
                 : item.title === 'Messages'
                     ? counts.messages
-                    : item.title === 'Todo List'
+                    : path === '/company/todo-list'
                         ? counts.todoItems
                         : item.title === 'Shopping List'
                             ? (counts.shopping || 0) + (counts.legacyShopping || 0)

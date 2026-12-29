@@ -1,5 +1,7 @@
 <!--
 SendGrid Dynamic Template: Payment Confirmation
+Template ID: d-6f7f138176c747be80aabd671e67577a
+SendGrid Test Data: sendgrid-payment-confirmation-test-data.json
 
 Subject line:
 {{subject}}
@@ -16,18 +18,22 @@ Line item fields: description, quantity, induvidualCost, total.
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <title>Payment Confirmation</title>
 </head>
-<body style="margin:0; padding:0; background-color:#F5F7FB; font-family:Arial, sans-serif; color:#172033;">
+<body style="margin:0; padding:0; background-color:#F1F6FA; font-family:Arial, sans-serif; color:#1E394E;">
   <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">{{preHeader}}</div>
 
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F5F7FB; margin:0; padding:24px 0;">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F1F6FA; margin:0; padding:24px 0;">
     <tr>
       <td align="center" style="padding:0 12px;">
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px; background-color:#FFFFFF; border-radius:12px; overflow:hidden;">
           <tr>
-            <td style="background-color:#0F766E; padding:30px 34px;">
-              <p style="margin:0 0 8px; color:#CCFBF1; font-size:13px; line-height:18px; font-weight:700; text-transform:uppercase;">Payment Received</p>
+            <td style="background-color:#1E394E; padding:30px 34px;background-image:linear-gradient(90deg,#1E394E 42%,transparent 68%),repeating-radial-gradient(ellipse 138px 89px at 88% 54%,transparent 0 16px,#365970 16.25px 17px,transparent 17.5px 18.5px);">
+              <table role="presentation" align="right" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 4px 14px;width:64px;">
+                  <tr><td align="center"><img src="https://dripdrop-poolapp.com/duck192.png" alt="" width="58" height="58" style="display:block;background:#E8F4FC;border:0;border-radius:50%;"></td></tr>
+                  <tr><td align="center" aria-hidden="true" style="color:#81B3DD;font-family:Arial,sans-serif;font-size:17px;line-height:7px;padding-top:6px;">&#8767;&#8767;<br>&#8767;&#8767;</td></tr>
+              </table>
+              <p style="margin:0 0 8px; color:#DCEFF9; font-size:13px; line-height:18px; font-weight:700; text-transform:uppercase;">{{senderCompany}} · Payment Received</p>
               <h1 style="margin:0; color:#FFFFFF; font-size:28px; line-height:36px; font-weight:700;">Thank you for your payment</h1>
-              <p style="margin:12px 0 0; color:#DDFCF6; font-size:15px; line-height:23px;">
+              <p style="margin:12px 0 0; color:#DCEFF9; font-size:15px; line-height:23px;">
                 Payment for invoice {{invoiceId}} has been recorded.
               </p>
             </td>
@@ -35,11 +41,11 @@ Line item fields: description, quantity, induvidualCost, total.
 
           <tr>
             <td style="padding:28px 34px 16px;">
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F0FDFA; border:1px solid #99F6E4; border-radius:10px;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#EDF5FB; border:1px solid #D0DEE7; border-radius:10px;">
                 <tr>
                   <td style="padding:18px;">
-                    <div style="color:#0F766E; font-size:13px; line-height:18px; font-weight:700; text-transform:uppercase;">Amount</div>
-                    <div style="color:#134E4A; font-size:34px; line-height:42px; font-weight:700; margin-top:4px;">${{total}}</div>
+                    <div style="color:#1E394E; font-size:13px; line-height:18px; font-weight:700; text-transform:uppercase;">Amount</div>
+                    <div style="color:#1E394E; font-size:34px; line-height:42px; font-weight:700; margin-top:4px;">${{total}}</div>
                     <p style="margin:10px 0 0; color:#475569; font-size:14px; line-height:21px;">
                       {{senderCompany}} payment confirmation for {{receiverCompany}}.
                     </p>
@@ -51,18 +57,18 @@ Line item fields: description, quantity, induvidualCost, total.
 
           <tr>
             <td style="padding:4px 34px 26px;">
-              <h2 style="margin:0 0 12px; color:#0F766E; font-size:20px; line-height:26px;">Paid Items</h2>
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E5E7EB; border-radius:10px; overflow:hidden;">
+              <h2 style="margin:0 0 12px; color:#1E394E; font-size:20px; line-height:26px;">Paid Items</h2>
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #D0DEE7; border-radius:10px; overflow:hidden;">
                 <tr>
-                  <th align="left" style="background-color:#F8FAFC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Description</th>
-                  <th align="center" style="background-color:#F8FAFC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Qty</th>
-                  <th align="right" style="background-color:#F8FAFC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Total</th>
+                  <th align="left" style="background-color:#F5F9FC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Description</th>
+                  <th align="center" style="background-color:#F5F9FC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Qty</th>
+                  <th align="right" style="background-color:#F5F9FC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Total</th>
                 </tr>
                 {{#each lineItems}}
                 <tr>
-                  <td style="padding:14px 12px; border-top:1px solid #E5E7EB; color:#1F2937; font-size:14px; line-height:20px;">{{this.description}}</td>
-                  <td align="center" style="padding:14px 12px; border-top:1px solid #E5E7EB; color:#1F2937; font-size:14px; line-height:20px;">{{this.quantity}}</td>
-                  <td align="right" style="padding:14px 12px; border-top:1px solid #E5E7EB; color:#111827; font-size:14px; line-height:20px; font-weight:700;">${{this.total}}</td>
+                  <td style="padding:14px 12px; border-top:1px solid #D0DEE7; color:#1F2937; font-size:14px; line-height:20px;">{{this.description}}</td>
+                  <td align="center" style="padding:14px 12px; border-top:1px solid #D0DEE7; color:#1F2937; font-size:14px; line-height:20px;">{{this.quantity}}</td>
+                  <td align="right" style="padding:14px 12px; border-top:1px solid #D0DEE7; color:#111827; font-size:14px; line-height:20px; font-weight:700;">${{this.total}}</td>
                 </tr>
                 {{/each}}
               </table>
@@ -71,7 +77,7 @@ Line item fields: description, quantity, induvidualCost, total.
 
           <tr>
             <td style="padding:0 34px 26px;">
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#FFF9EA; border:1px solid #F1D58A; border-radius:10px;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#EDF5FB; border:1px solid #D0DEE7; border-radius:10px;">
                 <tr>
                   <td style="padding:16px 18px; color:#4B5565; font-size:14px; line-height:21px;">
                     Keep this confirmation for your records. Contact {{senderCompany}} if anything looks off.
@@ -82,11 +88,11 @@ Line item fields: description, quantity, induvidualCost, total.
           </tr>
 
           <tr>
-            <td style="background-color:#172033; padding:24px 34px; color:#D8DEE9; font-size:13px; line-height:20px;">
+            <td style="background-color:#1E394E; padding:24px 34px; color:#D8DEE9; font-size:13px; line-height:20px;">
               This payment confirmation was sent through DripDrop.<br><br>
-              <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#E0AE36; text-decoration:none;">Unsubscribe</a>
+              <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#DCEFF9; text-decoration:none;">Unsubscribe</a>
               &nbsp;|&nbsp;
-              <a href="<%asm_preferences_raw_url%>" style="color:#E0AE36; text-decoration:none;">Preferences</a>
+              <a href="<%asm_preferences_raw_url%>" style="color:#DCEFF9; text-decoration:none;">Preferences</a>
             </td>
           </tr>
         </table>

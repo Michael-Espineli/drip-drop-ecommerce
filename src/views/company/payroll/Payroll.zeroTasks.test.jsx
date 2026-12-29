@@ -196,6 +196,43 @@ const inspectLine = async name => {
   return screen.findByRole("dialog", { name: "Payroll Line Detail" });
 };
 
+test("inspection can change the pay type and enter a fixed amount on an approved, unpaid service line", async () => {
+  const item = line("water-service", { source: "serviceStop", serviceStopId: "stop", payTypeId: "regular",
+    totalAmountCents: 1800, calculationStatus: "approved", approvedAt: new Date() });
+  mockLines.push(item);
+  const read = getDocs.getMockImplementation();
+  getDocs.mockImplementation(ref => ref.endsWith("companyPayTypes")
+    ? Promise.resolve({ docs: [{ id: "repair", data: () => ({ name: "Repair Visit" }) },
+      { id: "inactive", data: () => ({ name: "Inactive Type", isActive: false }) }] }) : read(ref));
+  const updated = { ...item, id: "replacement", source: "manualAdjustment", totalAmountCents: 4251,
+    payTypeId: "repair", payTypeName: "Repair Visit", calculationStatus: "calculated", approvedAt: null };
+  technicianWorkflow.mockResolvedValueOnce({ lineItemId: updated.id });
+  getDocFromServer.mockResolvedValueOnce({ data: () => updated });
+
+  await openPayroll();
+  const dialog = within(await inspectLine(/water-service/));
+  fireEvent.click(dialog.getByRole("button", { name: "Edit pay" }));
+  expect(dialog.getByText(/back for approval/)).toBeVisible();
+  await dialog.findByRole("option", { name: "Repair Visit" });
+  expect(dialog.queryByRole("option", { name: "Inactive Type" })).not.toBeInTheDocument();
+  fireEvent.change(dialog.getByLabelText("Pay type"), { target: { value: "repair" } });
+  const amount = dialog.getByLabelText("Amount (USD)");
+  fireEvent.change(amount, { target: { value: "42.511" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Save pay" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("up to two decimal places");
+  expect(technicianWorkflow).not.toHaveBeenCalled();
+  fireEvent.change(amount, { target: { value: "42.51" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Save pay" }));
+  expect(await screen.findByText("$42.51")).toBeVisible();
+  const refreshed = within(screen.getByRole("dialog", { name: "Payroll Line Detail" }));
+  expect(refreshed.getByText("Calculated")).toBeVisible();
+  expect(refreshed.getByText("Repair Visit")).toBeVisible();
+  expect(technicianWorkflow).toHaveBeenCalledWith("updatePayrollLinePay", {
+    companyId: "company", lineItemId: item.id, payTypeId: "repair", amountCents: 4251,
+    expected: { payTypeId: "regular", technicianId: "tech", totalAmountCents: 1800, calculationStatus: "approved" },
+  });
+});
+
 test("inspection shows the review reason and saves a note without exposing the stored record", async () => {
   const item = mockLines.find(line => line.id === "missing-setup");
   Object.assign(item, { serviceStopId: "internal-stop-id", customerName: "Oak residence",
@@ -362,7 +399,7 @@ test("interrupted range approval closes progress, retains completed updates, and
 });
 
 const backfillCompany = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
-const backfillUser = { uid: "owner", email: "michaelespineli@murdockpoolservice.com", emailVerified: true };
+const backfillUser = { uid: "tFkiKf61vdgcUD3wR6CP6qf30od2", email: "michaelespineli@murdockpoolservice.com", emailVerified: false };
 const openBackfillPayroll = () => openPayroll({ recentlySelectedCompany: backfillCompany, user: backfillUser });
 const payableStop = {
   stopId: "one", title: "Pool visit", serviceDate: "2026-11-05", technicianName: "Alex", customerName: "Oak house",
@@ -374,8 +411,9 @@ const recorded = { ...payableStop, finishedTaskCount: 1, status: "recorded", err
   pay: { ...payableStop.pay, lineItems: [{ id: "recorded-pay", totalAmountCents: 6200, title: "Recorded payroll line" }] } };
 
 test.each([
-  ["another verified administrator", { ...backfillUser, email: "manager@example.test" }, backfillCompany],
-  ["the designated account with an unverified email", { ...backfillUser, emailVerified: false }, backfillCompany],
+  ["another verified administrator", { uid: "manager", email: "manager@example.test", emailVerified: true }, backfillCompany],
+  ["another account with a matching email", { ...backfillUser, uid: "another-account" }, backfillCompany],
+  ["the designated account with a changed email", { ...backfillUser, email: "changed@example.test" }, backfillCompany],
   ["the designated account at another company", backfillUser, "other-company"],
 ])("stop payroll is hidden for %s", async (_description, user, recentlySelectedCompany) => {
   await openPayroll({ recentlySelectedCompany, user, companyOwnerId: user.uid });
@@ -384,23 +422,45 @@ test.each([
   expect(technicianWorkflow).not.toHaveBeenCalled();
 });
 
+test("a saved run with an unreadable status does not disable payroll preview", async () => {
+  sessionStorage.setItem(`payroll-stop-completion:${backfillCompany}`, JSON.stringify(["saved-run"]));
+  try {
+    technicianWorkflow.mockImplementation(async (_name, { action }) => {
+      if (action === "preview") return { maxStops: 40, items: [payableStop] };
+      throw Object.assign(new Error("Could not read the previous payroll run."), { code: "functions/permission-denied" });
+    });
+    await openBackfillPayroll();
+    expect(await screen.findByText("Could not read the previous payroll run.")).toBeVisible();
+    const previewButton = screen.getByRole("button", { name: "Preview Payroll" });
+    expect(previewButton).toBeEnabled();
+    fireEvent.click(previewButton);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Confirm stop Oak house" }));
+    expect(screen.getByRole("button", { name: "Finish Confirmed Stops" })).toBeDisabled();
+  } finally {
+    sessionStorage.clear();
+  }
+});
+
 test("stop payroll previews, confirms only selected work, then reloads actual payroll results", async () => {
   sessionStorage.clear();
+  const serviceSetupWarning = "The linked service agreement could not be verified. Review the recurring service setup.";
   technicianWorkflow.mockImplementation(async (name, options) => {
     if (options.action === "preview") {
       const selection = options.stops.find(row => row.stopId === payableStop.stopId)?.taskIds || [];
-      return { maxStops: 40, items: [{ ...payableStop, selectedTaskIds: selection },
+      return { maxStops: 40, items: [{ ...payableStop, serviceSetupWarning, selectedTaskIds: selection },
         { ...payableStop, stopId: "blocked", customerName: "Pine yard", blockedReason: "A service photo is required." }] };
     }
     if (options.action === "finish") return { runId: options.runId, pending: true, items: [] };
-    if (options.action === "status") return { runId: options.runId, pending: false, items: [recorded] };
+    if (options.action === "status") return { runId: options.runId, pending: false, items: [{ ...recorded, serviceSetupWarning }] };
     throw new Error("Unexpected workflow call");
   });
   await openBackfillPayroll();
   const banner = screen.getByRole("region", { name: "Finish Unfinished Stops and Generate Payroll" });
-  expect(banner).toHaveTextContent("Only the verified account michaelespineli@murdockpoolservice.com can see and use this tool.");
+  expect(banner).toHaveTextContent("Only the account michaelespineli@murdockpoolservice.com can see and use this tool.");
   fireEvent.click(screen.getByRole("button", { name: "Preview Payroll" }));
   await screen.findByText("A service photo is required.");
+  expect(screen.getByText(/You can still confirm work that was performed/)).toHaveTextContent(serviceSetupWarning);
+  expect(screen.getByRole("checkbox", { name: "Confirm stop Oak house" })).toBeEnabled();
   expect(screen.getByRole("checkbox", { name: "Confirm stop Pine yard" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Finish Confirmed Stops" })).toBeDisabled();
   expect(mockCommit).not.toHaveBeenCalled();
@@ -414,6 +474,7 @@ test("stop payroll previews, confirms only selected work, then reloads actual pa
   const reads = getDocs.mock.calls.filter(([ref]) => ref.endsWith("technicianPayLineItems")).length;
   fireEvent.click(finish);
   await screen.findByText(/Recorded payroll line/);
+  expect(screen.getByText(/Service setup warning/)).toHaveTextContent(serviceSetupWarning);
   expect(screen.getByText("$62.00 recorded across 1 confirmed stop(s)")).toBeInTheDocument();
   expect(technicianWorkflow).toHaveBeenCalledWith("managePayrollStopCompletion", expect.objectContaining({
     action: "finish", stops: [{ stopId: "one", version: "preview-version", taskIds: ["clean"] }],

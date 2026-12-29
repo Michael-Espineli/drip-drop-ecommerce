@@ -27,6 +27,7 @@ const { weeklyServiceDates } = require("../recurringSchedule");
 const { writeNewCompanyOnboardingTemplate, copyOnboardingChecklistToCompanyUser } = require("../companyUserOnboarding");
 const { reviewCurrentWeekRouteMove } = require("../currentWeekRouteMove");
 const { assertRoutingPaymentReady } = require("../serviceOnboarding");
+const { recurringServiceLinksMatch, usableLinkId } = require("../agreementServiceState");
 const { addCalendarDays, calendarDate } = require("../routeState");
 const { companyTimeZone } = require("../companyBillingResetDate");
 const { DEFAULT_RECURRING_TASK_GROUP_ID, loadTaskGroupItems, seedDefaultRecurringTaskGroup } = require("../taskGroupStorage");
@@ -146,7 +147,8 @@ const technicianRateCopyKey = (rate = {}) => [
 
 const isCopyableBaseTechnicianRate = (rate = {}) => {
   const normalizedStatus = String(rate.status || "active").trim().toLowerCase();
-  return !["archived", "deleted", "expired", "inactive"].includes(normalizedStatus);
+  return !["archived", "deleted", "expired", "inactive"].includes(normalizedStatus) &&
+    !["system_trainee_ride_along", "system_manager_ride_along"].includes(rate.payTypeId || rate.workTypeId);
 };
 
 const copyBaseTechnicianRatesToCompanyUser = async ({ firestore, companyId, technicianId, batch, now, actorUserId }) => {
@@ -328,6 +330,15 @@ const leadSourceFromLead = (lead = {}) => cleanPipelineText(
   "Unknown"
 );
 
+async function writeDemoPipelineRow(firestore, sourceRef, rowRef, row) {
+  return firestore.runTransaction(async transaction => {
+    const source = (await transaction.get(sourceRef)).data();
+    if (!source?.devMockData || source.companyId !== row.companyId) return null;
+    transaction.set(rowRef, row, { merge: true });
+    return row;
+  });
+}
+
 const upsertPipelineRowForLead = async ({ firestore, leadId, lead, now }) => {
   const companyId = lead?.companyId || "";
   if (!firestore || !companyId || !leadId) return null;
@@ -361,7 +372,11 @@ const upsertPipelineRowForLead = async ({ firestore, leadId, lead, now }) => {
     completedAt: lead.dateCompleted || null,
   });
 
-  await customerPipelineRowsRef(firestore, companyId).doc(rowId).set(row, { merge: true });
+  const rowRef = customerPipelineRowsRef(firestore, companyId).doc(rowId);
+  if (lead.devMockData === true) {
+    return writeDemoPipelineRow(firestore, firestore.collection("homeownerServiceRequests").doc(leadId), rowRef, row);
+  }
+  await rowRef.set(row, { merge: true });
   return row;
 };
 
@@ -394,7 +409,12 @@ const upsertPipelineRowForCustomer = async ({ firestore, companyId, customerId, 
     updatedAt: now,
   });
 
-  await customerPipelineRowsRef(firestore, companyId).doc(rowId).set(row, { merge: true });
+  const rowRef = customerPipelineRowsRef(firestore, companyId).doc(rowId);
+  if (customer.devMockData === true) {
+    const customerRef = firestore.collection("companies").doc(companyId).collection("customers").doc(customerId);
+    return writeDemoPipelineRow(firestore, customerRef, rowRef, row);
+  }
+  await rowRef.set(row, { merge: true });
   return row;
 };
 
@@ -725,8 +745,8 @@ const copyUniversalDosageTemplatesToCompany = async (companyId, batch) => {
   );
 };
 
-const copyUniversalReadingAndDosageTemplatesToCompany = async (companyId, batch) => {
-  await ensureUniversalReadingAndDosageDefaults();
+const copyUniversalReadingAndDosageTemplatesToCompany = async (companyId, batch, refreshUniversalTemplates = true) => {
+  if (refreshUniversalTemplates) await ensureUniversalReadingAndDosageDefaults();
   await Promise.all([
     copyUniversalReadingTemplatesToCompany(companyId, batch),
     copyUniversalDosageTemplatesToCompany(companyId, batch),
@@ -2773,13 +2793,9 @@ exports.createFirstRecurringServiceStop = recurringCallable("create", async (dat
   exports.createFirstRecurringServiceStop2.run({ data, auth: context.auth, rawRequest: {} })
 ));
 
-exports.deleteUser = functions.https.onCall(async (data, context) => {
-  try {
-    console.log('Deleting User NOt Up and running')
-  } catch {
-    console.log(error)
-  }
-})
+exports.deleteUser = functions.https.onCall(async () => {
+  throw new HttpsError('failed-precondition', 'Refresh Drip Drop and request account deletion from Account Settings.');
+});
 
 const companyStarterOptionKeys = ["userOnboarding", "weeklyService", "waterChemistry", "payroll"];
 
@@ -2802,7 +2818,8 @@ const defaultCompanyStartupOptions = {
 };
 
 async function writeCompanyStartupDefaults({ firestore, batch, companyRef, ownerId, ownerName, companyName,
-  dateCreated, now, startupOptions, included = startupOptions?.defaults ?? defaultCompanyStartupOptions }) {
+  dateCreated, now, startupOptions, included = startupOptions?.defaults ?? defaultCompanyStartupOptions,
+  refreshUniversalTemplates = true }) {
   const companyId = companyRef.id;
   const settings = companyRef.collection("settings");
   const companyUserId = "com_cu" + uuidv4();
@@ -2822,7 +2839,7 @@ async function writeCompanyStartupDefaults({ firestore, batch, companyRef, owner
   });
 
   if (included.waterChemistry) {
-    await copyUniversalReadingAndDosageTemplatesToCompany(companyId, batch);
+    await copyUniversalReadingAndDosageTemplatesToCompany(companyId, batch, refreshUniversalTemplates);
   }
 
   const weeklyServiceTasks = included.weeklyService ? [
@@ -2907,6 +2924,10 @@ async function writeCompanyStartupDefaults({ firestore, batch, companyRef, owner
         createdByUserId: ownerId,
       });
     }
+  }
+
+  for (const [ref, payload] of require('../rideAlongPay').rideAlongDefaults(companyRef, dateCreated, ownerId)) {
+    batch.set(ref, payload);
   }
 
   batch.set(settings.doc("emailConfiguration"), {
@@ -3444,9 +3465,17 @@ const copyDefinedAccessFields = (source = {}, fields = []) => fields.reduce((pay
   return payload;
 }, {});
 
-exports.updateCompanyUserAccess = functions.https.onCall(async (data, context) => {
-  const payload = getCallablePayload(data);
-  const authContext = await getVerifiedCallableAuth(payload, context);
+async function requireStableCompanyOwnership(transaction, companyRef, expected) {
+  const current = (await transaction.get(companyRef)).data();
+  if (!current || current.ownerId !== expected.ownerId ||
+      current.ownershipTransferId !== expected.ownershipTransferId) {
+    throw new HttpsError("failed-precondition", "Company ownership changed. Reload and try again.");
+  }
+}
+
+exports.updateCompanyUserAccess = onCall(async (request) => {
+  const payload = getCallablePayload(request.data);
+  const authContext = await getVerifiedCallableAuth(payload, getV2CallableContext(request));
   const authUserId = authContext?.uid;
   const companyId = String(payload.companyId || "").trim();
   const companyUserId = String(payload.companyUserId || "").trim();
@@ -3507,85 +3536,85 @@ exports.updateCompanyUserAccess = functions.https.onCall(async (data, context) =
     accessUpdatedAt: now,
     accessUpdatedByUserId: authUserId,
   };
-  const batch = firestore.batch();
+  return firestore.runTransaction(async transaction => {
+    await requireStableCompanyOwnership(transaction, companyRef, accessActor.company);
 
-  batch.set(companyUserRef, {
-    ...updates,
-    ...auditFields,
-  }, { merge: true });
-
-  let userAccessResponse = null;
-  if (linkedUserId) {
-    const userAccessRef = firestore.collection("users").doc(linkedUserId).collection("userAccess").doc(companyId);
-    const accessPayload = {
-      id: companyId,
-      companyId,
-      companyName: getCompanyDisplayName(companyData, nextCompanyUser.companyName || ""),
-      companyUserId,
-      companyUserDocId: companyUserId,
-      userId: linkedUserId,
-      roleId: nextCompanyUser.roleId || "",
-      roleName: nextCompanyUser.roleName || "",
-      status: nextCompanyUser.status || "Active",
-      active: nextCompanyUser.active !== false,
-      ...copyDefinedAccessFields(nextCompanyUser, [
-        "userName",
-        "displayName",
-        "name",
-        "firstName",
-        "lastName",
-        "email",
-        "workerType",
-      ]),
-      ...copyDefinedAccessFields(updates, [
-        "fullCustomerRegionAccess",
-        "fullRegionalAccess",
-        "regionalAccessMode",
-        "customerRegionAccessMode",
-        "customerRegionTags",
-        "regionalCustomerTags",
-        "customerTagAccess",
-        "allowedCustomerTags",
-        "dashboardScopeAccessMode",
-        "dashboardScopeAccess",
-        "allowedDashboardScopes",
-        "workOrderAdminId",
-        "workOrderAdminName",
-        "assignedWorkOrderAdminId",
-        "assignedWorkOrderAdminName",
-        "defaultWorkOrderAdminId",
-        "defaultWorkOrderAdminName",
-        "jobAdminId",
-        "jobAdminName",
-        "roleId",
-        "roleName",
-        "status",
-        "active",
-        "workerType",
-      ]),
-      ...auditFields,
-    };
-
-    batch.set(userAccessRef, accessPayload, { merge: true });
-    userAccessResponse = {
-      ...accessPayload,
-      updatedAt: null,
-      accessUpdatedAt: null,
-    };
-  }
-
-  await batch.commit();
-
-  return {
-    status: 200,
-    companyId,
-    companyUserId,
-    companyUser: {
-      id: companyUserId,
+    transaction.set(companyUserRef, {
       ...updates,
-    },
-    userAccess: userAccessResponse,
-  };
+      ...auditFields,
+    }, { merge: true });
+
+    let userAccessResponse = null;
+    if (linkedUserId) {
+      const userAccessRef = firestore.collection("users").doc(linkedUserId).collection("userAccess").doc(companyId);
+      const accessPayload = {
+        id: companyId,
+        companyId,
+        companyName: getCompanyDisplayName(companyData, nextCompanyUser.companyName || ""),
+        companyUserId,
+        companyUserDocId: companyUserId,
+        userId: linkedUserId,
+        roleId: nextCompanyUser.roleId || "",
+        roleName: nextCompanyUser.roleName || "",
+        status: nextCompanyUser.status || "Active",
+        active: nextCompanyUser.active !== false,
+        ...copyDefinedAccessFields(nextCompanyUser, [
+          "userName",
+          "displayName",
+          "name",
+          "firstName",
+          "lastName",
+          "email",
+          "workerType",
+        ]),
+        ...copyDefinedAccessFields(updates, [
+          "fullCustomerRegionAccess",
+          "fullRegionalAccess",
+          "regionalAccessMode",
+          "customerRegionAccessMode",
+          "customerRegionTags",
+          "regionalCustomerTags",
+          "customerTagAccess",
+          "allowedCustomerTags",
+          "dashboardScopeAccessMode",
+          "dashboardScopeAccess",
+          "allowedDashboardScopes",
+          "workOrderAdminId",
+          "workOrderAdminName",
+          "assignedWorkOrderAdminId",
+          "assignedWorkOrderAdminName",
+          "defaultWorkOrderAdminId",
+          "defaultWorkOrderAdminName",
+          "jobAdminId",
+          "jobAdminName",
+          "roleId",
+          "roleName",
+          "status",
+          "active",
+          "workerType",
+        ]),
+        ...auditFields,
+      };
+
+      transaction.set(userAccessRef, accessPayload, { merge: true });
+      userAccessResponse = {
+        ...accessPayload,
+        updatedAt: null,
+        accessUpdatedAt: null,
+      };
+    }
+
+    return {
+      status: 200,
+      companyId,
+      companyUserId,
+      companyUser: {
+        id: companyUserId,
+        ...updates,
+      },
+      userAccess: userAccessResponse,
+    };
+  });
 });
 
 exports.getCompanyUserContactInfo = functions.https.onCall(async (data, context) => {
@@ -4513,35 +4542,38 @@ exports.manageCompanyUserInvite = onCall(COMPANY_USER_INVITE_CALLABLE_OPTIONS, a
       const companyUserRef = firestore.collection("companies").doc(companyId).collection("companyUsers").doc(invite.userId);
       const userAccessRef = firestore.collection("users").doc(invite.userId).collection("userAccess").doc(companyId);
       const accessStatus = nextActive ? "Active" : "Inactive";
-      const batch = firestore.batch();
+      await firestore.runTransaction(async transaction => {
+        await requireStableCompanyOwnership(transaction, companyRef, inviteActor.company);
+        const currentAccess = (await transaction.get(userAccessRef)).data();
+        const currentRoleId = currentAccess?.roleId || invite.roleId;
+        await companyAuthorization.protectMembershipTarget(firestore, inviteActor, invite.userId, currentRoleId, transaction);
 
-      batch.set(companyUserRef, {
-        status: accessStatus,
-        active: nextActive,
-        updatedAt: now,
-      }, { merge: true });
+        transaction.set(companyUserRef, {
+          status: accessStatus,
+          active: nextActive,
+          updatedAt: now,
+        }, { merge: true });
 
-      batch.set(userAccessRef, {
-        id: companyId,
-        companyId,
-        companyName: getCompanyDisplayName(companyData, invite.companyName || ""),
-        roleId: invite.roleId || "",
-        roleName: invite.roleName || "",
-        status: accessStatus,
-        active: nextActive,
-        updatedAt: now,
-        revokedAt: nextActive ? admin.firestore.FieldValue.delete() : now,
-      }, { merge: true });
+        transaction.set(userAccessRef, {
+          id: companyId,
+          companyId,
+          companyName: getCompanyDisplayName(companyData, invite.companyName || ""),
+          roleId: currentRoleId || "",
+          roleName: currentAccess?.roleName || invite.roleName || "",
+          status: accessStatus,
+          active: nextActive,
+          updatedAt: now,
+          revokedAt: nextActive ? admin.firestore.FieldValue.delete() : now,
+        }, { merge: true });
 
-      batch.set(inviteRef, {
-        companyUserStatus: accessStatus,
-        accessActive: nextActive,
-        accessUpdatedAt: now,
-        updatedAt: now,
-        updatedByUserId: authUserId,
-      }, { merge: true });
-
-      await batch.commit();
+        transaction.set(inviteRef, {
+          companyUserStatus: accessStatus,
+          accessActive: nextActive,
+          accessUpdatedAt: now,
+          updatedAt: now,
+          updatedByUserId: authUserId,
+        }, { merge: true });
+      });
 
       return {
         status: 200,
@@ -5383,6 +5415,9 @@ exports.acceptTechInvite = onCall(async (request) => {
     if (invite.companyId) {
       const companySnap = await db.collection("companies").doc(invite.companyId).get();
       companyData = companySnap.exists ? companySnap.data() || {} : {};
+      if (companyData.ownerId === userId) {
+        return { status: 409, error: "The company owner already has company access." };
+      }
     }
 
     const companyName = getCompanyDisplayName(companyData, invite.companyName || "");
@@ -5900,7 +5935,7 @@ exports.updateRecurringRouteOrderPermanently = recurringCallable("routeOrder", a
       ...saved.data(),
       day: routeData.day,
       techId: routeData.techId,
-    });
+    }, saved.data());
   }));
 
   // 5. Rewrite order indexes
@@ -6166,7 +6201,9 @@ async function assignRecurringServiceStopsToPlannedRoute({
       },
     ])
   );
-  await Promise.all([...updatedRSSById.values()].map(stop => assertRoutingPaymentReady(db, transaction, companyId, stop)));
+  await Promise.all(recurringStopSnaps.map(snapshot =>
+    assertRoutingPaymentReady(db, transaction, companyId, updatedRSSById.get(snapshot.id), snapshot.data())
+  ));
   const routeDocs = routesSnap.docs;
   const preferredDestinationRouteDoc = preferredDestinationRouteId
     ? routeDocs.find((routeDoc) => routeDoc.id === preferredDestinationRouteId) || null
@@ -6865,6 +6902,57 @@ exports.updateRecurringServiceStop = recurringCallable("update", async (data, co
     };
   }
 
+  async function syncRecurringSalesSchedule(db, companyId, stopRef, syncRoute) {
+    return db.runTransaction(async transaction => {
+      const stop = (await transaction.get(stopRef)).data();
+      if (!stop) return { writes: 0, warning: "" };
+      const agreements = db.collection("salesAgreements");
+      const subscriptions = db.collection("salesBillingSubscriptions");
+      const matchesScope = snapshot => {
+        const data = snapshot?.data();
+        return stop.customerId && data?.companyId === companyId && data.customerId === stop.customerId &&
+          (!Array.isArray(data.serviceLocationIds) || !data.serviceLocationIds.length || data.serviceLocationIds.includes(stop.serviceLocationId));
+      };
+      const savedPlanId = stop.salesBillingSubscriptionId;
+      const savedPlan = usableLinkId(savedPlanId) ? await transaction.get(subscriptions.doc(savedPlanId)) : null;
+      const linkedId = stop.salesAgreementId || stop.serviceAgreementId || (matchesScope(savedPlan) && savedPlan.data().agreementId);
+      let agreement = null;
+      const warnings = [];
+      if (linkedId) {
+        const linked = usableLinkId(linkedId) ? await transaction.get(agreements.doc(linkedId)) : null;
+        if (matchesScope(linked)) agreement = linked;
+        else warnings.push("The linked service agreement could not be verified.");
+      } else if (stop.customerId) {
+        const linked = await transaction.get(agreements.where("companyId", "==", companyId)
+          .where("recurringServiceStopId", "==", stopRef.id).limit(2));
+        const matches = linked.docs.filter(matchesScope);
+        if (matches.length === 1) agreement = matches[0];
+        if (matches.length > 1) warnings.push("More than one service agreement links to this recurring stop.");
+      }
+
+      const planId = savedPlanId || agreement?.data().billingSubscriptionId;
+      let plan = null;
+      if (planId) {
+        const linked = savedPlanId || !usableLinkId(planId) ? savedPlan : await transaction.get(subscriptions.doc(planId));
+        if (matchesScope(linked) && (!linked.data().agreementId || linked.data().agreementId === agreement?.id)) {
+          plan = linked;
+        } else {
+          warnings.push("The linked billing plan could not be verified.");
+        }
+      }
+
+      const routeId = stop.plannedRouteId || stop.recurringRouteId || stop.recurringRouteDocId;
+      const patch = {
+        ...serviceScheduleUpdateFromRSS(stop),
+        recurringServiceStopId: stopRef.id,
+        ...(syncRoute ? { recurringRouteId: routeId || admin.firestore.FieldValue.delete() } : {}),
+      };
+      const targets = [agreement, plan].filter(Boolean);
+      for (const target of targets) transaction.update(target.ref, patch);
+      return { writes: targets.length, warning: warnings.join(" ") };
+    });
+  }
+
   function buildServiceStopPatch(rss) {
     const serviceStopTypeFields = normalizeRecurringServiceStopTypeFields(
       rss,
@@ -6985,9 +7073,8 @@ exports.updateRecurringServiceStop = recurringCallable("update", async (data, co
 
     const syncRoute = receivedData.syncRoute !== false;
     const updatedRSS = {...previousRSS, ...normalizedRecurringServiceStop};
-    if (syncRoute || receivedData.assigningRoute === true || previousRSS.customerId !== updatedRSS.customerId ||
-        previousRSS.serviceLocationId !== updatedRSS.serviceLocationId) {
-      await assertRoutingPaymentReady(db, {get: ref => ref.get()}, companyId, updatedRSS);
+    if (receivedData.assigningRoute === true || !recurringServiceLinksMatch(previousRSS, updatedRSS)) {
+      await assertRoutingPaymentReady(db, {get: ref => ref.get()}, companyId, updatedRSS, previousRSS);
     }
 
     const today = serviceStopUpdateStartDate(receivedData.futureServiceStopsStartAt);
@@ -7002,13 +7089,6 @@ exports.updateRecurringServiceStop = recurringCallable("update", async (data, co
     const futureServiceStopDeleteRefs = [];
     let updatedFutureServiceStopCount = 0;
     let skippedFinishedServiceStopCount = 0;
-    const serviceScheduleUpdate = serviceScheduleUpdateFromRSS({
-      ...previousRSS,
-      ...normalizedRecurringServiceStop
-    });
-    let linkedAgreementId = recurringServiceStop.salesAgreementId || previousRSS.salesAgreementId || "";
-    let linkedBillingSubscriptionId = recurringServiceStop.salesBillingSubscriptionId || previousRSS.salesBillingSubscriptionId || "";
-
     const recurringRouteResult = syncRoute
       ? await updateRecurringRouteOrderForRSS({
         db,
@@ -7026,18 +7106,6 @@ exports.updateRecurringServiceStop = recurringCallable("update", async (data, co
         reason: "Route sync skipped by caller."
       };
     const routeLinkPatch = routeLinkPatchFromRecurringRouteResult(recurringRouteResult);
-    const recurringRouteId = routeIdFromRecurringRouteResult(recurringRouteResult);
-
-    if (!linkedAgreementId) {
-      const linkedAgreementsSnap = await db.collection("salesAgreements")
-        .where("companyId", "==", companyId)
-        .where("recurringServiceStopId", "==", recurringServiceStop.id)
-        .limit(1)
-        .get();
-      const linkedAgreementDoc = linkedAgreementsSnap.docs[0];
-      linkedAgreementId = linkedAgreementDoc?.id || "";
-      linkedBillingSubscriptionId = linkedBillingSubscriptionId || linkedAgreementDoc?.data()?.billingSubscriptionId || "";
-    }
 
     writeOperations.push({
       type: "set",
@@ -7073,40 +7141,6 @@ exports.updateRecurringServiceStop = recurringCallable("update", async (data, co
       updatedFutureServiceStopCount += 1;
     });
 
-    if (linkedAgreementId) {
-      writeOperations.push({
-        type: "set",
-        ref: db.collection("salesAgreements").doc(linkedAgreementId),
-        data: {
-          ...serviceScheduleUpdate,
-          recurringServiceStopId: recurringServiceStop.id,
-          ...(recurringRouteId
-            ? { recurringRouteId }
-            : syncRoute
-              ? { recurringRouteId: admin.firestore.FieldValue.delete() }
-              : {}),
-        },
-        options: { merge: true }
-      });
-    }
-
-    if (linkedBillingSubscriptionId) {
-      writeOperations.push({
-        type: "set",
-        ref: db.collection("salesBillingSubscriptions").doc(linkedBillingSubscriptionId),
-        data: {
-          ...serviceScheduleUpdate,
-          recurringServiceStopId: recurringServiceStop.id,
-          ...(recurringRouteId
-            ? { recurringRouteId }
-            : syncRoute
-              ? { recurringRouteId: admin.firestore.FieldValue.delete() }
-              : {}),
-        },
-        options: { merge: true }
-      });
-    }
-
     const committedWrites = await commitInBatches(writeOperations);
     let deletedFutureServiceStopCount = 0;
 
@@ -7119,13 +7153,18 @@ exports.updateRecurringServiceStop = recurringCallable("update", async (data, co
       deletedFutureServiceStopCount += 1;
     }
 
+    const salesSync = await syncRecurringSalesSchedule(db, companyId, recurringServiceStopRef, syncRoute).catch(error => {
+      console.warn("[updateRecurringServiceStop] Linked sales schedule sync failed", { companyId, stopId: recurringServiceStop.id, error });
+      return { writes: 0, warning: "The linked agreement and billing schedule could not be synced. Review the service setup." };
+    });
     return {
       success: true,
       recurringServiceStopId: recurringServiceStop.id,
       updatedServiceStopCount: updatedFutureServiceStopCount,
       deletedFutureServiceStopCount,
       skippedFinishedServiceStopCount,
-      committedWrites: committedWrites,
+      committedWrites: committedWrites + salesSync.writes,
+      serviceSetupWarning: salesSync.warning,
       recurringRouteResult: recurringRouteResult
     };
   } catch (error) {

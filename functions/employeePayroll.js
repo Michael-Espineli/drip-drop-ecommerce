@@ -1,18 +1,57 @@
 const { key } = require('./companyActor');
 const { addCalendarDays, calendarDate, date, dateKey } = require('./routeState');
 
-const isEmployee = worker => key(worker?.workerType) === 'employee';
+const isEmployee = worker => {
+  const type = worker?.workerType;
+  return key(type?.rawValue ?? type?.value ?? type) === 'employee';
+};
 const configuredBases = ['legacy', 'hourly', 'pieceRate'];
+const FLAG_ID = 'feature_flag_023';
+const hourlyPayrollFlag = db => db.collection('featureFlags').doc(FLAG_ID);
 const scheduleRef = company => company.collection('payrollSchedules').doc('main');
+const isEmployeeClockEarning = line => line.employeePayBasis === 'hourly' && line.payrollSource === 'workLogs';
+const overtimePolicies = ['external', 'federal', 'california'];
+const HOUR = 3600000;
 
-function employeePayBasis(schedule, worker, when, workerId = worker?.userId || worker?.id) {
+function workweekStart(day, weekday = 1) {
+  const dayOfWeek = new Date(day + 'T12:00:00Z').getUTCDay();
+  return addCalendarDays(day, -((dayOfWeek - weekday + 7) % 7));
+}
+
+function hourlyBreakdown(days, policy, startWeekday) {
+  let regularWeekMs = 0;
+  let daysWorked = 0;
+  let previousWeek;
+  for (const day of days) {
+    const week = workweekStart(day.day, startWeekday);
+    if (week !== previousWeek) {
+      regularWeekMs = 0;
+      daysWorked = 0;
+      previousWeek = week;
+    }
+    const workedMs = day.hourlyTimeMs;
+    if (!workedMs) continue;
+    daysWorked++;
+    const california = policy === 'california';
+    const seventhDay = california && daysWorked === 7;
+    const dayRegularLimit = california ? (seventhDay ? 0 : 8 * HOUR) : Infinity;
+    const dayDoubleTimeLimit = california ? (seventhDay ? 8 : 12) * HOUR : Infinity;
+    day.workweekStart = week;
+    day.regularMs = Math.min(workedMs, dayRegularLimit, Math.max(0, 40 * HOUR - regularWeekMs));
+    day.doubleTimeMs = Math.max(0, workedMs - dayDoubleTimeLimit);
+    day.overtimeMs = workedMs - day.regularMs - day.doubleTimeMs;
+    regularWeekMs += day.regularMs;
+  }
+}
+
+function employeePayBasis(schedule, worker, when, workerId = worker?.userId || worker?.id, hourlyEnabled = true) {
   if (!isEmployee(worker)) return null;
   const at = date(when)?.getTime();
   if (!Number.isFinite(at)) return null;
   const effective = history => (history || []).findLast(entry => date(entry.effectiveAt)?.getTime() <= at)?.basis;
   const override = effective(schedule?.employeeOverrides?.[workerId]);
   const basis = override === 'companyDefault' || !override ? effective(schedule?.employeeHistory) : override;
-  return basis === 'hourly' || basis === 'pieceRate' ? basis : null;
+  return (basis === 'hourly' && hourlyEnabled) || basis === 'pieceRate' ? basis : null;
 }
 
 function clockMinutesType(type, policy = {}) {
@@ -48,4 +87,5 @@ function splitClockInterval(interval, zone) {
   return segments;
 }
 
-module.exports = { clockIntervals, clockMinutesType, configuredBases, employeePayBasis, isEmployee, scheduleRef, splitClockInterval };
+module.exports = { clockIntervals, clockMinutesType, configuredBases, employeePayBasis, hourlyBreakdown, hourlyPayrollFlag,
+  isEmployee, isEmployeeClockEarning, overtimePolicies, scheduleRef, splitClockInterval, workweekStart };

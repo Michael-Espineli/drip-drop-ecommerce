@@ -2,6 +2,7 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
 const { createCompanyPayroll } = require('./companyPayroll');
+const { createTechnicianTime } = require('./technicianTime');
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 if (host && !/^127\.0\.0\.1:\d+$/.test(host)) throw new Error('Use an isolated localhost emulator.');
@@ -11,7 +12,7 @@ after(async () => { if (app) await app.delete(); });
 test('Firestore schedules a report and settles a multi-page export once', { skip: !app }, async () => {
   const db = app.firestore(), now = () => new Date('2026-11-16T14:10:00Z');
   const company = db.collection('companies').doc('employee-payroll-' + Date.now());
-  await db.collection('featureFlags').doc('feature_flag_017').set({ enabled: true });
+  await db.collection('featureFlags').doc('feature_flag_023').set({ enabled: true });
   await company.set({ ownerId: 'owner', timeZone: 'America/Los_Angeles' });
   const batch = db.batch(), ledger = company.collection('technicianPayLineItems');
   batch.set(company.collection('companyUsers').doc('tech'), { userId: 'tech', userName: 'Riley', workerType: 'Employee' });
@@ -45,4 +46,48 @@ test('Firestore schedules a report and settles a multi-page export once', { skip
   assert.equal(paid.size, 201);
   assert.ok(paid.docs.every(doc => doc.data().paymentReference === 'external-01'));
   assert.equal(await payroll.runScheduled(), 0);
+});
+
+test('Firestore applies one approved correction to a shared meal boundary before exporting hourly pay', { skip: !app }, async () => {
+  const db = app.firestore(), company = db.collection('companies').doc('hourly-corrections');
+  let current = new Date('2026-11-10T15:00:00Z');
+  const now = () => current;
+  const technicianId = 'hourly-tech';
+  const batch = db.batch();
+  batch.set(db.collection('featureFlags').doc('feature_flag_023'), { enabled: true });
+  batch.set(company, { ownerId: 'owner', timeZone: 'America/Los_Angeles' });
+  batch.set(company.collection('payrollSchedules').doc('main'), { employeeHistory: [
+    { basis: 'hourly', effectiveAt: new Date('2026-11-01T00:00:00Z') },
+  ] });
+  batch.set(db.doc('users/' + technicianId + '/userAccess/' + company.id), { status: 'active' });
+  batch.set(company.collection('companyUsers').doc(technicianId), { userId: technicianId, workerType: 'Employee' });
+  batch.set(company.collection('technicianRates').doc('standard'), {
+    technicianId, payBasis: 'technicianHourly', rateType: 'hourly', amountCents: 3000, status: 'active',
+  });
+  await batch.commit();
+  const payroll = createCompanyPayroll(db, now), time = createTechnicianTime(db, now);
+  const punch = action => time.command({ auth: { uid: technicianId }, data: { companyId: company.id, action, requestId: action } });
+  const call = (action, data, uid = 'owner') => payroll.command({ auth: { uid }, data: { companyId: company.id, action, ...data } });
+  const first = await punch('clockIn');
+  current = new Date('2026-11-10T19:00:00Z');
+  const lunch = await punch('lunch');
+  current = new Date('2026-11-10T19:30:00Z');
+  const resumed = await punch('working');
+  current = new Date('2026-11-10T23:00:00Z');
+  await punch('clockOut');
+  current = new Date('2026-11-16T15:00:00Z');
+  const requestId = 'meal-end', logId = lunch.logId;
+  await call('requestTimeCorrection', {
+    requestId, logId, type: 'On Lunch', reason: 'Meal ended earlier',
+    startMillis: +new Date('2026-11-10T19:00:00Z'), endMillis: +new Date('2026-11-10T19:20:00Z'),
+  }, technicianId);
+  const decision = { requestId, logId, decision: 'approved', reason: 'Reviewed with employee' };
+  const decisions = await Promise.all([call('reviewTimeCorrection', decision), call('reviewTimeCorrection', decision)]);
+  assert.equal(decisions[0].correction.decidedAtMillis, decisions[1].correction.decidedAtMillis);
+  assert.equal((await company.collection('workLogs').doc(resumed.logId).get()).data().startTime.toDate().toISOString(), '2026-11-10T19:20:00.000Z');
+  await time.reconcile(company.id, 'workLogs', first.shiftId);
+  const { run } = await call('prepare', { startDay: '2026-11-09', endDay: '2026-11-16' });
+  assert.equal(run.totalCents, 23000);
+  await call('approve', { runId: run.id, fingerprint: run.fingerprint });
+  assert.match((await call('export', { runId: run.id })).csv, /Payable hourly shift hours/);
 });

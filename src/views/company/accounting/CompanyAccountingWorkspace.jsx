@@ -21,27 +21,14 @@ import {
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import toast from "react-hot-toast";
-import {
-  FaArrowLeft,
-  FaBook,
-  FaBuildingColumns,
-  FaCheck,
-  FaCircleNotch,
-  FaClipboardCheck,
-  FaFileInvoiceDollar,
-  FaLandmark,
-  FaMoneyBillTransfer,
-  FaMoon,
-  FaReceipt,
-  FaScaleBalanced,
-  FaSun,
-} from "react-icons/fa6";
+import { FaCheck, FaCircleNotch } from "react-icons/fa6";
 import { Context } from "../../../context/AuthContext";
-import { useTheme } from "../../../context/ThemeContext";
 import { db, functions, firebaseEnvironment } from "../../../utils/config";
 import { salesCollectionNames } from "../../../utils/models/Sales";
 import { QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 import { invoiceBalanceCents } from "../../../utils/sales/manualBilling";
+import AccountingLayout, { quickBooksPath } from "./AccountingLayout";
+import StripePayoutHistory from "./StripePayoutHistory";
 
 const currencyFormatter = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -206,16 +193,6 @@ const StatusPill = ({ children, tone = "slate" }) => {
   );
 };
 
-const NavButton = ({ href, icon: Icon, label }) => (
-  <a
-    href={href}
-    className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-semibold text-emerald-50/80 transition hover:bg-white/10 hover:text-white"
-  >
-    <Icon className="h-4 w-4" />
-    <span>{label}</span>
-  </a>
-);
-
 const Panel = ({ children, className = "" }) => (
   <section className={`rounded-md border border-slate-200 bg-white ${className}`}>
     {children}
@@ -300,11 +277,9 @@ const CompanyAccountingWorkspace = () => {
     authContext.isFeatureEnabled?.(QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID) && authContext.hasCompanyPermission?.('404');
   const {
     recentlySelectedCompany,
-    recentlySelectedCompanyName,
     stripeConnectedAccountId,
     user,
   } = authContext;
-  const { isDarkMode, toggleTheme } = useTheme();
   const [loading, setLoading] = useState(true);
   const [invoices, setInvoices] = useState([]);
   const [payments, setPayments] = useState([]);
@@ -659,84 +634,14 @@ const CompanyAccountingWorkspace = () => {
   }
 
   return (
-    <div className="theme-page min-h-screen">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col bg-[#083528] text-white lg:flex">
-        <div className="border-b border-white/10 px-4 py-4">
-          <Link to="/company/dashboard" className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-50/80 hover:text-white">
-            <FaArrowLeft className="h-4 w-4" />
-            Return to Company View
-          </Link>
-          <div className="mt-4">
-            <p className="text-xs font-bold uppercase tracking-wide text-emerald-200">Accounting</p>
-            <h1 className="mt-1 text-xl font-bold">Finance Review</h1>
-            <p className="mt-1 truncate text-sm text-emerald-50/70">{recentlySelectedCompanyName || "Selected Company"}</p>
-          </div>
-        </div>
-        <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3">
-          <NavButton href="#overview" icon={FaLandmark} label="Overview" />
-          <NavButton href="#reconciliation" icon={FaClipboardCheck} label="Reconciliation" />
-          <NavButton href="#receivables" icon={FaFileInvoiceDollar} label="AR Aging" />
-          <NavButton href="#expenses" icon={FaReceipt} label="AP & Expenses" />
-          <NavButton href="#payouts" icon={FaMoneyBillTransfer} label="Stripe" />
-          <NavButton href="#tax" icon={FaScaleBalanced} label="Tax" />
-          <NavButton href="#documents" icon={FaBuildingColumns} label="Documents" />
-          <NavButton href="#close" icon={FaCheck} label="Close" />
-          <NavButton href="#notes" icon={FaBook} label="Notes" />
-        </nav>
-        <div className="border-t border-white/10 p-3">
-          <Link to="/company/sales" className="flex items-center justify-center gap-2 rounded-md bg-white px-3 py-2 text-sm font-bold text-emerald-900 hover:bg-emerald-50">
-            <FaFileInvoiceDollar className="h-4 w-4" />
-            Sales Billing
-          </Link>
-        </div>
-      </aside>
-
-      <div className="lg:pl-64">
-        <header className="sticky top-0 z-30 border-b border-slate-800/20 bg-[#0b4938] px-4 py-3 text-white">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-bold uppercase tracking-wide text-emerald-100">Accountant View</p>
-              <h2 className="truncate text-lg font-bold">{recentlySelectedCompanyName || "Company Finance"}</h2>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className="flex h-10 w-10 items-center justify-center rounded-md border border-white/15 bg-white/10 transition hover:bg-white/20"
-                aria-label={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
-                title={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
-              >
-                {isDarkMode ? <FaSun className="h-4 w-4" /> : <FaMoon className="h-4 w-4" />}
-              </button>
-              <Link to="/company/dashboard" className="rounded-md border border-white/15 bg-white/10 px-3 py-2 text-sm font-semibold hover:bg-white/20">
-                Return to Company View
-              </Link>
-              <Link to="/company/sales/invoices" className="rounded-md bg-white px-3 py-2 text-sm font-bold text-emerald-900 hover:bg-emerald-50">
-                Invoices
-              </Link>
-            </div>
-          </div>
-          <nav className="mt-3 flex gap-2 overflow-x-auto pb-1 text-sm font-semibold text-emerald-50/80 lg:hidden">
-            <NavButton href="#overview" icon={FaLandmark} label="Overview" />
-            <NavButton href="#reconciliation" icon={FaClipboardCheck} label="Reconcile" />
-            <NavButton href="#receivables" icon={FaFileInvoiceDollar} label="AR" />
-            <NavButton href="#expenses" icon={FaReceipt} label="Expenses" />
-            <NavButton href="#payouts" icon={FaMoneyBillTransfer} label="Stripe" />
-            <NavButton href="#tax" icon={FaScaleBalanced} label="Tax" />
-            <NavButton href="#documents" icon={FaBuildingColumns} label="Docs" />
-            <NavButton href="#close" icon={FaCheck} label="Close" />
-            <NavButton href="#notes" icon={FaBook} label="Notes" />
-          </nav>
-        </header>
-
-        <main className="space-y-7 px-4 py-5 sm:px-6 lg:px-8">
+    <AccountingLayout showQuickBooks={canPreviewQuickBooks}>
+        <main className="space-y-7 px-4 py-5 sm:px-6 lg:px-8 [&>section]:scroll-mt-36 lg:[&>section]:scroll-mt-20">
           <section id="overview" className="space-y-4">
             <Panel className="p-4">
               <div className="grid gap-4 lg:grid-cols-[1fr_auto] lg:items-end">
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">Accounting Workspace</p>
                   <h1 className="mt-1 text-2xl font-bold text-slate-950">Review, reconcile, and close</h1>
-                  {canPreviewQuickBooks && <Link to="/company/accounting/quickbooks" className="mt-2 inline-block text-sm font-bold text-emerald-700 underline">QuickBooks Sandbox</Link>}
                 </div>
                 <div className="grid gap-2 text-sm sm:grid-cols-3">
                   <StatusPill tone="slate">{loading ? "Syncing" : "Current"}</StatusPill>
@@ -868,6 +773,11 @@ const CompanyAccountingWorkspace = () => {
                                 <Link to={`/company/sales/invoices/${invoice.id}`} className="font-bold text-emerald-700 hover:text-emerald-800">
                                   {displayRecordReference(invoice, "Invoice")}
                                 </Link>
+                                {canPreviewQuickBooks && <Link to={`${quickBooksPath}?invoice=${encodeURIComponent(invoice.id)}`}
+                                  aria-label={`Review ${displayRecordReference(invoice, "Invoice")} in QuickBooks`}
+                                  className="block w-fit py-1 text-xs font-semibold text-emerald-700 underline">
+                                  Review in QuickBooks
+                                </Link>}
                               </td>
                               <td className="px-4 py-3 text-slate-700">{invoice.customerName || invoice.email || "Customer"}</td>
                               <td className="px-4 py-3 text-slate-700">{formatDate(invoice.dueDate)}</td>
@@ -963,6 +873,8 @@ const CompanyAccountingWorkspace = () => {
           </section>
 
           <section id="payouts" className="grid gap-4 xl:grid-cols-[0.9fr_1.4fr]">
+            <StripePayoutHistory key={recentlySelectedCompany} companyId={recentlySelectedCompany}
+              canRefresh={Boolean(canManageBilling && stripeConnectedAccountId)} />
             <Panel className="p-5">
               <SectionHeader
                 eyebrow="Stripe"
@@ -1080,7 +992,7 @@ const CompanyAccountingWorkspace = () => {
             </Panel>
 
             <Panel className="p-5">
-              <SectionHeader eyebrow="Payout Activity" title="App-Collected Payments" />
+              <SectionHeader title="App-Collected Payments" />
               {recentAppPayments.length === 0 ? (
                 <div className="mt-5">
                   <EmptyState title="No app-collected posted payments yet." />
@@ -1319,8 +1231,7 @@ const CompanyAccountingWorkspace = () => {
             </Panel>
           </section>
         </main>
-      </div>
-    </div>
+    </AccountingLayout>
   );
 };
 

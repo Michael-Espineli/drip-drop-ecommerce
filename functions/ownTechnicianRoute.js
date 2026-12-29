@@ -1,4 +1,4 @@
-const { companyActor, can, documentId, fail } = require('./companyActor');
+const { companyActor, documentId, fail } = require('./companyActor');
 const { timeZone, dateKey, calendarDate, addCalendarDays, newActiveRoute, orderedRoute, started } = require('./routeState');
 function createOwnTechnicianRoute(db) {
   return async request => {
@@ -8,7 +8,6 @@ function createOwnTechnicianRoute(db) {
     if (!Number.isFinite(data.serviceDateMillis)) fail('invalid-argument', 'Choose a route date.');
     return db.runTransaction(async transaction => {
       const actor = await companyActor(db, transaction, companyId, uid, request.auth.token);
-      if (!can(actor, '240')) fail('permission-denied', 'Service-stop access is required.');
       const zone = timeZone(actor.company, data.timeZone), key = dateKey(data.serviceDateMillis, zone);
       const start = calendarDate(key, zone, 0), end = calendarDate(addCalendarDays(key, 1), zone, 0);
       const company = db.collection('companies').doc(companyId);
@@ -19,6 +18,10 @@ function createOwnTechnicianRoute(db) {
       const stops = stopsSnapshot.docs.map(doc => ({...doc.data(), id:doc.id}));
       const existing = routesSnapshot.docs.map(doc => ({...doc.data(), id:doc.id})).sort((a,b) => Number(started(b))-Number(started(a)) || String(a.id).localeCompare(String(b.id)))[0];
       if (existing && started(existing)) return {routeId:existing.id};
+      if (!stops.length) {
+        if (existing) return {routeId:existing.id};
+        fail('failed-precondition', 'No service stops are assigned to you for this date.');
+      }
       // IDs, membership, counts, and identity come entirely from company records.
       const route = orderedRoute(existing || newActiveRoute({companyId,workerId:uid,workerName:actor.name,dayKey:key,zone}), stops);
       const reference = company.collection('activeRoutes').doc(route.id);

@@ -1,12 +1,43 @@
 const { companyActor, active, can, documentId, fail } = require('./companyActor');
 const { ids, date, started, timeZone, dateKey, calendarDate, addCalendarDays, routeStopIds, stable, newActiveRoute, orderedRoute } = require('./routeState');
 const { planResetStart, planFollowUp, reopenPatch, executionData, actualStart, actualEnd } = require('./serviceStopTransitions');
+const { planScheduledJobFollowUp } = require('./scheduledJobFollowUp');
 const rows = snap => snap.docs.map(doc => ({ ...doc.data(), id:doc.id }));
 const protectedWork = value => Boolean(value.workOfferId || value.pendingWorkOfferId || value.workOfferClaimId || value.claimedWorkOfferId || value.assignedFromWorkOffer || value.payrollAgreement && Object.keys(value.payrollAgreement).length);
 const assertMovable = value => {
   if (started(value)) fail('failed-precondition', 'Work has already started or finished. Review the work before moving it.');
   if (protectedWork(value)) fail('failed-precondition', 'This work has accepted or pending coverage. Resolve or transfer that agreement before moving it.');
 };
+
+function activeRouteDay(route, zone) {
+  const timestamp = date(route.date)?.toISOString();
+  // Older schedule writes stored the calendar day as UTC midnight.
+  if (timestamp?.endsWith('T00:00:00.000Z') && timestamp.slice(0, 10) === route.serviceDateKey) {
+    return route.serviceDateKey;
+  }
+  return dateKey(route.date, zone);
+}
+
+async function resolveRouteForDay(transaction, collection, newRoute, zone) {
+  const canonical = await transaction.get(collection.doc(newRoute.id));
+  if (!canonical.exists) return newRoute;
+
+  const conflict = () => fail('failed-precondition', 'The destination route ID conflicts with another route. Review it before moving stops.');
+  const route = { ...canonical.data(), id: canonical.id };
+  if (route.techId !== newRoute.techId) conflict();
+  if (activeRouteDay(route, zone) === newRoute.serviceDateKey) {
+    if (route.duplicateOf) conflict();
+    return route;
+  }
+
+  // Preserve the existing route and its clock, mileage, and map references.
+  const alternate = await transaction.get(collection.doc(`${newRoute.id}_2`));
+  if (!alternate.exists) return { ...newRoute, id: alternate.id };
+  const alternateRoute = { ...alternate.data(), id: alternate.id };
+  if (alternateRoute.techId !== newRoute.techId || alternateRoute.duplicateOf ||
+      activeRouteDay(alternateRoute, zone) !== newRoute.serviceDateKey) conflict();
+  return alternateRoute;
+}
 
 async function planStopTaskMove({ t, c, stop, worker, workerId, workerName, at, write, tasks, reset = false }) {
   tasks ??= rows(await t.get(c.collection('serviceStops').doc(stop.id).collection('tasks')));
@@ -58,20 +89,23 @@ async function planDailyRouteChanges({ t, c, companyId, zone, at, originals, mov
   }
   moved.forEach((stop,id)=>dayStops.set(id,stop));
   const routeIds = [], handled = new Set();
+  const routeCollection = c.collection('activeRoutes');
   for (const scope of affected.values()) {
-    const matches=[...routes.values()].filter(route=>route.techId===scope.workerId && dateKey(route.date,zone)===scope.dayKey);
+    const matches=[...routes.values()].filter(route=>route.techId===scope.workerId && activeRouteDay(route,zone)===scope.dayKey);
     matches.sort((a,b)=>Number(Boolean(a.duplicateOf))-Number(Boolean(b.duplicateOf)) || Number(Boolean(b.startTime || b.endTime))-Number(Boolean(a.startTime || a.endTime)) || a.id.localeCompare(b.id));
     const members=[...dayStops.values()].filter(stop=>stop.techId===scope.workerId && dateKey(stop.serviceDate,zone)===scope.dayKey);
     if (!matches.length && !members.length) continue;
-    const route=matches[0] || newActiveRoute({companyId,...scope,zone});
-    if (!matches.length) {
-      const existing = await t.get(c.collection('activeRoutes').doc(route.id));
-      if (existing.exists) fail('failed-precondition','The destination route ID conflicts with another route. Review it before moving stops.');
-    }
+    const route = matches[0] || await resolveRouteForDay(t, routeCollection, newActiveRoute({companyId,...scope,zone}), zone);
     const incoming=members.some(stop=>moved.has(stop.id) && !routeStopIds(route).includes(stop.id));
     const closed = route.endTime || route.endMilage!=null || route.endMileage!=null || ['finished','completed'].includes(String(route.status).toLowerCase());
     if (incoming && closed) fail('failed-precondition','The destination route is closed. Reopen it before adding stops.');
-    write(c.collection('activeRoutes').doc(route.id),{...orderedRoute(route,members),...(closed ? {status:route.status || 'Finished'} : {}),updatedAt:at});
+    write(routeCollection.doc(route.id), {
+      ...orderedRoute(route, members),
+      ...(route.serviceDateKey && route.serviceDateKey !== scope.dayKey && { serviceDateKey: scope.dayKey }),
+      ...(dateKey(route.date, zone) !== scope.dayKey && { date: calendarDate(scope.dayKey, zone, 0) }),
+      ...(closed && { status: route.status || 'Finished' }),
+      updatedAt: at,
+    });
     routeIds.push(route.id); handled.add(route.id);
     matches.slice(1).forEach(duplicate=>{
       write(c.collection('activeRoutes').doc(duplicate.id),{...orderedRoute(duplicate,[]),duplicateOf:route.id,updatedAt:at}); handled.add(duplicate.id);
@@ -115,7 +149,7 @@ function createRouteWork(db, now = () => new Date()) {
       }
 
       const zone = timeZone(actor.company, data.timeZone);
-      const day = route.serviceDateKey || dateKey(route.date, zone);
+      const day = activeRouteDay(route, zone);
       const snapshots = await Promise.all(stopIds.map(id => transaction.get(company.collection('serviceStops').doc(id))));
       const stops = snapshots.map(snapshot => snapshot.data());
       if (stops.some(stop => !stop?.serviceDate || stop.techId !== route.techId || dateKey(stop.serviceDate, zone) !== day)) {
@@ -129,7 +163,13 @@ function createRouteWork(db, now = () => new Date()) {
         recurringServiceStopId: stops[index].recurringServiceStopId || '',
         order: index + 1,
       }));
-      transaction.update(routeRef, { order, serviceStopsIds: stopIds, dailyOrderOverride: true, updatedAt: now() });
+      transaction.update(routeRef, {
+        order,
+        serviceStopsIds: stopIds,
+        ...(route.serviceDateKey && route.serviceDateKey !== day && { serviceDateKey: day }),
+        dailyOrderOverride: true,
+        updatedAt: now(),
+      });
       return { order };
     });
   }
@@ -138,7 +178,28 @@ function createRouteWork(db, now = () => new Date()) {
     if (!request.auth?.uid) fail('unauthenticated', 'Sign in first.');
     const data = request.data || {};
     const companyId = documentId(data.companyId, 'Company');
+    if (data.action === 'scheduleJobFollowUp') {
+      return db.runTransaction(async t => {
+        const actor = await companyActor(db, t, companyId, request.auth.uid, request.auth.token, { allowPlatformAdmin: false });
+        const c = db.collection('companies').doc(companyId);
+        const at = now();
+        const updates = new Map();
+        const write = (ref, patch) => updates.set(ref.path, { ref, patch });
+        const scheduled = await planScheduledJobFollowUp({ t, c, actor, data, at, write, protectedWork });
+        if (scheduled.replay) return { ...scheduled.replay, alreadyApplied: true };
+        const { stop, zone, journal, fingerprint } = scheduled;
+        const routeIds = await planDailyRouteChanges({ t, c, companyId, zone, at, originals: [], moved: new Map([[stop.id, stop]]), write });
+        if (updates.size > 440) fail('resource-exhausted', 'This follow-up has too much work to schedule in one visit.');
+        for (const { ref, patch } of updates.values()) t.set(ref, patch, { merge: true });
+        const result = { serviceStopId: stop.id, serviceDateKey: stop.serviceDateKey, routeIds };
+        t.set(journal, { actorId: actor.uid, action: data.action, fingerprint, result, createdAt: at });
+        return result;
+      });
+    }
     if (data.action === 'saveDailyOrder') return saveDailyOrder(request, data, companyId);
+    if (data.action === 'skipStop' || data.action === 'unskipStop') {
+      return setVisitSkipped(request, data, companyId);
+    }
     const requestId = documentId(data.requestId, 'Move request');
     const { action } = data;
     if (!['oneTime', 'resetAndMove', 'followUp', 'reopenStop'].includes(action)) fail('invalid-argument', 'Select a supported route move.');
@@ -241,6 +302,35 @@ function createRouteWork(db, now = () => new Date()) {
       const routeIds = await planDailyRouteChanges({t,c,companyId,zone,at,originals:moving,moved,write});
       const result={ status:200,companyId,requestId,movedStopIds:[...moved.keys()],unchangedStopIds:stops.filter(s=>!moved.has(s.id)).map(s=>s.id),routeIds,serviceDateKey:data.serviceDateKey,techId:workerId };
       return commit(result, [...moved.values()].map(audit), reset ? reason : 'One-time route move');
+    });
+  }
+
+  async function setVisitSkipped(request, data, companyId) {
+    const stopId = documentId(data.stopId, 'Service stop');
+    const skip = data.action === 'skipStop';
+    const reason = typeof data.reason === 'string' ? data.reason.trim() : '';
+    if (skip && (!reason || reason.length > 500)) fail('invalid-argument', 'Enter a skip reason, up to 500 characters.');
+    const company = db.collection('companies').doc(companyId);
+    const ref = company.collection('serviceStops').doc(stopId);
+    return db.runTransaction(async transaction => {
+      await companyActor(db, transaction, companyId, request.auth.uid, request.auth.token);
+      const stop = (await transaction.get(ref)).data();
+      if (!stop || stop.techId !== request.auth.uid) fail('permission-denied', 'This visit is no longer assigned to you.');
+      if (stop.agreementServiceHold || stop.followUpServiceStopId || stop.otherCompany || stop.contractedCompanyId) {
+        fail('failed-precondition', 'This visit needs office review before its status can change.');
+      }
+      const status = String(stop.operationStatus || stop.status || '').trim().toLowerCase();
+      const notes = typeof stop.serviceNotes === 'string' ? stop.serviceNotes : '';
+      const operationStatus = skip ? 'Skipped' : 'Not Finished';
+      if (actualEnd(stop) || ['finished', 'completed', 'complete', 'done', 'cancelled', 'canceled'].includes(status)) {
+        fail('failed-precondition', 'This visit is closed.');
+      }
+      if (status === operationStatus.toLowerCase()) return { operationStatus, serviceNotes: notes };
+      if (!skip && status !== 'skipped') fail('failed-precondition', 'This visit is no longer skipped.');
+      const line = `Skipped: ${reason}`;
+      const serviceNotes = skip && !notes.split('\n').includes(line) ? [notes, line].filter(Boolean).join('\n\n') : notes;
+      transaction.update(ref, { operationStatus, serviceNotes, updatedAt: now() });
+      return { operationStatus, serviceNotes };
     });
   }
   return { command };

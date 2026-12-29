@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const { FieldValue } = require('firebase-admin/firestore');
 const { can, companyActor, documentId, fail } = require('./companyActor');
-const { isPlatformAdmin } = require('./platformAccess');
+const { hasPlatformAdminAccess } = require('./platformAccess');
 
 const READY = 'Catalog Ready';
 const ACCEPTED = 'Reconciled';
@@ -141,7 +141,7 @@ function createUniversalEquipmentMatching(db) {
 
   async function sendMatch({ auth, data = {} }) {
     if (!auth?.uid) fail('unauthenticated', 'Sign in to send equipment matches.');
-    if (!isPlatformAdmin(auth.uid, auth.token)) fail('permission-denied', 'Only Drip Drop admins can send catalog matches.');
+    if (!(await hasPlatformAdminAccess(auth.uid, auth.token || {}, db))) fail('permission-denied', 'Only Drip Drop admins can send catalog matches.');
     const suggestionRef = suggestions.doc(documentId(data.suggestionId, 'Suggestion'));
     const catalogRef = catalog.doc(documentId(data.catalogEquipmentId, 'Catalog equipment'));
     const offerId = randomUUID();

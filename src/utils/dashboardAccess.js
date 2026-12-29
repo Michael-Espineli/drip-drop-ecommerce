@@ -1,4 +1,4 @@
-import { normalizeCustomerTags } from './customerTags';
+import { customerHasAnyTag, normalizeCustomerTags } from './customerTags';
 
 export const DASHBOARD_SCOPE_IDS = {
   personal: "personal",
@@ -10,7 +10,7 @@ export const DASHBOARD_SCOPE_ACCESS_OPTIONS = [
   {
     id: DASHBOARD_SCOPE_IDS.personal,
     label: "Personal",
-    description: "User can see their own assigned work and activity.",
+    description: "Every active company member can see their own assigned work and activity.",
   },
   {
     id: DASHBOARD_SCOPE_IDS.regional,
@@ -35,7 +35,7 @@ export const normalizeDashboardScopeAccess = (scopeIds) => {
     .map((scopeId) => String(scopeId || "").trim())
     .filter((scopeId) => dashboardScopeSet.has(scopeId));
 
-  return [...new Set(normalized)];
+  return [...new Set([DASHBOARD_SCOPE_IDS.personal, ...normalized])];
 };
 
 export const sourceHasDashboardScopeAccessFields = (source = {}) => Boolean(
@@ -53,8 +53,11 @@ export const getDashboardScopeAccessList = (source = {}) => normalizeDashboardSc
     DEFAULT_DASHBOARD_SCOPE_ACCESS
 );
 
+export const hasDashboardScopeOverride = (userAccess) => userAccess?.dashboardScopeAccessMode === "custom"
+  || (userAccess?.dashboardScopeAccessMode !== "role" && Array.isArray(userAccess?.dashboardScopeAccess));
+
 export const getEffectiveDashboardScopeAccess = ({ userAccess, role } = {}) => {
-  if (userAccess?.dashboardScopeAccessMode === "custom" || Array.isArray(userAccess?.dashboardScopeAccess)) {
+  if (hasDashboardScopeOverride(userAccess)) {
     return {
       scopes: getDashboardScopeAccessList(userAccess),
       source: "user",
@@ -96,3 +99,47 @@ export const getManagerDashboardArea = ({ scopes = [], regionAccess, availableTa
     hasAccess: canViewManager && (fullAccess || grantedTags.length > 0) && (canViewAllAreas || Boolean(effectiveTag)),
   };
 };
+
+export const getRecordCustomerId = (record = {}) => (
+  record.customerId ||
+  record.internalCustomerId ||
+  record.customer?.id ||
+  record.clientId ||
+  record.homeownerCustomerId ||
+  ''
+);
+
+const getRecordCustomer = (record, customersById) => {
+  const customerId = getRecordCustomerId(record);
+  if (customerId && customersById.has(customerId)) return customersById.get(customerId);
+
+  const customerName = String(record.customerName || record.homeownerName || '').trim().toLowerCase();
+  if (!customerName) return null;
+
+  return [...customersById.values()].find((customer) => {
+    const names = [
+      customer.company,
+      customer.companyName,
+      customer.customerName,
+      `${customer.firstName || ''} ${customer.lastName || ''}`,
+    ].map((value) => String(value || '').trim().toLowerCase()).filter(Boolean);
+
+    return names.includes(customerName);
+  }) || null;
+};
+
+export const recordMatchesCustomerTags = (record, customersById, tags) => {
+  const normalizedTags = normalizeCustomerTags(tags);
+  if (normalizedTags.length === 0) return true;
+
+  const customer = getRecordCustomer(record, customersById);
+  if (customer) return customerHasAnyTag(customer, normalizedTags);
+
+  return customerHasAnyTag({ tags: record.tags || record.customerTags || record.regionalTags }, normalizedTags);
+};
+
+export const recordMatchesManagerDashboardArea = (record, customersById, regionAccess, managerArea) => (
+  managerArea.hasAccess &&
+  (regionAccess.fullAccess || recordMatchesCustomerTags(record, customersById, regionAccess.tags)) &&
+  (!managerArea.selectedTag || recordMatchesCustomerTags(record, customersById, [managerArea.selectedTag]))
+);

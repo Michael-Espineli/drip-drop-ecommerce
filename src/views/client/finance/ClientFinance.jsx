@@ -629,7 +629,10 @@ const ClientFinance = () => {
                 ) : subscriptions.map((subscription) => {
                   const statusKey = normalizeStatus(subscription.checkoutCancellationRequested ? subscription.status : subscription.stripeStatus || subscription.status);
                   const isActive = ['active', 'trialing'].includes(statusKey);
-                  const canCheckout = !isActive && !subscription.checkoutCancellationRequested && !subscription.stripeSubscriptionId && !['canceled','cancelled','expired','superseded','cancellationpending'].includes(statusKey) && Number(subscription.amountCents || 0) > 0 && Boolean(subscription.stripeConnectedAccountId);
+                  const onboarding = subscription.onboardingWorkflowVersion === 1;
+                  const canSetUp = !isActive && !subscription.checkoutCancellationRequested && !subscription.stripeSubscriptionId && !['canceled','cancelled','expired','superseded','cancellationpending'].includes(statusKey);
+                  const canCheckout = canSetUp && !onboarding && Number(subscription.amountCents || 0) > 0 && Boolean(subscription.stripeConnectedAccountId);
+                  const setupFromAgreement = canSetUp && onboarding && subscription.onboardingCollectionMethod !== 'invoice';
 
                   return (
                     <div key={subscription.id} className="p-4">
@@ -644,11 +647,11 @@ const ClientFinance = () => {
                       </div>
                       {subscription.agreementId && (
                         <Link to={`/client/service-agreements/${subscription.agreementId}`} className="mt-3 inline-flex text-xs font-semibold text-blue-700 hover:text-blue-900">
-                          View agreement
+                          {setupFromAgreement ? 'Set up recurring payment' : 'View agreement'}
                         </Link>
                       )}
                       <ManageClientBilling subscription={subscription} />
-                      {!isActive && (
+                      {!isActive && !onboarding && (
                         <PaymentMethodSelector showFees={false}
                           amountCents={subscription.amountCents}
                           value={paymentMethodForSubscription(subscription)}
@@ -658,7 +661,7 @@ const ClientFinance = () => {
                           className="mt-3"
                         />
                       )}
-                      {!isActive && <button
+                      {!isActive && !onboarding && <button
                         type="button"
                         onClick={() => startCheckout(subscription)}
                         disabled={!canCheckout || startingCheckoutId === subscription.id}

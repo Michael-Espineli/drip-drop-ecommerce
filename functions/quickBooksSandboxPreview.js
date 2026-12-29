@@ -87,6 +87,16 @@ function localInvoice(snapshot, timeZone) {
   };
 }
 
+function canLookUpInvoiceNumber(number) {
+  return typeof number === 'string' && Boolean(number.trim()) && number.length <= 100 && !/[\u0000-\u001f\u007f\\]/.test(number);
+}
+
+function findQuickBooksInvoices(query, number) {
+  if (!canLookUpInvoiceNumber(number)) fail('invalid-argument', 'Enter a valid invoice number.');
+  const literal = number.replace(/'/g, "\\'");
+  return query('Invoice', `SELECT * FROM Invoice WHERE DocNumber = '${literal}' MAXRESULTS 2`);
+}
+
 async function compareOne(query, snapshot, timeZone, homeCurrency) {
   const local = localInvoice(snapshot, timeZone);
   const row = snapshot.data();
@@ -96,12 +106,11 @@ async function compareOne(query, snapshot, timeZone, homeCurrency) {
   if ([row.writeOffAmountCents, row.creditAmountCents, row.stripeCreditAmountCents, row.amountRefundedCents, row.amountReversedCents, row.refundCreditCents, row.disputeCreditCents].some(value => Number(value) !== 0 && value != null)) {
     notes.push('Review the credit, refund, reversal, or write-off.');
   }
-  if (!local.number || local.number.length > 100 || /[\u0000-\u001f\u007f\\]/.test(local.number)) notes.push('An invoice number suitable for lookup is missing.');
+  if (!canLookUpInvoiceNumber(local.number)) notes.push('An invoice number suitable for lookup is missing.');
   if ([local.totalCents, local.taxCents, local.balanceCents, local.paidCents].includes(null) || !local.currency || !local.date) notes.push('Invoice amounts, currency, or invoice date are incomplete.');
   if (notes.length) return { local, quickBooks: null, status: 'review', notes };
 
-  const literal = local.number.replace(/'/g, "\\'");
-  const matches = await query('Invoice', `SELECT * FROM Invoice WHERE DocNumber = '${literal}' MAXRESULTS 2`);
+  const matches = await findQuickBooksInvoices(query, local.number);
   if (!matches.length) return { local, quickBooks: null, status: 'missing', notes: ['Verify customer, items, and payments before posting.'] };
   if (matches.length > 1 || matches[0].DocNumber !== local.number) return { local, quickBooks: null, status: 'review', notes: ['The QuickBooks invoice number is ambiguous.'] };
   const quickBooks = invoice(matches[0], homeCurrency);
@@ -114,14 +123,14 @@ async function compareOne(query, snapshot, timeZone, homeCurrency) {
   return { local, quickBooks, status, notes };
 }
 
-async function compareBackfill(db, actor, query, data, homeCurrency) {
+async function selectBackfillInvoices(db, actor, data, pageSize = BACKFILL_SIZE) {
   const range = dateRange(data.from, data.through);
   const timeZone = actor.company.billingTimeZone || actor.company.timeZone || 'UTC';
   const start = zonedDate(dateParts(range.start), timeZone);
   const end = zonedDate(dateParts(range.nextDay), timeZone);
   const invoices = db.collection('salesInvoices');
   let selection = invoices.where('companyId', '==', actor.companyId)
-    .where('createdAt', '>=', start).where('createdAt', '<', end).orderBy('createdAt', 'desc').limit(BACKFILL_SIZE + 1);
+    .where('createdAt', '>=', start).where('createdAt', '<', end).orderBy('createdAt', 'desc').limit(pageSize + 1);
   if (data.afterInvoiceId) {
     const anchor = await invoices.doc(documentId(data.afterInvoiceId, 'Invoice preview cursor')).get();
     const invoice = anchor.data();
@@ -130,12 +139,17 @@ async function compareBackfill(db, actor, query, data, homeCurrency) {
     selection = selection.startAfter(anchor);
   }
   const result = await selection.get();
-  const selected = result.docs.slice(0, BACKFILL_SIZE);
+  const selected = result.docs.slice(0, pageSize);
+  return { selected, nextAfterInvoiceId: result.size > pageSize ? selected.at(-1).id : null, timeZone };
+}
+
+async function compareBackfill(db, actor, query, data, homeCurrency) {
+  const { selected, nextAfterInvoiceId, timeZone } = await selectBackfillInvoices(db, actor, data);
   const rows = [];
   for (let offset = 0; offset < selected.length; offset += 3) {
     rows.push(...await Promise.all(selected.slice(offset, offset + 3).map(snapshot => compareOne(query, snapshot, timeZone, homeCurrency))));
   }
-  return { rows, nextAfterInvoiceId: result.size > BACKFILL_SIZE ? selected.at(-1).id : null, timeZone };
+  return { rows, nextAfterInvoiceId, timeZone };
 }
 
-module.exports = { browse, compareBackfill, compareOne, dateRange };
+module.exports = { browse, compareBackfill, compareOne, dateRange, customer, item, invoice, itemFilters, localInvoice, selectBackfillInvoices, canLookUpInvoiceNumber, findQuickBooksInvoices };

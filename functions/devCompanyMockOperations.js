@@ -36,7 +36,9 @@ function addMockOperations({ add, nested, company, companyName, households, pref
   nested('shoppingList', itemId, {
     ...site, jobId, workOrderId: jobId, partApprovalRequestId: approvalId,
     name: 'Demo pump seal kit', description: 'Seal kit for the demo pump repair.',
-    category: 'Parts', quantity: '1', quantityString: '1', price: 24, date, createdAt: date,
+    category: 'Job', subCategory: 'Product', quantity: '1', quantityString: '1', price: 2400, date, createdAt: date,
+    productId: `${prefix}_product_pump_seal`, genericItemId: `${prefix}_product_pump_seal`,
+    purchaserId: techId, purchaserName: techName, invoiced: false,
     status: 'Need to Purchase', assignedTechId: techId, assignedTechName: techName, billable: false,
   });
   add('customerPartApprovals', approvalId, {
@@ -47,7 +49,8 @@ function addMockOperations({ add, nested, company, companyName, households, pref
   });
   nested('receipts', receiptId, {
     invoiceNum: 'DEMO-RECEIPT-1', storeName: 'Example Pool Supply', rawVendorName: 'Example Pool Supply',
-    techId, techName, date, cost: 24, tax: 0, costAfterTax: 24, numberOfItems: 1, purchasedItemIds: [purchaseId],
+    storeId: `${prefix}_vendor_0`, techId, techName, tech: techName, date,
+    cost: 2400, tax: 0, costAfterTax: 2400, numberOfItems: 1, purchasedItemIds: [purchaseId],
     pdfUrlList: [`${DEMO_ASSETS}/receipt.html`], notes: 'Synthetic purchase receipt for two boxes of test strips.',
   });
   nested(`customers/${maintenanceSite.customerId}/attachments`, `${prefix}_purchase_receipt`, {

@@ -120,11 +120,13 @@ test('inactive workers and document path injection fail before invoking the hand
   await invalid(f.call('delete', { companyId: 'company/other', stopId: 'rss' }), 'invalid-argument');
   assert.equal(f.invocations(), 0);
 });
-test('clearing a corrupt saved Sales link cannot bypass ownership checks through the edit fallback', async () => {
+test('clearing a corrupt saved sales link leaves the edit payload unlinked', async () => {
   const f = fixture({ [c + '/recurringServiceStop/rss']: { ...template, salesAgreementId: 'foreign' },
     'salesAgreements/foreign': { companyId: 'different', customerId: 'customer' } });
-  await invalid(f.call('update', { recurringServiceStop: { ...template, salesAgreementId: '' } }));
-  assert.equal(f.invocations(), 0);
+  const result = await f.call('update', { recurringServiceStop: { ...template, salesAgreementId: '' } });
+  assert.equal(result.clean.recurringServiceStop.salesAgreementId, '');
+  await invalid(f.call('update', { recurringServiceStop: { ...template, salesAgreementId: 'new-missing' } }), 'failed-precondition');
+  assert.equal(f.invocations(), 1);
 });
 test('create-only permission cannot be used to overwrite an existing recurring template', async () => {
   const f = fixture({ [c + '/roles/operations']: { permissionIdList: ['242'] } });

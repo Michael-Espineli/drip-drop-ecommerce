@@ -17,6 +17,9 @@ test('returns only the three newest message previews, including multiple message
       return { async get() { return { data: () => ({ enabled: true }) }; } };
     },
     collection(path) {
+      if (path === 'platformAdminAccessChanges') {
+        return { doc: () => ({ get: async () => ({ data: () => undefined }) }) };
+      }
       assert.equal(path, 'messages');
       return {
         orderBy(field, direction) {
@@ -43,13 +46,20 @@ test('returns only the three newest message previews, including multiple message
 
 test('checks platform admin access before loading the flag and skips message reads when disabled', async () => {
   let requests = 0;
-  const read = createAdminDashboardChatPreview(() => {
-    requests += 1;
-    return { doc: () => ({ get: async () => ({ data: () => ({ enabled: false }) }) }) };
-  });
+  let revocation;
+  const read = createAdminDashboardChatPreview(() => ({
+    collection: () => ({ doc: () => ({ get: async () => ({ data: () => ({ revocation }) }) }) }),
+    doc: () => ({ get: async () => {
+      requests += 1;
+      return { data: () => ({ enabled: false }) };
+    } }),
+  }));
   await assert.rejects(read({}), { code: 'unauthenticated' });
   await assert.rejects(read({ auth: { uid: 'member', token: { accountType: 'Admin' } } }), { code: 'permission-denied' });
   assert.equal(requests, 0);
   assert.deepEqual(await read(admin), []);
+  assert.equal(requests, 1);
+  revocation = { requestedAt: new Date() };
+  await assert.rejects(read(admin), { code: 'permission-denied' });
   assert.equal(requests, 1);
 });

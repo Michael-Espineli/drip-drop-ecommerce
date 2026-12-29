@@ -107,7 +107,7 @@ const StatCard = ({ icon: Icon, label, value, helper, tone = "slate" }) => {
 };
 
 const Alerts = () => {
-  const { recentlySelectedCompany, recentlySelectedCompanyName, user } = useContext(Context);
+  const { hasCompanyPermission, recentlySelectedCompany, recentlySelectedCompanyName, user } = useContext(Context);
   const { alerts, sent, loading, error, canManage } = useAlertInbox({
     enabled: Boolean(recentlySelectedCompany), companyId: recentlySelectedCompany,
   });
@@ -339,6 +339,11 @@ const Alerts = () => {
                 Alerts for your assignments and company permissions.
               </p>
             </div>
+            {hasCompanyPermission?.("860") && (
+              <Link to="/company/roles" className="app-back-link self-start">
+                Alert settings by role
+              </Link>
+            )}
           </div>
         </section>
 

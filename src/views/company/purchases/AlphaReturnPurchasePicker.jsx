@@ -4,12 +4,23 @@ import { emailReceiptInput, emailReceiptRequest } from "./emailReceiptApi";
 import { userFacingErrorMessage } from "../../../utils/permissionErrors";
 import { workspaceSelectStyles } from "../../../components/workspace/workspaceStyles";
 
-const invoiceSelectStyles = workspaceSelectStyles({ menuPortal: base => ({ ...base, zIndex: 60 }) });
-const invoiceOptions = candidates => [...new Map(candidates.filter(item => item.invoice)
-  .map(item => [item.invoice, { value: item.invoice, label: item.invoice }])).values()];
+const invoiceSelectStyles = workspaceSelectStyles({
+  menuPortal: base => ({ ...base, zIndex: 60 }),
+  singleValue: base => ({ ...base, whiteSpace: "normal", overflowWrap: "anywhere" }),
+});
+
+function invoiceOptions(candidates) {
+  const options = new Map();
+  for (const { invoice, date, technician } of candidates) {
+    if (!invoice || options.has(invoice)) continue;
+    options.set(invoice, { value: invoice, label: [invoice, date, technician].filter(Boolean).join(" · ") });
+  }
+  return [...options.values()];
+}
 
 export default function AlphaReturnPurchasePicker({ companyId, sourceId, vendorId, line, number, disabled, onChange }) {
-  const [invoice, setInvoice] = useState("");
+  const [invoiceOption, setInvoiceOption] = useState(null);
+  const invoice = invoiceOption?.value || "";
   const [candidates, setCandidates] = useState([]);
   const [suggestedInvoices, setSuggestedInvoices] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -46,7 +57,7 @@ export default function AlphaReturnPurchasePicker({ companyId, sourceId, vendorI
   async function findInvoices(text) {
     setInvoiceError("");
     const prefix = text.trim();
-    if (prefix.length < 2) return suggestedInvoices.filter(option => option.label.toLowerCase().includes(prefix.toLowerCase()));
+    if (prefix.length < 2) return suggestedInvoices.filter(option => option.value.toLowerCase().includes(prefix.toLowerCase()));
     try {
       const result = await emailReceiptRequest(companyId, "returnCandidates", {
         id: sourceId, vendorId, sku: line.sku, invoicePrefix: prefix,
@@ -65,14 +76,14 @@ export default function AlphaReturnPurchasePicker({ companyId, sourceId, vendorI
     <label className="block">
       Original invoice
       <AsyncSelect key={line.sku} aria-label={`Original invoice for line ${number}`}
-        value={invoice ? { value: invoice, label: invoice } : null}
+        value={invoiceOption}
         defaultOptions={suggestedInvoices} loadOptions={findInvoices} isDisabled={disabled || !vendorId} isClearable
         styles={invoiceSelectStyles} menuPortalTarget={typeof document === "undefined" ? undefined : document.body} menuPosition="fixed"
         placeholder="Select or search invoices" noOptionsMessage={({ inputValue }) =>
           inputValue.trim().length >= 2 ? "No matching invoices" : "Type an invoice number to search"
         }
         onChange={option => {
-          setInvoice(option?.value || "");
+          setInvoiceOption(option);
           setSelected(null);
           onChange({ returnPurchaseId: "" });
         }} />

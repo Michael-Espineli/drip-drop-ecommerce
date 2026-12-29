@@ -105,6 +105,12 @@ test('permanent deletion refuses accepted service and allows an unused draft', a
   await assert.rejects(handlers.deleteSalesAgreement.run(request, context), { code: 'failed-precondition' });
   memory.records.delete('salesBillingSubscriptions/sbs_agreement');
   memory.set('salesAgreements/agreement', { status: 'draft' }, { merge: true });
+  for (const collection of ['recurringServiceStop', 'serviceStops']) {
+    const path = `companies/company/${collection}/legacy-link`;
+    memory.set(path, { serviceAgreementId: 'agreement' });
+    await assert.rejects(handlers.deleteSalesAgreement.run(request, context), { code: 'failed-precondition' });
+    memory.records.delete(path);
+  }
   await handlers.deleteSalesAgreement.run(request, context);
   assert.equal(memory.records.has('salesAgreements/agreement'), false);
 });

@@ -1,4 +1,4 @@
-const { companyActor, documentId, fail } = require('./companyActor');
+const { companyActor, can, documentId, fail } = require('./companyActor');
 const { date, dateKey, calendarDate, addCalendarDays, timeZone, routeStopIds } = require('./routeState');
 const { selectPayRate } = require('./payrollCalculation');
 
@@ -17,6 +17,12 @@ const completion = value => date(value.completedAt || value.finishedAt || value.
 const inPeriod = (value, start, end) => value && value >= start && value < end;
 const title = value => value.statementLineDescription || value.taskName || value.payTypeName || value.workTypeName || value.displayTitle || value.serviceStopTypeName || 'Work pay';
 
+function statementPeriod(statement) {
+  const start = date(statement.startDate), last = date(statement.endDate);
+  if (!start || !last || last < start) fail('failed-precondition', 'This statement has no valid pay period.');
+  return { start, end: new Date(last.getTime() + 1) };
+}
+
 function rateLabel(line) {
   if (review(line)) return 'Amount pending review';
   if (line.locationPayAdjustment && line.notes) {
@@ -31,8 +37,8 @@ function rateLabel(line) {
   return `${Number(quantity.toFixed(2))}${hours ? ' hr' : ''} × ${money(line.rateAmountCents || 0)}${hours ? '/hr' : ''}`;
 }
 
-// A read-only, auth-UID scoped contract used by both technician clients. Source
-// coverage is presentation data; it never creates a zero-dollar payroll record.
+// Paysheets are always scoped to the caller. The payroll audience can read only
+// operational work history, after a separate company payroll permission check.
 function createTechnicianPaysheet(db, now = () => new Date()) {
   async function limited(query, limit = 2500) {
     const snapshot = await query.limit(limit + 1).get();
@@ -93,19 +99,49 @@ function createTechnicianPaysheet(db, now = () => new Date()) {
     const uid = request.auth?.uid;
     if (!uid) fail('unauthenticated', 'Sign in to view your paysheet.');
     const input = request.data || {}, companyId = documentId(input.companyId, 'Company');
-    if (input.technicianId && input.technicianId !== uid) fail('permission-denied', 'You can only view your own paysheet.');
-    const actor = await companyActor(db, { get: ref => ref.get() }, companyId, uid, request.auth.token);
-    const zone = timeZone(actor.company, input.timeZone || 'UTC');
+    const payrollHistory = input.mode === 'workHistory' && input.audience === 'payroll';
+    if (!payrollHistory && input.technicianId && input.technicianId !== uid) fail('permission-denied', 'You can only view your own paysheet.');
+    const actor = await companyActor(db, { get: ref => ref.get() }, companyId, uid, request.auth.token,
+      { allowPlatformAdmin: !payrollHistory });
+    const zone = timeZone(payrollHistory ? {} : actor.company, input.timeZone || 'UTC');
+    const c = db.collection('companies').doc(companyId);
+    const readHistory = async (workerId, workerName, start, end, scope = {}) => ({
+      mode: 'workHistory', companyName: actor.company.name || '', technicianName: workerName,
+      startDateKey: dateKey(start, zone), endDateKey: dateKey(new Date(end.getTime() - 1), zone),
+      ...scope, days: await workHistory(c, workerId, start, end, zone),
+    });
+    if (payrollHistory && !can(actor, '420') && !can(actor, '424')) {
+      fail('permission-denied', 'Payroll access is required to view statement work history.');
+    }
+    if (input.mode === 'workHistory' && input.statementId) {
+      const statementId = documentId(input.statementId, 'Statement');
+      const snapshot = await c.collection('technicianPayStatements').doc(statementId).get();
+      const statement = snapshot.data();
+      if (!statement || !payrollHistory && (statement.technicianId !== uid || statement.status === 'voided')) {
+        fail('not-found', 'This statement is unavailable.');
+      }
+      const { start, end } = statementPeriod(statement);
+      return readHistory(documentId(statement.technicianId, 'Technician'), payrollHistory ? statement.technicianName || '' : actor.name,
+        start, end, { statementId });
+    }
+    if (payrollHistory) {
+      if (!can(actor, '424')) fail('permission-denied', 'Manage Payroll access is required to view preview work history.');
+      const { startDateMillis, endDateExclusiveMillis } = input;
+      const workerId = documentId(input.technicianId, 'Technician');
+      const start = date(startDateMillis), end = date(endDateExclusiveMillis);
+      if (!Number.isSafeInteger(startDateMillis) || !Number.isSafeInteger(endDateExclusiveMillis) || !start || !end || start >= end) {
+        fail('invalid-argument', 'Choose a valid payroll preview period.');
+      }
+      return readHistory(workerId, '', start, end, { startDateMillis, endDateExclusiveMillis });
+    }
     let endKey = input.endDateKey || dateKey(now(), zone);
     calendarDate(endKey, zone, 0);
     let startKey = input.startDateKey || addCalendarDays(endKey, -29);
     let start = calendarDate(startKey, zone, 0), end = calendarDate(addCalendarDays(endKey, 1), zone, 0);
     const dayCount = (Date.parse(endKey + 'T00:00:00Z') - Date.parse(startKey + 'T00:00:00Z')) / 86400000 + 1;
     if (start >= end || dayCount > 93 || endKey > dateKey(now(), zone)) fail('invalid-argument', 'Choose a past or current period of at most 93 days.');
-    const c = db.collection('companies').doc(companyId);
     if (input.mode === 'workHistory') {
-      return { mode: 'workHistory', companyName: actor.company.name || '', technicianName: actor.name, startDateKey: startKey, endDateKey: endKey,
-        days: await workHistory(c, uid, start, end, zone) };
+      return readHistory(uid, actor.name, start, end);
     }
     const pay = c.collection('technicianPayLineItems');
     const own = query => query.where('technicianId', '==', uid);
@@ -147,7 +183,7 @@ function createTechnicianPaysheet(db, now = () => new Date()) {
       }));
       rawLines = unique([...linked, ...legacy.filter(Boolean)]);
       missingCount = ids.filter(id => !rawLines.some(line => line.id === id)).length;
-      start = date(selectedStatement.startDate); end = new Date(millis(selectedStatement.endDate) + 1);
+      ({ start, end } = statementPeriod(selectedStatement));
       startKey = dateKey(start, zone); endKey = dateKey(selectedStatement.endDate, zone);
     } else {
       rawLines = await limited(own(pay).where('completedDate', '>=', start).where('completedDate', '<', end));

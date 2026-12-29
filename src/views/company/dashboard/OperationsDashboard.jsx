@@ -123,12 +123,12 @@ const PulseMetric = ({ icon: Icon, label, value, helper, tone = 'slate', to }) =
 
     const content = (
         <>
-            <div className="flex items-center gap-2">
-                <Icon className={`h-4 w-4 ${tones[tone] || tones.slate}`} />
-                <p className="truncate text-xs font-bold uppercase tracking-wide text-slate-500">{label}</p>
+            <div className="flex items-start gap-2">
+                <Icon aria-hidden="true" className={`h-4 w-4 shrink-0 ${tones[tone] || tones.slate}`} />
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-500">{label}</p>
             </div>
-            <p className="mt-2 truncate text-2xl font-bold leading-none text-slate-950">{value}</p>
-            {helper && <p className="mt-1 truncate text-xs font-semibold text-slate-500">{helper}</p>}
+            <p className="mt-2 text-2xl font-bold leading-none text-slate-950">{value}</p>
+            {helper && <p className="mt-1 text-xs font-semibold text-slate-500">{helper}</p>}
         </>
     );
 
@@ -155,7 +155,7 @@ const TodayStopBar = ({ summary, completionPercent }) => {
     const openWidth = percentOf(summary.open, summary.total);
 
     return (
-        <div className="grid gap-4 sm:grid-cols-[96px_minmax(0,1fr)] sm:items-start">
+        <div className="company-board-progress-summary">
             <div className="rounded-md bg-slate-900 px-3 py-3 text-white">
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-300">Complete</p>
                 <p className="mt-1 text-3xl font-bold leading-none">{completionPercent}%</p>
@@ -450,13 +450,13 @@ const OperationsDashboard = () => {
     }
 
     return (
-        <div className="min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
-            <div className="w-full space-y-5">
+        <div className="company-board operations-board min-h-screen bg-slate-50 px-2 py-6 text-slate-900 sm:px-3 lg:px-4">
+            <div className="company-board-stack">
                 <WorkspaceHeader
                     title="Operations Dashboard"
                     eyebrow={recentlySelectedCompanyName || 'Selected company'}
                     description="Workload, dispatch pressure, repair intake, equipment due, and scheduling handoffs."
-                    actions={can("242") && <Link to="/company/recurring-service-stops/create" className="w-fit rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700">
+                    actions={can("242") && <Link to="/company/recurring-service-stops/create" className="inline-flex w-fit items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700">
                         New Recurring Service Stop
                     </Link>}
                 />
@@ -470,9 +470,9 @@ const OperationsDashboard = () => {
                             </div>
                         </div>
 
-                        <div className="mt-5 grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start">
+                        <div className={`mt-5 ${canViewJobs ? 'company-board-summary' : ''}`}>
                             <div className="space-y-5">
-                                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                                <div className="company-board-metrics">
                                     {canViewJobs && <PulseMetric to="/company/jobs" icon={BriefcaseIcon} label="Active Jobs" value={jobs.length} helper={`${jobBuckets["In Progress"] || 0} in progress`} tone="amber" />}
                                     {canViewRepairs && <PulseMetric to="/company/repair-requests" icon={WrenchScrewdriverIcon} label="Open Repairs" value={openRepairs.length} helper="repair intake" tone={openRepairs.length ? 'rose' : 'emerald'} />}
                                     {canViewStops && <PulseMetric to={canViewDailyBoard ? "/company/route-day-management" : "/company/serviceStops"} icon={CalendarDaysIcon} label="Stops Today" value={serviceStopsToday.length} helper={`${todayStopSummary.open} open`} tone="blue" />}
@@ -483,11 +483,11 @@ const OperationsDashboard = () => {
                                 {canViewStops && <TodayStopBar summary={todayStopSummary} completionPercent={todayCompletionPercent} />}
                             </div>
 
-                            {canViewJobs && <div className="w-full space-y-3 xl:self-start xl:justify-self-end">
-                                <div className="flex items-center justify-between gap-3">
+                            {canViewJobs && <div className="company-board-flow">
+                                <header className="flex items-center justify-between gap-3">
                                     <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Job Statuses</h3>
                                     <span className="text-xs font-semibold text-slate-400">{jobs.length} active</span>
-                                </div>
+                                </header>
                                 {activeJobStatuses.map((status) => (
                                     <FlowRow
                                         key={status}
@@ -502,122 +502,114 @@ const OperationsDashboard = () => {
                     </div>
                 </section>
 
-                <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_390px]">
-                    <div className="space-y-5">
-                        <div className="grid gap-5 lg:grid-cols-2">
-                            {canViewStops && canViewAgreements && <ListCard title="Needs Routing" helper="Accepted service agreements without a recurring stop match" to="/company/recurringServiceStop">
-                                {agreementsNeedRouting.length === 0 ? (
-                                    <EmptyRow>No accepted service agreements waiting on recurring routing.</EmptyRow>
-                                ) : agreementsNeedRouting.map((agreement) => {
-                                    const subscriptionStatus = agreement.billingSubscription?.stripeStatus || agreement.billingSubscription?.status || agreement.billingFlowStatus || 'accepted';
+                <section className="company-board-cards">
+                    {canViewStops && canViewAgreements && <ListCard title="Needs Routing" helper="Accepted service agreements without a recurring stop match" to="/company/recurringServiceStop">
+                        {agreementsNeedRouting.length === 0 ? (
+                            <EmptyRow>No accepted service agreements waiting on recurring routing.</EmptyRow>
+                        ) : agreementsNeedRouting.map((agreement) => {
+                            const subscriptionStatus = agreement.billingSubscription?.stripeStatus || agreement.billingSubscription?.status || agreement.billingFlowStatus || 'accepted';
 
-                                    return (
-                                        <Link key={agreement.id} to={`/company/sales/agreements/${agreement.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
-                                            <div className="flex items-start justify-between gap-3">
-                                                <div className="min-w-0">
-                                                    <p className="truncate text-sm font-semibold text-slate-900">{agreement.title || 'Service Agreement'}</p>
-                                                    <p className="mt-1 text-sm text-slate-500">{agreement.customerName || 'Customer'}</p>
-                                                    <p className="mt-1 text-xs text-slate-400">{formatDate(agreement.acceptedAt || agreement.updatedAt)}</p>
-                                                </div>
-                                                <StatusPill tone={acceptedStatuses.has(normalizeStatus(subscriptionStatus)) ? 'emerald' : 'amber'}>
-                                                    {subscriptionStatus}
-                                                </StatusPill>
-                                            </div>
-                                        </Link>
-                                    );
-                                })}
-                            </ListCard>}
-
-                            {(canViewJobs || canViewContracts) && <ListCard title="Accepted Estimates To Schedule" helper="Accepted work that still needs a date or route" to={canViewJobs ? "/company/jobs" : undefined}>
-                                {acceptedEstimatesNeedScheduling.length === 0 ? (
-                                    <EmptyRow>No accepted estimates waiting to be scheduled.</EmptyRow>
-                                ) : acceptedEstimatesNeedScheduling.map((estimate) => (
-                                    <Link key={`${estimate.source}-${estimate.id}`} to={estimate.to} className="block px-5 py-4 transition hover:bg-slate-50">
-                                        <div className="flex items-start justify-between gap-3">
-                                            <div className="min-w-0">
-                                                <p className="truncate text-sm font-semibold text-slate-900">{estimate.title}</p>
-                                                <p className="mt-1 text-sm text-slate-500">{estimate.customerName}</p>
-                                                <p className="mt-1 text-xs text-slate-400">{estimate.source} - {formatDate(estimate.updatedAt)}</p>
-                                            </div>
-                                            <StatusPill tone="amber">{estimate.status}</StatusPill>
-                                        </div>
-                                    </Link>
-                                ))}
-                            </ListCard>}
-                        </div>
-
-                        <div className="grid gap-4 lg:grid-cols-2">
-                            {canViewStops && <ListCard title="Upcoming Non Route Service Stops" helper={`${operationsStopsToday.length} today - ${operationsStopsNextSevenDays.length} in the next 7 days`} to="/company/serviceStops">
-                                {previewOperationsStops.length === 0 ? (
-                                    <EmptyRow>No non-recurring service stops scheduled today or in the next 7 days.</EmptyRow>
-                                ) : previewOperationsStops.map((stop) => {
-                                    const stopState = getStopState(stop);
-
-                                    return (
-                                    <Link key={stop.id} to={`/company/serviceStops/detail/${stop.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
-                                        <div className="flex items-start justify-between gap-3">
-                                            <div className="min-w-0">
-                                                <p className="truncate text-sm font-semibold text-slate-900">{stop.customerName || stop.jobName || 'Service stop'}</p>
-                                                <p className="mt-1 text-sm text-slate-500">{formatDate(serviceStopDateValue(stop))} - {stop.tech || stop.operationStatus || 'Unassigned'}</p>
-                                            </div>
-                                            <StatusPill tone={stopState === 'finished' ? 'emerald' : stopState === 'inProgress' ? 'blue' : 'amber'}>{serviceStopActivityLabel(stop)}</StatusPill>
-                                        </div>
-                                    </Link>
-                                    );
-                                })}
-                            </ListCard>}
-
-                            {canViewRepairs && <ListCard title="Repair Requests" helper="Open repair pressure" to="/company/repair-requests">
-                                {recentRepairs.length === 0 ? (
-                                    <EmptyRow>No open repair requests.</EmptyRow>
-                                ) : recentRepairs.map((request) => (
-                                    <Link key={`${request.source}-${request.id}`} to={`/company/repair-requests/detail/${request.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
-                                        <div className="flex items-start justify-between gap-3">
-                                            <div className="min-w-0">
-                                                <p className="truncate text-sm font-semibold text-slate-900">{request.title || request.issueDescription || request.description || 'Repair request'}</p>
-                                                <p className="mt-1 text-sm text-slate-500">{request.customerName || request.requesterName || request.source}</p>
-                                            </div>
-                                            <StatusPill tone="rose">{request.status || 'Unresolved'}</StatusPill>
-                                        </div>
-                                    </Link>
-                                ))}
-                            </ListCard>}
-                        </div>
-                    </div>
-
-                    <aside className="space-y-4">
-                        {canViewEquipment && <ListCard title="Equipment Due" helper="Maintenance and service attention" to="/company/equipment/needs-maintenance">
-                            {dueEquipment.length === 0 ? (
-                                <EmptyRow>No equipment due right now.</EmptyRow>
-                            ) : dueEquipment.map((equipment) => (
-                                <Link key={equipment.id} to={`/company/equipment/detail/${equipment.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
+                            return (
+                                <Link key={agreement.id} to={`/company/sales/agreements/${agreement.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
                                     <div className="flex items-start justify-between gap-3">
                                         <div className="min-w-0">
-                                            <p className="truncate text-sm font-semibold text-slate-900">{equipment.name || equipment.type || 'Equipment'}</p>
-                                            <p className="mt-1 text-sm text-slate-500">{equipment.customerName || equipment.serviceLocationName || 'Location not set'}</p>
+                                            <p className="truncate text-sm font-semibold text-slate-900">{agreement.title || 'Service Agreement'}</p>
+                                            <p className="mt-1 text-sm text-slate-500">{agreement.customerName || 'Customer'}</p>
+                                            <p className="mt-1 text-xs text-slate-400">{formatDate(agreement.acceptedAt || agreement.updatedAt)}</p>
                                         </div>
-                                        <span className="text-xs font-semibold text-slate-500">{formatDate(equipment.nextServiceDate)}</span>
+                                        <StatusPill tone={acceptedStatuses.has(normalizeStatus(subscriptionStatus)) ? 'emerald' : 'amber'}>
+                                            {subscriptionStatus}
+                                        </StatusPill>
                                     </div>
                                 </Link>
-                            ))}
-                        </ListCard>}
+                            );
+                        })}
+                    </ListCard>}
 
-                        {canViewStops && <ListCard title="Today" helper="Non-recurring service stop workload" to="/company/serviceStops">
-                            {operationsStopsToday.length === 0 ? (
-                                <EmptyRow>No non-recurring service stops scheduled today.</EmptyRow>
-                            ) : operationsStopsToday.slice(0, 8).map((stop) => (
-                                <Link key={stop.id} to={`/company/serviceStops/detail/${stop.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
-                                    <div className="flex items-start justify-between gap-3">
-                                        <div className="min-w-0">
-                                            <p className="truncate text-sm font-semibold text-slate-900">{stop.customerName || stop.jobName || 'Service stop'}</p>
-                                            <p className="mt-1 text-sm text-slate-500">{serviceStopActivityLabel(stop)} - {stop.tech || stop.operationStatus || 'Unassigned'}</p>
-                                        </div>
-                                        <FaArrowRight className="mt-1 text-xs text-slate-400" />
+                    {(canViewJobs || canViewContracts) && <ListCard title="Accepted Estimates To Schedule" helper="Accepted work that still needs a date or route" to={canViewJobs ? "/company/jobs" : undefined}>
+                        {acceptedEstimatesNeedScheduling.length === 0 ? (
+                            <EmptyRow>No accepted estimates waiting to be scheduled.</EmptyRow>
+                        ) : acceptedEstimatesNeedScheduling.map((estimate) => (
+                            <Link key={`${estimate.source}-${estimate.id}`} to={estimate.to} className="block px-5 py-4 transition hover:bg-slate-50">
+                                <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="truncate text-sm font-semibold text-slate-900">{estimate.title}</p>
+                                        <p className="mt-1 text-sm text-slate-500">{estimate.customerName}</p>
+                                        <p className="mt-1 text-xs text-slate-400">{estimate.source} - {formatDate(estimate.updatedAt)}</p>
                                     </div>
-                                </Link>
-                            ))}
-                        </ListCard>}
-                    </aside>
+                                    <StatusPill tone="amber">{estimate.status}</StatusPill>
+                                </div>
+                            </Link>
+                        ))}
+                    </ListCard>}
+
+                    {canViewStops && <ListCard title="Upcoming Non Route Service Stops" helper={`${operationsStopsToday.length} today - ${operationsStopsNextSevenDays.length} in the next 7 days`} to="/company/serviceStops">
+                        {previewOperationsStops.length === 0 ? (
+                            <EmptyRow>No non-recurring service stops scheduled today or in the next 7 days.</EmptyRow>
+                        ) : previewOperationsStops.map((stop) => {
+                            const stopState = getStopState(stop);
+
+                            return (
+                            <Link key={stop.id} to={`/company/serviceStops/detail/${stop.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
+                                <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="truncate text-sm font-semibold text-slate-900">{stop.customerName || stop.jobName || 'Service stop'}</p>
+                                        <p className="mt-1 text-sm text-slate-500">{formatDate(serviceStopDateValue(stop))} - {stop.tech || stop.operationStatus || 'Unassigned'}</p>
+                                    </div>
+                                    <StatusPill tone={stopState === 'finished' ? 'emerald' : stopState === 'inProgress' ? 'blue' : 'amber'}>{serviceStopActivityLabel(stop)}</StatusPill>
+                                </div>
+                            </Link>
+                            );
+                        })}
+                    </ListCard>}
+
+                    {canViewRepairs && <ListCard title="Repair Requests" helper="Open repair pressure" to="/company/repair-requests">
+                        {recentRepairs.length === 0 ? (
+                            <EmptyRow>No open repair requests.</EmptyRow>
+                        ) : recentRepairs.map((request) => (
+                            <Link key={`${request.source}-${request.id}`} to={`/company/repair-requests/detail/${request.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
+                                <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="truncate text-sm font-semibold text-slate-900">{request.title || request.issueDescription || request.description || 'Repair request'}</p>
+                                        <p className="mt-1 text-sm text-slate-500">{request.customerName || request.requesterName || request.source}</p>
+                                    </div>
+                                    <StatusPill tone="rose">{request.status || 'Unresolved'}</StatusPill>
+                                </div>
+                            </Link>
+                        ))}
+                    </ListCard>}
+
+                    {canViewEquipment && <ListCard title="Equipment Due" helper="Maintenance and service attention" to="/company/equipment/needs-maintenance">
+                        {dueEquipment.length === 0 ? (
+                            <EmptyRow>No equipment due right now.</EmptyRow>
+                        ) : dueEquipment.map((equipment) => (
+                            <Link key={equipment.id} to={`/company/equipment/detail/${equipment.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
+                                <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="truncate text-sm font-semibold text-slate-900">{equipment.name || equipment.type || 'Equipment'}</p>
+                                        <p className="mt-1 text-sm text-slate-500">{equipment.customerName || equipment.serviceLocationName || 'Location not set'}</p>
+                                    </div>
+                                    <span className="text-xs font-semibold text-slate-500">{formatDate(equipment.nextServiceDate)}</span>
+                                </div>
+                            </Link>
+                        ))}
+                    </ListCard>}
+
+                    {canViewStops && <ListCard title="Today" helper="Non-recurring service stop workload" to="/company/serviceStops">
+                        {operationsStopsToday.length === 0 ? (
+                            <EmptyRow>No non-recurring service stops scheduled today.</EmptyRow>
+                        ) : operationsStopsToday.slice(0, 8).map((stop) => (
+                            <Link key={stop.id} to={`/company/serviceStops/detail/${stop.id}`} className="block px-5 py-4 transition hover:bg-slate-50">
+                                <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="truncate text-sm font-semibold text-slate-900">{stop.customerName || stop.jobName || 'Service stop'}</p>
+                                        <p className="mt-1 text-sm text-slate-500">{serviceStopActivityLabel(stop)} - {stop.tech || stop.operationStatus || 'Unassigned'}</p>
+                                    </div>
+                                    <FaArrowRight className="mt-1 text-xs text-slate-400" />
+                                </div>
+                            </Link>
+                        ))}
+                    </ListCard>}
                 </section>
             </div>
         </div>

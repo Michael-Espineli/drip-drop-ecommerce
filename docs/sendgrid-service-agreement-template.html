@@ -1,5 +1,6 @@
 <!--
 SendGrid Dynamic Template: Service Agreement
+SendGrid Test Data for the visit recap: sendgrid-service-agreement-visit-recap-test-data.json
 
 Recommended template data:
 {
@@ -7,6 +8,7 @@ Recommended template data:
   "preHeader": "Your pool service agreement is ready to review.",
   "customer": "Jane Homeowner",
   "companyName": "Murdock Pool Service",
+  "isJobEstimate": false,
   "agreementTitle": "Monthly Residential Pool Service",
   "agreementNumber": "SA-10024",
   "agreementStatus": "Pending Review",
@@ -78,7 +80,7 @@ Recommended template data:
         body {
             margin: 0;
             padding: 0;
-            background-color: #F5F7FB;
+            background-color: #F1F6FA;
             font-family: Arial, sans-serif;
             color: #1F2937;
         }
@@ -94,13 +96,13 @@ Recommended template data:
         }
 
         a {
-            color: #1D2E76;
+            color: #1E394E;
             text-decoration: none;
         }
 
         .email-wrapper {
             width: 100%;
-            background-color: #F5F7FB;
+            background-color: #F1F6FA;
             padding: 24px 0;
         }
 
@@ -109,22 +111,24 @@ Recommended template data:
             max-width: 680px;
             margin: 0 auto;
             background-color: #FFFFFF;
-            border: 1px solid #E5E7EB;
+            border: 1px solid #D0DEE7;
             border-radius: 8px;
             overflow: hidden;
             box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
         }
 
         .header {
-            background-color: #FFFFFF;
-            border-bottom: 3px solid #111827;
-            padding: 30px 36px 26px;
-            color: #111827;
-            text-align: center;
+            background-color: #1E394E;
+            border-radius: 10px 10px 0 0;
+            padding: 24px;
+            color: #FFFFFF;
+            text-align: left;
         }
 
+        .estimate-header { padding: 28px 24px; }
+
         .header-eyebrow {
-            color: #64748B;
+            color: #DCEFF9;
             font-size: 13px;
             line-height: 18px;
             font-weight: 700;
@@ -134,15 +138,15 @@ Recommended template data:
         }
 
         .header-title {
-            font-size: 24px;
-            line-height: 31px;
+            color: #FFFFFF;
+            font-size: 26px;
+            line-height: 32px;
             font-weight: 700;
             margin: 0;
-            text-transform: uppercase;
         }
 
         .header-copy {
-            color: #374151;
+            color: #DCEFF9;
             font-size: 15px;
             line-height: 23px;
             margin: 12px 0 0;
@@ -172,14 +176,26 @@ Recommended template data:
         }
 
         .summary-card {
-            background-color: #F8FAFC;
-            border: 1px solid #E5E7EB;
+            background-color: #F5F9FC;
+            border: 1px solid #D0DEE7;
             border-radius: 10px;
             padding: 18px;
         }
 
+        .estimate-summary {
+            background-color: #F5F9FC;
+            border: 1px solid #D0DEE7;
+            border-radius: 10px;
+            padding: 5px 15px;
+        }
+
+        .estimate-option {
+            padding: 10px 0;
+            border-top: 1px solid #D0DEE7;
+        }
+
         .summary-row {
-            border-bottom: 1px solid #E5E7EB;
+            border-bottom: 1px solid #D0DEE7;
         }
 
         .summary-row:last-child {
@@ -211,8 +227,8 @@ Recommended template data:
 
         .cta-button {
             display: inline-block;
-            background-color: #E0AE36;
-            color: #111827 !important;
+            background-color: #28649A;
+            color: #FFFFFF !important;
             border-radius: 8px;
             padding: 14px 24px;
             font-size: 15px;
@@ -223,13 +239,13 @@ Recommended template data:
 
         .line-items {
             width: 100%;
-            border: 1px solid #E5E7EB;
+            border: 1px solid #D0DEE7;
             border-radius: 10px;
             overflow: hidden;
         }
 
         .line-items th {
-            background-color: #F8FAFC;
+            background-color: #F5F9FC;
             color: #475569;
             font-size: 12px;
             line-height: 16px;
@@ -244,7 +260,7 @@ Recommended template data:
             font-size: 14px;
             line-height: 20px;
             padding: 14px 12px;
-            border-top: 1px solid #E5E7EB;
+            border-top: 1px solid #D0DEE7;
             vertical-align: top;
         }
 
@@ -353,7 +369,7 @@ Recommended template data:
         }
 
         .footer {
-            background-color: #F8FAFC;
+            background-color: #F5F9FC;
             padding: 24px 36px;
             color: #64748B;
             font-size: 12px;
@@ -405,25 +421,30 @@ Recommended template data:
             <td align="center">
                 <table role="presentation" class="email-container" width="100%" cellpadding="0" cellspacing="0">
                     <tr>
-                        <td class="header">
-                            <p class="header-eyebrow">Service Agreement</p>
-                            <h1 class="header-title">{{companyName}} sent you a service agreement</h1>
-                            <p class="header-copy">
-                                Hi {{customer}}, please review the service details, pricing, and terms below. This private email link lets you review and accept the agreement even if you do not have a homeowner account yet.
+                        <td class="header{{#if isJobEstimate}} estimate-header{{/if}}" bgcolor="#1E394E" style="background:#1E394E;color:#FFFFFF;background-image:linear-gradient(90deg,#1E394E 42%,transparent 68%),repeating-radial-gradient(ellipse 138px 89px at 88% 54%,transparent 0 16px,#365970 16.25px 17px,transparent 17.5px 18.5px);">
+                            <table role="presentation" align="right" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 4px 14px;width:64px;">
+                                <tr><td align="center"><img src="https://dripdrop-poolapp.com/duck192.png" alt="" width="58" height="58" style="display:block;background:#E8F4FC;border:0;border-radius:50%;"></td></tr>
+                                <tr><td align="center" aria-hidden="true" style="color:#81B3DD;font-family:Arial,sans-serif;font-size:17px;line-height:7px;padding-top:6px;">&#8767;&#8767;<br>&#8767;&#8767;</td></tr>
+                            </table>
+                            <p class="header-eyebrow" style="color:#DCEFF9;">{{companyName}}</p>
+                            <h1 class="header-title" style="color:#FFFFFF;">{{#if agreementUrl}}{{#if isJobEstimate}}Your job estimate is ready{{else}}Your service agreement is ready{{/if}}{{else}}{{#if emailSubject}}{{emailSubject}}{{else}}Service Agreement Visit Recap{{/if}}{{/if}}</h1>
+                            <p class="header-copy" style="color:#DCEFF9;">
+                                {{#if customer}}Hi {{customer}}, {{/if}}{{#if agreementUrl}}use the private link below to review the scope, pricing, and terms.{{else}}{{#if emailBody}}{{emailBody}}{{else}}here is the recap of your survey visit.{{/if}}{{/if}}
                             </p>
                         </td>
                     </tr>
 
                     <tr>
                         <td class="content">
+                            {{#if agreementUrl}}
                             <div class="section">
                                 <p class="body-copy">
-                                    This agreement covers service at the property listed below. You can review and accept the full agreement from the private link in this email.
+                                    This {{#if isJobEstimate}}estimate{{else}}agreement{{/if}} covers service at the property below. Use the private link to review and accept it.
                                 </p>
                             </div>
 
                             <div class="section cta-wrap">
-                                <a href="{{agreementUrl}}" class="cta-button">Review Service Agreement</a>
+                                <a href="{{agreementUrl}}" class="cta-button">{{#if isJobEstimate}}Review Estimate{{else}}Review Service Agreement{{/if}}</a>
                             </div>
 
                             <div class="section">
@@ -434,14 +455,15 @@ Recommended template data:
                                     {{#if shouldShowClaimAccountLink}}
                                     <br><br>
                                     Need to connect your homeowner account?
-                                    <a href="{{claimAccountUrl}}" style="color:#1D4ED8;font-weight:700;">Connect account</a>.
+                                    <a href="{{claimAccountUrl}}" style="color:#28649A;font-weight:700;">Connect account</a>.
                                     {{/if}}
                                 </div>
                             </div>
 
+                            {{#unless isJobEstimate}}
                             <div class="section">
                                 <div class="contract-panel">
-                                    <p class="contract-heading">Professional Service Agreement</p>
+                                    <p class="contract-heading">Service Agreement</p>
                                     <p class="contract-meta">
                                         {{#if agreementNumber}}Agreement {{agreementNumber}} &nbsp;|&nbsp; {{/if}}
                                         {{#if sentDate}}Prepared {{sentDate}}{{/if}}
@@ -484,6 +506,8 @@ Recommended template data:
                                 </div>
                             </div>
 
+                            {{/unless}}
+
                             {{#if includeInspectionReport}}
                             <div class="section">
                                 <h2 class="section-title">{{inspectionReportTitle}}</h2>
@@ -491,7 +515,7 @@ Recommended template data:
                                     {{#if hasInspectionReport}}
                                     {{#if inspectionReportSummary}}{{inspectionReportSummary}}{{else}}The company included the site inspection report gathered before preparing this service agreement.{{/if}}
                                     <br><br>
-                                    <a href="{{inspectionReportUrl}}" style="color:#1D4ED8;font-weight:700;">{{inspectionReportCtaLabel}}</a>
+                                    <a href="{{inspectionReportUrl}}" style="color:#28649A;font-weight:700;">{{inspectionReportCtaLabel}}</a>
                                     {{else}}
                                     The company selected the inspection report option, but no linked report is available yet.
                                     {{/if}}
@@ -500,16 +524,16 @@ Recommended template data:
                             {{/if}}
 
                             <div class="section">
-                                <h2 class="section-title">Agreement Summary</h2>
-                                <div class="summary-card">
+                                <h2 class="section-title">{{#if isJobEstimate}}Estimate Summary{{else}}Agreement Summary{{/if}}</h2>
+                                <div class="{{#if isJobEstimate}}estimate-summary{{else}}summary-card{{/if}}">
                                     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                                         <tr class="summary-row">
-                                            <td class="summary-label">Agreement</td>
+                                            <td class="summary-label">{{#if isJobEstimate}}Estimate{{else}}Agreement{{/if}}</td>
                                             <td class="summary-value">{{agreementTitle}}</td>
                                         </tr>
                                         {{#if agreementNumber}}
                                         <tr class="summary-row">
-                                            <td class="summary-label">Agreement Number</td>
+                                            <td class="summary-label">{{#if isJobEstimate}}Estimate Number{{else}}Agreement Number{{/if}}</td>
                                             <td class="summary-value">{{agreementNumber}}</td>
                                         </tr>
                                         {{/if}}
@@ -590,6 +614,39 @@ Recommended template data:
                                 </div>
                             </div>
 
+                            {{#if customerMessage}}
+                            <div class="section">
+                                <h2 class="section-title">Message from {{companyName}}</h2>
+                                <p class="body-copy">{{customerMessage}}</p>
+                            </div>
+                            {{/if}}
+
+                            {{#if planOptions}}
+                            <div class="section">
+                                <h2 class="section-title">Plan Options</h2>
+                                {{#if isJobEstimate}}
+                                <table width="100%" cellpadding="0" cellspacing="0" role="presentation">
+                                    {{#each planOptions}}
+                                    <tr>
+                                        <td class="estimate-option" width="74%">
+                                            <strong>{{this.title}}</strong>
+                                            {{#if this.description}}<p class="body-copy">{{this.description}}</p>{{/if}}
+                                        </td>
+                                        <td class="estimate-option" align="right" valign="top"><strong>{{this.totalAmount}}</strong></td>
+                                    </tr>
+                                    {{/each}}
+                                </table>
+                                {{else}}
+                                {{#each planOptions}}
+                                <div class="summary-card" style="margin-bottom:8px;">
+                                    <strong>{{this.title}}</strong> &nbsp; {{this.totalAmount}}
+                                    {{#if this.description}}<p class="body-copy">{{this.description}}</p>{{/if}}
+                                </div>
+                                {{/each}}
+                                {{/if}}
+                            </div>
+                            {{/if}}
+
                             {{#if lineItems}}
                             <div class="section">
                                 <h2 class="section-title">Included Items</h2>
@@ -639,8 +696,54 @@ Recommended template data:
                             </div>
 
                             <div class="section cta-wrap">
-                                <a href="{{agreementUrl}}" class="cta-button">Review Service Agreement</a>
+                                <a href="{{agreementUrl}}" class="cta-button">{{#if isJobEstimate}}Review Estimate{{else}}Review Service Agreement{{/if}}</a>
                             </div>
+                            {{else}}
+                            <div class="section">
+                                <h2 class="section-title">Visit Summary</h2>
+                                <div class="summary-card">
+                                    <p class="body-copy">
+                                        {{#if address01}}{{address01}}<br>{{/if}}
+                                        {{#if address02}}{{address02}}<br>{{/if}}
+                                        {{city}} {{state}} {{zip}}<br>
+                                        {{#if serviceDate}}{{serviceDate}}{{#if serviceTime}} · {{serviceTime}}{{/if}}<br>{{/if}}
+                                        {{#if technician}}Technician: {{technician}}{{/if}}
+                                    </p>
+                                </div>
+                            </div>
+                            {{#if stopData.completedTasks}}
+                            <div class="section">
+                                <h2 class="section-title">Completed Tasks</h2>
+                                <ul class="body-copy" style="margin:0;padding-left:22px;">
+                                    {{#each stopData.completedTasks}}
+                                    <li style="padding:3px 0;">{{this.name}}</li>
+                                    {{/each}}
+                                </ul>
+                            </div>
+                            {{/if}}
+                            {{#if photoUrls}}
+                            <div class="section">
+                                <h2 class="section-title">Site Photos</h2>
+                                {{#each photoUrls}}
+                                {{#if this.imageUrl}}
+                                {{#unless this.additionalPhotoNumber}}
+                                <img src="{{this.imageUrl}}" alt="Survey photo" width="360" style="width:100%;max-width:360px;height:auto;border-radius:8px;">
+                                {{/unless}}
+                                <p><a href="{{this.imageUrl}}">{{#if this.description}}{{this.description}}{{else}}View full-size photo{{/if}}</a></p>
+                                {{/if}}
+                                {{/each}}
+                            </div>
+                            {{/if}}
+                            {{#if customerActionUrl}}
+                            <div class="section cta-wrap">
+                                <a href="{{customerActionUrl}}" class="cta-button">View Visit Report</a>
+                            </div>
+                            {{/if}}
+                            {{#if shouldShowClaimAccountLink}}
+                            <p class="body-copy"><a href="{{claimAccountUrl}}">Connect your homeowner account</a></p>
+                            {{/if}}
+                            {{#if emailFooter}}<p class="body-copy">{{emailFooter}}</p>{{/if}}
+                            {{/if}}
                         </td>
                     </tr>
 

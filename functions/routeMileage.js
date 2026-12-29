@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const { active, can, companyActor, documentId, fail, key } = require('./companyActor');
 const { addCalendarDays, calendarDate, date, dateKey, timeZone } = require('./routeState');
 
@@ -119,6 +120,31 @@ async function routeMember(transaction, company, uid, actor) {
   return members.docs.map(doc => ({ ...doc.data(), id: doc.id })).find(active) || {};
 }
 
+async function prepareRouteActivity(transaction, company, actor, route, type, at) {
+  const logs = company.collection('activeRouteLogs');
+  const oldId = route.activeRouteLogId;
+  const oldRef = typeof oldId === 'string' && oldId && !oldId.includes('/') ? logs.doc(oldId) : null;
+  const old = oldRef && (await transaction.get(oldRef)).data();
+  const ownsLog = old?.activeRouteId === route.id && old.userId === route.techId && old.current === true && !old.endTime;
+  if (type && ownsLog && old.type === type) return { id: oldId, write() {} };
+  const id = type ? `com_ar_log_${randomUUID()}` : null;
+  return {
+    id,
+    write(endAt = at) {
+      if (ownsLog) {
+        const start = date(old.startTime);
+        transaction.update(oldRef, { current: false, endTime: start && start > endAt ? start : endAt });
+      }
+      if (type) transaction.set(logs.doc(id), {
+        id, activeRouteId: route.id, startTime: at, startLatitude: 0, startLongitude: 0,
+        type, companyId: company.id, companyName: actor.company.name || '', userId: route.techId,
+        userName: route.tech || route.techName || (actor.uid === route.techId ? actor.name : ''),
+        current: true,
+      });
+    },
+  };
+}
+
 function createRouteMileage(db, now = () => new Date()) {
   return async request => {
     const uid = request.auth?.uid;
@@ -149,7 +175,7 @@ function createRouteMileage(db, now = () => new Date()) {
       });
     }
     const routeId = documentId(data.routeId, 'Route');
-    if (!['start', 'finish', 'mileage', 'vehicles'].includes(data.action)) fail('invalid-argument', 'Choose a route action.');
+    if (!['start', 'finish', 'mileage', 'vehicles', 'pause', 'resume', 'reopen'].includes(data.action)) fail('invalid-argument', 'Choose a route action.');
     const routeRef = company.collection('activeRoutes').doc(routeId);
 
     return db.runTransaction(async transaction => {
@@ -160,12 +186,18 @@ function createRouteMileage(db, now = () => new Date()) {
       if (!snapshot.exists) fail('not-found', 'This route no longer exists.');
       const route = { ...snapshot.data(), id: routeId };
       const ownsRoute = route.techId === uid;
-      if (!ownsRoute && (!can(actor, '234') || data.action === 'start')) {
+      if (!ownsRoute && (!can(actor, '234') || ['start', 'pause', 'resume', 'reopen'].includes(data.action))) {
         fail('permission-denied', 'You can only update your own route.');
       }
       if (route.duplicateOf) fail('failed-precondition', 'Open the current route to make changes.');
       const closed = isClosed(route);
       const at = now();
+      const dateForRoute = date(route.date);
+      let recordToday = false;
+      if (data.recordRouteActivity === true && ownsRoute && dateForRoute) {
+        const zone = timeZone(actor.company, data.timeZone);
+        recordToday = (route.serviceDateKey || dateKey(dateForRoute, zone)) === dateKey(at, zone);
+      }
       const selected = currentSelection(route);
       const savedStart = routeStart(route);
       const savedEnd = routeEnd(route);
@@ -188,8 +220,35 @@ function createRouteMileage(db, now = () => new Date()) {
           personalAllowed: canSelectVehicle('personal', member), personalVehicle: ownsRoute && member.personalVehicle
             ? { ...vehicleDetails(member.personalVehicle), miles: reading(member.personalVehicle.miles) } : null };
       }
+      if (['pause', 'resume', 'reopen'].includes(data.action)) {
+        const status = key(route.status);
+        const pause = data.action === 'pause';
+        const reopen = data.action === 'reopen';
+        const paused = ['break', 'onbreak', 'paused'].includes(status);
+        const running = ['inprogress', 'traveling'].includes(status);
+        if (reopen ? !closed && !['finished', 'completed'].includes(status) : closed || (!paused && !running)) {
+          fail('failed-precondition', 'Refresh this route before changing its status.');
+        }
+        if (!reopen && (pause && paused || !pause && running)) return { route: publicFields(route, {}) };
+        const patch = { status: pause ? 'Break' : 'In Progress', startTime: date(route.startTime) || at };
+        if (reopen) Object.assign(patch, {
+          endTime: null, completedAt: null, completedDate: null, operationStatus: null, mileageStatus: null,
+          endMilage: null, endMileage: null, distance: null, distanceMiles: 0, durationSeconds: null,
+        });
+        if (recordToday || route.activeRouteLogId) {
+          const activity = await prepareRouteActivity(transaction, company, actor, route,
+            recordToday ? (pause ? 'On Break' : 'Working') : null, at);
+          activity.write();
+          patch.activeRouteLogId = activity.id;
+        }
+        transaction.update(routeRef, { ...patch, updatedAt: at });
+        return { route: publicFields(route, patch) };
+      }
       // A lost finish response can be retried without overwriting newer mileage or the original clock.
       if (data.action === 'finish' && closed) return { route: publicFields(route, {}) };
+      if (data.action === 'start' && recordToday && ['break', 'onbreak', 'paused'].includes(key(route.status))) {
+        fail('failed-precondition', 'Resume this route from its break.');
+      }
       const start = inputReading(data, 'startMileage', savedStart);
       const end = data.action === 'start' ? savedEnd : inputReading(data, 'endMileage', savedEnd);
       if (start !== null && end !== null && end < start) {
@@ -197,6 +256,11 @@ function createRouteMileage(db, now = () => new Date()) {
       }
 
       const patch = {};
+      const activity = data.action === 'start' && recordToday
+        ? await prepareRouteActivity(transaction, company, actor, route, 'Working', at)
+        : data.action === 'finish' && route.activeRouteLogId
+          ? await prepareRouteActivity(transaction, company, actor, route, null, at)
+          : null;
       const selection = data.vehicleSelection;
       const changedVehicle = Object.hasOwn(data, 'vehicleSelection') && selection !== (selected || 'none');
       let member;
@@ -247,7 +311,7 @@ function createRouteMileage(db, now = () => new Date()) {
         }
         const startedAt = date(route.startTime);
         let endTime = at;
-        const serviceDate = date(route.date);
+        const serviceDate = dateForRoute;
         if (serviceDate) {
           const zone = timeZone(actor.company, data.timeZone);
           const day = route.serviceDateKey || dateKey(serviceDate, zone);
@@ -287,6 +351,10 @@ function createRouteMileage(db, now = () => new Date()) {
             transaction.set(fleetRef, { ...odometer, lastRouteMileageUpdatedAt: at }, { merge: true });
           }
         }
+      }
+      if (activity) {
+        activity.write(patch.endTime || at);
+        if (route.activeRouteLogId !== activity.id) patch.activeRouteLogId = activity.id;
       }
       if (Object.keys(patch).length) transaction.set(routeRef, { ...patch, updatedAt: at }, { merge: true });
       return { route: publicFields(route, patch) };

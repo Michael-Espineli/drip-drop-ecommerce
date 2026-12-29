@@ -7,7 +7,8 @@ const {key, millis, hash} = require('./billingMath');
 const policy = require('./onboardingPolicy');
 const {recurringInvoiceId} = require('./billingCalendar');
 const {assertCustomerBillingResetIdle, customerBillingResetActive} = require('./companyBillingResetState');
-const { agreementServiceHeld, assertAgreementServiceActive, customerBillingEnabled, readRecurringAgreement } = require('./agreementServiceState');
+const { agreementServiceHeld, assertAgreementServiceActive, customerBillingEnabled, readRecurringAgreement, readAgreementForExistingSchedule, recurringServiceLinksMatch } = require('./agreementServiceState');
+const { estimateOrJob, serviceSetupWarning } = require('./serviceOnboardingGate');
 const canonical = value => value instanceof Date || typeof value?.toMillis === 'function' ? millis(value) :
   Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
     ? Object.fromEntries(Object.keys(value).sort().map(field => [field, canonical(value[field])])) : value;
@@ -35,10 +36,13 @@ async function readFirstInvoice(db, reader, agreement, subscription) {
 const firstInvoicePaid = invoice => key(invoice?.status) === 'paid' && Number(invoice.amountPaidCents) >= Number(invoice.totalAmountCents) &&
   Number(invoice.amountDueCents ?? 0) === 0 && !Number(invoice.writeOffAmountCents || invoice.writtenOffAmountCents || 0);
 
-async function assertRoutingPaymentReady(db, reader, companyId, stop) {
+async function assertRoutingPaymentReady(db, reader, companyId, stop, existingStop) {
   if (!policy.routeAssigned(stop)) return;
   if (agreementServiceHeld(stop)) fail('failed-precondition', 'Resume the service agreement before scheduling recurring visits.');
-  assertAgreementServiceActive(await readRecurringAgreement(reader, db, companyId, stop));
+  const agreement = existingStop && recurringServiceLinksMatch(existingStop, stop)
+    ? (await readAgreementForExistingSchedule(reader, db, companyId, stop)).agreement
+    : await readRecurringAgreement(reader, db, companyId, stop, { verifySubscription: true });
+  assertAgreementServiceActive(agreement);
   const locationId = typeof stop.serviceLocationId === 'string' && !stop.serviceLocationId.includes('/') ? stop.serviceLocationId : '';
   const location = locationId && (await reader.get(db.collection('companies').doc(companyId)
     .collection('serviceLocations').doc(locationId))).data();
@@ -412,7 +416,7 @@ exports.onServiceOnboardingStopWritten = onDocumentWritten('companies/{companyId
   if (!after || !after.customerId || !after.endTime && !['finished', 'completed', 'complete'].includes(key(after.operationStatus))) return null;
   if (before?.endTime || ['finished', 'completed', 'complete'].includes(key(before?.operationStatus))) return null;
   const db = admin.firestore();
-  if (require('./serviceOnboardingGate').estimateOrJob(after)) {
+  if (estimateOrJob(after)) {
     const agreements = await db.collection('salesAgreements').where('companyId', '==', event.params.companyId).where('customerId', '==', after.customerId).get();
     for (const agreement of agreements.docs) if (policy.isNewOnboarding(agreement.data())) await createServiceOnboarding(db).sync(agreement.id);
   } else {
@@ -420,7 +424,8 @@ exports.onServiceOnboardingStopWritten = onDocumentWritten('companies/{companyId
     await db.runTransaction(async tx => {
       const customer = await tx.get(ref);
       if (!customer.data()?.onboardingRequired || customer.data().firstServiceCompletedAt) return;
-      await require('./serviceOnboardingGate').assertServiceOnboardingReady(tx, db, event.params.companyId, after);
+      // Work can be recorded before release. Advance onboarding only when setup is ready.
+      if (await serviceSetupWarning(tx, db, event.params.companyId, after)) return;
       tx.set(ref, {lifecycleStatus: 'active', firstServiceCompletedAt: new Date()}, {merge: true});
     });
   }

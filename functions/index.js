@@ -36,7 +36,7 @@ const gmailWorkflows = require('./gmailWorkflowConnection').createGmailWorkflowC
   ingest: emailWorkflows.ingest,
   adminAllowed: async uid => {
     const user = await admin.auth().getUser(uid);
-    return !user.disabled && require('./platformAccess').isPlatformAdmin(uid, user.customClaims);
+    return !user.disabled && require('./platformAccess').hasPlatformAdminAccess(uid, user.customClaims || {}, db);
   },
 });
 const gmailSecrets = [gmailWorkflowOAuth];
@@ -49,8 +49,8 @@ exports.syncCompanyGmailWorkflows = onSchedule({
 const { createAlertInbox, signalAlertInbox } = require('./alertInbox');
 exports.manageAlertInbox = onCall(createAlertInbox(db));
 const iosAlertPush = require('./iosAlertPush').createIosAlertPush(db, admin.messaging());
-const { onDocumentCreated, onDocumentWritten } = require('firebase-functions/v2/firestore');
-const { syncAssignmentTodo, createLeadReviewAssigneeList } = require('./assignmentTodos');
+const { onDocumentCreated, onDocumentUpdated, onDocumentWritten } = require('firebase-functions/v2/firestore');
+const { syncAssignmentTodo, createLeadReviewAssigneeList, createLeadFollowUpCompletion, syncCompletedLeadTodo } = require('./assignmentTodos');
 exports.onJobAdminAssignmentChanged = onDocumentWritten(
   { document: 'companies/{companyId}/workOrders/{recordId}', retry: true },
   event => syncAssignmentTodo(db, 'job', event)
@@ -60,6 +60,17 @@ exports.onLeadRepAssignmentChanged = onDocumentWritten(
   event => syncAssignmentTodo(db, 'lead', event)
 );
 exports.listLeadReviewAssignees = onCall(createLeadReviewAssigneeList(db));
+exports.completeLeadFollowUp = onCall(createLeadFollowUpCompletion(db));
+exports.onLeadFollowUpTodoUpdated = onDocumentUpdated(
+  { document: 'companies/{companyId}/todoItems/{todoId}', retry: true },
+  event => syncCompletedLeadTodo(db, event)
+);
+const { createLeadInitialEstimateList, recordLeadInitialEstimateActivity } = require('./leadInitialEstimates');
+exports.listLeadInitialEstimates = onCall(createLeadInitialEstimateList(db));
+exports.onLeadInitialEstimateWritten = onDocumentWritten(
+  { document: 'companies/{companyId}/serviceStops/{stopId}', retry: true },
+  event => recordLeadInitialEstimateActivity(db, event)
+);
 exports.onCompanyAlertInboxChanged = onDocumentWritten(
   { document: 'companies/{companyId}/alerts/{alertId}', retry: true },
   event => signalAlertInbox(db, 'companies', event.params.companyId)
@@ -69,6 +80,7 @@ exports.onPersonalAlertInboxChanged = onDocumentWritten(
   event => signalAlertInbox(db, 'users', event.params.userId)
 );
 exports.syncIosAlertDevice = onCall(iosAlertPush.syncDevice);
+exports.syncAndroidChatDevice = onCall(iosAlertPush.syncAndroidDevice);
 exports.onPersonalAlertCreatedForIos = onDocumentCreated(
   { document: 'users/{userId}/alerts/{alertId}', retry: true },
   event => iosAlertPush.enqueue(event.data)
@@ -87,6 +99,23 @@ exports.deactivateCustomerServices = onCall({ timeoutSeconds: 120 },
   require('./customerDeactivation').createCustomerDeactivation(db, require('./stripe/stripeClient').createStripeProxy()));
 exports.manageSalesAgreementService = onCall({ timeoutSeconds: 120 },
   require('./agreementServiceLifecycle').createAgreementServiceLifecycle(db, require('./stripe/stripeClient').createStripeProxy()));
+
+exports.manageAdminCompanyDemoData = onCall({ timeoutSeconds: 540 },
+  require('./adminCompanyDemoData').createAdminCompanyDemoData(db, {
+    projectId: firebaseProject,
+    restoreDefaults: options => require('./callableFunctions/general').writeCompanyStartupDefaults(options),
+  }));
+exports.createAdminDemoAccount = onCall({ timeoutSeconds: 120 },
+  require('./adminDemoAccount').createAdminDemoAccount(db, {
+    projectId: firebaseProject,
+    restoreDefaults: options => require('./callableFunctions/general').writeCompanyStartupDefaults(options),
+  }));
+exports.managePlatformAdminAccounts = onCall(require('./platformAdminAccounts').createPlatformAdminAccounts(db));
+
+const developerApi = require('./developerApi').createDeveloperApi(db);
+exports.manageDeveloperApiKeys = onCall(developerApi.manage);
+exports.setCompanyDeveloperApiAccess = onCall(developerApi.setCompanyAccess);
+exports.developerApi = onRequest({ invoker: 'public', region: 'us-central1' }, developerApi.handle);
 
 if (firebaseProject === 'the-pool-app-dev') {
   Object.assign(exports, require('./quickBooksSandbox').createQuickBooksSandboxFunctions(db, firebaseProject));
@@ -265,6 +294,8 @@ exports.sendInvoiceEmail = sendGridGeneral.sendInvoiceEmail;
 exports.sendSalesInvoiceEmail = sendGridGeneral.sendSalesInvoiceEmail;
 exports.sendPaymentConfirmationEmail = sendGridGeneral.sendPaymentConfirmationEmail;
 exports.sendAccountEmail = require('./accountEmails').sendAccountEmail;
+exports.requestAccountDeletion = onCall(require('./accountDeletion').createAccountDeletionRequest(db, admin.auth()));
+exports.manageCompanyOwnershipTransfer = onCall(require('./companyOwnershipTransfer').createCompanyOwnershipTransfer(db, admin.auth()));
 exports.verifyCompanyReplyToEmail = require('./companyEmailVerification').verifyCompanyReplyToEmail;
 exports.initializeCustomerEmailConfiguration = require('./customerEmailDefaults').initializeCustomerEmailConfiguration;
 
@@ -416,6 +447,8 @@ exports.setRecurringServiceStopEstimatedDuration = serviceStopDurationAverages.s
 
 const serviceStopCompletion = require('./serviceStopCompletion');
 exports.processServiceStopCompletionWork = serviceStopCompletion.processServiceStopCompletionWork;
+exports.publishCompletedFieldSurvey = serviceStopCompletion.publishCompletedFieldSurvey;
+exports.getTechnicianStopCompletionPolicy = serviceStopCompletion.getTechnicianStopCompletionPolicy;
 exports.managePayrollStopCompletion = serviceStopCompletion.managePayrollStopCompletion;
 const companyPayroll = require('./companyPayroll').createCompanyPayroll(db);
 exports.manageCompanyPayroll = onCall({ cors: true, timeoutSeconds: 120 }, companyPayroll.command);
@@ -432,6 +465,7 @@ exports.reconcileCompanyPayType = serviceStopCompletion.reconcileCompanyPayType;
 exports.reconcileRouteStopPaySettings = serviceStopCompletion.reconcileRouteStopPaySettings;
 exports.processPayrollReconcileWork = serviceStopCompletion.processPayrollReconcileWork;
 exports.refreshServiceStopPayroll = serviceStopCompletion.refreshServiceStopPayroll;
+exports.updatePayrollLinePay = serviceStopCompletion.updatePayrollLinePay;
 exports.clearZeroDollarPayrollTasks = serviceStopCompletion.clearZeroDollarPayrollTasks;
 exports.approvePayrollDateRange = serviceStopCompletion.approvePayrollDateRange;
 exports.previewPayrollStatements = serviceStopCompletion.previewPayrollStatements;
@@ -613,6 +647,9 @@ exports.manageSalesPayment = require('./salesPaymentCommands').manageSalesPaymen
 const savedCustomerPayments = require('./savedCustomerPayments');
 exports.createSavedPaymentSetup = savedCustomerPayments.createSavedPaymentSetup;
 exports.listSavedPaymentMethods = savedCustomerPayments.listSavedPaymentMethods;
+exports.manageAchAuthorization = require('./achAuthorizations').manageAchAuthorization;
+exports.confirmAchReturnForRecovery = require('./achReturnRecovery').confirmAchReturnForRecovery;
+exports.getCustomerBillingReadiness = require('./customerBillingReadiness').getCustomerBillingReadiness;
 exports.chargeSavedInvoice = savedCustomerPayments.chargeSavedInvoice;
 exports.sendSalesPaymentReceipt = require('./salesPaymentReceipts').sendSalesPaymentReceipt;
 exports.queueSalesPaymentReceipt = require('./salesPaymentReceipts').queueSalesPaymentReceipt;
@@ -698,3 +735,14 @@ exports.onServiceOnboardingRouteWritten = serviceOnboarding.onServiceOnboardingR
 exports.onServiceOnboardingStopWritten = serviceOnboarding.onServiceOnboardingStopWritten;
 exports.createServiceOnboardingCheckout = require('./savedCustomerPayments').createServiceOnboardingCheckout;
 exports.linkLeadToExistingCustomer = serviceOnboarding.linkLeadToExistingCustomer;
+
+const managementRoutes = require('./rideAlong');
+exports.manageRideAlong = onCall({ timeoutSeconds: 90 }, managementRoutes.createRideAlongs(db, { bucket: () => admin.storage().bucket() }));
+exports.generateRideAlongPerformanceNotes = require('firebase-functions/v2/firestore').onDocumentCreated(
+  { document: 'companies/{companyId}/rideAlongReportWork/{sessionId}', retry: true, timeoutSeconds: 120 },
+  event => managementRoutes.writeRideAlongReport(db, event.params.companyId, event.data.get('sessionId') || event.params.sessionId)
+);
+exports.seedRideAlongCompanyPay = require('firebase-functions/v2/firestore').onDocumentCreated(
+  { document: 'companies/{companyId}', retry: true },
+  event => require('./rideAlongPay').ensureRideAlongDefaults(db, event.data.ref, event.data.get('ownerId') || 'company_setup')
+);

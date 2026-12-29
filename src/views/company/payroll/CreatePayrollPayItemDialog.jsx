@@ -1,12 +1,12 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
-import { collection, doc, getDocs, setDoc } from "firebase/firestore";
+import { collection, getDocs } from "firebase/firestore";
 import { v4 as uuidv4 } from "uuid";
 import { db } from "../../../utils/config";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
+import { technicianWorkflow } from "../../../utils/technicianWorkflow";
 import {
-  buildCompanyPayType,
   emptyWorkTypeForm,
   rateTypeOptions,
   resolveStopPayCategories,
@@ -17,18 +17,22 @@ import {
 const optionLabel = (value) => value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/\b\w/g, (letter) => letter.toUpperCase());
 const inputClassName = "mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900";
 
-export default function CreatePayrollPayItemDialog({ companyId, userId, initialName = "", onClose, onCreated }) {
+export default function CreatePayrollPayItemDialog({ companyId, initialName = "", selectOnCreate = false, onClose, onCreated }) {
   const { requirePermission } = useCompanyPermissions();
-  const [form, setForm] = useState(() => ({ ...emptyWorkTypeForm(), name: initialName }));
+  const titleId = useId();
+  const [form, setForm] = useState(() => ({ ...emptyWorkTypeForm(), name: initialName, amount: "" }));
   const [buckets, setBuckets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const mountedRef = useRef(false);
+  const requestRef = useRef(null);
 
   useEffect(() => {
     let canceled = false;
+    mountedRef.current = true;
     getDocs(collection(db, "companies", companyId, "companyStopPayBuckets")).then((snapshot) => {
       if (canceled) return;
       const options = resolveStopPayCategories(snapshot.docs.map((row) => ({ ...row.data(), id: row.id })));
@@ -40,7 +44,7 @@ export default function CreatePayrollPayItemDialog({ companyId, userId, initialN
     }).catch(() => {
       if (!canceled) setLoadError("Could not load payroll setup. Close this popup and try again.");
     }).finally(() => { if (!canceled) setLoading(false); });
-    return () => { canceled = true; };
+    return () => { canceled = true; mountedRef.current = false; };
   }, [companyId]);
 
   const updateField = (field, value) => {
@@ -51,37 +55,37 @@ export default function CreatePayrollPayItemDialog({ companyId, userId, initialN
   const save = async (event) => {
     event.preventDefault();
     event.stopPropagation();
-    if (savingRef.current || loading || loadError || !companyId || !requirePermission("424", "create payroll pay items")) return;
+    if (savingRef.current || loading || loadError || !companyId || !requirePermission("424", "create pay types and rates")) return;
     const name = form.name.trim();
-    if (!name) return setError("Add a payroll pay item name.");
+    if (!name) return setError("Add a pay type name.");
     const bucket = buckets.find((option) => option.id === form.stopPayCategoryId);
     if (!bucket) return setError("Select a stop bucket.");
+    const amountCents = Math.round(Number(form.amount) * 100);
+    if (!form.amount.trim() || Number(form.amount) < 0 || !Number.isSafeInteger(amountCents)) {
+      return setError("Enter a non-negative pay amount.");
+    }
+    const quickAdd = {
+      name, bucketId: bucket.id, category: form.category, rateType: form.defaultRateType,
+      stackBehavior: form.defaultStackBehavior, amountCents,
+    };
+    const signature = JSON.stringify(quickAdd);
+    if (requestRef.current?.signature !== signature) requestRef.current = { signature, id: uuidv4() };
 
     savingRef.current = true;
     setSaving(true);
     setError("");
     try {
-      const snapshot = await getDocs(collection(db, "companies", companyId, "companyPayTypes"));
-      const payItems = snapshot.docs.map((row) => ({ ...row.data(), id: row.id }));
-      if (payItems.some((item) => item.isActive !== false && item.active !== false && String(item.name || "").trim().toLowerCase() === name.toLowerCase())) {
-        setError(`A payroll pay item named ${name} already exists. Select it from the picker.`);
-        return;
-      }
-      const payload = buildCompanyPayType({
-        id: `comp_work_type_${uuidv4()}`,
-        companyId,
-        form: { ...form, name },
-        bucket,
-        sortOrder: payItems.reduce((max, item) => Math.max(max, Number(item.sortOrder) || 0), 0) + 10,
-        userId,
+      const { payType } = await technicianWorkflow("manageTechnicianRates", {
+        companyId, requestId: requestRef.current.id, quickAdd,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      await setDoc(doc(db, "companies", companyId, "companyPayTypes", payload.id), payload, { merge: true });
-      onCreated(payload);
+      if (!payType?.id) throw new Error("Could not confirm that the pay type was created. Try again.");
+      if (mountedRef.current) onCreated(payType);
     } catch (err) {
-      setError(userFacingErrorMessage(err, "Could not create the payroll pay item. Your service draft is still open. Try again."));
+      if (mountedRef.current) setError(userFacingErrorMessage(err, err.message || "Could not create the pay type and rates. Try again."));
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -90,18 +94,18 @@ export default function CreatePayrollPayItemDialog({ companyId, userId, initialN
       <div className="fixed inset-0 bg-slate-950/50" aria-hidden="true" />
       <div className="fixed inset-0 flex items-center justify-center overflow-y-auto p-4">
         <DialogPanel className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-lg bg-white p-5 shadow-2xl">
-          <form onSubmit={save}>
+          <form onSubmit={save} aria-labelledby={titleId}>
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
               <div>
-                <DialogTitle className="text-lg font-bold text-slate-950">Create payroll pay item</DialogTitle>
-                <p className="mt-1 text-sm text-slate-500">Save a company pay item and use it for this service. Technician rates are configured in Payroll Setup.</p>
+                <DialogTitle id={titleId} className="text-lg font-bold text-slate-950">Quick Add Pay Type &amp; Rates</DialogTitle>
+                <p className="mt-1 text-sm text-slate-500">Set the starting rate for all active company users and Base Technician Defaults, effective today.</p>
               </div>
               <button type="button" onClick={onClose} disabled={saving} className="rounded-md px-2 py-1 text-sm font-semibold text-slate-600 disabled:opacity-50">Close</button>
             </div>
             <fieldset disabled={loading || saving || Boolean(loadError)} className="mt-4 grid gap-4 sm:grid-cols-2">
               <label className="text-sm font-semibold text-slate-700 sm:col-span-2">
                 Name
-                <input value={form.name} onChange={(event) => updateField("name", event.target.value)} className={inputClassName} placeholder="Filter cleaning" autoFocus required />
+                <input value={form.name} onChange={(event) => updateField("name", event.target.value)} className={inputClassName} placeholder="Filter cleaning" maxLength={200} autoFocus required />
               </label>
               <label className="text-sm font-semibold text-slate-700">
                 Stop bucket
@@ -131,12 +135,18 @@ export default function CreatePayrollPayItemDialog({ companyId, userId, initialN
                   {stackBehaviorOptions.map((value) => <option key={value} value={value}>{optionLabel(value)}</option>)}
                 </select>
               </label>
+              <label className="text-sm font-semibold text-slate-700 sm:col-span-2">
+                {form.defaultRateType === "percentage" ? "Pay amount (%)" : "Pay amount ($)"}
+                <input type="number" min="0" step="0.01" inputMode="decimal" value={form.amount} onChange={(event) => updateField("amount", event.target.value)} className={inputClassName} placeholder="0.00" required />
+              </label>
             </fieldset>
             {loading && <p role="status" className="mt-3 text-sm text-slate-500">Loading payroll setup...</p>}
             {(loadError || error) && <p role="alert" className="mt-3 rounded-md bg-red-50 p-3 text-sm text-red-700">{loadError || error}</p>}
             <div className="mt-5 flex justify-end gap-2 border-t border-slate-200 pt-4">
               <button type="button" onClick={onClose} disabled={saving} className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">Cancel</button>
-              <button type="submit" disabled={loading || saving || Boolean(loadError) || !form.name.trim()} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">{saving ? "Creating..." : "Create & select"}</button>
+              <button type="submit" disabled={loading || saving || Boolean(loadError) || !form.name.trim() || !form.amount.trim()} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
+                {saving ? "Creating..." : selectOnCreate ? "Create & select" : "Create pay type and rates"}
+              </button>
             </div>
           </form>
         </DialogPanel>

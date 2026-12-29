@@ -145,6 +145,16 @@ service firebase.storage {
       allow create, update: if (allowed(companyId, "244") || assignedStop(companyId, serviceStopId)) && isCompanyImageUpload();
       allow delete: if allowed(companyId, "246");
     }
+    match /companies/{companyId}/rideAlongPhotos/{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Technician uploads use only the membership and assigned-stop checks.
+    match /companies/{companyId}/technicianStopPhotos/{serviceStopId}/{fileName} {
+      allow get: if assignedStop(companyId, serviceStopId);
+      allow create, update: if assignedStop(companyId, serviceStopId) && isCompanyImageUpload();
+      allow delete: if allowed(companyId, "246");
+    }
 
     match /companies/{companyId}/receipts/{allPaths=**} {
       allow read: if allowed(companyId, "100");
@@ -174,8 +184,8 @@ service firebase.storage {
       allow write: if canWritePerformanceAttachment(companyId);
     }
 
-    match /{allPaths=**} {
-      allow read, write: if isSuperMaster();
+    match /{root}/{allPaths=**} {
+      allow read, write: if root != "billing-ach-authorizations" && isSuperMaster();
     }
   }
 }

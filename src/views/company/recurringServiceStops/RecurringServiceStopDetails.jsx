@@ -35,6 +35,7 @@ import {
   buildRecurringServiceStopUpdatePayload,
   companyUserOptionFromDoc,
   formatDateInputValue,
+  isDurationOnlyRecurringStop,
   normalizeRecurringStopFrequency,
   optionsWithCurrentValue,
   payTypeOptionFromDoc,
@@ -129,6 +130,7 @@ const RecurringServiceStopDetails = () => {
   const [searchParams] = useSearchParams();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [edit, setEdit] = useState(() => (
     searchParams.get("edit") === "1" || searchParams.get("edit") === "true"
   ));
@@ -430,15 +432,17 @@ const RecurringServiceStopDetails = () => {
   }, [recentlySelectedCompany, recurringServiceStopId]);
 
   useEffect(() => {
-    loadDurationHistory();
-  }, [loadDurationHistory]);
+    if (!loading && !loadError) loadDurationHistory();
+  }, [loadDurationHistory, loading, loadError]);
 
   useEffect(() => {
     if (!recentlySelectedCompany || !recurringServiceStopId) return;
 
     (async () => {
+      let loadedTemplate = false;
       try {
         setLoading(true);
+        setLoadError("");
 
         const docRef = doc(
           db,
@@ -450,12 +454,16 @@ const RecurringServiceStopDetails = () => {
         const docSnap = await getDoc(docRef);
 
         if (!docSnap.exists()) {
-          toast.error("Recurring service stop not found");
-          setLoading(false);
+          setLoadError("This recurring service stop could not be found.");
           return;
         }
 
         const rssData = docSnap.data();
+        if (isDurationOnlyRecurringStop(rssData)) {
+          setLoadError("Only duration data remains for this recurring stop. Its customer, location, and schedule are missing.");
+          return;
+        }
+        loadedTemplate = true;
         const frequency = normalizeRecurringStopFrequency(rssData.frequency);
 
         setRecurringServiceStop((prev) => ({
@@ -605,6 +613,7 @@ const RecurringServiceStopDetails = () => {
           })
         );
       } catch (error) {
+        if (!loadedTemplate) setLoadError(userFacingErrorMessage(error, "Failed to load recurring service stop"));
         console.error(error);
         await reportDetailsError(error, {
           where: "RecurringServiceStopDetails.loadRecurringServiceStop",
@@ -817,7 +826,7 @@ const RecurringServiceStopDetails = () => {
       setSelectedServiceStopType(selectedPayTypeOptionForStop(recurringServiceStopPayload, serviceStopTypeOptions));
       setSelectedTech(selectedTechOptionForStop(recurringServiceStopPayload, companyUserOptions));
 
-      toast.success("Saved");
+      toast.success(result.serviceSetupWarning ? `Recurring stop saved. ${result.serviceSetupWarning}` : "Saved");
       setEdit(false);
     } catch (err) {
       console.error(err);
@@ -1533,6 +1542,20 @@ const RecurringServiceStopDetails = () => {
             </div>
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-slate-50 p-4 sm:p-6 lg:p-8">
+        <section className="max-w-screen-xl mx-auto rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
+          <Link to="/company/recurringServiceStop" className="app-back-link">
+            &larr; Back to Recurring Service Stops
+          </Link>
+          <h1 className="text-3xl font-bold text-slate-950">Recurring service stop unavailable</h1>
+          <p className="mt-2 text-sm text-slate-600" role="status">{loadError}</p>
+        </section>
       </div>
     );
   }

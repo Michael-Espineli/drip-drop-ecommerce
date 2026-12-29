@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { and, collection, getDoc, getDocs, getDocsFromServer, getFirestore, limit, or, orderBy, query, queryEqual, where } from 'firebase/firestore';
-import { buildConversationLinkSharePayload, fetchConversationLinkPickerItems, findVisibleChatWithParticipant } from './chatMessaging';
+import { isClientThread, needsCompanyReply, isChatUnreadFor, isChatVisibleTo, buildConversationLinkSharePayload, fetchConversationLinkPickerItems, findVisibleChatWithParticipant } from './chatMessaging';
 
 jest.mock('firebase/firestore', () => ({
   ...jest.requireActual('firebase/firestore'),
@@ -106,4 +106,17 @@ test('the shared record picker can still request the complete list outside of me
   expect(getDocs).toHaveBeenCalledTimes(1);
   expect(queryEqual(getDocs.mock.calls[0][0], query(collection(db, 'companies/A/customers')))).toBe(true);
   expect(items).toHaveLength(12);
+});
+
+test('company inbox isolates client threads and keeps opened client messages unanswered', () => {
+  const thread = { companyId: 'A', receiverCompanyId: 'A', targetType: 'company',
+    participantIds: ['tech', 'client'], companyIdsWhoHaveNotRead: ['A'], readByUserIds: ['manager'] };
+  expect(isChatVisibleTo(thread, 'manager', 'A')).toBe(false);
+  expect(isChatVisibleTo(thread, 'manager', 'A', { includeCompanyWide: true })).toBe(true);
+  expect(isChatUnreadFor(thread, 'manager', 'A')).toBe(false);
+  expect(needsCompanyReply(thread, 'A')).toBe(true);
+  expect(needsCompanyReply({ ...thread, companyIdsWhoHaveNotRead: [] }, 'A')).toBe(false);
+  expect(isClientThread(thread, 'B')).toBe(false);
+  expect(isClientThread({ ...thread, audience: 'internal' }, 'A')).toBe(false);
+  expect(isClientThread({ ...thread, senderCompanyId: 'B' }, 'A')).toBe(false);
 });

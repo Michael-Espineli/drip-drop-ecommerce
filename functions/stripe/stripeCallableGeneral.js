@@ -81,14 +81,7 @@ const buildStripeRedirectUrl = (value, fallbackPath) => {
     }
 };
 
-const isDripDropAdmin = async ({ uid, token = {} }) => {
-    if (!uid) return false;
-    if (uid === 'yRV5Ie18rrUSxT6UkWctPc99lMJ2') return true;
-    if (token.admin === true) return true;
-
-    // Account type is a self-editable profile/navigation field, not a trusted admin grant.
-    return false;
-};
+const isDripDropAdmin = ({ uid, token = {} }) => require('../platformAccess').hasPlatformAdminAccess(uid, token, db);
 
 const { hasActiveCompanyPermission } = require('../billingAccess');
 const getCompanyBillingAccess = async ({ uid, companyId }) => {

@@ -1,7 +1,7 @@
 // The hosts supply authenticated Firestore reads. This module never writes data.
 import * as engine from './reportEngine';
-import { canRunReport, reportCatalog, payrollOnlyReportTypes, managementReportTypes, regionalManagerReportType, companyWideDepartmentTypes } from './reportCatalog';
-import { customerReference, managementReportFollowUp, managementReportSourcePlan, recordId } from './managementReportSources';
+import { canRunReport, reportCatalog, payrollOnlyReportTypes, managementReportTypes, regionalManagerReportType, companyWideDepartmentTypes, pnlRegionGrouping, pnlRegionTagsRequired } from './reportCatalog';
+import { customerReference, jobReference, managementReportFollowUp, managementReportSourcePlan, recordId } from './managementReportSources';
 import { buildRouteCompletionReport, buildEquipmentMaintenanceReport, buildLeadConversionReport } from './managementOperationsReports';
 import { buildUnbilledWorkReport, buildJobBudgetReport, buildCashCollectionsReport } from './managementFinancialReports';
 import { buildRegionalManagerReport, regionalExpenseCents, regionalReportFollowUp } from './regionalManagerReport';
@@ -29,6 +29,9 @@ export const validateReportOptions = (options) => {
   if (payrollOnlyReportTypes.has(options.reportType) && !options.canViewPayrollInformation) throw new Error('Payroll reports require payroll information permission (420).');
   if (managementReportTypes.has(options.reportType) && !canRunReport(options.reportType, (id) => options.reportPermissions?.includes(id))) {
     throw new Error('Your role does not have access to all required report data.');
+  }
+  if (pnlRegionGrouping(options.reportType, options.groupBy) && !normalizeCustomerTags(options.selectedCustomerTags).length) {
+    throw new Error(pnlRegionTagsRequired);
   }
   if (options.reportType === regionalManagerReportType) {
     if (normalizeCustomerTags(options.selectedCustomerTags).length !== 1) throw new Error('Select one customer tag for the region.');
@@ -78,8 +81,42 @@ export const reportSourcePlan = (options) => {
 };
 const isReturned = (item) => item.returned === true || String(item.returned).toLowerCase() === 'true' || engine.reportStatusKey(item.status) === 'returned';
 const jobId = (record) => record.jobId || record.workOrderId || record.assignedJobId || '';
-export const prepareReportContext = (options, sources = {}) => {
+
+// Attribute older records through their work order before applying customer scope.
+const attributePnlCustomers = (sources) => {
+  const customerByJob = new Map();
+  const customersByInvoice = new Map();
+  const customersByPurchase = new Map();
+  const addLink = (links, id, customerId) => {
+    if (!id) return;
+    if (!links.has(id)) links.set(id, new Set());
+    links.get(id).add(customerId);
+  };
+  const onlyCustomer = (customers) => customers?.size === 1 ? customers.values().next().value : '';
+  const jobs = (sources.jobs || []).map((job) => {
+    const customerId = customerReference(job);
+    if (job.id) customerByJob.set(job.id, customerId);
+    addLink(customersByInvoice, recordId(job.salesInvoiceId), customerId);
+    engine.normalizeIdList(job.purchasedItemsIds).forEach((id) => addLink(customersByPurchase, id, customerId));
+    return { ...job, customerId };
+  });
+  const attribute = (records = [], customersByRecord) => records.map((record) => {
+    const linkedJobId = jobReference(record);
+    const customerId = customerReference(record) || customerByJob.get(linkedJobId) || onlyCustomer(customersByRecord?.get(record.id));
+    return { ...record, customerId, ...(linkedJobId ? { jobId: linkedJobId } : {}) };
+  });
+  return {
+    ...sources, jobs,
+    purchases: attribute(sources.purchases, customersByPurchase),
+    payrollLines: attribute(sources.payrollLines),
+    salesInvoices: attribute(sources.salesInvoices, customersByInvoice),
+    serviceAgreements: attribute(sources.serviceAgreements),
+  };
+};
+
+export const prepareReportContext = (options, rawSources = {}) => {
   validateReportOptions(options);
+  const sources = options.reportType === 'pnl' ? attributePnlCustomers(rawSources) : rawSources;
   const startDate = new Date(`${options.dateRange.start}T00:00:00`), endDate = new Date(`${options.dateRange.end}T23:59:59.999`);
   const access = getEffectiveCustomerRegionAccess({ userAccess: options.userAccess, role: options.role });
   const emptyGrant = options.regionalAccessEnabled && !access.fullAccess && !access.tags.length;

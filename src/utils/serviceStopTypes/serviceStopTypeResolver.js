@@ -1,3 +1,5 @@
+import { isRideAlongPayType } from "../payroll/payTypeSetup";
+
 export const SERVICE_STOP_TYPE_USE_CASES = {
     jobVisit: "jobVisit",
     jobEstimate: "jobEstimate",
@@ -109,6 +111,7 @@ export const normalizeServiceStopCategory = (category = "", useCase = SERVICE_ST
 
 const isActiveType = (type) =>
     type &&
+    !isRideAlongPayType(type) &&
     type.isActive !== false &&
     type.active !== false &&
     type.status !== "Inactive";
@@ -119,6 +122,7 @@ const imageNameForType = (type) =>
 const isCommercialTypeName = (value) => normalize(value).includes("commercial");
 
 export const serviceStopTypeMatchesUseCase = (type = {}, useCase = SERVICE_STOP_TYPE_USE_CASES.unknown) => {
+    if (isRideAlongPayType(type)) return false;
     const normalizedUseCase = FALLBACKS[useCase] ? useCase : SERVICE_STOP_TYPE_USE_CASES.unknown;
     const fallback = FALLBACKS[normalizedUseCase];
     if (!fallback || normalizedUseCase === SERVICE_STOP_TYPE_USE_CASES.unknown) return true;

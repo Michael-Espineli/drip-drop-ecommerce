@@ -21,6 +21,23 @@ function fixture(){
 const setupRequest=()=>({auth:{uid:'home'},data:{companyId:'company',billingSubscriptionId:'sub',successUrl:'https://dripdrop-poolapp.com/client/finance',cancelUrl:'https://dripdrop-poolapp.com/client/finance'}});
 const cancelArgs={companyId:'company',subscriptionId:'sub',uid:'owner'};
 
+test('a decline inside hosted Checkout surfaces the invoice issue while preserving the payable session',async()=>{
+ const f=fixture();f.db.set('salesInvoices/invoice',{companyId:'company',customerUserId:'home',currency:'usd',status:'open',totalAmountCents:10000,amountPaidCents:0,amountDueCents:10000});
+ const portal=createCustomerPortalBilling(f.db,f.stripe,()=>now),request={auth:{uid:'home'},data:{invoiceId:'invoice',returnUrl:'https://dripdrop-poolapp.com/client/billing/invoices/invoice'}};
+ await portal.startInvoiceCheckout(request);
+ const session=[...f.sessions.values()][0],intent={id:'pi_payment',metadata:session.metadata,amount:10000,currency:'usd',status:'requires_payment_method',last_payment_error:{decline_code:'expired_card'}};
+ f.stripe.paymentIntents.retrieve=async()=>intent;
+ const event={id:'evt_card_decline',type:'payment_intent.payment_failed',account:'acct_pool',data:{object:intent}};
+ await portal.reconcile(event);
+ assert.equal(f.db.records.get('salesInvoices/invoice').paymentFailureCode,'expired_card');
+ await portal.startInvoiceCheckout(request);assert.equal(f.sessions.size,1);
+ intent.status='succeeded';
+ await portal.reconcile({id:'evt_customer_paid',type:'checkout.session.completed',account:'acct_pool',data:{object:{...session,payment_status:'paid'}}});
+ await portal.reconcile(event);
+ const invoice=f.db.records.get('salesInvoices/invoice');
+ assert.equal(invoice.paymentFailureCode,'');assert.equal(invoice.amountDueCents,0);assert.equal(invoice.status,'paid');
+});
+
 test('a credited invoice settles after the reduced Stripe payment; retries and late failures preserve zero debt',async()=>{
  const f=fixture();f.db.set('salesInvoices/invoice',{companyId:'company',customerUserId:'home',currency:'usd',status:'open',totalAmountCents:10000,creditAmountCents:2000,amountPaidCents:0,amountDueCents:8000});
  const portal=createCustomerPortalBilling(f.db,f.stripe,()=>now);

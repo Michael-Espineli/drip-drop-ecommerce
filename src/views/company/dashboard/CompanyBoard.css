@@ -1,0 +1,248 @@
+/* The board responds to its content width after the company sidebar is laid out. */
+.company-board {
+    container: company-board / inline-size;
+    --board-gap: 1rem;
+}
+
+.company-board-stack,
+.company-board-summary,
+.company-board-cards,
+.company-board-flow,
+.route-board-planning,
+.route-board-activity,
+.route-board-queue,
+.finance-board-details,
+.finance-board-resources {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--board-gap);
+}
+
+.company-board-summary,
+.route-board-activity,
+.finance-board-details {
+    align-items: start;
+}
+
+.company-board-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .75rem;
+}
+
+.company-board-metrics > * {
+    flex: 1 1 var(--board-metric-width, 9.25rem);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.operations-board {
+    --board-metric-width: 124px;
+}
+
+.operations-board .company-board-summary > :first-child {
+    container: operations-pulse / inline-size;
+}
+
+.finance-board-expenses {
+    --board-metric-width: 8rem;
+}
+
+.company-board .workspace-header-actions nav {
+    max-width: 100%;
+}
+
+.company-board :is(.board-card-link, .workspace-section-actions a) {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+}
+
+.company-board .workspace-section-heading {
+    flex: 1 1 12rem;
+}
+
+.company-board label {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.company-board select {
+    min-width: 0;
+    max-width: 100%;
+}
+
+@container operations-pulse (min-width: 460px) and (max-width: 665px) {
+    .company-board-metrics > * {
+        flex-basis: 30%;
+    }
+}
+
+.company-board-progress-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    gap: var(--board-gap);
+}
+
+.company-board-progress-summary > :last-child {
+    flex: 1 1 13rem;
+    min-width: 0;
+}
+
+.company-board-flow {
+    gap: .75rem var(--board-gap);
+}
+
+.company-board-flow > header {
+    grid-column: 1 / -1;
+}
+
+.route-board-planning {
+    gap: 0;
+}
+
+.route-board-week {
+    container: route-board-week / inline-size;
+}
+
+.route-board-day {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "day status" "progress progress";
+    align-items: center;
+    gap: .5rem .75rem;
+}
+
+.route-board-day > :nth-child(1) { grid-area: day; }
+.route-board-day > :nth-child(2) { grid-area: progress; }
+.route-board-day > :nth-child(3) { grid-area: status; justify-self: end; }
+
+.finance-board-table {
+    min-width: max(100%, 29rem);
+    overflow-wrap: anywhere;
+}
+
+.finance-board-table :is(th, td) {
+    padding: .75rem;
+}
+
+.finance-board-table-scroll {
+    overflow-x: auto;
+}
+
+.finance-board-table-scroll:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+}
+
+@container company-board (min-width: 580px) {
+    .company-board-flow,
+    .route-board-queue {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .route-board-queue > :only-child {
+        grid-column: 1 / -1;
+    }
+}
+
+@container company-board (min-width: 620px) {
+    .company-board-cards,
+    .finance-board-resources {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    :is(.company-board-cards, .finance-board-resources) > :nth-child(odd):last-child {
+        grid-column: 1 / -1;
+    }
+}
+
+@container company-board (min-width: 740px) {
+    .route-board-activity {
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    }
+}
+
+@container company-board (min-width: 940px) {
+    .company-board-summary,
+    .route-board-planning {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    }
+
+    .route-board-planning > aside {
+        border-inline-start-width: 1px;
+        border-top-width: 0;
+    }
+
+    .company-board-flow,
+    .route-board-queue {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .company-board-cards {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .company-board-cards > :nth-child(odd):last-child {
+        grid-column: auto;
+    }
+
+    .company-board-cards > :only-child {
+        grid-column: 1 / -1;
+    }
+}
+
+@container company-board (min-width: 1030px) {
+    .finance-board-details {
+        grid-template-columns: minmax(0, 1fr) minmax(15rem, 28%);
+    }
+
+    .finance-board-resources {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@container route-board-week (min-width: 420px) {
+    .route-board-day {
+        grid-template-columns: minmax(0, 8rem) minmax(0, 1fr) auto;
+        grid-template-areas: "day progress status";
+    }
+}
+
+@media (pointer: coarse) {
+    .company-board .workspace-header-actions :is(a, button),
+    .company-board :is(.board-card-link, .workspace-section-actions a, select) {
+        min-height: 44px;
+    }
+
+    .company-board select {
+        font-size: 16px;
+    }
+}
+
+@media (min-width: 768px) {
+    .company-dashboard-shell .app-header-main {
+        min-width: max-content;
+    }
+
+    .company-dashboard-shell .app-header-tools {
+        flex-shrink: 1;
+        min-width: 0;
+    }
+
+    .company-dashboard-shell .app-header-tools > :not(.app-header-profile) {
+        flex-shrink: 0;
+    }
+
+    .company-dashboard-shell :is(.app-header-profile, .app-header-profile-details) {
+        min-width: 0;
+    }
+}
+
+@media (min-width: 768px) and (max-width: 1023px) {
+    .company-dashboard-shell .app-header-search-results {
+        /* Account for the left gutter and the navigation toggle before search. */
+        max-width: calc(100vw - 6rem - 1px);
+    }
+}

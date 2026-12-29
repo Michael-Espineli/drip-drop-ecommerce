@@ -24,21 +24,24 @@ const companyDocuments = [
   'quickBooksSandboxConnections', 'companyUserPerformanceReviews', 'companyEmailVerifications',
 ];
 const platformCollections = new Set(['subscriptions', 'checkoutAttempts']);
+const adminCollections = ['adminNotes', 'companyHistory'];
 
 async function deleteMatching(db, query, predicate = () => true) {
   let cursor = null;
   do {
     const page = await (cursor ? query.startAfter(cursor) : query).limit(PAGE_SIZE).get();
     for (let index = 0; index < page.docs.length; index += 10) {
-      await Promise.all(page.docs.slice(index, index + 10).filter(doc => predicate(doc.data()))
+      const results = await Promise.allSettled(page.docs.slice(index, index + 10).filter(doc => predicate(doc.data()))
         .map(doc => db.recursiveDelete(doc.ref)));
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
     }
     cursor = page.size === PAGE_SIZE ? page.docs.at(-1) : null;
   } while (cursor);
 }
 
-function createDevCompanyReset(db, {
-  projectId, restoreDefaults, authAdmin = getAuth,
+function createCompanyWorkspaceReset(db, {
+  restoreDefaults, authAdmin = getAuth, adminDemo = false,
   deleteCompanyFiles = companyId => getStorage().bucket().deleteFiles({ prefix: `companies/${companyId}/` }),
 }) {
   async function removeMemberAccess(companyRef, ownerId) {
@@ -47,7 +50,7 @@ function createDevCompanyReset(db, {
       const batch = db.batch();
       for (const member of members.docs.slice(index, index + 100)) {
         const uid = member.data().userId;
-        if (!uid || uid === ownerId || uid.includes('/')) continue;
+        if (typeof uid !== 'string' || !uid || uid === ownerId || uid.includes('/') || ['.', '..'].includes(uid)) continue;
         batch.delete(db.doc(`users/${uid}/userAccess/${companyRef.id}`));
       }
       await batch.commit();
@@ -70,54 +73,68 @@ function createDevCompanyReset(db, {
     if (saved) await db.recursiveDelete(profile);
   }
 
+  return async (companyId, company) => {
+    const ownerId = company.ownerId;
+    const companyRef = db.collection('companies').doc(companyId);
+    await removeMemberAccess(companyRef, ownerId);
+    // Remove sources first so delayed publishing, scheduling and pipeline events cannot repopulate the reset company.
+    await deleteMatching(db, db.collection('customerCompanyRelationships').where('companyId', '==', companyId));
+    for (const name of sharedCompanyCollections) {
+      await deleteMatching(db, db.collection(name).where('companyId', '==', companyId));
+    }
+    for (const name of ['recurringServiceStop', 'customers', 'workOrders']) {
+      await db.recursiveDelete(companyRef.collection(name));
+    }
+    const nested = await companyRef.listCollections();
+    for (const collection of nested) {
+      if (!platformCollections.has(collection.id) && !(adminDemo && adminCollections.includes(collection.id))) {
+        await db.recursiveDelete(collection);
+      }
+    }
+    for (const name of companyProjections) {
+      await deleteMatching(db, db.collection(name).where('companyId', '==', companyId),
+        value => value.source === 'company' || value.devMockData === true);
+    }
+    for (const name of companyDocuments) await db.recursiveDelete(db.collection(name).doc(companyId));
+    if (!adminDemo) await removeMockHomeowner(companyId);
+    await deleteCompanyFiles(companyId);
+
+    const companyName = company.name || company.companyName || (adminDemo ? 'Demo company' : 'Development company');
+    const now = FieldValue.serverTimestamp(), dateCreated = new Date();
+    const batch = db.batch();
+    await restoreDefaults({
+      firestore: db, batch, companyRef, companyName, ownerId, ownerName: company.ownerName || '',
+      now, dateCreated, startupOptions: { mode: 'defaults', defaults: { userOnboarding: true, weeklyService: true, waterChemistry: true, payroll: true } },
+      ...(adminDemo ? { refreshUniversalTemplates: false } : {}),
+    });
+    batch.set(companyRef, {
+      customerBillingEnabled: false, salesBillingEnabled: false, salesBillingAutomationEnabled: false,
+      partApprovalAutoSendInvoices: false, shoppingItemInstallInvoiceAutomationEnabled: false,
+      salesCreateBillingSubscriptionOnAcceptanceDefault: true, payrollEnabled: true,
+      companyPayrollEnabled: FieldValue.delete(), payrollDisabled: FieldValue.delete(),
+      customerPortalConfigurationId: FieldValue.delete(),
+      [adminDemo ? 'demoLastResetAt' : 'devLastResetAt']: now, hideFromBrowse: true,
+    }, { merge: true });
+    batch.set(db.doc(`users/${ownerId}/userAccess/${companyId}`), {
+      id: companyId, companyId, companyName, roleId: '1', roleName: 'Owner', dateCreated,
+    });
+    await batch.commit();
+    return { reset: true };
+  };
+}
+
+function createDevCompanyReset(db, { projectId, ...options }) {
+  const reset = createCompanyWorkspaceReset(db, options);
   return async ({ auth, data = {} }) => {
     requireDevProject(projectId);
     if (!auth?.uid) fail('unauthenticated', 'Sign in to reset the development company.');
     const companyId = documentId(data.companyId, 'Company');
     if (data.confirmation !== 'RESET') fail('invalid-argument', 'Type RESET to confirm the company reset.');
-    return withDevCompanyDataLock(db, companyId, auth.uid, 'reset', async company => {
-      const companyRef = db.collection('companies').doc(companyId);
-      await removeMemberAccess(companyRef, auth.uid);
-      // Remove relationships first so company service publishing cannot recreate homeowner records.
-      await deleteMatching(db, db.collection('customerCompanyRelationships').where('companyId', '==', companyId));
-      await db.recursiveDelete(companyRef.collection('recurringServiceStop'));
-      const nested = await companyRef.listCollections();
-      for (const collection of nested) {
-        if (!platformCollections.has(collection.id)) await db.recursiveDelete(collection);
-      }
-      for (const name of sharedCompanyCollections) {
-        await deleteMatching(db, db.collection(name).where('companyId', '==', companyId));
-      }
-      for (const name of companyProjections) {
-        await deleteMatching(db, db.collection(name).where('companyId', '==', companyId),
-          value => value.source === 'company' || value.devMockData === true);
-      }
-      for (const name of companyDocuments) await db.recursiveDelete(db.collection(name).doc(companyId));
-      await removeMockHomeowner(companyId);
-      await deleteCompanyFiles(companyId);
-
-      const companyName = company.name || company.companyName || 'Development company';
-      const now = FieldValue.serverTimestamp(), dateCreated = new Date();
-      const batch = db.batch();
-      await restoreDefaults({
-        firestore: db, batch, companyRef, companyName, ownerId: auth.uid, ownerName: company.ownerName || '',
-        now, dateCreated, startupOptions: { mode: 'defaults', defaults: { userOnboarding: true, weeklyService: true, waterChemistry: true, payroll: true } },
-      });
-      batch.set(companyRef, {
-        customerBillingEnabled: false, salesBillingEnabled: false, salesBillingAutomationEnabled: false,
-        partApprovalAutoSendInvoices: false, shoppingItemInstallInvoiceAutomationEnabled: false,
-        salesCreateBillingSubscriptionOnAcceptanceDefault: true, payrollEnabled: true,
-        companyPayrollEnabled: FieldValue.delete(), payrollDisabled: FieldValue.delete(),
-        customerPortalConfigurationId: FieldValue.delete(),
-        devLastResetAt: now, hideFromBrowse: true,
-      }, { merge: true });
-      batch.set(db.doc(`users/${auth.uid}/userAccess/${companyId}`), {
-        id: companyId, companyId, companyName, roleId: '1', roleName: 'Owner', dateCreated,
-      });
-      await batch.commit();
-      return { reset: true };
-    });
+    return withDevCompanyDataLock(db, companyId, auth.uid, 'reset', company => reset(companyId, company));
   };
 }
 
-module.exports = { createDevCompanyReset };
+module.exports = {
+  createDevCompanyReset, createCompanyWorkspaceReset, adminCollections,
+  sharedCompanyCollections, companyProjections, companyDocuments,
+};

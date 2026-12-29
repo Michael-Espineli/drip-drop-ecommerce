@@ -51,6 +51,40 @@ test('admin finishes visits, stop tasks, linked job tasks, services and products
   assert.equal(db.records.get(company + '/purchasedItems/part').installed, true);
 });
 
+test('the assigned technician can review closeout without purchasing access', async () => {
+  const { db, call } = fixture({
+    'users/other/userAccess/company': { roleId: 'tech' },
+    [stop]: { jobId: 'job', operationStatus: 'Finished', techId: 'tech', completedAt: earlier },
+    [company + '/serviceStops/future']: { jobId: 'job', operationStatus: 'Not Finished' },
+    [company + '/shoppingList/part']: { jobId: 'job', name: 'Seal', status: 'Purchased', quantity: 2, costCents: 500 },
+    [company + '/shoppingList/waiting']: { jobId: 'job', name: 'Fitting', status: 'Need to Purchase' },
+    [company + '/shoppingList/unused']: { jobId: 'job', name: 'Draft part', planWorkspaceOnly: true },
+  });
+  const preview = { action: 'preview', requestId: undefined, finishJob: undefined };
+  const before = new Map(db.records);
+  assert.deepEqual(await call(preview, 'tech'), {
+    products: [
+      { id: 'part', name: 'Seal', quantity: '2', linkedTaskId: '', canInstall: true },
+      { id: 'waiting', name: 'Fitting', quantity: '1', linkedTaskId: '', canInstall: false },
+    ],
+    scheduledVisitCount: 1,
+  });
+  await assert.rejects(call(preview, 'other'), /only assigned technicians/i);
+  assert.deepEqual(db.records, before);
+});
+
+test('an assigned technician can close a one-stop job without updating the finished stop again', async () => {
+  const { db, call } = fixture({
+    [stop]: { jobId: 'job', operationStatus: 'Finished', techId: 'tech', completedAt: earlier },
+    [job + '/tasks/repair']: { status: 'Finished', workerId: 'tech' },
+  });
+  const completed = db.records.get(stop);
+  const result = await call({ serviceStopIds: [] }, 'tech');
+  assert.equal(result.finished, true);
+  assert.deepEqual(result.completedServiceStopIds, []);
+  assert.deepEqual(db.records.get(stop), completed);
+});
+
 test('selected visits and tasks can finish while the job and unchecked visits stay open', async () => {
   const future = company + '/serviceStops/future';
   const { db, call } = fixture({ [future]: { jobId: 'job', operationStatus: 'Not Finished' } });

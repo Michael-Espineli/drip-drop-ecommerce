@@ -690,9 +690,12 @@ async function enqueueRecurringServiceStopTask({
 async function expandRecurringServiceStop({ companyId, rssData }) {
   if (rssData.customerDeactivatedAt) return makeRssOutcome('skipped', 'customer_deactivated_route');
   const db = getFirestore();
-  const { agreementServiceHeld, agreementServiceClosed, readRecurringAgreement } = require('../agreementServiceState');
+  const { agreementServiceHeld, agreementServiceClosed, readAgreementForExistingSchedule } = require('../agreementServiceState');
   if (agreementServiceHeld(rssData)) return makeRssOutcome('skipped', 'service_agreement_on_hold');
-  const agreement = await readRecurringAgreement({ get: ref => ref.get() }, db, companyId, rssData);
+  const { agreement, warning } = await readAgreementForExistingSchedule({ get: ref => ref.get() }, db, companyId, rssData);
+  if (warning) {
+    logRecurringServiceStopEvent('warn', 'rss-service-setup-warning', { companyId, recurringServiceStopId: rssData.id, warning });
+  }
   if (agreementServiceHeld(agreement) || agreementServiceClosed(agreement)) return makeRssOutcome('skipped', 'service_agreement_on_hold');
   const now = new Date();
   const horizon = new Date(now);
@@ -1095,7 +1098,7 @@ async function createServiceStopsForDates({
   const db = getFirestore();
   const company = db.collection("companies").doc(companyId);
   const rssRef = company.collection("recurringServiceStop").doc(rssData.id);
-  const { agreementServiceHeld, agreementServiceClosed, readRecurringAgreement } = require('../agreementServiceState');
+  const { agreementServiceHeld, agreementServiceClosed, readAgreementForExistingSchedule } = require('../agreementServiceState');
   const resumeAt = parseDate(rssData.agreementServiceResumeAt);
   if (resumeAt) dates = dates.filter(serviceDate => serviceDate >= resumeAt);
   if (dates.length === 0) {
@@ -1121,7 +1124,7 @@ async function createServiceStopsForDates({
       if (!data || data.customerDeactivatedAt || agreementServiceHeld(data) || (data.routeScheduleRevision || 0) !== (rssData.routeScheduleRevision || 0)) {
         return "changed";
       }
-      const agreement = await readRecurringAgreement(t, db, companyId, data);
+      const { agreement, warning } = await readAgreementForExistingSchedule(t, db, companyId, data);
       if (agreementServiceHeld(agreement) || agreementServiceClosed(agreement)) return "changed";
       const entry = await findRecurringOccurrence({ t, stops, companyId, rssId: rssData.id, occurrenceKey, serviceDate, zone });
       const counter = entry.exists ? null : await t.get(counterRef);
@@ -1159,8 +1162,8 @@ async function createServiceStopsForDates({
       }
       if (pending.length > 400) throw new Error("This recurring visit has too many tasks to create atomically.");
       if (!entry.exists) {
-        t.set(entry.ref, { ...stop, ...(data.salesAgreementId ? { salesAgreementId: data.salesAgreementId } : {}),
-          ...(data.salesBillingSubscriptionId ? { salesBillingSubscriptionId: data.salesBillingSubscriptionId } : {}) });
+        t.set(entry.ref, { ...stop, ...(!warning && data.salesAgreementId ? { salesAgreementId: data.salesAgreementId } : {}),
+          ...(!warning && data.salesBillingSubscriptionId ? { salesBillingSubscriptionId: data.salesBillingSubscriptionId } : {}) });
         t.set(counterRef, { increment: nextId, category: "serviceStops" }, { merge: true });
       }
       for (const task of pending) t.set(task.ref, task.value);

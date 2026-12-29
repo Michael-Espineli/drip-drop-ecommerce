@@ -147,6 +147,47 @@ test('manual sends require company administration and respect user and role audi
   assert.deepEqual(review.recipients.map(recipient => recipient.uid), ['north']);
 });
 
+test('role mutes apply to inboxes, recipient review, and scheduled delivery', { skip: !enabled }, async () => {
+  const role = db.doc(`${root}/roles/dispatch`);
+  const ownerRole = db.doc(`${root}/roles/1`);
+  const scheduled = db.doc(alert('role-mute-scheduled'));
+  const repair = { scope: 'company', alertId: 'repair-north' };
+  const review = { action: 'reviewAudience', ...repair };
+  const messages = [];
+  let now = Date.now();
+  const push = createIosAlertPush(db, { send: async message => messages.push(message) }, { now: () => now });
+  await Promise.all(['north', 'owner'].map((uid, index) => push.syncDevice({ auth: { uid }, data: {
+    installationKey: ['a', 'b'][index].repeat(64), revision: 1, token: `role-mute-sample-token-${uid}`,
+  } })));
+  await scheduled.set({
+    source: 'repairRequests', sourceId: 'north-request', scheduledFor: new Date(now + 30_000),
+  });
+  await push.enqueue(await scheduled.get());
+  try {
+    await role.update({ mutedAlertCategories: { repairRequests: true } });
+    assert.equal((await role.get()).data().permissionIdList[0], '30');
+    assert.ok(!ids(await request('north')).includes('repair-north'));
+    assert.ok(!ids(await request('south', { channel: 'ios' })).includes('repair-south'));
+    assert.ok(ids(await request('north')).includes('manual-role'));
+    await denied(request('north', { action: 'get', ...repair }), 'not-found');
+    await denied(request('north', { action: 'updateStatus', status: 'unread', ...repair }), 'not-found');
+    assert.deepEqual((await request('owner', review)).recipients.map(({ uid }) => uid), ['owner']);
+
+    now += 31_000;
+    await push.processDue();
+    assert.deepEqual([...new Set(messages.map(message => message.data.recipientUserId))], ['owner']);
+
+    await ownerRole.set({ name: 'Owner', permissionIdList: [], mutedAlertCategories: { repairRequests: true } });
+    assert.ok(!ids(await request('owner')).includes('repair-north'));
+    await role.update({ 'mutedAlertCategories.repairRequests': admin.firestore.FieldValue.delete() });
+    assert.ok(ids(await request('north')).includes('repair-north'));
+    assert.ok(!ids(await request('north')).includes('repair-south'));
+    assert.ok(!ids(await request('tech')).includes('repair-north'));
+  } finally {
+    await Promise.all([role.update({ mutedAlertCategories: admin.firestore.FieldValue.delete() }), ownerRole.delete(), scheduled.delete()]);
+  }
+});
+
 test('Firestore denies direct alert reads and recipient state changes', { skip: !enabled }, async () => {
   const [host, port] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
   const clients = ['north', 'tech', 'owner', 'other-owner'].map(uid => {

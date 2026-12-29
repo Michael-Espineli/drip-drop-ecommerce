@@ -185,6 +185,7 @@ export default function PayrollStopCompletion({
   const available = current?.items.filter(item => !item.blockedReason) || [];
   const validRange = Boolean(startDate && endDate && startDate <= endDate);
   const pending = runIds.some(id => runs[id]?.pending !== false);
+  const processing = runIds.some(id => runs[id]?.pending === true);
   const receipts = runIds.flatMap(id => (runs[id]?.items || []).map(item => ({ ...item, runId: id, resultId: `${id}:${item.stopId}` })));
   const reviewIds = JSON.stringify([...new Set(receipts.filter(item => item.status === "noPay" || item.status === "needsReview").map(item => item.stopId))].sort());
   const live = useLiveStopPay(companyId, permissionsReady && canPreview, reviewIds);
@@ -260,7 +261,7 @@ export default function PayrollStopCompletion({
   }, [companyId, runIds, canPreview, permissionsReady, pollVersion, storageKey, onPayrollProcessed]);
 
   const loadPreview = async () => {
-    if (blocked || !validRange || !canPreview || pending) return;
+    if (blocked || !validRange || !canPreview) return;
     setBusy("preview");
     setError("");
     try {
@@ -288,9 +289,11 @@ export default function PayrollStopCompletion({
       const count = selected.reduce((total, item) => total + item.selectedTaskIds.length, 0);
       const beforeReset = selected.filter(item => item.pay?.skippedHistoricalWork).length;
       const payrollNotice = beforeReset ? `Payroll will skip ${beforeReset} selected stop(s) because their completion dates fall within closed payroll history.` : "Payroll will be calculated.";
+      const serviceNotice = selected.some(item => item.serviceSetupWarning) ? "Service setup warnings will be sent to the Notification Center." : "";
       const confirmed = await appConfirm({
         title: "Finish confirmed service stops?",
-        message: `Confirm that the work was performed on ${selected.length} selected stop(s) and ${count} selected task(s). ${payrollNotice} Customer emails are disabled for this run.`,
+        message: [`Confirm that the work was performed on ${selected.length} selected stop(s) and ${count} selected task(s).`,
+          payrollNotice, serviceNotice, "Customer emails are disabled for this run."].filter(Boolean).join(" "),
         confirmText: "Finish Confirmed Stops",
       });
       if (!confirmed) return;
@@ -357,7 +360,7 @@ export default function PayrollStopCompletion({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 id="stop-payroll-heading" className="text-base font-bold text-slate-950">Finish Unfinished Stops and Generate Payroll</h2>
-          <p className="mt-1 break-words text-sm font-semibold text-slate-800">Only the verified account {authorizedEmail} can see and use this tool.</p>
+          <p className="mt-1 break-words text-sm font-semibold text-slate-800">Only the account {authorizedEmail} can see and use this tool.</p>
           <p className="mt-1 text-sm text-slate-700">Preview the pay for a service date range, then confirm the stops and tasks that were performed. Customer emails are disabled.</p>
         </div>
         <div className="flex flex-wrap items-end gap-2">
@@ -369,7 +372,7 @@ export default function PayrollStopCompletion({
             Service end date
             <input type="date" value={endDate} onChange={event => onEndDateChange(event.target.value)} disabled={Boolean(busy)} className={buttonStyle} />
           </label>
-          <button type="button" className={buttonStyle} onClick={loadPreview} disabled={Boolean(blocked || !canPreview || !validRange || pending)}>
+          <button type="button" className={buttonStyle} onClick={loadPreview} disabled={Boolean(blocked || !canPreview || !validRange)}>
             {busy === "preview" ? "Calculating…" : current ? "Update Preview" : "Preview Payroll"}
           </button>
         </div>
@@ -420,6 +423,7 @@ export default function PayrollStopCompletion({
                       <StopLabel item={item} />
                     </label>
                     {item.blockedReason && <p className="text-sm text-amber-900">{item.blockedReason}</p>}
+                    {item.serviceSetupWarning && <p className="text-sm text-amber-900">Service setup warning. {item.serviceSetupWarning} You can still confirm work that was performed.</p>}
                     <StopPay pay={item.pay} />
                     {item.offeredWork && <p className="text-sm text-slate-700">Accepted offer pay may depend on other work being finished.</p>}
                     {item.tasks.length > 0 && (
@@ -444,7 +448,9 @@ export default function PayrollStopCompletion({
 
       {(pending || results.length > 0) && <div aria-label="Payroll Results" className="space-y-2">
         {live.error && <p role="alert" className="text-sm text-red-800">{live.error}</p>}
-        {pending && <p className="text-sm text-slate-700" role="status">Payroll is processing confirmed stops. Results update automatically.</p>}
+        {pending && (processing || !statusError) && <p className="text-sm text-slate-700" role="status">
+          {processing ? "Payroll is processing confirmed stops. Results update automatically." : "Checking results for previously confirmed stops…"}
+        </p>}
         {results.length > 0 && <div className="flex flex-wrap items-center gap-3">
           <p className="font-semibold text-slate-950" aria-live="polite">{reviewItems.length} {reviewItems.length === 1 ? "item needs" : "items need"} review</p>
           {reviewItems.length > 0 && <button type="button" className={buttonStyle} onClick={() => setReviewId(reviewItems[0].resultId)}>Review payroll issues</button>}
@@ -456,6 +462,7 @@ export default function PayrollStopCompletion({
             <li key={item.resultId} className="space-y-1 p-3">
               <StopLabel item={item} />
               <p className="text-sm font-semibold text-slate-800">{item.status === "noPay" && item.closedHistoryReviewCleared ? "Closed history review cleared" : statusLabel[item.status]} · {item.finishedTaskCount} confirmed task(s)</p>
+              {item.serviceSetupWarning && <p className="text-sm text-amber-900">Service setup warning. {item.serviceSetupWarning}</p>}
               <StopPay pay={item.pay} noPayReason={item.noPayReason} />
             </li>
           ))}

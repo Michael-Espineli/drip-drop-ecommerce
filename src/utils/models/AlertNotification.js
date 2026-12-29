@@ -35,7 +35,7 @@ export const ALERT_RELATED_ENTITY_TYPES = [
   { value: "receipt", label: "Receipt" },
   { value: "vendor", label: "Vendor" },
   { value: "companyUser", label: "Company User" },
-  { value: "todo", label: "Todo" },
+  { value: "todo", label: "To Do" },
   { value: "chat", label: "Chat" },
   { value: "other", label: "Other" },
 ];

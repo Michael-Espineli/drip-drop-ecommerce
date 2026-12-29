@@ -13,8 +13,17 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import toast from 'react-hot-toast';
+import { appPrompt } from '../../../utils/appDialog';
 import { db, firebaseEnvironment } from '../../../utils/config';
-import { APP_LIVE_FEATURE_FLAG_ID, FeatureFlag, MAX_FEATURE_FLAG_INDEX, QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID } from '../../../utils/models/FeatureFlag';
+import {
+  APP_LIVE_FEATURE_FLAG_ID,
+  DEVELOPER_MODE_FEATURE_FLAG_ID,
+  MANAGEMENT_ROUTES_FEATURE_FLAG_ID,
+  FeatureFlag,
+  MAX_FEATURE_FLAG_INDEX,
+  POOL_VOLUME_GUIDE_FEATURE_FLAG_ID,
+  QUICKBOOKS_SANDBOX_FEATURE_FLAG_ID,
+} from '../../../utils/models/FeatureFlag';
 
 const ADMIN_YELLOW = '#efb12f';
 const REAL_EMAILS_FLAG_ID = 'feature_flag_012';
@@ -92,6 +101,7 @@ function FeatureFlags() {
 
         if (defaultName && !(existingData.name || '').trim()) {
           updates.name = defaultName;
+          if (index === 23 || [POOL_VOLUME_GUIDE_FEATURE_FLAG_ID, DEVELOPER_MODE_FEATURE_FLAG_ID, MANAGEMENT_ROUTES_FEATURE_FLAG_ID].includes(flagId)) updates.enabled = false;
         }
 
         if (defaultDescription && !(existingData.description || '').trim()) {
@@ -281,11 +291,25 @@ function FeatureFlags() {
   };
 
   const toggleFlag = async (flag) => {
+    const enabled = !flag.enabled;
+    const action = enabled ? 'Enable' : 'Disable';
+    const requiredText = action.toUpperCase();
+    const name = flag.name?.trim();
+    const flagLabel = name ? `${name} (${flag.key})` : flag.key;
+
     setSaving(flag.id, true);
 
     try {
+      const confirmation = await appPrompt({
+        title: `${action} feature flag`,
+        message: `${action} ${flagLabel} for this environment?`,
+        confirmLabel: `${action} flag`,
+        requireText: requiredText,
+      });
+      if (confirmation?.trim() !== requiredText) return;
+
       await updateDoc(doc(flagsRef, flag.id), {
-        enabled: !flag.enabled,
+        enabled,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {

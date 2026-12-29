@@ -34,6 +34,19 @@ import {
   buildRecurringRoutingIndex,
   getAgreementBillingType,
 } from '../../../utils/sales/agreementRouting';
+import {
+  AgreementStatusFilter,
+  agreementMatchesStatusFilter,
+  getAgreementStatusKey,
+  isAgreementWaitingOnCustomer,
+} from '../../../utils/sales/agreementStatusFilters';
+import { getCustomerTagOptions, getEffectiveCustomerRegionAccess } from '../../../utils/customerTags';
+import {
+  DASHBOARD_SCOPE_IDS,
+  getEffectiveDashboardScopeAccess,
+  getManagerDashboardArea,
+  recordMatchesManagerDashboardArea,
+} from '../../../utils/dashboardAccess';
 import { generateServiceAgreementsFromRoutes } from '../../../utils/sales/routeAgreementGeneration';
 import { getTermDescription } from '../../../utils/models/TermsTemplate';
 import { applyTermsTemplateAgreementDefaults } from '../../../utils/terms/termsTemplateAgreementDefaults';
@@ -111,6 +124,17 @@ const defaultAgreementFilters = {
   searchTerm: '',
   statusFilter: SalesAgreementStatus.draft,
   sortKey: 'updated',
+};
+
+const statusOptions = [
+  'all',
+  AgreementStatusFilter.pending,
+  AgreementStatusFilter.waitingOnCustomer,
+  ...Object.values(SalesAgreementStatus),
+];
+const statusFilterLabels = {
+  all: 'All Statuses',
+  [AgreementStatusFilter.waitingOnCustomer]: 'Waiting on Customer Action',
 };
 
 const agreementFilterParamAliases = {
@@ -358,12 +382,12 @@ const statusTone = {
 };
 
 const StatusBadge = ({ status }) => {
-  const key = normalizeStatus(status);
-  const tone = statusTone[key] || statusTone.draft;
+  const displayedStatus = status || SalesAgreementStatus.draft;
+  const tone = statusTone[normalizeStatus(displayedStatus)] || statusTone.draft;
 
   return (
     <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${tone}`}>
-      {labelize(status)}
+      {labelize(displayedStatus)}
     </span>
   );
 };
@@ -448,10 +472,7 @@ const normalizeAgreementSortDirection = (value, sortKey) => {
 
 const normalizeAgreementStatusFilter = (value) => {
   const normalized = normalizeStatus(value);
-  if (!normalized) return defaultAgreementFilters.statusFilter;
-  if (normalized === 'all') return 'all';
-
-  return Object.values(SalesAgreementStatus).find((status) => normalizeStatus(status) === normalized)
+  return statusOptions.find((status) => normalizeStatus(status) === normalized)
     || defaultAgreementFilters.statusFilter;
 };
 
@@ -616,7 +637,7 @@ const AgreementActionMenuItem = ({
 
 const SalesAgreements = ({
   routingQueueOnly = false,
-  agreementTypes = AgreementBillingType.recurring,
+  agreementTypes = AgreementBillingType.all,
   defaultAgreementType = AgreementBillingType.recurring,
 }) => {
   const {
@@ -627,11 +648,14 @@ const SalesAgreements = ({
     user,
     currentuser,
     dataBaseUser,
+    companyUserAccess,
+    companyRole,
     salesBillingAutomationEnabled,
   } = useContext(Context);
   const activeUser = currentUser || user || currentuser || {};
   const activeUserId = activeUser?.uid || activeUser?.id || dataBaseUser?.id || '';
   const [agreements, setAgreements] = useState([]);
+  const [areaCustomerResult, setAreaCustomerResult] = useState(null);
   const [recurringStops, setRecurringStops] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -668,6 +692,33 @@ const SalesAgreements = ({
     can(FIELD_SERVICE_AGREEMENT_WORKFLOW_PERMISSION_ID) ||
     can('404');
   const [searchParams, setSearchParams] = useSearchParams();
+  const managerScope = !routingQueueOnly && searchParams.get('scope') === 'manager';
+  const requestedArea = managerScope ? searchParams.get('area') || '' : '';
+  const customerRegionAccess = useMemo(
+    () => getEffectiveCustomerRegionAccess({ userAccess: companyUserAccess, role: companyRole }),
+    [companyUserAccess, companyRole]
+  );
+  const { scopes: dashboardScopes } = useMemo(
+    () => getEffectiveDashboardScopeAccess({ userAccess: companyUserAccess, role: companyRole }),
+    [companyUserAccess, companyRole]
+  );
+  const needsAreaCustomers = managerScope && Boolean(
+    requestedArea || !customerRegionAccess.fullAccess || !dashboardScopes.includes(DASHBOARD_SCOPE_IDS.company)
+  );
+  const companyAreaCustomers = areaCustomerResult?.companyId === recentlySelectedCompany ? areaCustomerResult : null;
+  const loadingArea = needsAreaCustomers && Boolean(recentlySelectedCompany) && !companyAreaCustomers;
+  const areaError = needsAreaCustomers ? companyAreaCustomers?.error : '';
+  const areaCustomersById = useMemo(() => new Map(
+    (companyAreaCustomers?.customers || []).map((customer) => [customer.id, customer])
+  ), [companyAreaCustomers]);
+  const managerArea = useMemo(() => (
+    managerScope ? getManagerDashboardArea({
+      scopes: dashboardScopes,
+      regionAccess: customerRegionAccess,
+      availableTags: getCustomerTagOptions(companyAreaCustomers?.customers || []),
+      selectedTag: requestedArea,
+    }) : null
+  ), [companyAreaCustomers, customerRegionAccess, dashboardScopes, managerScope, requestedArea]);
   const allowedBillingTypes = useMemo(() => (
     routingQueueOnly ? [AgreementBillingType.recurring] : normalizeAgreementTypeOptions(agreementTypes)
   ), [agreementTypes, routingQueueOnly]);
@@ -825,6 +876,23 @@ const SalesAgreements = ({
   }, [recentlySelectedCompany, routingQueueOnly]);
 
   useEffect(() => {
+    if (!needsAreaCustomers || !recentlySelectedCompany) return undefined;
+
+    setAreaCustomerResult(null);
+    return onSnapshot(
+      query(collection(db, 'companies', recentlySelectedCompany, 'customers'), where('active', '==', true)),
+      (snapshot) => setAreaCustomerResult({
+        companyId: recentlySelectedCompany,
+        customers: snapshot.docs.map((customerDoc) => ({ id: customerDoc.id, ...customerDoc.data() })),
+      }),
+      (snapshotError) => {
+        console.error('Unable to load the service agreement customer area', snapshotError);
+        setAreaCustomerResult({ companyId: recentlySelectedCompany, error: 'Unable to load the customer area.' });
+      }
+    );
+  }, [needsAreaCustomers, recentlySelectedCompany]);
+
+  useEffect(() => {
     if (!quickEditMode || !recentlySelectedCompany || routingQueueOnly) {
       setTermsTemplates([]);
       setLoadingTermsTemplates(false);
@@ -865,10 +933,11 @@ const SalesAgreements = ({
 
   const typeScopedAgreements = useMemo(() => (
     agreements.filter((agreement) => {
-      if (allowedBillingTypes.includes(AgreementBillingType.all)) return true;
-      return allowedBillingTypes.includes(getAgreementBillingType(agreement));
+      if (managerArea && (loadingArea || areaError ||
+        !recordMatchesManagerDashboardArea(agreement, areaCustomersById, customerRegionAccess, managerArea))) return false;
+      return billingTypeFilter === AgreementBillingType.all || getAgreementBillingType(agreement) === billingTypeFilter;
     })
-  ), [agreements, allowedBillingTypes]);
+  ), [agreements, areaCustomersById, areaError, billingTypeFilter, customerRegionAccess, loadingArea, managerArea]);
 
   const filteredAgreements = useMemo(() => {
     const normalizedSearch = searchTerm.trim().toLowerCase();
@@ -876,20 +945,15 @@ const SalesAgreements = ({
     const matches = typeScopedAgreements.filter((agreement) => {
       if (routingQueueOnly && !agreementNeedsRecurringRouting(agreement, recurringRoutingIndex)) return false;
 
-      const matchesStatus = statusFilter === 'all' || normalizeStatus(agreement.status) === normalizeStatus(statusFilter);
-      if (!matchesStatus) return false;
-
-      const billingType = getAgreementBillingType(agreement);
-      const matchesBillingType = billingTypeFilter === AgreementBillingType.all || billingType === billingTypeFilter;
-      if (!matchesBillingType) return false;
-
+      if (!agreementMatchesStatusFilter(agreement, statusFilter)) return false;
       if (!normalizedSearch) return true;
 
+      const billingType = getAgreementBillingType(agreement);
       return [
         agreement.title,
         agreement.customerName,
         agreement.email,
-        agreement.status,
+        agreement.status || SalesAgreementStatus.draft,
         billingType,
         billingType === AgreementBillingType.recurring ? 'recurring' : 'one time',
         agreement.termsTemplateName,
@@ -900,11 +964,11 @@ const SalesAgreements = ({
     });
 
     return sortAgreements(matches, sortKey, sortDirection);
-  }, [billingTypeFilter, recurringRoutingIndex, routingQueueOnly, searchTerm, sortDirection, sortKey, statusFilter, typeScopedAgreements]);
+  }, [recurringRoutingIndex, routingQueueOnly, searchTerm, sortDirection, sortKey, statusFilter, typeScopedAgreements]);
 
   const summary = useMemo(() => {
-    const draftCount = typeScopedAgreements.filter((agreement) => normalizeStatus(agreement.status) === SalesAgreementStatus.draft).length;
-    const sentCount = typeScopedAgreements.filter((agreement) => normalizeStatus(agreement.status) === SalesAgreementStatus.sent).length;
+    const draftCount = typeScopedAgreements.filter((agreement) => getAgreementStatusKey(agreement) === SalesAgreementStatus.draft).length;
+    const waitingOnCustomerCount = typeScopedAgreements.filter(isAgreementWaitingOnCustomer).length;
     const acceptedCount = typeScopedAgreements.filter((agreement) => normalizeStatus(agreement.status) === SalesAgreementStatus.accepted).length;
     const needsRoutingCount = typeScopedAgreements.filter((agreement) => agreementNeedsRecurringRouting(agreement, recurringRoutingIndex)).length;
     const totalAmountCents = typeScopedAgreements.reduce(
@@ -914,7 +978,7 @@ const SalesAgreements = ({
 
     return {
       draftCount,
-      sentCount,
+      waitingOnCustomerCount,
       acceptedCount,
       needsRoutingCount,
       totalAmountCents,
@@ -922,7 +986,6 @@ const SalesAgreements = ({
   }, [recurringRoutingIndex, typeScopedAgreements]);
 
   const selectedCompanyName = recentlySelectedCompanyName || 'Selected company';
-  const statusOptions = ['all', ...Object.values(SalesAgreementStatus)];
   const billingTypeOptions = useMemo(() => {
     if (allowedBillingTypes.includes(AgreementBillingType.all)) {
       return [AgreementBillingType.all, AgreementBillingType.recurring, AgreementBillingType.oneTime];
@@ -1734,9 +1797,9 @@ const SalesAgreements = ({
           </>}
         />
 
-        {error && (
+        {(error || areaError) && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-            {error}
+            {error || areaError}
           </div>
         )}
 
@@ -1760,11 +1823,11 @@ const SalesAgreements = ({
           )}
           <StatTile
             icon={FaEnvelope}
-            label="Sent"
-            value={summary.sentCount}
-            helper="Waiting on customer"
-            selected={statusTileSelected(SalesAgreementStatus.sent)}
-            onClick={!routingQueueOnly ? () => handleStatusTileClick(SalesAgreementStatus.sent) : undefined}
+            label="Pending"
+            value={summary.waitingOnCustomerCount}
+            helper="Waiting on customer action"
+            selected={statusTileSelected(AgreementStatusFilter.waitingOnCustomer)}
+            onClick={!routingQueueOnly ? () => handleStatusTileClick(AgreementStatusFilter.waitingOnCustomer) : undefined}
           />
           <StatTile
             icon={FaCheckCircle}
@@ -1796,16 +1859,18 @@ const SalesAgreements = ({
             </div>
             <select
               value={statusFilter}
+              aria-label="Agreement status"
               onChange={(event) => setAgreementFilters({ statusFilter: event.target.value })}
               disabled={routingQueueOnly}
               className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
             >
               {statusOptions.map((status) => (
-                <option key={status} value={status}>{status === 'all' ? 'All Statuses' : labelize(status)}</option>
+                <option key={status} value={status}>{statusFilterLabels[status] || labelize(status)}</option>
               ))}
             </select>
             <select
               value={billingTypeFilter}
+              aria-label="Agreement billing type"
               onChange={(event) => setAgreementFilters({ billingTypeFilter: event.target.value })}
               disabled={routingQueueOnly || billingTypeOptions.length <= 1}
               className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
@@ -1941,8 +2006,15 @@ const SalesAgreements = ({
             </div>
           )}
 
+          {!loading && !loadingArea && !error && !areaError && !routingQueueOnly && (
+            <p role="status" className="border-b border-slate-200 px-5 py-3 text-sm text-slate-600">
+              {filteredAgreements.length} {statusFilter === AgreementStatusFilter.pending ? 'pending ' : ''}
+              {filteredAgreements.length === 1 ? 'agreement' : 'agreements'}
+              {managerArea?.hasAccess && ` · ${managerArea.selectedTag || managerArea.allAreasLabel}`}
+            </p>
+          )}
           <div className="overflow-x-auto">
-            {loading ? (
+            {loading || loadingArea ? (
               <div className="p-5 text-sm text-slate-500">Loading service agreements...</div>
             ) : filteredAgreements.length === 0 ? (
               <div className="p-8 text-center">

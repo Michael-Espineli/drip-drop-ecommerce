@@ -112,7 +112,13 @@ test('the production notice flag delivers itemized opted-in bills and leaves ord
   await assert.rejects(sendSalesInvoiceEmailForAutomation(task), { code: 'failed-precondition' });
   assert.equal(messages.length, before + 1);
 });
-test("agreement senders can check company email availability without reading the settings", async () => {
+test("agreement senders and finance readers can check delivery status without reading email settings", async (t) => {
+  const previousTestMode = process.env.FORCE_TEST_EMAIL_DELIVERY;
+  t.after(() => {
+    if (previousTestMode === undefined) delete process.env.FORCE_TEST_EMAIL_DELIVERY;
+    else process.env.FORCE_TEST_EMAIL_DELIVERY = previousTestMode;
+  });
+  delete process.env.FORCE_TEST_EMAIL_DELIVERY;
   const companyId = "agreement-company";
   const settingsPath = `companies/${companyId}/settings/emailConfiguration`;
   const data = { companyId };
@@ -120,18 +126,39 @@ test("agreement senders can check company email availability without reading the
   db.set(`companies/${companyId}`, { ownerId: "agreement-owner" });
   db.set(`companies/${companyId}/roles/sender`, { permissionIdList: ["438"] });
   db.set(`users/${auth.uid}/userAccess/${companyId}`, { active: true, roleId: "sender" });
+  const billingReader = { uid: "billing-reader" };
+  db.set(`companies/${companyId}/roles/finance`, { permissionIdList: ["400"] });
+  db.set(`users/${billingReader.uid}/userAccess/${companyId}`, { active: true, roleId: "finance" });
 
   await assert.rejects(getServiceAgreementEmailStatus.run({ data }), { code: "unauthenticated" });
   await assert.rejects(getServiceAgreementEmailStatus.run({ data, auth: { uid: "other-company-user" } }), { code: "permission-denied" });
-  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), { enabled: false, senderVerified: false });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), {
+    enabled: false, senderVerified: false, deliveryMode: "blocked", blockedReason: "Company email is turned off",
+  });
 
   const replyToEmail = "office@example.test";
   db.set(settingsPath, { emailIsOn: true, replyToEmail });
-  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), { enabled: false, senderVerified: false });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth: billingReader }), {
+    enabled: false, senderVerified: false, deliveryMode: "blocked",
+    blockedReason: "Verify your sender with SendGrid in Email Configuration before sending customer emails.",
+  });
   db.set(settingsPath, { emailIsOn: true, replyToEmail, verifiedReplyToEmail: replyToEmail, sendGridVerifiedEmail: replyToEmail });
-  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), { enabled: true, senderVerified: true });
+  db.set("featureFlags/feature_flag_012", { enabled: false });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth: billingReader }), {
+    enabled: true, senderVerified: true, deliveryMode: "test",
+  });
+  db.set("featureFlags/feature_flag_012", { enabled: true });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth: billingReader }), {
+    enabled: true, senderVerified: true, deliveryMode: "customer",
+  });
+  process.env.FORCE_TEST_EMAIL_DELIVERY = "true";
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth: billingReader }), {
+    enabled: true, senderVerified: true, deliveryMode: "test",
+  });
   db.set(settingsPath, { emailIsOn: false, replyToEmail, verifiedReplyToEmail: replyToEmail, sendGridVerifiedEmail: replyToEmail });
-  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), { enabled: false, senderVerified: true });
+  assert.deepEqual(await getServiceAgreementEmailStatus.run({ data, auth }), {
+    enabled: false, senderVerified: true, deliveryMode: "blocked", blockedReason: "Company email is turned off",
+  });
 });
 
 test("agreement sends use the current verified From and Reply-To through a pending sender replacement", async () => {

@@ -30,6 +30,130 @@ const lines = (db) => [...db.records].filter(([path]) => path.startsWith(payPath
 const active = (db) => lines(db).filter((line) => line.calculationStatus !== "voided");
 const event = (db, path, before, params, eventId = "event") => ({ id: eventId, params,
   data: { before: { exists: Boolean(before), data: () => before, ref: db.doc(path) }, after: db.read(db.doc(path)) } });
+const editPay = (workflow, line, changes, uid = "owner") => workflow.updatePayrollLinePay({ auth: { uid }, data: {
+  companyId: "company", lineItemId: line.id, ...changes,
+  expected: { technicianId: line.technicianId, payTypeId: line.payTypeId || "",
+    totalAmountCents: line.totalAmountCents, calculationStatus: line.calculationStatus },
+} });
+
+test("line detail retypes a visit, preserves the override across refreshes, and permits returning to automatic pay", async () => {
+  const { db, workflow } = fixture({
+    [`${companyPath}/companyPayTypes/repair`]: { name: "Repair", defaultRateType: "flatPerStop" },
+    [`${companyPath}/technicianRates/repair`]: { technicianId: "a", payTypeId: "repair", payBasis: "serviceStop",
+      rateType: "flatPerStop", amountCents: 7200, status: "active" },
+  });
+  await workflow.reconcileStop("company", "stop");
+  const original = { ...active(db)[0], calculationStatus: "approved", approvedAt: new Date(), approvedByUserId: "owner",
+    adminReviewNotes: "Checked the visit." };
+  db.set(payPath + original.id, original);
+
+  const retyped = await editPay(workflow, original, { payTypeId: "repair" });
+  assert.equal(db.records.get(stopPath).payTypeId, "repair");
+  assert.equal(db.records.get(stopPath).estimatedPayCents, 7200);
+  assert.equal(db.records.get(payPath + original.id).calculationStatus, "voided");
+  assert.equal(db.records.get(payPath + original.id).payEditPreviousApproval.byUserId, "owner");
+  const retypedLine = db.records.get(payPath + retyped.lineItemId);
+  assert.equal(retypedLine.calculationStatus, "calculated");
+  assert.equal(retypedLine.approvedAt, null);
+  assert.equal(retypedLine.adminReviewNotes, "Checked the visit.");
+  assert.equal(retypedLine.totalAmountCents, 7200);
+
+  const changed = await editPay(workflow, retypedLine, { amountCents: 4349 });
+  assert.equal(db.records.get(stopPath).manualPayOverrideCents, 4349);
+  await workflow.reconcileStop("company", "stop");
+  assert.deepEqual(active(db).map(line => [line.id, line.totalAmountCents]), [[changed.lineItemId, 4349]]);
+  const automatic = await editPay(workflow, active(db)[0], { amountCents: null });
+  assert.equal(automatic.lineItemId, retyped.lineItemId);
+  assert.equal(active(db)[0].totalAmountCents, 7200);
+  assert.equal(db.records.get(stopPath).manualPayOverrideCents, null);
+  const zero = await editPay(workflow, active(db)[0], { amountCents: 0 });
+  assert.equal(zero.noPay, true);
+  assert.equal(active(db).length, 0);
+  assert.equal(db.records.get(stopPath).manualPayOverrideCents, 0);
+});
+
+test("pay edits reject stale and statement-linked lines and do not leave a stop half updated", async () => {
+  const { db, workflow } = fixture();
+  await workflow.reconcileStop("company", "stop");
+  const line = active(db)[0];
+  const originalStop = db.records.get(stopPath);
+  await assert.rejects(editPay(workflow, line, { amountCents: 500 }, "stranger"), { code: "permission-denied" });
+  await assert.rejects(editPay(workflow, { ...line, totalAmountCents: 1 }, { amountCents: 500 }), { code: "failed-precondition" });
+  const statementPath = `${companyPath}/technicianPayStatements/legacy`;
+  db.set(statementPath, { status: "approved", lineItemIds: [line.id] });
+  await assert.rejects(editPay(workflow, line, { amountCents: 500 }), /through its pay statement/);
+  db.set(statementPath, { status: "voided", lineItemIds: [] });
+  db.commitError = new Error("Commit failed");
+  await assert.rejects(editPay(workflow, line, { amountCents: 500 }), /Commit failed/);
+  assert.deepEqual(db.records.get(stopPath), originalStop);
+  assert.deepEqual(active(db), [line]);
+});
+
+test('quick add atomically creates one pay type and versioned rates for active members and new-hire defaults', async () => {
+  const { db } = fixture({
+    [companyPath]: { ownerId: 'owner', timeZone: 'America/Los_Angeles' },
+    [`${companyPath}/companyUsers/current-membership`]: { userId: 'a', status: 'Active' },
+    [`${companyPath}/companyUsers/legacy`]: { userName: 'Legacy member' },
+    [`${companyPath}/companyUsers/former`]: { userId: 'former', status: 'Past' },
+    [`${companyPath}/companyUsers/invited`]: { userId: 'invited', status: 'Pending' },
+    [`${companyPath}/companyStopPayBuckets/repairs`]: { label: 'Repairs', category: 'Job', defaultIconName: 'wrench' },
+    ['companies/other/companyUsers/other']: { userId: 'other' },
+  });
+  const save = createTechnicianRates(db, () => new Date('2026-11-21T18:00:00Z'));
+  const request = { auth: { uid: 'owner' }, data: {
+    companyId: 'company', requestId: 'quick-add', timeZone: 'UTC', quickAdd: {
+      name: '  Pump diagnostic  ', bucketId: 'repairs', category: 'repair', rateType: 'hourly',
+      stackBehavior: 'stackable', amountCents: 4775,
+    },
+  } };
+
+  db.commitError = new Error('Commit failed');
+  await assert.rejects(save(request), /Commit failed/);
+  assert.equal(db.read(db.collection(`${companyPath}/companyPayTypes`)).size, 1);
+  assert.equal(db.read(db.collection(`${companyPath}/technicianRates`)).size, 2);
+  db.commitError = null;
+  const result = await save(request);
+  assert.deepEqual(await save(request), result);
+  const type = db.records.get(`${companyPath}/companyPayTypes/${result.payType.id}`);
+  assert.equal(type.name, 'Pump diagnostic');
+  assert.equal(type.bucketLabel, 'Repairs');
+  assert.equal(type.iconName, 'wrench');
+  assert.equal(type.createdByUserId, 'owner');
+  const rates = db.read(db.collection(`${companyPath}/technicianRates`)).docs.map(doc => doc.data());
+  const newRates = rates.filter(rate => rate.payTypeId === type.id);
+  assert.deepEqual(newRates.map(rate => rate.technicianId).sort(), ['a', 'b', 'base_technician_default', 'legacy']);
+  for (const rate of newRates) {
+    assert.equal(rate.amountCents, 4775);
+    assert.equal(rate.rateType, 'hourly');
+    assert.equal(rate.payBasis, 'technicianHourly');
+    assert.equal(rate.isBaseTechnicianRate, rate.technicianId === 'base_technician_default');
+    assert.equal(rate.effectiveStartDate.toISOString(), '2026-11-21T08:00:00.000Z');
+  }
+  assert.equal(db.records.get(`${companyPath}/technicianRates/a`).amountCents, 5000);
+});
+
+test('quick add requires Manage Payroll and only one concurrent creation can use a pay type name', async () => {
+  const { db } = fixture({
+    ['users/a/userAccess/company']: { roleId: 'reader' },
+    [`${companyPath}/roles/reader`]: { permissionIdList: ['420'] },
+  });
+  const save = createTechnicianRates(db);
+  const request = { auth: { uid: 'owner' }, data: {
+    companyId: 'company', requestId: 'first', quickAdd: {
+      name: 'Free recheck', bucketId: 'job', category: 'serviceCall', rateType: 'flatPerStop',
+      stackBehavior: 'stackable', amountCents: 0,
+    },
+  } };
+  await assert.rejects(save({ ...request, auth: { uid: 'a' } }), { code: 'permission-denied' });
+  await assert.rejects(save({ ...request, data: { ...request.data, quickAdd: { ...request.data.quickAdd, amountCents: null } } }), { code: 'invalid-argument' });
+  const outcomes = await Promise.allSettled([save(request), save({ ...request, data: { ...request.data, requestId: 'second' } })]);
+  assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(outcomes.find(result => result.status === 'rejected').reason.code, 'already-exists');
+  const types = db.read(db.collection(`${companyPath}/companyPayTypes`)).docs;
+  assert.equal(types.filter(doc => doc.data().name === 'Free recheck').length, 1);
+  const rates = db.read(db.collection(`${companyPath}/technicianRates`)).docs;
+  assert.equal(rates.filter(doc => doc.data().amountCents === 0).length, 3);
+});
 
 test('date-only technician rate saves cover morning visits and same-day corrections', async () => {
   const ratePath = `${companyPath}/technicianRates/a`;

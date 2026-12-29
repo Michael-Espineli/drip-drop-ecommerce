@@ -16,12 +16,17 @@ function id(value) {
   return trimmed.length <= 1500 && !trimmed.includes('/') && trimmed !== '.' && trimmed !== '..' ? trimmed : '';
 }
 
-function allowsPush(alert) {
+function allowsPush(alert, platform = 'ios') {
   const status = String(alert.status || '').trim().toLowerCase();
-  return alert.channels?.ios !== false && alert.channels?.push !== false &&
-    (!Array.isArray(alert.deliveryTargets) || !alert.deliveryTargets.length || alert.deliveryTargets.includes('ios')) &&
+  const targets = Array.isArray(alert.deliveryTargets) ? alert.deliveryTargets : [];
+  const addressed = !targets.length || targets.includes(platform) ||
+    (platform === 'android' && alert.source === 'chat' && targets.includes('ios'));
+  return (platform === 'ios' || alert.source === 'chat') &&
+    alert.channels?.[platform] !== false && alert.channels?.push !== false && addressed &&
     !alert.read && !alert.readAt && !alert.archivedAt && !['read', 'archived', 'dismissed', 'cancelled', 'canceled'].includes(status);
 }
+
+const hasMobilePush = alert => allowsPush(alert) || allowsPush(alert, 'android');
 
 function scheduledTime(alert) {
   return timestamp(alert.scheduledFor ?? alert.deliveryAt ?? alert.dueAt);
@@ -51,12 +56,12 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
   const deliveries = db.collection('iosAlertPushDeliveries');
   const featureFlag = db.doc('featureFlags/feature_flag_011');
 
-  async function syncDevice(request) {
+  async function syncDevice(request, platform = 'ios') {
     const { installationKey, revision, token } = request.data || {};
     if (typeof installationKey !== 'string' || !/^[a-f0-9]{64}$/.test(installationKey) ||
         !Number.isSafeInteger(revision) || revision < 1 ||
         !(token === null || (typeof token === 'string' && /^[A-Za-z0-9_:\-]{20,4096}$/.test(token)))) {
-      throw new HttpsError('invalid-argument', 'Invalid iOS push registration.');
+      throw new HttpsError('invalid-argument', 'Invalid push registration.');
     }
 
     const uid = request.auth?.uid;
@@ -73,13 +78,13 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
       transaction.set(ref, {
         revision,
         updatedAt: FieldValue.serverTimestamp(),
-        ...(token ? { userId: uid, token } : {}),
+        ...(token ? { userId: uid, token, ...(platform === 'android' ? { platform } : {}) } : {}),
       });
     });
     return { ok: true };
   }
 
-  async function sendToDevice(device, key, route) {
+  async function sendToDevice(device, key, route, platform) {
     const registration = device.data();
     const ref = deliveries.doc(digest(`${key}:${device.id}:${route.recipientUserId}`));
     const leaseId = randomUUID();
@@ -96,7 +101,11 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
     if (claim === 'busy') throw new Error('Push delivery is already in progress.');
 
     try {
-      await messaging.send({
+      await messaging.send(platform === 'android' ? {
+        token: registration.token,
+        data: { notificationIntent: 'dripDropAndroidChat', key, recipientUserId: route.recipientUserId },
+        android: { priority: 'high', ttl: day },
+      } : {
         token: registration.token,
         data: { notificationIntent: 'dripDropAlert', ...route },
         apns: {
@@ -138,12 +147,14 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
       : await audience.recipients(ownerId, alert);
     const key = notificationKey(alertSnapshot.ref, alert);
     await inBatches(recipients, async recipientUserId => {
-      if (scope === 'companies') {
-        const state = currentAlertState(alert, (await companyAlertState(db, ownerId, recipientUserId).doc(alertId).get()).data());
-        if (state && !allowsPush(state)) return;
-      }
+      const state = scope === 'companies'
+        ? currentAlertState(alert, (await companyAlertState(db, ownerId, recipientUserId).doc(alertId).get()).data()) || alert
+        : alert;
       const registrations = await devices.where('userId', '==', recipientUserId).get();
-      await inBatches(registrations.docs, device => sendToDevice(device, key, { scope, ownerId, alertId, recipientUserId }));
+      await inBatches(registrations.docs, device => {
+        const platform = device.data().platform === 'android' ? 'android' : 'ios';
+        if (allowsPush(state, platform)) return sendToDevice(device, key, { scope, ownerId, alertId, recipientUserId }, platform);
+      });
     });
   }
 
@@ -161,7 +172,7 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
     const attempts = job.attempts + 1;
     try {
       const alert = await db.doc(job.alertPath).get();
-      if (alert.exists && allowsPush(alert.data())) {
+      if (alert.exists && hasMobilePush(alert.data())) {
         const dueAt = scheduledTime(alert.data());
         if (dueAt > now()) nextAttemptAt = dueAt;
         else if (now() - Math.max(dueAt, timestamp(job.createdAt)) < day &&
@@ -169,7 +180,7 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
       }
     } catch (error) {
       // Never log the FCM request or error message, which can include a device token.
-      logger.warn('iOS alert push delivery failed', { jobId: ref.id, code: error.code || 'retry', attempts });
+      logger.warn('Mobile alert push delivery failed', { jobId: ref.id, code: error.code || 'retry', attempts });
       nextAttemptAt = now() + Math.min(2 ** Math.min(attempts - 1, 5), 30) * minute;
     }
 
@@ -186,7 +197,7 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
   async function enqueue(snapshot) {
     if (!snapshot) return;
     const alert = snapshot.data();
-    if (!allowsPush(alert)) return;
+    if (!hasMobilePush(alert)) return;
     const ref = jobs.doc(digest(snapshot.ref.path));
     await db.runTransaction(async transaction => {
       if ((await transaction.get(ref)).exists) return;
@@ -205,7 +216,7 @@ function createIosAlertPush(db, messaging, { now = Date.now, logger = console } 
     await inBatches(due.docs, job => processJob(job.ref));
   }
 
-  return { syncDevice, enqueue, processDue };
+  return { syncDevice, syncAndroidDevice: request => syncDevice(request, 'android'), enqueue, processDue };
 }
 
 module.exports = { createIosAlertPush };

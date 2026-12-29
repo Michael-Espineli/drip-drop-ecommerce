@@ -4,6 +4,7 @@ import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getFirestore, collection, query, where, onSnapshot } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
 import { subDays } from 'date-fns';
 import { Context } from '../../../context/AuthContext'; // Adjust path if necessary
 import { ClipLoader } from 'react-spinners';
@@ -21,7 +22,10 @@ import {
 } from '@heroicons/react/24/outline';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
 import { getLeadSourceLabel } from '../../../utils/customerPipeline';
+import { functions } from '../../../utils/config';
+import LeadActionsMenu from './LeadActionsMenu';
 import LeadCancellationDialog from './LeadCancellationDialog';
+import LeadFollowUpStatus, { getLeadFollowUpStatus } from './LeadFollowUpStatus';
 import {
     cancelLeadWithOptions,
     previewLeadCancellationTargets,
@@ -47,6 +51,7 @@ const StatCard = ({ title, count, Icon, color, selected, selectedClass, onClick 
 );
 
 const completedLeadLabel = 'Completed (last 30 days)';
+const estimateBatchSize = 30;
 
 const statusCardConfigs = [
     {
@@ -88,8 +93,6 @@ const leadStatusCountKeys = statusCardConfigs.reduce((keys, card) => ({
     [card.value]: card.key,
 }), {});
 
-const actionButtonClass = 'inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-50';
-
 const normalizeLeadStatusKey = (status = '') => String(status || '').trim().toLowerCase();
 
 const toDate = (value) => {
@@ -121,6 +124,7 @@ export default function Leads() {
     const [followUps, setFollowUps] = useState({});
     const [followUpFilter, setFollowUpFilter] = useState('all');
     const [followUpError, setFollowUpError] = useState('');
+    const [estimateResults, setEstimateResults] = useState(null);
     const [cancellingLeadId, setCancellingLeadId] = useState('');
     const [cancelDialogLead, setCancelDialogLead] = useState(null);
     const [cancelDialogTargets, setCancelDialogTargets] = useState({});
@@ -222,18 +226,71 @@ export default function Leads() {
             const matchesSource = sourceFilter === 'All' || normalizedSource === sourceFilter;
 
             const followUp = followUps[lead.id] || {};
+            const followUpStatus = getLeadFollowUpStatus(followUp);
             const due = toDate(followUp.nextContactAt);
             const today = new Date(); today.setHours(0, 0, 0, 0);
             const dueDay = due ? new Date(due.getFullYear(), due.getMonth(), due.getDate()).getTime() : null;
             const open = !['completed', 'cancelled', 'canceled'].includes(normalizeLeadStatusKey(lead.status));
-            const matchesFollowUp = followUpFilter === 'all' || (open && (
+            const matchesFollowUp = followUpFilter === 'all' || followUpFilter === followUpStatus ||
+                (open && followUpStatus !== 'completed' && (
                 (followUpFilter === 'overdue' && dueDay !== null && dueDay < today.getTime()) ||
                 (followUpFilter === 'today' && dueDay === today.getTime()) ||
-                (followUpFilter === 'unassigned' && !followUp.ownerName)
+                (followUpFilter === 'unassigned' && !followUp.ownerUserId && !followUp.ownerName)
             ));
             return matchesSearch && matchesStatus && matchesSource && matchesFollowUp;
         });
     }, [leads, searchTerm, sourceFilter, statusFilter, followUps, followUpFilter]);
+
+    // Scheduling updates the linked stop IDs on the lead, so a new appointment reloads the column.
+    const estimateRequest = JSON.stringify(visibleLeads.map(lead => [
+        lead.id, lead.serviceEstimateServiceStopId || '', lead.initialEstimateServiceStopId || '',
+    ]));
+    const estimateRequestKey = JSON.stringify([recentlySelectedCompany, estimateRequest]);
+    const canViewLeadEstimates = can('610');
+
+    useEffect(() => {
+        const leadIds = JSON.parse(estimateRequest).map(([id]) => id);
+        if (!recentlySelectedCompany || !canViewLeadEstimates || !leadIds.length) return undefined;
+
+        let request = 0;
+        const listEstimates = httpsCallable(functions, 'listLeadInitialEstimates');
+        const loadEstimates = async () => {
+            const attempt = ++request;
+            const appointments = new Map();
+            try {
+                for (let start = 0; start < leadIds.length; start += estimateBatchSize) {
+                    const { data } = await listEstimates({ companyId: recentlySelectedCompany, leadIds: leadIds.slice(start, start + estimateBatchSize) });
+                    if (attempt !== request) return;
+                    data.appointments.forEach(({ leadId, estimate }) => appointments.set(leadId, estimate));
+                }
+                setEstimateResults({ key: estimateRequestKey, appointments });
+            } catch (error) {
+                if (attempt === request) setEstimateResults({ key: estimateRequestKey, error: userFacingErrorMessage(error, 'Could not load initial estimates.') });
+            }
+        };
+
+        loadEstimates();
+        window.addEventListener('focus', loadEstimates);
+        return () => {
+            request += 1;
+            window.removeEventListener('focus', loadEstimates);
+        };
+    }, [canViewLeadEstimates, estimateRequest, estimateRequestKey, recentlySelectedCompany]);
+
+    const renderInitialEstimate = (leadId) => {
+        if (!canViewLeadEstimates) return '—';
+        if (estimateResults?.key !== estimateRequestKey) return 'Loading…';
+        if (estimateResults.error) return <span title={estimateResults.error}>Unavailable</span>;
+        const estimate = estimateResults.appointments.get(leadId);
+        if (!estimate) return 'Not scheduled';
+        return (
+            <>
+                <p className="font-semibold text-slate-900">{new Date(estimate.scheduledAt).toLocaleDateString()}</p>
+                <p>{estimate.technicianName || 'Unassigned'}</p>
+                {estimate.finished && <p className="text-xs font-medium text-emerald-700">Finished</p>}
+            </>
+        );
+    };
 
     const renderStatus = (status) => {
         const colors = {
@@ -331,33 +388,6 @@ export default function Leads() {
 
     const stopRowNavigation = (event) => event.stopPropagation();
 
-    const navigateToCustomerConversion = (lead, event) => {
-        stopRowNavigation(event);
-        navigate(`/company/customers/create-from-lead/${lead.id}`);
-    };
-
-    const navigateToScheduleEstimate = (lead, event) => {
-        stopRowNavigation(event);
-        if (!getLinkedCustomerId(lead)) {
-            toast.error('Convert or link the lead to a customer before scheduling an estimate.');
-            return;
-        }
-
-        navigate(buildLeadServiceEstimatePath(lead));
-    };
-
-    const navigateToServiceAgreement = (lead, event) => {
-        stopRowNavigation(event);
-        if (!getLinkedCustomerId(lead)) {
-            toast.error('Convert or link the lead to a customer before sending a service agreement.');
-            return;
-        }
-
-        navigate(lead.serviceAgreementId
-            ? `/company/sales/agreements/${lead.serviceAgreementId}`
-            : buildLeadServiceAgreementPath(lead));
-    };
-
     const actorName = useMemo(() => (
         `${dataBaseUser?.firstName || ''} ${dataBaseUser?.lastName || ''}`.trim() ||
         user?.displayName ||
@@ -372,8 +402,7 @@ export default function Leads() {
         setLoadingCancelTargets(false);
     };
 
-    const openLeadCancellationDialog = async (lead, event) => {
-        stopRowNavigation(event);
+    const openLeadCancellationDialog = async (lead) => {
         if (isLeadCancelled(lead) || !can("614")) return;
 
         setCancelDialogLead(lead);
@@ -432,6 +461,41 @@ export default function Leads() {
         } finally {
             setCancellingLeadId('');
         }
+    };
+
+    const getLeadActions = (lead) => {
+        const actions = [];
+        const linked = Boolean(getLinkedCustomerId(lead));
+        const canRespond = can('612');
+        const linkRequiredMessage = linked ? undefined : 'Convert or link the lead to a customer first.';
+
+        if (!linked && canRespond) {
+            actions.push({ label: 'Convert', icon: UserPlusIcon, to: `/company/customers/create-from-lead/${lead.id}` });
+        }
+        if (can('242')) {
+            actions.push({
+                label: 'Schedule Estimate', icon: CalendarDaysIcon, to: buildLeadServiceEstimatePath(lead),
+                disabled: !linked, title: linkRequiredMessage,
+            });
+        }
+        if (canRespond) {
+            actions.push({
+                label: 'Send Service Agreement', icon: DocumentTextIcon,
+                to: lead.serviceAgreementId ? `/company/sales/agreements/${lead.serviceAgreementId}` : buildLeadServiceAgreementPath(lead),
+                disabled: !linked, title: linkRequiredMessage,
+            });
+        }
+        if (can('614')) {
+            const cancelled = isLeadCancelled(lead);
+            const cancelling = cancellingLeadId === lead.id;
+            actions.push({
+                label: cancelling ? 'Cancelling...' : 'Mark Cancelled', icon: NoSymbolIcon, destructive: true,
+                onClick: () => openLeadCancellationDialog(lead), disabled: cancelled || cancelling,
+                title: cancelled ? 'Lead is already cancelled.' : undefined,
+            });
+        }
+
+        return actions;
     };
 
     return (
@@ -531,7 +595,12 @@ export default function Leads() {
                             ))}
                         </select>
                         <select aria-label="Sales follow-up filter" value={followUpFilter} disabled={Boolean(followUpError)} onChange={event => { setFollowUpFilter(event.target.value); if (event.target.value !== 'all') setStatusFilter('All'); }} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700">
-                            <option value="all">All follow-up</option><option value="overdue">Overdue follow-up</option><option value="today">Due today</option><option value="unassigned">Unassigned salesperson</option>
+                            <option value="all">All follow-up</option>
+                            <option value="open">Open follow-ups</option>
+                            <option value="completed">Completed follow-ups</option>
+                            <option value="overdue">Overdue follow-up</option>
+                            <option value="today">Due today</option>
+                            <option value="unassigned">Unassigned salesperson</option>
                         </select>
                     </div>
                     <div className="flex flex-col gap-1 border-b border-slate-200 px-5 py-3 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
@@ -558,6 +627,7 @@ export default function Leads() {
                                         <th className="border-b border-slate-200 px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Status</th>
                                         <th className="border-b border-slate-200 px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Source</th>
                                         <th className="border-b border-slate-200 px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Customer Link</th>
+                                        <th className="whitespace-nowrap border-b border-slate-200 px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Initial Estimate</th>
                                         <th className="border-b border-slate-200 px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Sales Follow-up</th>
                                         <th className="border-b border-slate-200 px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">Actions</th>
                                     </tr>
@@ -577,60 +647,17 @@ export default function Leads() {
                                             <td className="whitespace-nowrap px-5 py-3">{renderStatus(lead.status)}</td>
                                             <td className="whitespace-nowrap px-5 py-3">{renderSource(lead)}</td>
                                             <td className="whitespace-nowrap px-5 py-3">{renderLinkStatus(lead)}</td>
+                                            <td className="min-w-32 px-5 py-3 text-sm text-slate-700">{renderInitialEstimate(lead.id)}</td>
                                             <td className="max-w-xs px-5 py-3 text-sm text-slate-700">
-                                                <p className="font-semibold">{followUps[lead.id]?.ownerName || 'Unassigned'}</p>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <p className="font-semibold">{followUps[lead.id]?.ownerName || 'Unassigned'}</p>
+                                                    <LeadFollowUpStatus status={getLeadFollowUpStatus(followUps[lead.id])} />
+                                                </div>
                                                 <p>{followUps[lead.id]?.nextAction || 'Set next action'}</p>
                                                 <p className="text-xs text-slate-500">{toDate(followUps[lead.id]?.nextContactAt)?.toLocaleDateString() || 'No follow-up date'}</p>
                                             </td>
-                                            <td className="whitespace-nowrap px-5 py-3">
-                                                <div className="flex flex-wrap gap-2">
-                                                    {!getLinkedCustomerId(lead) && can("612") && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={(event) => navigateToCustomerConversion(lead, event)}
-                                                            className={`${actionButtonClass} border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100`}
-                                                        >
-                                                            <UserPlusIcon className="h-3.5 w-3.5" />
-                                                            Convert
-                                                        </button>
-                                                    )}
-                                                    {can("242") && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={(event) => navigateToScheduleEstimate(lead, event)}
-                                                            className={`${actionButtonClass} border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100`}
-                                                            disabled={!getLinkedCustomerId(lead)}
-                                                            title={!getLinkedCustomerId(lead) ? 'Convert or link the lead to a customer first.' : 'Schedule estimate'}
-                                                        >
-                                                            <CalendarDaysIcon className="h-3.5 w-3.5" />
-                                                            Schedule Estimate
-                                                        </button>
-                                                    )}
-                                                    {can("612") && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={(event) => navigateToServiceAgreement(lead, event)}
-                                                            className={`${actionButtonClass} border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100`}
-                                                            disabled={!getLinkedCustomerId(lead)}
-                                                            title={!getLinkedCustomerId(lead) ? 'Convert or link the lead to a customer first.' : 'Send service agreement'}
-                                                        >
-                                                            <DocumentTextIcon className="h-3.5 w-3.5" />
-                                                            Send Service Agreement
-                                                        </button>
-                                                    )}
-                                                    {can("614") && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={(event) => openLeadCancellationDialog(lead, event)}
-                                                            className={`${actionButtonClass} border-red-200 bg-red-50 text-red-700 hover:bg-red-100`}
-                                                            disabled={isLeadCancelled(lead) || cancellingLeadId === lead.id}
-                                                            title={isLeadCancelled(lead) ? 'Lead is already cancelled.' : 'Mark cancelled'}
-                                                        >
-                                                            <NoSymbolIcon className="h-3.5 w-3.5" />
-                                                            {cancellingLeadId === lead.id ? 'Cancelling...' : 'Mark Cancelled'}
-                                                        </button>
-                                                    )}
-                                                </div>
+                                            <td className="whitespace-nowrap px-5 py-3" onClick={stopRowNavigation}>
+                                                <LeadActionsMenu actions={getLeadActions(lead)} ariaLabel={`Actions for ${lead.homeownerName || 'this lead'}`} />
                                             </td>
                                         </tr>
                                     ))}

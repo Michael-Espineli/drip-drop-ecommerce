@@ -75,6 +75,28 @@ test('a concurrently reassigned stop prevents the daily order transaction from c
   await assert.rejects(f.save(['second', 'first']), { code: 'failed-precondition' });
   assert.deepEqual(f.db.records.get(f.routePath), f.route);
 });
+
+test('technicians can skip and restore assigned visits, preserving notes and rejecting closed and other workers’ visits', async () => {
+  const openPath = `${company}/serviceStops/open`;
+  const closedPath = `${company}/serviceStops/closed`;
+  const { db } = fixture({
+    [openPath]: { techId: 'tech', operationStatus: 'Not Finished', serviceNotes: 'Gate locked.' },
+    [closedPath]: { techId: 'tech', operationStatus: 'Finished', endTime: day },
+  });
+  const { command } = createRouteWork(db, () => day);
+  const change = (action, stopId = 'open', uid = 'tech', reason = 'No access') => command({
+    auth: { uid }, data: { action, companyId: 'company', stopId, reason },
+  });
+  await assert.rejects(change('skipStop', 'open', 'other'), { code: 'permission-denied' });
+  await assert.rejects(change('skipStop', 'closed'), { code: 'failed-precondition' });
+  await assert.rejects(change('skipStop', 'open', 'tech', ' '), { code: 'invalid-argument' });
+  const expected = { operationStatus: 'Skipped', serviceNotes: 'Gate locked.\n\nSkipped: No access' };
+  assert.deepEqual(await change('skipStop'), expected);
+  assert.deepEqual(await change('skipStop'), expected);
+  assert.deepEqual(await change('unskipStop'), { ...expected, operationStatus: 'Not Finished' });
+  assert.equal(db.records.get(openPath).serviceNotes, expected.serviceNotes);
+});
+
 test('acceptance and review approval revalidate date, worker, revision and started work',async()=>{
  for(const phase of ['accept','approve'])for(const patch of [{techId:'other'},{serviceDate:new Date(day.getTime()+86400000)},{assignmentRevision:1},{operationStatus:'In Progress'},{startTime:day}]) {
   const f=fixture({[company+'/settings/companyWide']:{routeCoverageMode:phase==='approve'?'review':'automatic'},[company+'/serviceStops/one']:{id:'one',techId:'admin',serviceDate:day,operationStatus:'Not Finished'},[company+'/activeRoutes/source']:{id:'source',techId:'admin',date:day,serviceStopsIds:['one']}});

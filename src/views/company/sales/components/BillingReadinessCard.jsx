@@ -1,10 +1,11 @@
 import { userFacingErrorMessage } from '../../../../utils/permissionErrors';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
 import toast from 'react-hot-toast';
 import { FaCheckCircle, FaExternalLinkAlt } from 'react-icons/fa';
 import { auth, functions } from '../../../../utils/config';
+import useCompanyPermissions from '../../../../hooks/useCompanyPermissions';
 
 const labelize = (value) => {
   if (!value) return 'Unknown';
@@ -28,17 +29,39 @@ const formatRequirement = (requirement) => {
 
 const BillingReadinessCard = ({
   activeSubscriptionCount = 0,
-  billingProfileCount = 0,
   className = '',
   companyId = '',
   connectedAccountId = '',
 }) => {
+  const { can, permissionsReady } = useCompanyPermissions();
+  const canViewProfiles = can('400') || can('404');
+  const [profileCheck, setProfileCheck] = useState(0);
+  const [profileResult, setProfileResult] = useState(null);
   const [stripeReadiness, setStripeReadiness] = useState(null);
   const [stripeReadinessLoading, setStripeReadinessLoading] = useState(false);
   const [stripeReadinessError, setStripeReadinessError] = useState('');
   const [accountLinkLoading, setAccountLinkLoading] = useState(false);
 
   const hasConnectedAccount = Boolean(connectedAccountId);
+  const profileKey = companyId && canViewProfiles ? `${companyId}/${connectedAccountId}/${profileCheck}` : '';
+  const profileSummary = profileKey && profileResult?.key === profileKey ? profileResult : null;
+  const profilesLoading = Boolean(profileKey && !profileSummary);
+
+  useEffect(() => {
+    if (!profileKey) {
+      setProfileResult(null);
+      return undefined;
+    }
+
+    let current = true;
+    const getReadiness = httpsCallable(functions, 'getCustomerBillingReadiness');
+    getReadiness({ companyId }).then(({ data }) => {
+      if (current) setProfileResult({ key: profileKey, ...data });
+    }).catch(() => {
+      if (current) setProfileResult({ key: profileKey, unavailable: true });
+    });
+    return () => { current = false; };
+  }, [companyId, profileKey]);
   const hasBlockingRequirements = Boolean(
     stripeReadiness?.currentlyDue?.length || stripeReadiness?.pastDue?.length || stripeReadiness?.errors?.length
   );
@@ -49,6 +72,7 @@ const BillingReadinessCard = ({
   ].filter(Boolean);
 
   const verifyStripeReadiness = async () => {
+    if (profileKey) setProfileCheck((previous) => previous + 1);
     if (!hasConnectedAccount || stripeReadinessLoading) return;
 
     setStripeReadinessLoading(true);
@@ -125,17 +149,17 @@ const BillingReadinessCard = ({
         <div>
           <h2 className="text-lg font-bold text-slate-950">Billing Readiness</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Check whether the connected Stripe account can collect customer payment methods and online payments.
+            Review customer billing setup and verify the connected Stripe account.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={verifyStripeReadiness}
-            disabled={!hasConnectedAccount || stripeReadinessLoading}
+            disabled={(!hasConnectedAccount && !profileKey) || stripeReadinessLoading || profilesLoading}
             className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {stripeReadinessLoading ? 'Checking...' : 'Check'}
+            {stripeReadinessLoading || profilesLoading ? 'Checking...' : 'Check'}
           </button>
           {hasConnectedAccount ? (
             <button
@@ -224,12 +248,19 @@ const BillingReadinessCard = ({
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="flex items-start gap-3">
-            <FaCheckCircle className={billingProfileCount > 0 ? 'mt-1 text-emerald-600' : 'mt-1 text-slate-300'} />
+            <FaCheckCircle className={profileSummary?.billingProfileCount > 0 ? 'mt-1 text-emerald-600' : 'mt-1 text-slate-300'} />
             <div>
               <p className="font-semibold text-slate-900">Customer billing profiles</p>
-              <p className="mt-1 text-sm text-slate-500">
-                {billingProfileCount} profile{billingProfileCount === 1 ? '' : 's'} found.
+              <p role="status" className="mt-1 text-sm text-slate-500">
+                {!permissionsReady || profilesLoading ? 'Checking billing profiles…'
+                  : !companyId ? 'Select a company to check billing profiles.'
+                  : !canViewProfiles ? 'Finance permission required.'
+                  : profileSummary?.unavailable ? 'Billing profiles could not be checked.'
+                  : `${profileSummary.billingProfileCount} customer${profileSummary.billingProfileCount === 1 ? '' : 's'} with a billing profile.`}
               </p>
+              {profileSummary && !profileSummary.unavailable && <p className="mt-1 text-xs text-slate-500">
+                {profileSummary.savedMethodCustomerCount} with a verified saved payment method.
+              </p>}
             </div>
           </div>
           <div className="flex items-start gap-3">

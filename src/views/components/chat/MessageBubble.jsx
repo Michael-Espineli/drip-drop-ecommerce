@@ -22,6 +22,12 @@ const MessageBubble = ({ message, userId, companyId = '', audience = 'company' }
           outgoing ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-800'
         }`}
       >
+        {message.senderName && (
+          <p className="mb-1 text-xs font-semibold">
+            {message.senderId === userId ? 'You' : message.senderName}
+            {message.senderCompanyName && ` · ${message.senderCompanyName}`}
+          </p>
+        )}
         {message.message ? (
           <p className="whitespace-pre-wrap leading-5">{message.message}</p>
         ) : null}

@@ -1,12 +1,12 @@
 const { randomBytes } = require('node:crypto');
 const { FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { can, companyActor, documentId, fail, key } = require('./companyActor');
-const { isPlatformAdmin } = require('./platformAccess');
+const { hasPlatformAdminAccess } = require('./platformAccess');
 const {
   alphaNeedsCreditReview, alphaReceipt, clean, CREDIT_DOCUMENT, emailAddress, estimateKey, gmailVerification, hash, MAX_MAIL_BYTES,
   quickBooksApproval, readMail, readMultipart, senderAuthenticated, validEstimateNumber, validSignature,
 } = require('./emailWorkflowParsing');
-const { createReceiptReview } = require('./emailReceiptReview');
+const { autoSaveReceipt, createReceiptReview, reconciliationMode } = require('./emailReceiptReview');
 const { MURDOCK_COMPANY_ID, murdockHqLead, writeMurdockHqLead } = require('./murdockHqLeadEmail');
 const { alphaReceiptAlert, quickBooksApprovalAlertId, writeQuickBooksApprovalAlert } = require('./emailWorkflowAlerts');
 
@@ -149,7 +149,7 @@ function createEmailWorkflows(db, { bucket, inboundDomain, publicKey, gmailMailb
 
   async function admin(request) {
     if (!request.auth?.uid) fail('unauthenticated', 'Sign in first.');
-    if (!isPlatformAdmin(request.auth.uid, request.auth.token)) fail('permission-denied', 'Only platform admins can manage email connections.');
+    if (!(await hasPlatformAdminAccess(request.auth.uid, request.auth.token || {}, db))) fail('permission-denied', 'Only platform admins can manage email connections.');
     const data = request.data || {};
     const companyId = documentId(data.companyId, 'Company');
     const company = companyRef(companyId);
@@ -392,10 +392,22 @@ function createEmailWorkflows(db, { bucket, inboundDomain, publicKey, gmailMailb
         if (lead) writeMurdockHqLead(tx, { company, companyData: currentCompany.data(), message, lead, type, now });
         recordDelivery(tx, connection, type, lead ? 'Lead created and company alerted' : 'Murdock HQ lead could not be verified', '', now);
       } else if (draft) {
-        tx.create(message, { ...source, type, status: 'pending', reviewQueue: true, draft, attachments });
-        const alert = alphaReceiptAlert(companyId, id, draft);
+        const autoSaveAttempted = reconciliationMode(currentSettings.data()) === 'autoSave';
+        const saved = autoSaveAttempted ? await autoSaveReceipt(tx, { company, connection, sourceId: id, draft }) : null;
+        const record = { ...source, type, draft, attachments, autoSaveAttempted };
+        if (saved?.duplicate) {
+          tx.create(message, { ...record, status: 'duplicate', reviewQueue: false, receiptId: saved.receiptId });
+          recordDelivery(tx, connection, type, 'Receipt already saved', source.subject, now);
+          return;
+        }
+        tx.create(message, saved ? {
+          ...record, status: 'saved', reviewQueue: false, receiptId: saved.receiptId,
+          savedAutomatically: true, savedAt: FieldValue.serverTimestamp(),
+        } : { ...record, status: 'pending', reviewQueue: true });
+        const alert = alphaReceiptAlert(companyId, id, draft, saved?.receiptId);
         tx.create(company.collection('alerts').doc(alert.id), alert);
-        recordDelivery(tx, connection, type, alphaNeedsCreditReview(draft) ? 'Return or credit received for review' : 'Receipt received for review', source.subject, now);
+        const reviewStatus = alphaNeedsCreditReview(draft) ? 'Return or credit received for review' : 'Receipt received for review';
+        recordDelivery(tx, connection, type, saved ? 'Receipt saved automatically' : reviewStatus, source.subject, now);
       } else {
         recordDelivery(tx, connection, type, 'Alpha Water invoice could not be verified', source.subject, now);
       }

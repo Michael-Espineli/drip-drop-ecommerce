@@ -3,14 +3,17 @@
 .my-pay-page [aria-label="My Pay Requests"] { border-radius: .5rem; }
 .my-pay-page form label { min-width: 0; }
 .my-pay-page form input, .my-pay-page form select { min-width: 0; max-width: 100%; background: var(--color-surface-soft); color: var(--color-text); border-color: var(--color-border); }
-.my-pay-statement { min-width: 0; border: 1px solid var(--color-border); border-radius: .5rem; }
-.my-pay-statement summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; padding: 1rem; cursor: pointer; min-height: 44px; }
-.my-pay-statement summary::before { content: '▸'; }
-.my-pay-statement[open] summary::before { content: '▾'; }
-.my-pay-statement summary > span:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.my-pay-statement summary .profile-caption { display: block; }
+.my-pay-statement { min-width: 0; min-height: 44px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; padding: 1rem; text-align: left; border: 1px solid var(--color-border); border-radius: .5rem; background: var(--color-surface-soft); }
+.my-pay-statement:hover { border-color: var(--workspace-blue-border); background: var(--workspace-blue-bg); }
+.my-pay-statement > span:first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.my-pay-statement .profile-caption { display: block; }
 .my-pay-statement-total { display: grid; gap: .5rem; justify-items: end; font-variant-numeric: tabular-nums; }
-.my-pay-statement-body { padding: 1rem; border-top: 1px solid var(--color-border); display: grid; gap: 1rem; }
+.my-pay-statement-dialog { display: flex; flex-direction: column; width: min(100%, 74rem); max-height: 90dvh; overflow: hidden; border: 1px solid var(--color-border); border-radius: .5rem; background: var(--color-page-bg); color: var(--color-text); box-shadow: 0 1rem 3rem #02061740; }
+.my-pay-statement-dialog > .workspace-header { flex-shrink: 0; }
+.my-pay-statement-dialog .workspace-header-actions { justify-content: flex-end; }
+.paysheet-saved-comparison { display: grid; align-items: start; gap: 1rem; }
+.paysheet-saved-comparison > * { min-width: 0; }
+@media (min-width: 850px) { .paysheet-saved-comparison { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .my-pay-totals { display: grid; gap: .75rem; }
 .my-pay-totals > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
 .my-pay-totals > div:last-child { font-weight: 700; border-top: 1px solid var(--color-border); padding-top: .75rem; }
@@ -57,7 +60,7 @@
 .paysheet-task { padding: .65rem 0; }
 .paysheet-task-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
 .paysheet-issue { font-size: .85rem; display: inline-flex; align-items: center; min-height: 44px; margin-top: .4rem; }
-.paysheet-saved-detail { padding: 1rem; display: grid; gap: 1rem; }
+.paysheet-saved-detail { padding: 1rem; display: grid; gap: 1rem; overflow-y: auto; }
 .my-pay-page .profile-card-body { min-width: 0; }
 @media (max-width: 600px) {
   .paysheet-metrics { gap: .5rem; }

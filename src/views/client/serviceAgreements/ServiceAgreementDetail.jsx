@@ -1,3 +1,4 @@
+import { customerPrintBrand, customerPrintStyles, openCustomerPrint } from "../../../utils/customerPrint";
 import ServiceOnboardingPayment, { ServiceAgreementNextStep } from '../../../components/sales/ServiceOnboardingPayment';
 import { displayRecordReference } from '../../../utils/displayReferences';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
@@ -444,11 +445,13 @@ const buildPrintableAgreementHtml = ({
             body { margin: 0; padding: 0; }
             .page { max-width: none; padding: 0; }
           }
+        ${customerPrintStyles}
         </style>
       </head>
       <body>
         <div class="page">
-          <header>
+          <header class="blue-tile-header">
+            ${customerPrintBrand(providerName)}
             <h1>${escapeAgreementHtml(documentTitle)}</h1>
             <div class="document-meta">
               <span>${escapeAgreementHtml(recordLabel)}</span>
@@ -508,14 +511,16 @@ const buildPrintableAgreementHtml = ({
           ${agreement.termsTemplateName ? `<p class="muted">Terms template: ${escapeAgreementHtml(agreement.termsTemplateName)}</p>` : ''}
           ${printableAgreementTermsHtml(agreement)}
 
-          <h2>6. Acceptance</h2>
-          <p>By signing below or accepting through the provided DripDrop review link, the client authorizes the service provider to begin the services described in this agreement.</p>
-          <div class="signature-grid">
-            <div><div class="signature-line">Client Signature</div></div>
-            <div><div class="signature-line">Date</div></div>
-            <div><div class="signature-line">Service Provider Representative</div></div>
-            <div><div class="signature-line">Date</div></div>
-          </div>
+          <section class="print-acceptance">
+            <h2>6. Acceptance</h2>
+            <p>By signing below or accepting through the provided DripDrop review link, the client authorizes the service provider to begin the services described in this agreement.</p>
+            <div class="signature-grid">
+              <div><div class="signature-line">Client Signature</div></div>
+              <div><div class="signature-line">Date</div></div>
+              <div><div class="signature-line">Service Provider Representative</div></div>
+              <div><div class="signature-line">Date</div></div>
+            </div>
+          </section>
 
           <footer>
             <strong>DripDrop eSign</strong>
@@ -942,14 +947,7 @@ const ServiceAgreementDetail = () => {
   const downloadAgreementPdf = () => {
     if (!agreement || chemicalLabelsPending) return;
 
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      toast.error('Allow popups to download the agreement PDF.');
-      return;
-    }
-
-    printWindow.document.open();
-    printWindow.document.write(buildPrintableAgreementHtml({
+    if (!openCustomerPrint(buildPrintableAgreementHtml({
       agreement,
       chemicalBillingDescription,
       customerPurchasedChemicalDisplay,
@@ -958,14 +956,10 @@ const ServiceAgreementDetail = () => {
       includedChemicalDisplay,
       recordLabel,
       separatelyBilledChemicalDisplay,
-    }));
-    printWindow.document.close();
-    printWindow.focus();
-
-    setTimeout(() => {
-      printWindow.print();
-    }, 250);
-
+    }))) {
+      toast.error('Allow popups to download the agreement PDF.');
+      return;
+    }
     toast.success('Use Save as PDF in the print dialog to download the agreement.');
   };
 

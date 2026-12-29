@@ -13,6 +13,7 @@ const BillingFeeCalculator = lazy(() => import("../../views/admin/billing/Billin
 const CompanyList = lazy(() => import("../../views/admin/company/CompanyList"))
 const CompanyDetailView = lazy(() => import("../../views/admin/company/CompanyDetailView"))
 const AdminUserList = lazy(() => import("../../views/admin/users/AdminUserList"))
+const PlatformAdminUsers = lazy(() => import("../../views/admin/users/PlatformAdminUsers"))
 
 const UniversalEquipment = lazy(() => import("../../views/admin/universalEquipment/UniversalEquipment"))
 const UniversalReadingsDosages = lazy(() => import("../../views/admin/universalTemplates/UniversalReadingsDosages"))
@@ -116,6 +117,12 @@ export const adminRoutes = [
     {
         path: '/admin/users',
         element: <AdminUserList mode="users" />,
+        role: 'Admin'
+    }
+    ,
+    {
+        path: '/admin/admin-users',
+        element: <PlatformAdminUsers />,
         role: 'Admin'
     }
     ,

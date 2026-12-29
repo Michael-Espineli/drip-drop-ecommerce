@@ -49,7 +49,7 @@ export function JobPricingFields({ value, onChange, disabled }) {
                         <input inputMode="decimal" value={value.cap} onChange={set("cap")}
                             className="rounded-md border border-slate-300 px-3 py-2" />
                     </label>
-                    <p className="text-sm text-slate-600 sm:col-span-2">The customer must approve any increase to the agreed limit.</p>
+                    <p className="text-sm text-slate-600 sm:col-span-2">Leave the amount blank for a flexible job with no spending cap. The customer must approve any increase to an agreed limit.</p>
                 </div>
             )}
         </fieldset>
@@ -66,6 +66,8 @@ const buttonClass = "rounded-md border border-slate-300 bg-white px-3 py-2 text-
 const linkClass = "text-sm font-semibold text-blue-700 underline";
 const waitStatuses = ["draft", "sent", "revised"];
 const dollarInput = (cents) => cents == null ? "" : (cents / 100).toFixed(2);
+const pricingLabel = ({ mode, capCents }) => mode !== "updating" ? "Fixed price"
+    : capCents == null ? "Flexible (no spending cap)" : "Updating estimate with a spending cap";
 const failureTitles = {
     load: "Job pricing couldn’t load.",
     prepare: "The approval request couldn’t be prepared.",
@@ -188,6 +190,35 @@ function EstimateRecap({ estimate, estimateUrl, pendingUrl, job }) {
     );
 }
 
+export function FollowUpPricing({ companyId, jobId, onReviewPricing, disabled }) {
+    const [summary, setSummary] = useState(null);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        let active = true;
+        callJobPricing("manageJobEstimatePricing", { companyId, jobId, action: "summary" }).then(
+            (result) => { if (active) setSummary(result); },
+            () => { if (active) setFailed(true); },
+        );
+        return () => { active = false; };
+    }, [companyId, jobId]);
+
+    const atCap = summary?.accepted && summary.capCents != null && summary.totalCents >= summary.capCents;
+    return (
+        <section aria-label="Follow-up pricing" className="mx-5 mt-4 space-y-1 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm">
+            <p className="font-semibold">{summary ? pricingLabel(summary) : failed ? "Job pricing unavailable" : "Checking job pricing…"}</p>
+            {summary?.capCents != null && (
+                <p>{summary.accepted ? "Approved limit" : "Not-to-exceed amount"} {jobPricingMoney(summary.capCents)}</p>
+            )}
+            {atCap && <p className="text-amber-950">The approved limit has been reached. Get customer approval before doing work above the limit.</p>}
+            {Boolean(summary?.accepted && summary.capCents != null && summary.unconfirmed) && (
+                <p>Confirm billable time on completed visits to see the current charges against the limit.</p>
+            )}
+            <button type="button" className={linkClass} disabled={disabled} onClick={onReviewPricing}>Review job pricing</button>
+        </section>
+    );
+}
+
 export default function JobEstimatePricing({ companyId, jobId, job = {}, customerId = job.customerId,
     estimatePath = "/company/sales/agreements", externalBilling = false, onConfigured }) {
     const [summary, setSummary] = useState(null);
@@ -280,7 +311,7 @@ export default function JobEstimatePricing({ companyId, jobId, job = {}, custome
     const error = actionError && (!externalBilling || actionError.step === "configure") ? billingFailure(actionError.failure, actionError.step, recovery)
         : loadError ? billingFailure(loadError, "load", recovery) : null;
     return (
-        <section aria-label="Job pricing" className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5">
+        <section id="job-pricing" aria-label="Job pricing" className="grid scroll-mt-4 gap-4 rounded-xl border border-slate-200 bg-white p-5">
             <h3 className="text-lg font-bold text-slate-900">Job Pricing</h3>
             {error && <div role="alert" className="grid gap-1 rounded-lg bg-red-50 p-3 text-sm text-red-900">
                 <p className="font-semibold">{error.title}</p>
@@ -291,14 +322,12 @@ export default function JobEstimatePricing({ companyId, jobId, job = {}, custome
                     : <button type="button" className={`${linkClass} justify-self-start`} onClick={refresh} disabled={busy}>Refresh job pricing</button>}
             </div>}
             {message && <p role="status" className="text-sm text-slate-700">{message}</p>}
-            <EstimateRecap estimate={billingEstimate(summary, job)} estimateUrl={estimateUrl(estimateId)}
-                pendingUrl={estimateUrl(pendingId !== estimateId ? pendingId : "")} job={job} />
             {!summary ? (
                 !loadError && <p>Loading job pricing…</p>
             ) : (
                 <>
                     <dl className="grid gap-3 text-sm sm:grid-cols-3">
-                        <div><dt>Pricing</dt><dd className="font-semibold">{summary.mode === "updating" ? "Updating estimate" : "Fixed price"}</dd></div>
+                        <div><dt>Pricing</dt><dd className="font-semibold">{pricingLabel(summary)}</dd></div>
                         {summary.totalCents != null && <div><dt>{summary.invoiceId ? "Invoice total" : summary.overCap ? "Recorded charges" : "Billable to date"}</dt><dd className="font-semibold">{jobPricingMoney(summary.totalCents)}</dd></div>}
                         {summary.hourlyRateCents != null && <div><dt>Customer labor rate</dt><dd>{jobPricingMoney(summary.hourlyRateCents)} / hour</dd></div>}
                         {summary.capCents != null && <div><dt>{summary.accepted ? "Approved limit" : "Not-to-exceed amount"}</dt><dd>{jobPricingMoney(summary.capCents)}</dd></div>}
@@ -380,11 +409,13 @@ export default function JobEstimatePricing({ companyId, jobId, job = {}, custome
                     )}
                 </>
             )}
+            <EstimateRecap estimate={billingEstimate(summary, job)} estimateUrl={estimateUrl(estimateId)}
+                pendingUrl={estimateUrl(pendingId !== estimateId ? pendingId : "")} job={job} />
         </section>
     );
 }
 
-export function JobVisitBillableTime({ companyId, serviceStopId, materialsVersion }) {
+export function JobVisitBillableTime({ companyId, serviceStopId, materialsVersion, stopStatus }) {
     const [visit, setVisit] = useState(null);
     const [draft, setDraft] = useState(null);
     const [saving, setSaving] = useState(false);
@@ -396,12 +427,13 @@ export function JobVisitBillableTime({ companyId, serviceStopId, materialsVersio
     const refresh = useCallback(async () => {
         try {
             setVisit(await command("visit"));
+            setError("");
         } catch (failure) {
             setError(userFacingErrorMessage(failure, "Could not load billable time for this visit."));
         }
     }, [command]);
 
-    useEffect(() => { void refresh(); }, [refresh, materialsVersion]);
+    useEffect(() => { void refresh(); }, [refresh, materialsVersion, stopStatus]);
     useEffect(() => {
         window.addEventListener("focus", refresh);
         return () => window.removeEventListener("focus", refresh);
@@ -433,6 +465,7 @@ export function JobVisitBillableTime({ companyId, serviceStopId, materialsVersio
         <form className="mb-4 grid gap-2 rounded-lg border border-slate-200 p-4 text-sm" onSubmit={save}>
             <h4 className="font-semibold">Billable time</h4>
             {error && <p role="alert" className="text-red-700">{error}</p>}
+            {visit.accepted && visit.capCents == null && <p>Flexible pricing with no spending cap.</p>}
             {visit.atCap ? (
                 <p className="text-amber-900">Pause work above the approved limit until the customer approves a higher amount.</p>
             ) : visit.remainingCents != null && (

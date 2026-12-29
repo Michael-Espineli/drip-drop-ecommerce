@@ -1,7 +1,7 @@
 const { randomBytes } = require('node:crypto');
 const { FieldValue } = require('firebase-admin/firestore');
 const { documentId, fail } = require('./companyActor');
-const { isPlatformAdmin } = require('./platformAccess');
+const { hasPlatformAdminAccess } = require('./platformAccess');
 const { emailAddress, hash } = require('./emailWorkflowParsing');
 const { deliveryMethod, workflowFlags } = require('./emailWorkflows');
 const {
@@ -22,7 +22,7 @@ function createGmailWorkflowConnection(db, { config, secret, ingest, adminAllowe
   async function begin(request) {
     const uid = request.auth?.uid;
     if (!uid) fail('unauthenticated', 'Sign in first.');
-    if (!isPlatformAdmin(uid, request.auth.token)) fail('permission-denied', 'Only platform admins can connect Gmail.');
+    if (!(await hasPlatformAdminAccess(uid, request.auth.token || {}, db))) fail('permission-denied', 'Only platform admins can connect Gmail.');
     const companyId = documentId(request.data?.companyId, 'Company');
     const mailboxPolicy = mailboxPolicyFor(companyId);
     if (!mailboxPolicy) fail('failed-precondition', 'Connect Gmail is unavailable for this company.');

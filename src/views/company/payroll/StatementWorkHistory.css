@@ -1,0 +1,52 @@
+.pay-loading {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .875rem 1rem;
+  border: 1px solid var(--workspace-blue-border);
+  border-radius: var(--app-card-radius, .5rem);
+  background: var(--workspace-blue-bg);
+  color: var(--workspace-blue-text);
+  font-size: .875rem;
+  font-weight: 600;
+}
+.pay-loading-spinner {
+  inline-size: 1rem;
+  block-size: 1rem;
+  flex: 0 0 auto;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: pay-loading-spin .75s linear infinite;
+}
+@keyframes pay-loading-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .pay-loading-spinner { animation: none; } }
+
+.statement-work-history .profile-card-body { gap: .75rem; }
+.statement-work-history-error { display: grid; justify-items: start; gap: .75rem; }
+.statement-work-day {
+  border: 1px solid var(--color-border);
+  border-radius: .5rem;
+  background: var(--color-surface-soft);
+}
+.statement-work-day > summary { min-height: 44px; padding: .75rem; cursor: pointer; font-size: .875rem; }
+.statement-work-day > summary span { display: inline-block; margin-inline-start: .5rem; color: var(--color-text-subtle); font-size: .8rem; }
+.statement-work-routes { background: var(--color-surface); border-top: 1px solid var(--color-border); }
+.statement-work-route { padding: .75rem; overflow-wrap: anywhere; }
+.statement-work-route + .statement-work-route { border-top: 1px solid var(--color-border); }
+.statement-work-route h3 { font-size: .9rem; font-weight: 700; }
+.statement-work-route ul { margin: .5rem 0 0; padding-inline-start: 1.125rem; list-style: disc; }
+.statement-work-route li { padding-block: .3rem; font-size: .875rem; }
+.statement-work-route li span { display: block; }
+
+.payroll-statement-expanded { max-width: min(118rem, 100%); }
+.payroll-statement-columns { display: grid; align-items: start; }
+.payroll-statement-columns > * { min-width: 0; }
+.payroll-statement-history { padding: 1.25rem 1.25rem 0; }
+.payroll-statement-history .profile-card-body { max-height: 38vh; overflow-y: auto; }
+@media (min-width: 1100px) {
+  .payroll-statement-columns { grid-template-columns: minmax(0, 1fr) clamp(18rem, 29%, 30rem); }
+  .payroll-statement-main { grid-column: 1; grid-row: 1; }
+  .payroll-statement-history { grid-column: 2; grid-row: 1; padding: 1.25rem 1.25rem 1.25rem 0; position: sticky; top: 0; }
+  .payroll-statement-history .profile-card-body { max-height: 58vh; overflow-y: auto; }
+}

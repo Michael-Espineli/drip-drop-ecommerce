@@ -113,23 +113,33 @@ test("purchase details also show and search customer names in the shopping item 
 test("the purchases list distinguishes a linked invoice draft from an issued invoice", async () => {
   getDocs.mockImplementation(async (path) => ({
     docs: path === "companies/company-1/purchasedItems" ? [
-      snapshot("draft", { name: "Replacement basket", billable: true, invoiced: false, salesInvoiceId: "draft-invoice", invoiceStatus: "draft" }),
-      snapshot("issued", { name: "Pump lid", billable: false, invoiced: true, invoiceId: "issued-invoice", invoiceStatus: "open" }),
+      snapshot("draft", { name: "Replacement basket", billable: true, invoiced: true, salesInvoiceId: "draft-invoice", invoiceStatus: " Draft " }),
+      snapshot("job-draft", { name: "Job fitting", jobId: "job-1", invoiced: true, salesInvoiceId: "job-invoice", invoiceStatus: "draft" }),
+      snapshot("issued", { name: "Pump lid", billable: true, invoiced: false, invoiceId: "issued-invoice", invoiceStatus: "open" }),
+      snapshot("legacy", { name: "Legacy purchase", billable: true, invoiced: true }),
+      snapshot("void", { name: "Voided purchase", invoiced: true, invoiceId: "void-invoice", invoiceStatus: "void" }),
     ] : [],
   }));
 
   openPage("/company/purchased-items?filter=all", "/company/purchased-items", <PurchaseListView />);
   const draftRow = within(await screen.findByRole("row", { name: /Replacement basket/ }));
   expect(draftRow.getByText("Invoice Draft")).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: /Job fitting/ })).getByText("Invoice Draft")).toBeInTheDocument();
   expect(within(screen.getByRole("row", { name: /Pump lid/ })).getByText("Invoiced")).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: /Legacy purchase/ })).getByText("Invoiced")).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: /Voided purchase/ })).getByText("Invoice Linked")).toBeInTheDocument();
+    expect(screen.getByText("2 invoiced, 2 non-billable")).toBeInTheDocument();
 
   fireEvent.click(draftRow.getByRole("button", { name: "Open quick actions" }));
   expect(screen.getByRole("link", { name: "Open invoice" })).toHaveAttribute("href", "/company/sales/invoices/draft-invoice");
   expect(screen.queryByRole("button", { name: "Mark as invoiced" })).not.toBeInTheDocument();
 });
 
-test("an open purchase detail reflects the invoice when it is issued", async () => {
-  const data = { name: "Replacement basket", quantityString: "1", billable: true, salesInvoiceId: "part-invoice", invoiced: false, invoiceStatus: "draft" };
+test.each([
+  ["standalone", { billable: true }],
+  ["job-linked", { billable: false, jobId: "job-1" }],
+])("an open %s purchase detail reflects the invoice when it is issued", async (_, fields) => {
+  const data = { name: "Replacement basket", quantityString: "1", salesInvoiceId: "part-invoice", invoiced: true, invoiceStatus: "draft", ...fields };
   getDoc.mockResolvedValue(snapshot("purchase-1", data));
   getDocs.mockResolvedValue({ docs: [], forEach: () => {} });
   let onPurchaseChange;
@@ -140,10 +150,12 @@ test("an open purchase detail reflects the invoice when it is issued", async () 
 
   openPage("/company/purchased-items/detail/purchase-1", "/company/purchased-items/detail/:purchaseId", <PurchaseDetailView />);
   expect(await screen.findByText("Invoice Draft", { exact: true })).toBeInTheDocument();
-  act(() => onPurchaseChange(snapshot("purchase-1", { ...data, shoppingListItemId: "shopping-1", invoiced: true, invoiceStatus: "open", status: "Invoiced" })));
+  expect(screen.queryByText("Invoiced", { exact: true })).not.toBeInTheDocument();
+  act(() => onPurchaseChange(snapshot("purchase-1", { ...data, shoppingListItemId: "shopping-1", invoiced: false, invoiceStatus: "open" })));
 
   expect(screen.getByRole("link", { name: "Open Invoice" })).toHaveAttribute("href", "/company/sales/invoices/part-invoice");
   expect(screen.getByText("Invoice: open")).toBeInTheDocument();
+  expect(screen.getByText("Invoiced", { exact: true })).toBeInTheDocument();
   expect(screen.queryByText("Invoice Draft", { exact: true })).not.toBeInTheDocument();
 });
 

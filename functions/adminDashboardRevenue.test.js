@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createAdminDashboardRevenue } = require('./adminDashboardRevenue');
 
-const admin = { auth: { uid: 'platform-admin', token: { admin: true } } };
+const { PLATFORM_OWNER_UID } = require('./platformAccess');
+const admin = { auth: { uid: PLATFORM_OWNER_UID } };
 const timestamp = Date.parse('2026-12-08T20:00:00Z');
 
 const charge = ({ amount_captured = 2000, amount = amount_captured, ...attributes } = {}) => ({

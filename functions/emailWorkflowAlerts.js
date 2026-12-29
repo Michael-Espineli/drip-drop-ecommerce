@@ -11,18 +11,20 @@ function emailWorkflowAlert({ id, companyId, source, sourceId, title, message, s
   };
 }
 
-function alphaReceiptAlert(companyId, sourceId, draft) {
+function alphaReceiptAlert(companyId, sourceId, draft, receiptId) {
   const credit = alphaNeedsCreditReview(draft);
   const invoiceNumber = clean(draft.number, 61);
   const document = credit ? 'Alpha Water return or credit' : 'Alpha Water invoice';
   return emailWorkflowAlert({
     id: 'email_alpha_receipt_' + sourceId,
     companyId, source: 'emailAlphaReceipts', sourceId,
-    title: document + ' received',
-    message: `${document}${invoiceNumber ? ' #' + invoiceNumber : ''} is ready for receipt review.`,
-    severity: credit ? 'warning' : 'info',
-    type: 'alpha_receipt_received',
-    route: `/company/receipts/review/${encodeURIComponent(sourceId)}`,
+    title: document + (receiptId ? ' saved' : ' received'),
+    message: `${document}${invoiceNumber ? ' #' + invoiceNumber : ''}`
+      + (receiptId ? ' was saved automatically to Receipts.' : ' is ready for receipt review.'),
+    severity: receiptId ? 'success' : credit ? 'warning' : 'info',
+    type: receiptId ? 'alpha_receipt_saved' : 'alpha_receipt_received',
+    route: receiptId ? `/company/receipts/detail/${encodeURIComponent(receiptId)}`
+      : `/company/receipts/review/${encodeURIComponent(sourceId)}`,
   });
 }
 

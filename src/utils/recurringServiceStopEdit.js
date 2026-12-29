@@ -39,6 +39,10 @@ export const normalizeRecurringStopFrequency = (frequency) => {
   return singleVisitFrequencyByPeriod.get(frequency.type.trim().toLowerCase()) || "";
 };
 
+export const isDurationOnlyRecurringStop = (stop) => Boolean(stop.adaptiveDurationUpdatedAt) &&
+  !stop.customerId && !stop.customerName && !stop.serviceLocationId &&
+  !stop.day && !stop.daysOfWeek?.length && !stop.frequency && !stop.startDate;
+
 export const toDateValue = (value) => {
   if (!value) return null;
   if (typeof value?.toDate === "function") return value.toDate();

@@ -6,6 +6,7 @@ import { db } from '../../../utils/config';
 import { format } from 'date-fns';
 import toast from 'react-hot-toast';
 import { availableFeatures } from '../../../utils/features';
+import { formatSubscriptionPrice, getSubscriptionPriceCents } from './subscriptionPrice';
 
 const SubscriptionDetailView = () => {
   const ADMIN_YELLOW = '#efb12f';
@@ -17,6 +18,7 @@ const SubscriptionDetailView = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [isEditing, setIsEditing] = useState(false);
+  const [editedPrice, setEditedPrice] = useState(null);
 
   const syncFeatures = (firestoreData) => {
     const firestoreFeatures = firestoreData.features || [];
@@ -88,11 +90,20 @@ const SubscriptionDetailView = () => {
   };
 
   const handleUpdateSubscription = async () => {
+    const updatedPriceCents = Math.round(Number(editedPrice) * 100);
+    if (editedPrice !== null && (
+      !/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(editedPrice) || !Number.isSafeInteger(updatedPriceCents)
+    )) {
+      toast.error('Enter a price of $0.00 or more with up to two decimal places.');
+      return;
+    }
+
     const docRef = doc(db, 'subscriptions', subscriptionId);
     const toastId = toast.loading('Updating subscription...');
     try {
-      const { id, formattedDateCreated, formattedLastUpdated, ...updatePayload } = subscription;
+      const { id, price, formattedDateCreated, formattedLastUpdated, ...updatePayload } = subscription;
 
+      if (editedPrice !== null) updatePayload.price = updatedPriceCents;
       updatePayload.features = subscription.features.map(({ name, limit }) => ({ name, limit }));
       updatePayload.lastUpdated = serverTimestamp();
 
@@ -115,6 +126,9 @@ const SubscriptionDetailView = () => {
   if (loading) return <p className="text-center mt-8 text-slate-200">Loading...</p>;
   if (error) return <p className="text-center text-red-400 mt-8">{error}</p>;
   if (!subscription) return null;
+
+  const priceCents = getSubscriptionPriceCents(subscription);
+  const priceInDollars = priceCents === null ? '' : (priceCents / 100).toFixed(2);
 
   // --- Theme helpers ---
   const page = 'bg-slate-900 min-h-screen';
@@ -190,17 +204,20 @@ const SubscriptionDetailView = () => {
             </div>
 
             <div>
-              <label className={label}>Price (in cents)</label>
+              <label htmlFor={isEditing ? 'subscription-price' : undefined} className={label}>Price (USD)</label>
               {isEditing ? (
                 <input
+                  id="subscription-price"
                   type="number"
                   name="price"
-                  value={subscription.price}
-                  onChange={handleInputChange}
+                  min="0"
+                  step="0.01"
+                  value={editedPrice ?? priceInDollars}
+                  onChange={(event) => setEditedPrice(event.target.value)}
                   className={input}
                 />
               ) : (
-                <p className={`text-lg min-h-[42px] ${readBox}`}>{subscription.price}</p>
+                <p className={`text-lg min-h-[42px] ${readBox}`}>{formatSubscriptionPrice(priceCents)}</p>
               )}
             </div>
 
@@ -356,7 +373,7 @@ const SubscriptionDetailView = () => {
               </button>
             </>
           ) : (
-            <button onClick={() => setIsEditing(true)} className={btnOutline}>
+            <button onClick={() => { setEditedPrice(null); setIsEditing(true); }} className={btnOutline}>
               Edit
             </button>
           )}

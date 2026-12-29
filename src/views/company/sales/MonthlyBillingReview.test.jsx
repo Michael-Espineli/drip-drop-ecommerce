@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { httpsCallable } from 'firebase/functions';
 import { Context } from '../../../context/AuthContext';
 import MonthlyBillingReview from './MonthlyBillingReview';
-import { billingReviewPath, chemicalBillingPath, SalesBillingReviewCard } from './components/BillingReviewLinks';
+import { billingReviewPath, chemicalBillingPath, FinanceDashboardActions } from './components/BillingReviewLinks';
 
 jest.mock('../../../utils/config', () => ({ functions: {} }));
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
@@ -36,7 +36,7 @@ function open(path, canManage = true) {
     <Context.Provider value={{ recentlySelectedCompany: 'pools', companyRoleLoaded: true, hasCompanyPermission: id => canManage && id === '404' }}>
       <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Routes>
-          <Route path="/company/sales" element={<SalesBillingReviewCard />} />
+          <Route path="/company/sales" element={<FinanceDashboardActions />} />
           <Route path={billingReviewPath} element={<MonthlyBillingReview />} />
           <Route path={chemicalBillingPath} element={<MonthlyBillingReview chemicalOnly />} />
         </Routes>

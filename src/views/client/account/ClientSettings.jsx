@@ -1,5 +1,6 @@
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import WorkspaceRecordHeader from '../../../components/workspace/WorkspaceRecordHeader';
+import AccountDeletionButton from '../../../components/AccountDeletionButton';
 
 import React, { useState, useEffect, useContext } from 'react';
 import { Switch } from '@headlessui/react';
@@ -89,6 +90,9 @@ const ClientSettings = () => {
                     </ul>
                     {error && <p role="alert" className="p-4 text-sm text-center text-red-600 bg-red-50">{error}</p>}
                 </div>
+                <section className="mt-6 rounded-lg bg-white p-6 shadow-md" aria-label="Account deletion">
+                    <AccountDeletionButton className="rounded-md border border-red-300 px-4 py-2 font-semibold text-red-700" disabled={!user} />
+                </section>
             </div></WorkspaceRecordHeader>
         </div>
     );

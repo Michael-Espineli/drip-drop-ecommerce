@@ -1,3 +1,4 @@
+import { customerPrintBrand, customerPrintStyles, openCustomerPrint } from "../../../utils/customerPrint";
 import { displayRecordReference, displayReferenceValue } from '../../../utils/displayReferences';
 import { ChemicalBillingLink } from './components/BillingReviewLinks';
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
@@ -10,6 +11,8 @@ import InvoiceAdjustments from '../../../components/billing/InvoiceAdjustments';
 import JobInvoiceReissue from '../../../components/billing/JobInvoiceReissue';
 import InvoiceEmailDialog, { canSendTotalOnly } from '../../../components/billing/InvoiceEmailDialog';
 import { netPaymentCents } from '../../../utils/sales/financialMetrics';
+import { failedPayments, failedPaymentsPath } from '../../../utils/sales/failedPayments';
+import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 import PaymentAdjustmentNote from '../../../components/billing/PaymentAdjustmentNote';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -381,14 +384,15 @@ const buildPrintableSalesInvoiceHtml = ({ invoice = {}, companyName = '' }) => {
             body { margin: 0; padding: 0; }
             .page { max-width: none; padding: 0.35in; }
           }
+        ${customerPrintStyles}
         </style>
       </head>
       <body>
         <div class="page">
-          <header>
+          <header class="blue-tile-header blue-tile-invoice-header">
             <div>
+              ${customerPrintBrand(providerName)}
               <h1>Invoice</h1>
-              <p class="meta">${escapeInvoiceHtml(providerName)}</p>
               <span class="status">${escapeInvoiceHtml(due.label)} - ${escapeInvoiceHtml(due.helper)}</span>
             </div>
             <div style="text-align:right">
@@ -442,7 +446,6 @@ const buildPrintableSalesInvoiceHtml = ({ invoice = {}, companyName = '' }) => {
 
           <footer>
             <strong>DripDrop Billing</strong>
-            <span>Page 1 of 1</span>
           </footer>
         </div>
       </body>
@@ -1092,22 +1095,13 @@ const SalesInvoiceDetail = () => {
       return;
     }
 
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
+    if (!openCustomerPrint(buildPrintableSalesInvoiceHtml({
+      invoice,
+      companyName: recentlySelectedCompanyName,
+    }))) {
       toast.error('Allow popups to download or print the invoice.');
       return;
     }
-
-    printWindow.document.open();
-    printWindow.document.write(buildPrintableSalesInvoiceHtml({
-      invoice,
-      companyName: recentlySelectedCompanyName,
-    }));
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => {
-      printWindow.print();
-    }, 250);
     toast.success('Use Save as PDF in the print dialog to download the invoice.');
   };
 
@@ -1200,6 +1194,9 @@ const SalesInvoiceDetail = () => {
 
             <div className="flex flex-wrap gap-2">
               {!companyMismatch && <ChemicalBillingLink />}
+              {canManageBilling && !companyMismatch && invoice && failedPayments([invoice], payments).length > 0 && (
+                <Link className={workspaceButtonClass({ tone: 'slate' })} to={`${failedPaymentsPath}/${encodeURIComponent(invoiceId)}`}>Resolve payment issue</Link>
+              )}
               <ShareItemButton
                 type="invoice"
                 recordId={invoiceId}

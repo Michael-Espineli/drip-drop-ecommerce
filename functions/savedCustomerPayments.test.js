@@ -18,6 +18,39 @@ function fixture(type='card'){
 }
 const request=extra=>({auth:{uid:'owner'},data:{companyId:'company',invoiceId:'invoice',requestId:'charge-once',paymentMethodId:'pm_saved',authorizationConfirmed:true,authorizationReference:'Signed service agreement 1234',...extra}});
 
+test('a delayed ACH failure cancels the unpaid intent and releases the invoice once',async()=>{
+ const f=fixture('us_bank_account');f.result('processing');await f.worker.charge(request());
+ const intent=[...f.intents.values()][0];
+ Object.assign(intent,{status:'requires_payment_method',payment_method:null,last_payment_error:{decline_code:'insufficient_funds',payment_method:{id:'pm_saved'}}});
+ const event={type:'payment_intent.payment_failed',account:'acct_pool',data:{object:intent}};
+ await f.worker.handle(event);await f.worker.handle(event);
+ const invoice=f.db.records.get('salesInvoices/invoice');
+ assert.equal(intent.status,'canceled');assert.equal(invoice.paymentProcessing,false);
+ assert.equal(invoice.amountDueCents,10000);assert.equal(invoice.paymentFailureCode,'insufficient_funds');
+ assert.equal((await f.worker.charge(request())).status,'customerActionRequired');assert.equal(f.calls.length,1);
+});
+
+test('office ACH setup requires a signed form and does not activate a mismatching bank account',async()=>{
+ const f=fixture('us_bank_account');
+ f.db.set('companies/company/customers/customer',{name:'Home Owner',email:'home@example.com'});
+ const authorizationId='e17a50ec-bd2a-4fec-bc98-949bfe267bc4';
+ const worker=createSavedCustomerPayments(f.db,f.stripe,()=>now,()=>({file:path=>({async getMetadata(){
+  assert.equal(path,`billing-ach-authorizations/company/customer/${authorizationId}`);
+  return [{metadata:{last4:'4789'}}];
+ }})}));
+ const input=request({invoiceId:'',customerId:'customer',requestId:'office-ach',officeAssisted:true,
+  paymentMethodType:'ach',returnUrl:'https://dripdrop-poolapp.com/company/customers/details/customer'});
+ await assert.rejects(worker.setup(input),{code:'invalid-argument'});
+ input.data.achAuthorizationId=authorizationId;
+ await worker.setup(input);
+ const metadata=f.calls[0].setup.setup_intent_data.metadata;
+ assert.equal(metadata.achAuthorizationId,undefined);
+ f.stripe.setupIntent={id:'seti_office',metadata,customer:'cus_saved',payment_method:'pm_saved',mandate:'mandate_bank',usage:'off_session',status:'succeeded',created:Math.floor(now.getTime()/1000)};
+ await worker.syncSetup('seti_office','acct_pool');
+ assert.equal(f.db.records.get(`${f.profilePath}/setupAttempts/${metadata.setupAttemptId}`).status,'authorizationMismatch');
+ assert.equal(f.db.records.get(`${f.profilePath}/methods/pm_saved`).achAuthorizationId,undefined);
+});
+
 test('office payment uses the invoice balance, company account and authorization, and retries without double collection',async()=>{
  const f=fixture(),first=await f.worker.charge(request());assert.equal(first.status,'succeeded');assert.equal(f.calls[0].params.amount,10000);assert.equal(f.calls[0].options.stripeAccount,'acct_pool');assert.equal(f.calls[0].params.off_session,true);
  assert.equal(f.calls[0].params.application_fee_amount,0);
@@ -96,4 +129,13 @@ test('a returned office ACH payment clears processing, reverses net collections 
  const intent=[...f.intents.values()][0],charge={id:'ch_bank',payment_intent:intent.id,payment_method:'pm_saved',status:'succeeded',amount:10000,amount_refunded:0,currency:'usd',created:Math.floor(now.getTime()/1000)};intent.status='succeeded';intent.latest_charge=charge;f.stripe.charges={retrieve:async()=>charge};f.stripe.refunds={list:async()=>({data:[],has_more:false})};f.stripe.disputes={list:async()=>({data:[],has_more:false})};
  await f.worker.syncPayment(intent.id,'acct_pool');charge.status='failed';charge.failure_balance_transaction={id:'txn_return',amount:-10000,currency:'usd',created:Math.floor(now.getTime()/1000)};intent.latest_charge=charge;intent.status='requires_payment_method';intent.payment_method=null;await f.worker.syncPayment(intent.id,'acct_pool');
  const invoice=f.db.records.get('salesInvoices/invoice');assert.equal(invoice.paymentProcessing,false);assert.equal(invoice.paymentReviewRequired,true);assert.equal(invoice.amountPaidCents,0);assert.equal(invoice.amountDueCents,10000);assert.equal((await f.worker.charge(request())).status,'paymentReview');assert.equal(f.calls.length,1);assert.equal(f.db.records.get('salesPaymentAdjustments/bankreturn_ch_bank').cashMovements[0].id,'txn_return');
+ const confirm=require('./achReturnRecovery').createAchReturnRecovery(f.db,()=>now);
+ await assert.rejects(confirm(request({expectedBalanceCents:9999})),{code:'failed-precondition'});
+ await confirm(request({expectedBalanceCents:10000}));
+ await confirm(request({expectedBalanceCents:10000}));
+ await require('./stripeLifecycle').createStripeLifecycle(f.db,f.stripe,()=>now).reversal({id:'late_return',type:'charge.failed',account:'acct_pool'},charge.id);
+ const reopened=f.db.records.get('salesInvoices/invoice');
+ assert.equal(reopened.paymentReviewRequired,false);assert.equal(reopened.status,'open');assert.equal(reopened.amountDueCents,10000);
+ assert.equal(f.calls.length,1);
+ assert.equal([...f.db.records.values()].filter(row=>row.action==='acknowledgeAchReturn').length,1);
 });

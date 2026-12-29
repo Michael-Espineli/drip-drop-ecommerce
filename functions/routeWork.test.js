@@ -36,6 +36,92 @@ test('replay recovers a committed result after a lost response and rejects reuse
   await assert.rejects(f.call({serviceDateKey:'2026-10-29'}),/different move/);
   await assert.rejects(f.call({},'owner'),/different move/);
 });
+
+const completedVisitPath = 'serviceStops/stop';
+const jobPath = 'workOrders/job';
+const plannedPath = jobPath + '/plannedServiceStops/return';
+const fieldFollowUp = { action: 'scheduleJobFollowUp', sourceServiceStopId: 'stop' };
+
+function fieldFollowUpFixture() {
+  const f = fixture({
+    'users/source/userAccess/company': { roleId: 'tech', status: 'Active' },
+    [p + 'roles/tech']: { permissionIdList: ['20', '240'] },
+    [p + jobPath]: { id: 'job', customerId: 'customer', serviceLocationId: 'pool', serviceStopIds: ['stop'], operationStatus: 'In Progress', billingStatus: 'Accepted', sourceTemplateId: 'repair' },
+    [p + plannedPath]: { name: 'Return to test pump', estimatedMinutes: 35, taskIds: ['test'], payrollMode: 'custom', manualPayOverrideCents: 0, sourceTemplatePlannedStopId: 'return' },
+    [p + 'jobTemplates/repair/plannedServiceStops/return']: { payrollMode: 'custom', manualPayOverrideCents: 0 },
+    [p + jobPath + '/tasks/test']: { name: 'Test pump', status: 'Unassigned' },
+  });
+  f.db.set(p + completedVisitPath, {
+    ...f.read(completedVisitPath), recurringServiceStopId: '', operationStatus: 'Finished',
+    endTime: day, duration: 25, customerId: 'customer', serviceLocationId: 'pool',
+    customerName: 'Customer', address: {}, includeReadings: true, includeDosages: false,
+  });
+  return f;
+}
+
+test('the assigned technician can schedule a planned follow-up and recover the same booking on retry', async () => {
+  const f = fieldFollowUpFixture();
+  const original = f.read(completedVisitPath);
+  const request = { ...fieldFollowUp, plannedServiceStopId: 'return' };
+  const result = await f.call(request, 'source');
+  const stop = f.read('serviceStops/' + result.serviceStopId);
+  assert.equal(stop.techId, 'source');
+  assert.equal(stop.followUpOfServiceStopId, 'stop');
+  assert.equal(stop.plannedServiceStopId, 'return');
+  assert.equal(stop.estimatedDuration, 35);
+  assert.equal(stop.manualPayOverrideCents, 0);
+  assert.deepEqual(f.read(completedVisitPath), original);
+  assert.equal(f.read(jobPath).billingStatus, 'Accepted');
+  assert.deepEqual(f.read(jobPath).serviceStopIds, ['stop', stop.id]);
+  assert.equal(f.read(plannedPath).scheduledServiceStopId, stop.id);
+  assert.equal(f.read(jobPath + '/tasks/test').serviceStopId.id, stop.id);
+  assert.deepEqual(f.read('activeRoutes/com_ar_20261028_source').serviceStopsIds, [stop.id]);
+  assert.deepEqual(await f.call(request, 'source'), { ...result, alreadyApplied: true });
+  await assert.rejects(f.call({ ...request, requestId: 'other' }, 'source'), /no longer available/);
+});
+
+test('an additional stop is scoped to the technician and does not copy completed work or its pay override', async () => {
+  const f = fieldFollowUpFixture();
+  const request = { ...fieldFollowUp, description: 'Check pressure after repair', techId: 'target' };
+  await assert.rejects(f.call(request, 'operator'), /your own completed job visits/);
+  const result = await f.call(request, 'source');
+  const stop = f.read('serviceStops/' + result.serviceStopId);
+  assert.equal(stop.techId, 'source');
+  assert.equal(stop.operationStatus, 'Not Finished');
+  assert.equal(stop.description, request.description);
+  assert.equal(stop.manualPayOverrideCents, undefined);
+  assert.equal(f.read(plannedPath).scheduledServiceStopId, undefined);
+  assert.equal(f.read(jobPath + '/tasks/test').status, 'Unassigned');
+});
+
+test('closing the job or changing the source visit blocks follow-up scheduling without partial writes', async () => {
+  const f = fieldFollowUpFixture();
+  f.db.set(p + jobPath, { ...f.read(jobPath), operationStatus: 'Finished' });
+  const closed = new Map(f.db.records);
+  await assert.rejects(f.call(fieldFollowUp, 'source'), /no longer open/);
+  assert.deepEqual(f.db.records, closed);
+
+  f.db.set(p + jobPath, { ...f.read(jobPath), operationStatus: 'In Progress' });
+  f.db.set(p + completedVisitPath, { ...f.read(completedVisitPath), operationStatus: 'Not Finished' });
+  await assert.rejects(f.call(fieldFollowUp, 'source'), /Ask the office/);
+  assert.equal(f.read('routeMoveRequests/request'), undefined);
+});
+
+test('two attempts to schedule the same planned visit yield one actual visit', async () => {
+  const f = fieldFollowUpFixture();
+  const request = { ...fieldFollowUp, plannedServiceStopId: 'return' };
+  const results = await Promise.allSettled([f.call(request, 'source'), f.call({ ...request, requestId: 'second' }, 'source')]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(f.read(jobPath).serviceStopIds.length, 2);
+});
+
+test('a technician cannot turn unverified planned pay into an assigned visit', async () => {
+  const f = fieldFollowUpFixture();
+  f.db.set(p + plannedPath, { ...f.read(plannedPath), manualPayOverrideCents: 1200 });
+  const before = new Map(f.db.records);
+  await assert.rejects(f.call({ ...fieldFollowUp, plannedServiceStopId: 'return' }, 'source'), /review this planned visit’s pay settings/);
+  assert.deepEqual(f.db.records, before);
+});
 test('failed commit leaves stop, task, routes and request history unchanged',async()=>{
   const f=fixture(),before=new Map(f.db.records);f.db.commitError=new Error('offline');await assert.rejects(f.call(),/offline/);assert.deepEqual(f.db.records,before);
 });
@@ -48,6 +134,72 @@ test('same-day technician reassignment works and preserves existing destination 
   const f=fixture({[p+'activeRoutes/target']:{id:'target',techId:'target',date:day,serviceStopsIds:['another'],order:[{serviceStopId:'another',order:1}],status:'Did Not Start',vehicalId:'other-truck'},[p+'serviceStops/another']:{id:'another',techId:'target',serviceDate:day}});
   await f.call({serviceDateKey:'2026-10-27'});assert.deepEqual(f.read('activeRoutes/target').serviceStopsIds,['another','stop']);assert.equal(f.read('activeRoutes/target').vehicalId,'other-truck');
 });
+
+test('reorder corrects a stale route day while rejecting a real assignment change', async () => {
+  const f = fixture();
+  const routePath = 'activeRoutes/source';
+  f.db.set(p + routePath, { ...f.read(routePath), serviceDateKey: '2026-10-28' });
+  const request = { action: 'saveDailyOrder', routeId: 'source', stopIds: ['stop'] };
+  const reordered = await f.call(request, 'owner');
+  assert.deepEqual(reordered.order.map(item => item.serviceStopId), ['stop']);
+  assert.equal(f.read(routePath).serviceDateKey, '2026-10-27');
+  assert.equal(f.read(routePath).startTime.getTime(), day.getTime());
+
+  const originalStop = f.read('serviceStops/stop');
+  for (const mismatch of [{ techId: 'target' }, { serviceDate: next }]) {
+    f.db.set(p + 'serviceStops/stop', { ...originalStop, ...mismatch });
+    const before = new Map(f.db.records);
+    await assert.rejects(f.call(request, 'owner'), /date or assignment changed/);
+    assert.deepEqual(f.db.records, before);
+  }
+});
+
+test('a same-technician route under the next day’s ID keeps its history while the next day gets one route', async () => {
+  const canonical = 'com_ar_20261028_source';
+  const occupied = 'activeRoutes/' + canonical;
+  const alternate = occupied + '_2';
+  const f = fixture({
+    [p + occupied]: { id: canonical, date: day, serviceDateKey: '2026-10-28', techId: 'source', serviceStopsIds: ['remaining'], startTime: day, startMilage: 12 },
+    [p + 'serviceStops/remaining']: { techId: 'source', serviceDate: day },
+    [p + 'serviceStops/scheduled']: { techId: 'source', serviceDate: next },
+  });
+  f.db.records.delete(p + 'activeRoutes/source');
+  const selection = { ...f.payload, techId: 'source' };
+  const secondSelection = { ...selection, requestId: 'second', stops: [{ id: 'remaining', techId: 'source', serviceDateMillis: day.getTime() }] };
+  await Promise.all([f.call(selection), f.call(secondSelection)]);
+  const preserved = f.read(occupied);
+  assert.equal(preserved.serviceDateKey, '2026-10-27');
+  assert.equal(preserved.startTime.getTime(), day.getTime());
+  assert.equal(preserved.startMilage, 12);
+  assert.deepEqual(preserved.serviceStopsIds, []);
+  assert.deepEqual(new Set(f.read(alternate).serviceStopsIds), new Set(['scheduled', 'stop', 'remaining']));
+  assert.equal(dateKey(f.read(alternate).date, zone), '2026-10-28');
+  assert.equal((await f.call(selection)).alreadyApplied, true);
+  assert.equal([...f.db.records.keys()].filter(path => path.startsWith(p + occupied)).length, 2);
+});
+
+test('move reuses a legacy destination stored at UTC midnight and retains its order', async () => {
+  const id = 'com_ar_20261028_target';
+  const routePath = 'activeRoutes/' + id;
+  const f = fixture({
+    [p + routePath]: { id, techId: 'target', date: new Date('2026-10-28T00:00:00Z'), serviceDateKey: '2026-10-28', serviceStopsIds: ['existing'], order: [{ id: 'saved', serviceStopId: 'existing', order: 1 }] },
+    [p + 'serviceStops/existing']: { techId: 'target', serviceDate: next },
+  });
+  await f.call();
+  assert.deepEqual(f.read(routePath).serviceStopsIds, ['existing', 'stop']);
+  assert.equal(f.read(routePath).order[0].id, 'saved');
+  assert.equal(dateKey(f.read(routePath).date, zone), '2026-10-28');
+  assert.equal(f.read(routePath + '_2'), undefined);
+});
+
+test('a destination ID occupied by another technician still rejects the entire move', async () => {
+  const id = 'com_ar_20261028_target';
+  const f = fixture({ [p + 'activeRoutes/' + id]: { id, techId: 'third', date: next } });
+  const before = new Map(f.db.records);
+  await assert.rejects(f.call(), /destination route ID conflicts/);
+  assert.deepEqual(f.db.records, before);
+});
+
 test('time-only same-technician/date changes fail as a no-op',async()=>{
   const f=fixture();await assert.rejects(f.call({techId:'source',serviceDateKey:'2026-10-27'}),/already have/);assert.equal(f.read('routeMoveRequests/request'),undefined);
 });

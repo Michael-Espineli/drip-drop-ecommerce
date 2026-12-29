@@ -19,6 +19,8 @@ test("company setup saves frequency and preserves a different pay basis for an e
     : { settings: { ...settings, mode: "automatic" }, effectiveDay: "2026-11-23" }));
   render(<CompanyPayrollRuns companyId={companyId} setup />);
   fireEvent.change(await screen.findByLabelText("Payroll workflow"), { target: { value: "automatic" } });
+  fireEvent.change(screen.getByLabelText("Overtime hours"), { target: { value: "california" } });
+  fireEvent.change(screen.getByLabelText("Workweek starts at midnight on"), { target: { value: "0" } });
   fireEvent.change(screen.getByLabelText("Frequency"), { target: { value: "monthly" } });
   fireEvent.change(screen.getByLabelText("First period starts"), { target: { value: "2026-11-25" } });
   fireEvent.change(screen.getByLabelText("Alex"), { target: { value: "pieceRate" } });
@@ -27,6 +29,7 @@ test("company setup saves frequency and preserves a different pay basis for an e
   expect(technicianWorkflow).toHaveBeenLastCalledWith("manageCompanyPayroll", expect.objectContaining({
     companyId, action: "save", revision: 3, mode: "automatic", frequency: "monthly", startDay: "2026-11-25",
     employeeDefault: "hourly", employeeOverrides: { alex: "pieceRate" },
+    overtimePolicy: "california", workweekStartDay: 0,
   }));
 });
 

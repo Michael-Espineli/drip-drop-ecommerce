@@ -9,9 +9,14 @@ const aliases = (connection) => connection.collection('technicianAliases');
 const aliasId = (name) => hash(normalizeName(name));
 const MURDOCK_COMPANY_ID = 'com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e';
 const MANUAL_ALIAS_ACTIONS = new Set(['manualTechnicianMatch', 'rememberManualTechnician', 'aliases', 'setAlias', 'aliasUsage']);
+const LINE_QUANTITY = /^-?\d{1,8}(?:\.\d{1,6})?$/;
 const userDisplayName = (user) => clean(user.userName || user.name
   || [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email, 160);
 const dollars = (amount) => Number.isSafeInteger(amount) ? (amount / 100).toFixed(2) : '';
+
+function reconciliationMode(settings) {
+  return settings?.alphaReceipts?.reconciliation?.mode === 'autoSave' ? 'autoSave' : 'reviewAll';
+}
 
 function roster(snapshot) {
   const users = new Map();
@@ -148,10 +153,16 @@ function summarize(data, users, rules, vendorId, catalog) {
   const reasons = [];
   if (alphaNeedsCreditReview(draft)) reasons.push('Return or vendor credit needs review');
   if ((!draft.creditDocument && !validInvoiceNumber(draft.number)) || !draft.date) reasons.push('Check the document number and date');
+  if (draft.invoiceNumberMismatch) reasons.push('The invoice number in the subject differs from the invoice');
   if (!vendorId) reasons.push('Select the vendor');
   if (!technician.id) reasons.push(technician.reason || 'Confirm the technician');
+  else if (data.autoSaveAttempted && technician.reason !== 'Saved alias'
+    && normalizeName(users.find(user => user.id === technician.id)?.name) !== normalizeName(draft.poValue)) {
+    reasons.push('Confirm the technician or save an alias for this spelling');
+  }
   if (draft.truncated) reasons.push('The source contains more than 120 line items');
-  if (!draft.lines.length || draft.lines.some((line) => !line.name || !Number(line.quantity)
+  if (draft.uncertainLineItems || !draft.lines.length || draft.lines.some((line) => !line.name
+    || !LINE_QUANTITY.test(line.quantity) || !Number(line.quantity)
     || line.priceCents === null || line.amountCents === null)) reasons.push('Check the line items');
   if (!draft.creditDocument && draft.lines.some((line) => catalog && Number(line.quantity) > 0 && line.priceCents >= 0
     && line.amountCents >= 0 && !catalog.bySku.get(line.sku.toUpperCase()))) reasons.push('Review unmatched vendor items');
@@ -208,7 +219,7 @@ function validateDraft(input, { creditDocument = false, requiresReturns = false 
     let quantity = clean(line?.quantity, 30);
     let price = cents(line?.price);
     let amount = cents(line?.amount);
-    if (!name || !/^-?\d{1,8}(?:\.\d{1,6})?$/.test(quantity) || Number(quantity) === 0 || price === null || amount === null) {
+    if (!name || !LINE_QUANTITY.test(quantity) || Number(quantity) === 0 || price === null || amount === null) {
       fail('invalid-argument', 'Each line needs a name, quantity, unit price, and amount.');
     }
     const returning = creditDocument || line.isReturn === true || Boolean(line.returnPurchaseId) || isReturnAmount(line);
@@ -259,6 +270,106 @@ function reviewIgnoredLines(input, sourceLines) {
   });
 }
 
+async function saveReceipt(tx, {
+  company, connection, sourceId, draft, vendor, technician, catalog, aliasKey, creditDocument = false, ignoredLines = [], rememberAlias,
+}) {
+  const receiptCollection = company.collection('receipts');
+  const invoiceKey = connection.collection('savedInvoices').doc(hash(JSON.stringify([vendor.id, draft.number])));
+  const [lock, originals] = await Promise.all([
+    tx.get(invoiceKey),
+    tx.get(receiptCollection.where('invoiceNum', 'in', [draft.number, draft.number.toLowerCase()])),
+  ]);
+  const existing = originals.docs.find((doc) => (doc.data().storeId || doc.data().vendorId || doc.data().venderId) === vendor.id);
+  const lockedReceipt = lock.exists ? await tx.get(receiptCollection.doc(lock.data().receiptId)) : null;
+  const duplicate = existing?.id || (lockedReceipt?.exists && lockedReceipt.data().storeId === vendor.id
+    && alphaInvoiceNumber(lockedReceipt.data().invoiceNum) === draft.number ? lockedReceipt.id : '');
+  if (duplicate) return { receiptId: duplicate, duplicate: true };
+
+  const matchedItems = draft.lines.map(line => {
+    if (line.returnPurchaseId) return null;
+    if (!line.vendorItemId) return catalog.bySku.get(line.sku.toUpperCase());
+    const item = catalog.byId.get(line.vendorItemId);
+    if (!item) fail('failed-precondition', 'Choose an available catalog item from the selected vendor for each linked line.');
+    return item;
+  });
+  const purchasedItems = company.collection('purchasedItems');
+  const [products, originalsToReturn] = await Promise.all([
+    purchaseProducts(tx, company, matchedItems), prepareReturns(tx, purchasedItems, vendor.id, draft.lines, draft.date),
+  ]);
+  const receiptId = 'com_rec_email_' + sourceId;
+  writeReturns(tx, originalsToReturn, receiptId);
+  const hasReturns = originalsToReturn.size > 0;
+  const techId = technician?.id || '';
+  const techName = technician?.name || '';
+  if (rememberAlias) {
+    tx.set(rememberAlias.ref, { spelling: rememberAlias.spelling, userId: techId, active: true,
+      updatedBy: rememberAlias.updatedBy, updatedAt: FieldValue.serverTimestamp() });
+  }
+  const purchasedItemIds = [];
+  draft.lines.forEach((line, index) => {
+    const original = originalsToReturn.get(line.returnPurchaseId)?.purchase;
+    const item = original || matchedItems[index];
+    const purchaseId = 'comp_pi_email_' + sourceId + '_' + (index + 1);
+    const catalogId = (original ? original.itemId || original.dbItemId || original.dataBaseItemId : item?.id) || '';
+    const product = products.get(catalogId);
+    const productId = product?.id || item?.productId || item?.genericItemId || '';
+    const productName = product?.name || product?.commonName || product?.specificName
+      || item?.productName || item?.genericItemName || '';
+    const billingRate = product?.sellPrice ?? product?.billingRate ?? product?.defaultSellPrice ?? item?.billingRate;
+    const billable = !original && Boolean(item?.billable);
+    purchasedItemIds.push(purchaseId);
+    tx.create(purchasedItems.doc(purchaseId), {
+      id: purchaseId, receiptId, invoiceNum: draft.number, date: draft.date, techId, techName,
+      venderId: vendor.id, venderName: vendor.name, vendorId: vendor.id, vendorName: vendor.name,
+      itemId: catalogId, dbItemId: catalogId, dataBaseItemId: catalogId, name: line.name, description: line.description,
+      category: item?.category || 'Misc', subCategory: item?.subCategory || 'Misc',
+      price: line.price, lineAmountCents: line.amount, quantity: Number(line.quantity), quantityString: line.quantity, uom: line.uom,
+      productId, productName, genericItemId: productId, genericItemName: productName,
+      billable, billingRate: original ? 0 : Number.isSafeInteger(billingRate) ? billingRate : line.price,
+      invoiced: false, returned: Boolean(original), status: original ? 'Returned' : billable ? 'Needs invoice' : 'Non-billable',
+      customerId: '', customerName: '', sku: line.sku || clean(original?.sku, 100), lotSerial: line.lotSerial, notes: draft.notes,
+      ...(original && { originalPurchaseId: line.returnPurchaseId, originalReceiptId: original.receiptId || '',
+        originalInvoiceNum: original.invoiceNum || original.invoiceNumber || '', returnedAt: FieldValue.serverTimestamp() }),
+      jobId: '', workOrderId: '', assignedJobId: '', assignedToJob: false, assignmentStatus: 'unassigned',
+      billingOwner: 'purchasedItem', jobBillingStatus: '', jobBillable: false, jobBillingRate: 0,
+      source: 'alphaWaterEmailImport', taxable: line.taxable,
+    });
+  });
+
+  tx.create(receiptCollection.doc(receiptId), {
+    id: receiptId, date: draft.date, invoiceNum: draft.number, storeId: vendor.id, storeName: vendor.name,
+    tech: techName, techId, purchasedItemIds, numberOfItems: purchasedItemIds.length,
+    cost: draft.subtotal, tax: draft.tax, costAfterTax: draft.total, notes: draft.notes, pdfUrlList: [],
+    source: 'alphaWaterEmailImport', rawVendorName: 'Alpha Water Systems, Inc.',
+    emailReceiptSourceId: sourceId, emailTechnicianAliasKey: aliasKey,
+    ...(hasReturns && { hasReturns, creditDocument }),
+    ...(ignoredLines.length && { ignoredEmailReceiptLines: ignoredLines }),
+  });
+  tx.set(invoiceKey, { receiptId });
+  return { receiptId };
+}
+
+async function autoSaveReceipt(tx, { company, connection, sourceId, draft }) {
+  if (alphaNeedsCreditReview(draft)) return null;
+  const key = normalizeName(draft.poValue) ? aliasId(draft.poValue) : '';
+  const [options, alias] = await Promise.all([
+    selectors(tx, company),
+    key ? tx.get(aliases(connection).doc(key)) : null,
+  ]);
+  const catalog = await vendorItems(tx, company, options.vendorId);
+  const rules = new Map(key ? [[key, alias?.data()]] : []);
+  const reviewed = shapeDraft({ draft, autoSaveAttempted: true }, options.users, rules, options.vendorId, catalog);
+  if (reviewed.reasons.length) return null;
+  const validated = validateDraft({ ...reviewed, notes: 'Alpha Water PO # ' + draft.poValue });
+  return saveReceipt(tx, {
+    company, connection, sourceId, draft: validated,
+    vendor: options.vendors.find(entry => entry.id === options.vendorId),
+    technician: options.users.find(user => user.id === reviewed.technician.id),
+    aliasKey: reviewed.technician.reason === 'Saved alias' ? key : '',
+    catalog,
+  });
+}
+
 function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, mailRef, isEnabled }) {
   return async (request) => {
     const input = request.data || {};
@@ -272,6 +383,17 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
       const manualAction = companyId === MURDOCK_COMPANY_ID && MANUAL_ALIAS_ACTIONS.has(input.action);
       if ((!manualAction && !isEnabled(actor.company, 'alphaReceipts')) || !can(actor, '100')) {
         fail('permission-denied', 'Alpha receipt review is unavailable for this company.');
+      }
+      if (input.action === 'getReconciliationSettings' || input.action === 'setReconciliationSettings') {
+        if (!can(actor, '900')) fail('permission-denied', 'Company configuration permission is required to manage receipt reconciliation settings.');
+        if (input.action === 'getReconciliationSettings') {
+          return { mode: reconciliationMode((await tx.get(connection)).data()) };
+        }
+        if (!['reviewAll', 'autoSave'].includes(input.mode)) fail('invalid-argument', 'Choose a receipt reconciliation mode.');
+        tx.set(connection, { alphaReceipts: { reconciliation: {
+          mode: input.mode, updatedBy: actor.uid, updatedAt: FieldValue.serverTimestamp(),
+        } } }, { merge: true });
+        return { mode: input.mode };
       }
       const mayManageAliases = can(actor, '104');
       if (input.action === 'manualTechnicianMatch' || input.action === 'rememberManualTechnician') {
@@ -461,84 +583,18 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
       if (input.remember === true && alias?.exists && alias.data().active !== false && alias.data().userId !== technician.id) {
         fail('already-exists', 'This spelling is assigned to another technician. Edit the existing rule in Technician Aliases.');
       }
-      const receiptCollection = company.collection('receipts');
-      const invoiceKey = connection.collection('savedInvoices').doc(hash(JSON.stringify([vendor.id, draft.number])));
-      const [lock, originals, catalog] = await Promise.all([
-        tx.get(invoiceKey),
-        tx.get(receiptCollection.where('invoiceNum', 'in', [draft.number, draft.number.toLowerCase()])),
-        vendorItems(tx, company, vendor.id),
-      ]);
-      const existing = originals.docs.find((doc) => (doc.data().storeId || doc.data().vendorId || doc.data().venderId) === vendor.id);
-      const lockedReceipt = lock.exists ? await tx.get(receiptCollection.doc(lock.data().receiptId)) : null;
-      const duplicate = existing?.id || (lockedReceipt?.exists && lockedReceipt.data().storeId === vendor.id
-        && alphaInvoiceNumber(lockedReceipt.data().invoiceNum) === draft.number ? lockedReceipt.id : '');
-      if (duplicate) {
-        tx.update(source.ref, { status: 'duplicate', receiptId: duplicate, reviewQueue: false });
-        return { receiptId: duplicate, duplicate: true };
-      }
-
-      const matchedItems = draft.lines.map(line => {
-        if (line.returnPurchaseId) return null;
-        if (!line.vendorItemId) return catalog.bySku.get(line.sku.toUpperCase());
-        const item = catalog.byId.get(line.vendorItemId);
-        if (!item) fail('failed-precondition', 'Choose an available catalog item from the selected vendor for each linked line.');
-        return item;
+      const aliasKey = key && (input.remember === true
+        || (technician && alias?.data()?.active !== false && alias?.data()?.userId === technician.id)) ? key : '';
+      const saved = await saveReceipt(tx, {
+        company, connection, sourceId: id, draft, vendor, technician, aliasKey, creditDocument, ignoredLines,
+        catalog: await vendorItems(tx, company, vendor.id),
+        rememberAlias: input.remember === true ? { ref: ruleRef, spelling: data.draft.poValue, updatedBy: actor.name } : null,
       });
-      const purchasedItems = company.collection('purchasedItems');
-      const [products, originalsToReturn] = await Promise.all([
-        purchaseProducts(tx, company, matchedItems), prepareReturns(tx, purchasedItems, vendor.id, draft.lines, draft.date),
-      ]);
-      const receiptId = 'com_rec_email_' + id;
-      writeReturns(tx, originalsToReturn, receiptId);
-      const techId = technician?.id || '';
-      const techName = technician?.name || '';
-      const aliasUsed = key && (input.remember === true || (alias?.data()?.active !== false && alias?.data()?.userId === techId)) ? key : '';
-      if (input.remember === true) {
-        tx.set(ruleRef, { spelling: data.draft.poValue, userId: techId, active: true, updatedBy: actor.name, updatedAt: FieldValue.serverTimestamp() });
-      }
-      const purchasedItemIds = [];
-      draft.lines.forEach((line, index) => {
-        const original = originalsToReturn.get(line.returnPurchaseId)?.purchase;
-        const item = original || matchedItems[index];
-        const purchaseId = 'comp_pi_email_' + id + '_' + (index + 1);
-        const catalogId = (original ? original.itemId || original.dbItemId || original.dataBaseItemId : item?.id) || '';
-        const product = products.get(catalogId);
-        const productId = product?.id || item?.productId || item?.genericItemId || '';
-        const productName = product?.name || product?.commonName || product?.specificName
-          || item?.productName || item?.genericItemName || '';
-        const billingRate = product?.sellPrice ?? product?.billingRate ?? product?.defaultSellPrice ?? item?.billingRate;
-        const billable = !original && Boolean(item?.billable);
-        purchasedItemIds.push(purchaseId);
-        tx.create(purchasedItems.doc(purchaseId), {
-          id: purchaseId, receiptId, invoiceNum: draft.number, date: draft.date, techId, techName,
-          venderId: vendor.id, venderName: vendor.name, vendorId: vendor.id, vendorName: vendor.name,
-          itemId: catalogId, dbItemId: catalogId, dataBaseItemId: catalogId, name: line.name, description: line.description,
-          category: item?.category || 'Misc', subCategory: item?.subCategory || 'Misc',
-          price: line.price, lineAmountCents: line.amount, quantity: Number(line.quantity), quantityString: line.quantity, uom: line.uom,
-          productId, productName, genericItemId: productId, genericItemName: productName,
-          billable, billingRate: original ? 0 : Number.isSafeInteger(billingRate) ? billingRate : line.price,
-          invoiced: false, returned: Boolean(original), status: original ? 'Returned' : billable ? 'Needs invoice' : 'Non-billable',
-          customerId: '', customerName: '', sku: line.sku || clean(original?.sku, 100), lotSerial: line.lotSerial, notes: draft.notes,
-          ...(original && { originalPurchaseId: line.returnPurchaseId, originalReceiptId: original.receiptId || '',
-            originalInvoiceNum: original.invoiceNum || original.invoiceNumber || '', returnedAt: FieldValue.serverTimestamp() }),
-          jobId: '', workOrderId: '', assignedJobId: '', assignedToJob: false, assignmentStatus: 'unassigned',
-          billingOwner: 'purchasedItem', jobBillingStatus: '', jobBillable: false, jobBillingRate: 0,
-          source: 'alphaWaterEmailImport', taxable: line.taxable,
-        });
+      tx.update(source.ref, {
+        status: saved.duplicate ? 'duplicate' : 'saved', receiptId: saved.receiptId, reviewQueue: false,
+        ...(!saved.duplicate && { savedBy: actor.uid, savedAt: FieldValue.serverTimestamp() }),
       });
-
-      tx.create(receiptCollection.doc(receiptId), {
-        id: receiptId, date: draft.date, invoiceNum: draft.number, storeId: vendor.id, storeName: vendor.name,
-        tech: techName, techId, purchasedItemIds, numberOfItems: purchasedItemIds.length,
-        cost: draft.subtotal, tax: draft.tax, costAfterTax: draft.total, notes: draft.notes, pdfUrlList: [],
-        source: 'alphaWaterEmailImport', rawVendorName: 'Alpha Water Systems, Inc.',
-        emailReceiptSourceId: id, emailTechnicianAliasKey: aliasUsed,
-        ...(hasReturns && { hasReturns, creditDocument }),
-        ...(ignoredLines.length && { ignoredEmailReceiptLines: ignoredLines }),
-      });
-      tx.set(invoiceKey, { receiptId });
-      tx.update(source.ref, { status: 'saved', reviewQueue: false, receiptId, savedBy: actor.uid, savedAt: FieldValue.serverTimestamp() });
-      return { receiptId };
+      return saved;
     });
 
     if (result.attachment) {
@@ -549,4 +605,4 @@ function createReceiptReview({ db, bucket, actorFor, companyRef, connectionRef, 
   };
 }
 
-module.exports = { createReceiptReview, technicianMatch, validateDraft };
+module.exports = { autoSaveReceipt, createReceiptReview, reconciliationMode, technicianMatch, validateDraft };

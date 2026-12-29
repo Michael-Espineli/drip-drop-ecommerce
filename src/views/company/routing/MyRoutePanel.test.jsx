@@ -30,8 +30,8 @@ const mount = (settings = {}) => {
 
 beforeEach(() => {
     jest.clearAllMocks();
-    onSnapshot.mockImplementation((_, next) => {
-        next(snapshot("companyWide", { requireEmployeeRouteMileage: true }));
+    onSnapshot.mockImplementation((path, next) => {
+        next(path.endsWith("/serviceStops") ? { docs: [] } : snapshot("companyWide", { requireEmployeeRouteMileage: true }));
         return () => {};
     });
     updateDoc.mockResolvedValue(undefined);

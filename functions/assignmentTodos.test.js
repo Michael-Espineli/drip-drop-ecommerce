@@ -2,7 +2,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Timestamp } = require('firebase-admin/firestore');
 const { MemoryFirestore } = require('./testSupport/MemoryFirestore');
-const { syncAssignmentTodo, createLeadReviewAssigneeList } = require('./assignmentTodos');
+const {
+  syncAssignmentTodo, createLeadReviewAssigneeList, createLeadFollowUpCompletion, syncCompletedLeadTodo,
+} = require('./assignmentTodos');
 
 const company = 'companies/company';
 const job = `${company}/workOrders/job`;
@@ -137,6 +139,8 @@ test('saving a previously assigned follow-up creates its missing task and later 
   assert.equal(todos().length, 1);
   assert.equal(db.records.get(path).description, 'Confirm agreement');
   assert.equal(db.records.get(path).status, 'done');
+  assert.equal(db.records.get(notes).salesFollowUp.status, 'completed');
+  assert.equal(historyEntries(db).length, 1);
 });
 
 test('a lead to-do omits lead details when the assigned user lacks lead view access', async () => {
@@ -151,6 +155,115 @@ test('a lead to-do omits lead details when the assigned user lacks lead view acc
   assert.equal(task.title, 'Sales follow-up');
   assert.equal(task.description, '');
   assert.equal(task.relatedEntity.label, 'Lead');
+});
+
+const historyEntries = db => [...db.records.entries()]
+  .filter(([path]) => path.startsWith(`${company}/leadFollowUpHistory/lead/entries/`))
+  .map(([, entry]) => entry);
+
+const completionRequest = (uid, plan) => ({
+  auth: { uid },
+  data: {
+    companyId: 'company', leadId: 'lead', expectedFollowUpId: plan.followUpId || '',
+    expectedUpdatedAt: plan.updatedAt?.valueOf() ?? null,
+  },
+});
+
+test('completes the saved plan and linked task once, and gives the same assignee a fresh task for the next plan', async () => {
+  const { db, write, todos } = fixture();
+  const plan = { status: 'open', followUpId: 'first', nextAction: 'Call', updatedAt: new Timestamp(1, 1) };
+  const opened = write(notes, followUp('rep', plan));
+  await syncAssignmentTodo(db, 'lead', opened);
+  const complete = createLeadFollowUpCompletion(db);
+  const request = completionRequest('admin', plan);
+  await Promise.all([complete(request), complete(request), syncAssignmentTodo(db, 'lead', opened)]);
+  assert.equal(db.records.get(notes).salesFollowUp.status, 'completed');
+  assert.equal(db.records.get(notes).salesFollowUp.completedByUserId, 'admin');
+  assert.equal(historyEntries(db).length, 1);
+  assert.equal(historyEntries(db)[0].type, 'followUpCompleted');
+  assert.equal(historyEntries(db)[0].plan.nextAction, 'Call');
+  assert.equal(todos()[0][1].status, 'done');
+
+  const next = { status: 'open', followUpId: 'next', nextAction: 'Send the quote', updatedAt: new Timestamp(2, 1) };
+  const nextEvent = write(notes, followUp('rep', next));
+  await syncAssignmentTodo(db, 'lead', opened);
+  assert.equal(todos().length, 1);
+  await syncAssignmentTodo(db, 'lead', nextEvent);
+  await assert.rejects(complete(request), { code: 'failed-precondition' });
+  assert.deepEqual(todos().map(([, todo]) => [todo.leadFollowUpId, todo.assignedToUserId, todo.status]), [
+    ['first', 'rep', 'done'], ['next', 'rep', 'open'],
+  ]);
+  assert.equal(db.records.get(notes).salesFollowUp.nextAction, 'Send the quote');
+});
+
+test('allows an assigned lead viewer to complete a legacy plan and rejects outsiders and stale revisions', async () => {
+  const plan = { nextAction: 'Follow up', updatedAt: new Timestamp(1, 4) };
+  const { db, write, todos } = fixture({ [`${company}/roles/sales`]: { name: 'Sales', permissionIdList: ['610'] } });
+  const event = write(notes, followUp('rep', plan));
+  const complete = createLeadFollowUpCompletion(db);
+  await assert.rejects(complete(completionRequest('outside', plan)), { code: 'permission-denied' });
+  await assert.rejects(complete(completionRequest('rep', { ...plan, updatedAt: new Timestamp(1, 0) })),
+    { code: 'failed-precondition' });
+  await complete(completionRequest('rep', plan));
+  await syncAssignmentTodo(db, 'lead', event);
+  assert.deepEqual(todos().map(([, todo]) => [todo.assignedToUserId, todo.status]), [['rep', 'done']]);
+  assert.equal(historyEntries(db)[0].authorName, 'Sales Rep');
+});
+
+test('creates one private to do for the planner when a follow-up is unassigned', async () => {
+  const { db, write, todos } = fixture();
+  const plan = {
+    status: 'open', followUpId: 'first', nextAction: 'Call about the estimate',
+    plannedByUserId: 'rep', updatedByUserId: 'admin',
+  };
+  const opened = write(notes, followUp('', plan));
+  await Promise.all([syncAssignmentTodo(db, 'lead', opened), syncAssignmentTodo(db, 'lead', opened)]);
+  assert.equal(todos().length, 1);
+  const [path, task] = todos()[0];
+  assert.equal(task.assignedToUserId, 'rep');
+  assert.equal(task.boardShared, false);
+  assert.equal(task.description, plan.nextAction);
+  assert.equal(task.relatedEntity.id, 'lead');
+  assert.equal(db.records.get(notes).salesFollowUp.ownerUserId, '');
+
+  const update = write(path, { ...task, status: 'done', completedAt: new Timestamp(4, 0) });
+  const completion = { ...update, params: { ...update.params, todoId: update.data.after.id } };
+  await syncCompletedLeadTodo(db, completion);
+  assert.equal(db.records.get(notes).salesFollowUp.status, 'completed');
+  assert.deepEqual(historyEntries(db)[0].createdAt, new Timestamp(4, 0));
+});
+
+test('completing from the lead creates a finished task if the assignment event has not run', async () => {
+  const { db, write, todos } = fixture();
+  const plan = { status: 'open', followUpId: 'first', nextAction: 'Call', plannedByUserId: 'rep' };
+  const opened = write(notes, followUp('', plan));
+  const complete = createLeadFollowUpCompletion(db);
+  const request = completionRequest('admin', plan);
+
+  await Promise.all([complete(request), complete(request)]);
+  await syncAssignmentTodo(db, 'lead', opened);
+  assert.deepEqual(todos().map(([, task]) => [task.leadFollowUpId, task.assignedToUserId, task.status]),
+    [['first', 'rep', 'done']]);
+  assert.equal(historyEntries(db).length, 1);
+});
+
+test('records completion from the To Do List only for the current linked task', async () => {
+  const { db, write, todos } = fixture();
+  const plan = { status: 'open', followUpId: 'first', nextAction: 'Check the estimate' };
+  await syncAssignmentTodo(db, 'lead', write(notes, followUp('rep', plan)));
+  const [path, todo] = todos()[0];
+  const toEvent = event => ({ ...event, params: { ...event.params, todoId: event.data.after.id } });
+  await syncCompletedLeadTodo(db, toEvent(write(`${company}/todoItems/other`, { ...todo, status: 'done' })));
+  assert.equal(db.records.get(notes).salesFollowUp.status, 'open');
+  const done = toEvent(write(path, { ...todo, status: 'done' }));
+  await Promise.all([syncCompletedLeadTodo(db, done), syncCompletedLeadTodo(db, done)]);
+  assert.equal(db.records.get(notes).salesFollowUp.status, 'completed');
+  assert.equal(historyEntries(db).length, 1);
+  assert.equal(historyEntries(db)[0].authorName, 'To Do List');
+  await syncAssignmentTodo(db, 'lead', write(notes, followUp('rep', { ...plan, followUpId: 'next' })));
+  await syncCompletedLeadTodo(db, done);
+  assert.equal(db.records.get(notes).salesFollowUp.status, 'open');
+  assert.equal(historyEntries(db).length, 1);
 });
 
 test('the lead picker returns active team identities to lead editors only', async () => {

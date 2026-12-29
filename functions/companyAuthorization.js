@@ -1,7 +1,7 @@
 const { companyActor, can, documentId, fail, key } = require('./companyActor');
 const { hasPlatformAdminAccess } = require('./platformAccess');
 const protectedRoleNames = new Set(['owner', 'admin', 'manager']);
-const protectedGrants = new Set(['262', '264', '266', '274', '404', '408', '424', '862', '864', '866', '890']);
+const protectedGrants = new Set(['262', '264', '266', '274', '404', '408', '424', '862', '864', '866', '890', '930']);
 
 async function authority(db, uid, companyId, token) {
   return companyActor(db, { get: ref => ref.get() }, companyId, uid, token);
@@ -29,11 +29,11 @@ async function delegatedRole(db, actor, roleId) {
   }
   return { ...role, id: snapshot.id };
 }
-async function protectMembershipTarget(db, actor, userId, roleId) {
+async function protectMembershipTarget(db, actor, userId, roleId, reader = { get: ref => ref.get() }) {
   if (actor.company.ownerId === actor.uid) return;
   if (userId === actor.company.ownerId) fail('permission-denied', 'Only the company owner can change owner access.');
   if (roleId) {
-    const role = await db.collection('companies').doc(actor.companyId).collection('roles').doc(roleId).get();
+    const role = await reader.get(db.collection('companies').doc(actor.companyId).collection('roles').doc(roleId));
     if (roleId === '1' || protectedRoleNames.has(key(role.data()?.name))) fail('permission-denied', 'Only the company owner can change administrative access.');
   }
 }

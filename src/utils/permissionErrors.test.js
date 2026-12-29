@@ -1,5 +1,10 @@
 import { companyPermissionError, permissionErrorInfo, userFacingErrorMessage } from './permissionErrors';
 
+test('keeps a callable setup error when the screen provides a generic save message', () => {
+  const error = { code: 'functions/failed-precondition', message: 'The first invoice must be paid before assigning the route.' };
+  expect(userFacingErrorMessage(error, 'Failed to save changes')).toBe(error.message);
+});
+
 test.each(['permission-denied', 'firestore/permission-denied'])('identifies Firestore rules by code %s', code => {
   const message = userFacingErrorMessage({ code, message: 'Missing or insufficient permissions.' });
   expect(message).toContain('Firebase Firestore permission denied');

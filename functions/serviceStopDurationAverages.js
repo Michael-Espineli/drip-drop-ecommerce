@@ -11,6 +11,7 @@ if (admin.apps.length === 0) {
 
 const db = getFirestore();
 const MAX_REASONABLE_STOP_DURATION_MINUTES = 24 * 60;
+const FIRESTORE_NOT_FOUND = 5;
 
 const finishedStatuses = new Set([
   "complete",
@@ -158,22 +159,14 @@ async function assertCompanyAccess(companyId, auth) {
   await require("./companyAuthorization").requirePermission(db, auth?.uid, companyId, "244", auth?.token);
 }
 
-async function commitBatches(operations) {
-  let committed = 0;
-
-  for (let index = 0; index < operations.length; index += 450) {
-    const batch = db.batch();
-    const chunk = operations.slice(index, index + 450);
-
-    chunk.forEach(({ ref, data }) => {
-      batch.set(ref, data, { merge: true });
-    });
-
-    await batch.commit();
-    committed += chunk.length;
+async function updateExistingDocument(ref, data) {
+  try {
+    await ref.update(data);
+    return true;
+  } catch (error) {
+    if (error.code === FIRESTORE_NOT_FOUND) return false;
+    throw error;
   }
-
-  return committed;
 }
 
 async function syncFutureServiceStopEstimates({
@@ -194,21 +187,30 @@ async function syncFutureServiceStopEstimates({
     .where("serviceDate", ">=", Timestamp.fromDate(today))
     .get();
 
-  const operations = futureStopsSnap.docs
-    .filter((serviceStopDoc) => !isFinishedServiceStop(serviceStopDoc.data() || {}))
-    .map((serviceStopDoc) => ({
-      ref: serviceStopDoc.ref,
-      data: {
-        duration: estimateMinutes,
-        estimatedDuration: estimateMinutes,
-        adaptiveEstimatedDuration: estimateMinutes,
-        durationEstimateSource: source,
-        durationEstimateUpdatedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-    }));
-
-  return commitBatches(operations);
+  const estimate = {
+    duration: estimateMinutes,
+    estimatedDuration: estimateMinutes,
+    adaptiveEstimatedDuration: estimateMinutes,
+    durationEstimateSource: source,
+    durationEstimateUpdatedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+  let updatedCount = 0;
+  for (let index = 0; index < futureStopsSnap.size; index += 450) {
+    const refs = futureStopsSnap.docs.slice(index, index + 450).map(snap => snap.ref);
+    updatedCount += await db.runTransaction(async transaction => {
+      const visits = await transaction.getAll(...refs);
+      const pending = visits.filter(visit => {
+        const stop = visit.data();
+        return stop?.recurringServiceStopId === recurringServiceStopId &&
+          millisFromValue(stop.serviceDate) >= today.getTime() &&
+          !isFinishedServiceStop(stop);
+      });
+      pending.forEach(visit => transaction.update(visit.ref, estimate));
+      return pending.length;
+    });
+  }
+  return updatedCount;
 }
 
 async function recalculateRecurringServiceStopDurationEstimate({
@@ -218,16 +220,13 @@ async function recalculateRecurringServiceStopDurationEstimate({
   backfillFromServiceStops = false,
 }) {
   const rssRef = recurringServiceStopRef(companyId, recurringServiceStopId);
-  const rssSnap = await rssRef.get();
-
-  if (!rssSnap.exists) {
-    return {
-      success: false,
-      reason: "recurring_service_stop_not_found",
-      recurringServiceStopId,
-      sampleCount: 0,
-    };
-  }
+  const missingStop = {
+    success: false,
+    reason: "recurring_service_stop_not_found",
+    recurringServiceStopId,
+    sampleCount: 0,
+  };
+  if (!(await rssRef.get()).exists) return missingStop;
 
   const backfilledCount = backfillFromServiceStops
     ? await backfillDurationHistoryFromCompletedServiceStops({ companyId, recurringServiceStopId })
@@ -280,7 +279,8 @@ async function recalculateRecurringServiceStopDurationEstimate({
     updateData.durationEstimateUpdatedAt = FieldValue.serverTimestamp();
   }
 
-  await rssRef.set(updateData, { merge: true });
+  // A dated visit's deletion can race the deletion of its recurring stop.
+  if (!await updateExistingDocument(rssRef, updateData)) return missingStop;
 
   if (sampleCount && updateEstimateFromAverage) {
     updatedFutureServiceStops = await syncFutureServiceStopEstimates({
@@ -339,9 +339,7 @@ async function writeDurationPointForFinishedStop({ companyId, serviceStopId, ser
   const completedAt = firstPresentDate(serviceStop.completedAt, serviceStop.finishedAt, serviceStop.endTime);
   const serviceDate = dateFromValue(serviceStop.serviceDate);
   const pointRef = durationHistoryCollection(companyId, recurringServiceStopId).doc(serviceStopId);
-  const existingPointSnap = await pointRef.get();
-
-  await pointRef.set({
+  const point = {
     id: serviceStopId,
     serviceStopId,
     serviceStopInternalId: serviceStop.internalId || "",
@@ -356,20 +354,21 @@ async function writeDurationPointForFinishedStop({ companyId, serviceStopId, ser
     estimatedDurationAtCompletion: Number(serviceStop.estimatedDuration || serviceStop.estimatedTime || 0),
     serviceDate: serviceDate ? Timestamp.fromDate(serviceDate) : null,
     completedAt: completedAt ? Timestamp.fromDate(completedAt) : FieldValue.serverTimestamp(),
-    includedInAverage: existingPointSnap.exists
-      ? existingPointSnap.data()?.includedInAverage !== false
-      : true,
     source: "service_stop_finished",
-    createdAt: existingPointSnap.exists
-      ? existingPointSnap.data()?.createdAt || FieldValue.serverTimestamp()
-      : FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
-  }, { merge: true });
-
-  return {
-    recurringServiceStopId,
-    durationMinutes,
   };
+  return db.runTransaction(async transaction => {
+    const rssRef = recurringServiceStopRef(companyId, recurringServiceStopId);
+    const [parent, existingPointSnap] = await transaction.getAll(rssRef, pointRef);
+    if (!parent.exists) return null;
+    const existingPoint = existingPointSnap.data();
+    transaction.set(pointRef, {
+      ...point,
+      includedInAverage: existingPoint?.includedInAverage !== false,
+      createdAt: existingPoint?.createdAt || FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return { recurringServiceStopId, durationMinutes };
+  });
 }
 
 exports.onServiceStopDurationCompleted = onDocumentUpdated(
@@ -608,19 +607,17 @@ exports.setRecurringServiceStopEstimatedDuration = onCall(async (request) => {
     await assertCompanyAccess(companyId, request.auth);
 
     const rssRef = recurringServiceStopRef(companyId, recurringServiceStopId);
-    const rssSnap = await rssRef.get();
-    if (!rssSnap.exists) {
-      throw new HttpsError("not-found", "Recurring service stop was not found.");
-    }
-
-    await rssRef.set({
+    const updated = await updateExistingDocument(rssRef, {
       estimatedTime: estimateMinutes,
       estimatedDuration: estimateMinutes,
       adaptiveEstimatedDuration: estimateMinutes,
       durationEstimateSource: "manual",
       durationEstimateUpdatedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
+    });
+    if (!updated) {
+      throw new HttpsError("not-found", "Recurring service stop was not found.");
+    }
 
     const updatedFutureServiceStops = await syncFutureServiceStopEstimates({
       companyId,

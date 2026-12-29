@@ -1,7 +1,7 @@
 const { FieldValue } = require('firebase-admin/firestore');
 const { fail, documentId } = require('./companyActor');
 const { alertId, alertRecord, createAlertAudience, isSharedAlertCopy, linkedCompanyId } = require('./alertAudience');
-const { isPlatformAdmin } = require('./platformAccess');
+const { hasPlatformAdminAccess } = require('./platformAccess');
 
 const millis = value => value?.toMillis?.() ?? (value instanceof Date ? value.getTime() : value);
 const timestampFields = ['date', 'createdAt', 'updatedAt', 'readAt', 'archivedAt', 'scheduledFor', 'deliveryAt', 'dueAt'];
@@ -57,7 +57,7 @@ function createAlertInbox(db) {
     const audience = createAlertAudience(db);
 
     if (platformPreview === true) {
-      if (action !== 'list' || !company || !isPlatformAdmin(uid, request.auth.token)) fail('permission-denied', 'Platform admin access is required.');
+      if (action !== 'list' || !company || !(await hasPlatformAdminAccess(uid, request.auth.token || {}, db))) fail('permission-denied', 'Platform admin access is required.');
       const snapshot = await companyAlerts.orderBy('createdAt', 'desc').limit(4).get();
       return { alerts: snapshot.docs.map(doc => alertForClient(doc, 'company', null, companyId)) };
     }

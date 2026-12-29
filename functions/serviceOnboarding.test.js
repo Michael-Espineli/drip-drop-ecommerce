@@ -8,7 +8,7 @@ const {onboardingSchedule, onboardingChecklist} = require('./onboardingPolicy');
 const {createServiceOnboarding, authorizationHash, linkExistingLeadCustomer, assertRoutingPaymentReady} = require('./serviceOnboarding');
 const {createManualRecurringBilling} = require('./manualRecurringBilling');
 const {createSavedCustomerPayments} = require('./savedCustomerPayments');
-const {assertServiceOnboardingReady} = require('./serviceOnboardingGate');
+const {assertServiceOnboardingReady, serviceSetupWarning} = require('./serviceOnboardingGate');
 
 const at = new Date('2027-01-31T20:00:00Z');
 const contact = {name: 'Home Owner', email: 'home@example.test', address: {streetAddress: '123 Test Street', city: 'Test City', state: 'CA', zip: '90000'}};
@@ -223,8 +223,22 @@ test('shared first-service gate permits estimates and existing customers but hol
   const reader = {get: ref => ref.get()};
   await assert.rejects(assertServiceOnboardingReady(reader, db, 'company', stop), /office must complete/);
   await assertServiceOnboardingReady(reader, db, 'company', {...stop, serviceStopTypeUseCaseRawValue: 'serviceAgreementEstimate'});
+  assert.equal(await serviceSetupWarning(reader, db, 'company', {...stop, type: 'Startup'}, {checkRecordedVisit: true}), '');
   db.set('companies/company/customers/customer', {onboardingRequired: false});
   await assertServiceOnboardingReady(reader, db, 'company', stop);
+});
+
+test('retrospective service setup warns about a stale recurring agreement even after a visit started', async () => {
+  const {db} = fixture();
+  const reader = {get: ref => ref.get()};
+  const stop = {customerId: 'customer', serviceLocationId: 'site', type: 'Weekly Service', recurringServiceStopId: 'weekly'};
+  db.set('companies/company/recurringServiceStop/weekly', {salesAgreementId: 'missing'});
+  db.set('companies/company/customers/customer', {onboardingRequired: false});
+  await assert.rejects(assertServiceOnboardingReady(reader, db, 'company', stop), /linked service agreement could not be verified/);
+  const started = {...stop, startTime: new Date()};
+  assert.equal(await serviceSetupWarning(reader, db, 'company', started), '');
+  assert.match(await serviceSetupWarning(reader, db, 'company', started, {checkRecordedVisit: true}), /linked service agreement could not be verified/);
+  assert.match(await serviceSetupWarning(reader, db, 'company', {...stop, recurringServiceStopId: 'deleted'}, {checkRecordedVisit: true}), /linked recurring service stop could not be verified/);
 });
 
 test('delayed draft updates cannot replace another agreement release or regress a completed customer', async () => {

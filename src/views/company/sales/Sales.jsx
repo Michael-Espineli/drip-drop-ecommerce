@@ -1,6 +1,10 @@
 import { netPaymentCents, hasPostedPayment, monthlyRecurringCents, needsBillingFollowUp } from '../../../utils/sales/financialMetrics';
+import { failedPayments, failedPaymentsPath } from '../../../utils/sales/failedPayments';
+import { ExpenseOverviewPanel } from '../../../components/billing/ExpenseOverviewPanel';
 import PaymentAdjustmentNote from '../../../components/billing/PaymentAdjustmentNote';
+import PulseMetric from '../../../components/billing/PulseMetric';
 import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
+import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
@@ -11,6 +15,7 @@ import {
   FaCheckCircle,
   FaCreditCard,
   FaExternalLinkAlt,
+  FaExclamationTriangle,
   FaFileInvoiceDollar,
   FaFileSignature,
   FaInfoCircle,
@@ -38,12 +43,15 @@ import {
 import { JOB_OPERATION_STATUS, isFinishedOutstandingJob } from '../../../utils/jobStatusFilters';
 import FeatureInfoButton from '../../../components/FeatureInfoButton';
 import BillingReadinessCard from './components/BillingReadinessCard';
-import { SalesBillingReviewCard } from './components/BillingReviewLinks';
+import { MonthlyIncomeMetrics, useMonthlyFinanceOverview } from './components/MonthlyFinanceOverview';
+import { FinanceDashboardActions } from './components/BillingReviewLinks';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
 });
+const emptyRows = [];
+const previewLimit = 5;
 
 const statusTone = {
   active: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -155,33 +163,6 @@ const ProgressBar = ({ value, tone = 'blue' }) => {
   );
 };
 
-const PulseMetric = ({ icon: Icon, label, value, helper, tone = 'slate', to }) => {
-  const tones = {
-    slate: 'text-slate-500',
-    blue: 'text-blue-600',
-    emerald: 'text-emerald-600',
-    amber: 'text-amber-600',
-    rose: 'text-rose-600',
-  };
-
-  const content = (
-    <>
-      <div className="flex items-center gap-2">
-        <Icon className={`h-4 w-4 ${tones[tone] || tones.slate}`} />
-        <p className="truncate text-xs font-bold uppercase tracking-wide text-slate-500">{label}</p>
-      </div>
-      <p className="mt-2 truncate text-2xl font-bold leading-none text-slate-950">{value}</p>
-      {helper && <p className="mt-1 truncate text-xs font-semibold text-slate-500">{helper}</p>}
-    </>
-  );
-
-  const className = "block min-w-0 rounded-md border border-slate-200 px-3 py-3 transition hover:border-blue-200 hover:bg-blue-50/60 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2";
-
-  if (to) return <Link to={to} className={className}>{content}</Link>;
-
-  return <div className={className}>{content}</div>;
-};
-
 const PipelineRow = ({ label, value, maxValue, helper, tone = 'blue' }) => (
   <div>
     <div className="mb-2 flex items-center justify-between gap-3 text-sm">
@@ -214,9 +195,17 @@ const Sales = () => {
   const [agreements, setAgreements] = useState([]);
   const [billingProfiles, setBillingProfiles] = useState([]);
   const [billingSubscriptions, setBillingSubscriptions] = useState([]);
-  const [invoices, setInvoices] = useState([]);
-  const [payments, setPayments] = useState([]);
+  const [invoiceSnapshot, setInvoiceSnapshot] = useState(null);
+  const [paymentSnapshot, setPaymentSnapshot] = useState(null);
   const [finishedJobs, setFinishedJobs] = useState([]);
+  const monthlyInvoices = invoiceSnapshot && invoiceSnapshot.companyId === recentlySelectedCompany ? invoiceSnapshot.rows : null;
+  const monthlyPayments = paymentSnapshot && paymentSnapshot.companyId === recentlySelectedCompany ? paymentSnapshot.rows : null;
+  const { monthlyIncomeProps, expensePanelProps } = useMonthlyFinanceOverview({ invoices: monthlyInvoices, payments: monthlyPayments });
+  const showMonthlyIncome = Boolean(monthlyIncomeProps?.area.hasAccess);
+  const invoices = monthlyInvoices || emptyRows;
+  const payments = monthlyPayments || emptyRows;
+  const failedPaymentCount = useMemo(() => canManageBilling && monthlyInvoices && monthlyPayments
+    ? failedPayments(invoices, payments).length : 0, [canManageBilling, invoices, monthlyInvoices, monthlyPayments, payments]);
 
   useEffect(() => {
     setErrors([]);
@@ -226,8 +215,8 @@ const Sales = () => {
       setAgreements([]);
       setBillingProfiles([]);
       setBillingSubscriptions([]);
-      setInvoices([]);
-      setPayments([]);
+      setInvoiceSnapshot(null);
+      setPaymentSnapshot(null);
       setFinishedJobs([]);
       return undefined;
     }
@@ -264,13 +253,19 @@ const Sales = () => {
       ),
       onSnapshot(
         query(collection(db, salesCollectionNames.invoices), companyFilter),
-        handleSnapshot(setInvoices),
-        handleError(salesCollectionNames.invoices)
+        handleSnapshot((rows) => setInvoiceSnapshot({ companyId: recentlySelectedCompany, rows })),
+        (error) => {
+          setInvoiceSnapshot(null);
+          handleError(salesCollectionNames.invoices)(error);
+        }
       ),
       onSnapshot(
         query(collection(db, salesCollectionNames.payments), companyFilter),
-        handleSnapshot(setPayments),
-        handleError(salesCollectionNames.payments)
+        handleSnapshot((rows) => setPaymentSnapshot({ companyId: recentlySelectedCompany, rows })),
+        (error) => {
+          setPaymentSnapshot(null);
+          handleError(salesCollectionNames.payments)(error);
+        }
       ),
     ];
 
@@ -360,9 +355,12 @@ const Sales = () => {
   }, [activeSubscriptions, agreements, billingSubscriptions, invoices, payments]);
 
   const recentAgreements = useMemo(() => sortByFreshest(agreements).slice(0, 8), [agreements]);
-  const recentSubscriptions = useMemo(() => sortByFreshest(billingSubscriptions).slice(0, 8), [billingSubscriptions]);
-  const recentInvoices = useMemo(() => sortByFreshest(invoices).slice(0, 8), [invoices]);
-  const recentPayments = useMemo(() => sortByFreshest(payments).slice(0, 6), [payments]);
+  const recentSubscriptions = useMemo(() => sortByFreshest(billingSubscriptions).slice(0, previewLimit), [billingSubscriptions]);
+  const recentInvoices = useMemo(() => sortByFreshest(invoices).slice(0, previewLimit), [invoices]);
+  const recentPayments = useMemo(() => payments.filter(hasPostedPayment)
+    .sort((left, right) => toMillis(right.receivedAt || right.createdAt || right.updatedAt)
+      - toMillis(left.receivedAt || left.createdAt || left.updatedAt))
+    .slice(0, previewLimit), [payments]);
   const pendingBillingAgreements = useMemo(() => (
     agreements
       .filter((agreement) => normalizeStatus(agreement.status) === SalesAgreementStatus.accepted)
@@ -395,50 +393,54 @@ const Sales = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 px-3 py-5 text-slate-900 sm:px-4 lg:px-5">
-      <div className="w-full space-y-5">
+    <div className="company-board min-h-screen bg-slate-50 px-3 py-5 text-slate-900 sm:px-4 lg:px-5">
+      <div className="company-board-stack">
         <WorkspaceHeader
-          title="Sales Dashboard"
+          title="Finance Dashboard"
           eyebrow="Company finance"
-          description="Pipeline, recurring revenue, receivables, collections, and billing follow-up."
-          titleAccessory={<FeatureInfoButton title="How Sales Works" align="left">
+          description="Monthly income, labor, purchases, and billing activity."
+          titleAccessory={<FeatureInfoButton title="How Finance Works" align="left">
                 <p>
-                  Sales is the finance workspace for homeowner billing. It tracks agreements, billing profiles,
-                  Stripe subscriptions, invoices, accounts receivable, and posted payments.
+                  Review issued invoices and payments alongside recorded labor, purchases, and projected month-end expenses.
                 </p>
                 <p>
-                  Job estimates still start from Job Detail. Once accepted, those snapshots can become Sales
-                  invoices and, later, Stripe invoice items on the pool company connected account.
+                  Manage service agreements, subscriptions, receivables, and customer billing below.
                 </p>
               </FeatureInfoButton>}
-          actions={<div className="flex flex-wrap gap-2">
+          actions={(showPnlViewer || canManageBilling || canCreateAgreement) && <FinanceDashboardActions>
             {showPnlViewer && (
               <Link
                 to="/company/sales/pnl-viewer"
-                className="inline-flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                className={workspaceButtonClass({ tone: 'emerald' })}
               >
-                <FaChartLine className="text-xs" />
+                <FaChartLine aria-hidden="true" className="text-xs" />
                 PNL Viewer
               </Link>
             )}
             {canManageBilling && <Link
               to="/company/sales/invoices/new"
-              className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+              className={workspaceButtonClass({ tone: 'slate' })}
             >
-              <FaFileInvoiceDollar className="text-xs" />
+              <FaFileInvoiceDollar aria-hidden="true" className="text-xs" />
               Invoice
             </Link>}
+            {canManageBilling && <Link to={failedPaymentsPath} className={workspaceButtonClass({ tone: 'slate' })}>Failed Payments</Link>}
             {canCreateAgreement && <Link
               to="/company/sales/agreements/new"
-              className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
+              className={workspaceButtonClass()}
             >
-              <FaPlus className="text-xs" />
+              <FaPlus aria-hidden="true" className="text-xs" />
               Agreement
             </Link>}
-          </div>}
+          </FinanceDashboardActions>}
         />
 
-        {canManageBilling && <SalesBillingReviewCard />}
+        {failedPaymentCount > 0 && <aside role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950">
+          <p className="flex items-center gap-2 font-semibold"><FaExclamationTriangle aria-hidden="true" />
+            {failedPaymentCount === 1 ? '1 failed payment needs attention' : `${failedPaymentCount} failed payments need attention`}
+          </p>
+          <Link to={failedPaymentsPath} className="text-sm font-bold underline underline-offset-4">Review failed payments</Link>
+        </aside>}
 
         {errors.length > 0 && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
@@ -452,29 +454,30 @@ const Sales = () => {
           </div>
         )}
 
-        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+        <section aria-labelledby="finance-revenue-heading" className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
           <div className="p-5">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
               <div>
                 <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Sales Pulse</p>
-                <h2 className="mt-1 text-xl font-bold text-slate-950">Revenue and collections</h2>
+                <h2 id="finance-revenue-heading" className="mt-1 text-xl font-bold text-slate-950">Revenue and collections</h2>
               </div>
             </div>
 
-            <div className="mt-5 grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start">
+            <div className="company-board-summary mt-5">
               <div className="space-y-5">
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                {monthlyIncomeProps && <MonthlyIncomeMetrics {...monthlyIncomeProps} />}
+                <div className="company-board-metrics">
                   <PulseMetric to="/company/sales/subscriptions" icon={FaCreditCard} label="Monthly Recurring" value={formatCurrency(salesSummary.mrrCents)} helper={`${activeSubscriptions.length} active subs`} tone="blue" />
                   {showFinishedJobs && <PulseMetric to="/company/jobs/billing" icon={FaCheckCircle} label="Finished Jobs" value={finishedJobs.length} helper="ready for billing" tone={finishedJobs.length ? 'amber' : 'emerald'} />}
                   <PulseMetric to="/company/sales/invoices" icon={FaFileInvoiceDollar} label="Receivable" value={formatCurrency(salesSummary.accountsReceivableCents)} helper={`${openInvoices.length} open invoices`} tone={openInvoices.length ? 'amber' : 'emerald'} />
-                  <PulseMetric to="/company/sales/payments" icon={FaReceipt} label="Received" value={formatCurrency(salesSummary.postedPaymentCents)} helper={`${collectionsPercent}% of issued`} tone="emerald" />
+                  {!showMonthlyIncome && <PulseMetric to="/company/sales/payments" icon={FaReceipt} label="Received" value={formatCurrency(salesSummary.postedPaymentCents)} helper={`${collectionsPercent}% of issued`} tone="emerald" />}
                   {canViewAgreements && <PulseMetric to="/company/sales/agreements" icon={FaFileSignature} label="Accepted" value={salesSummary.acceptedAgreementCount} helper={`${pendingBillingAgreements.length} need billing`} tone={pendingBillingAgreements.length ? 'amber' : 'emerald'} />}
                 </div>
 
                 <div>
-                  <div className="mb-2 flex items-center justify-between gap-3 text-xs font-semibold text-slate-500">
-                    <span>Collections against issued invoices</span>
-                    <span>{collectionsPercent}% collected</span>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-semibold text-slate-500">
+                    <span>All-time collections against issued invoices</span>
+                    <span>{showMonthlyIncome && `${formatCurrency(salesSummary.postedPaymentCents)} · `}{collectionsPercent}% collected</span>
                   </div>
                   <ProgressBar value={collectionsPercent} tone="emerald" />
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -496,11 +499,11 @@ const Sales = () => {
                 </div>
               </div>
 
-              <div className="w-full space-y-3 xl:self-start xl:justify-self-end">
-                <div className="flex items-center justify-between gap-3">
+              <div className="company-board-flow">
+                <header className="flex items-center justify-between gap-3">
                   <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Sales Flow</h3>
                   <span className="text-xs font-semibold text-slate-400">{activeSubscriptions.length} active</span>
-                </div>
+                </header>
                 {canViewAgreements && <PipelineRow label="Sent" value={salesSummary.sentAgreementCount} maxValue={pipelineMax} helper="waiting on customer" tone="blue" />}
                 {canViewAgreements && <PipelineRow label="Accepted" value={salesSummary.acceptedAgreementCount} maxValue={pipelineMax} helper="signed agreements" tone="emerald" />}
                 {canViewAgreements && <PipelineRow label="Pending Billing" value={pendingBillingAgreements.length} maxValue={pipelineMax} helper="accepted but not active" tone="amber" />}
@@ -510,12 +513,14 @@ const Sales = () => {
           </div>
         </section>
 
-        <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_390px]">
-          <div className="space-y-5">
+        {expensePanelProps && <ExpenseOverviewPanel {...expensePanelProps} variant="pulse" metricsClassName="company-board-metrics finance-board-expenses" />}
+
+        <section className="finance-board-details">
+          <div className="company-board-stack">
             {canViewAgreements && <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
               <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
                 <div>
-                  <h2 className="text-lg font-bold text-slate-950">Agreement Pipeline</h2>
+                  <h2 id="finance-agreement-pipeline" className="text-lg font-bold text-slate-950">Agreement Pipeline</h2>
                   <p className="mt-1 text-sm text-slate-500">
                     {salesSummary.pendingBillingCount} accepted agreement{salesSummary.pendingBillingCount === 1 ? '' : 's'} need billing.
                   </p>
@@ -523,7 +528,12 @@ const Sales = () => {
                 <FaCalendarAlt className="text-slate-400" />
               </div>
 
-              <div className="overflow-x-auto">
+              <div
+                className="finance-board-table-scroll"
+                role={!loading && recentAgreements.length > 0 ? 'region' : undefined}
+                aria-labelledby={!loading && recentAgreements.length > 0 ? 'finance-agreement-pipeline' : undefined}
+                tabIndex={!loading && recentAgreements.length > 0 ? 0 : undefined}
+              >
                 {loading ? (
                   <div className="p-5 text-sm text-slate-500">Loading sales agreements...</div>
                 ) : recentAgreements.length === 0 ? (
@@ -531,36 +541,36 @@ const Sales = () => {
                     <EmptyState title="No agreements yet" body="Accepted homeowner agreements will appear here as the sales slice fills in." />
                   </div>
                 ) : (
-                  <table className="min-w-full divide-y divide-slate-200 text-sm">
+                  <table className="finance-board-table divide-y divide-slate-200 text-sm">
                     <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
                       <tr>
-                        <th className="px-5 py-3">Customer</th>
-                        <th className="px-5 py-3">Agreement</th>
-                        <th className="px-5 py-3">Amount</th>
-                        <th className="px-5 py-3">Status</th>
-                        <th className="px-5 py-3">Updated</th>
+                        <th scope="col">Customer</th>
+                        <th scope="col">Agreement</th>
+                        <th scope="col">Amount</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Updated</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {recentAgreements.map((agreement) => (
                         <tr key={agreement.id} className="transition hover:bg-slate-50">
-                          <td className="px-5 py-4 font-medium text-slate-900">
+                          <td className="font-medium text-slate-900">
                             <Link to={`/company/sales/agreements/${agreement.id}`} className="hover:text-blue-700">
                               {customerNameFor(agreement)}
                             </Link>
                           </td>
-                          <td className="px-5 py-4 text-slate-600">
+                          <td className="text-slate-600">
                             <Link to={`/company/sales/agreements/${agreement.id}`} className="hover:text-blue-700">
                               {agreement.title || labelize(agreement.sourceType)}
                             </Link>
                           </td>
-                          <td className="px-5 py-4 text-slate-600">
+                          <td className="text-slate-600">
                             {formatCurrency(agreement.amountCents || agreement.rateAmountCents)}
                           </td>
-                          <td className="px-5 py-4">
+                          <td>
                             <StatusBadge status={agreement.status} />
                           </td>
-                          <td className="px-5 py-4 text-slate-500">{formatDate(agreement.updatedAt || agreement.createdAt)}</td>
+                          <td className="text-slate-500">{formatDate(agreement.updatedAt || agreement.createdAt)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -569,14 +579,14 @@ const Sales = () => {
               </div>
             </div>}
 
-            <div className="grid gap-6 xl:grid-cols-3">
-              <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
+            <div className="company-board-cards">
+              <section aria-labelledby="finance-subscription-preview" className="rounded-lg border border-slate-200 bg-white shadow-sm">
                 <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
                   <div>
-                  <h2 className="text-lg font-bold text-slate-950">Billing Subscriptions</h2>
+                  <h2 id="finance-subscription-preview" className="text-lg font-bold text-slate-950">Billing Subscriptions</h2>
                   <p className="mt-1 text-sm text-slate-500">Stripe subscription records for homeowners.</p>
                   </div>
-                  <Link to="/company/sales/subscriptions" className="text-xs font-semibold text-blue-700 hover:text-blue-900">View all</Link>
+                  <Link to="/company/sales/subscriptions" className="board-card-link text-xs font-semibold text-blue-700 hover:text-blue-900">View all</Link>
                 </div>
 
                 <div className="divide-y divide-slate-100">
@@ -598,15 +608,15 @@ const Sales = () => {
                     ))
                   )}
                 </div>
-              </div>
+              </section>
 
-              <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
+              <section aria-labelledby="finance-invoice-preview" className="rounded-lg border border-slate-200 bg-white shadow-sm">
                 <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
                   <div>
-                  <h2 className="text-lg font-bold text-slate-950">Invoices</h2>
-                  <p className="mt-1 text-sm text-slate-500">Stripe, email, and manual invoice activity.</p>
+                  <h2 id="finance-invoice-preview" className="text-lg font-bold text-slate-950">Invoices</h2>
+                  <p className="mt-1 text-sm text-slate-500">Original invoice totals.</p>
                   </div>
-                  <Link to="/company/sales/invoices" className="text-xs font-semibold text-blue-700 hover:text-blue-900">View all</Link>
+                  <Link to="/company/sales/invoices" className="board-card-link text-xs font-semibold text-blue-700 hover:text-blue-900">View all</Link>
                 </div>
 
                 <div className="divide-y divide-slate-100">
@@ -627,7 +637,7 @@ const Sales = () => {
                         </div>
                         <div className="text-right">
                           <p className="font-semibold text-slate-900">
-                            {formatCurrency(invoiceBalanceCents(invoice))}
+                            {formatCurrency(invoice.totalAmountCents ?? invoice.totalCents)}
                           </p>
                           <div className="mt-1">
                             <StatusBadge status={invoice.status || SalesInvoiceStatus.draft} />
@@ -637,15 +647,15 @@ const Sales = () => {
                     ))
                   )}
                 </div>
-              </div>
+              </section>
 
-              <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
+              <section aria-labelledby="finance-payment-preview" className="rounded-lg border border-slate-200 bg-white shadow-sm">
                 <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
                   <div>
-                  <h2 className="text-lg font-bold text-slate-950">Recently Paid</h2>
+                  <h2 id="finance-payment-preview" className="text-lg font-bold text-slate-950">Recently Paid</h2>
                   <p className="mt-1 text-sm text-slate-500">Stripe and recorded physical payments.</p>
                   </div>
-                  <Link to="/company/sales/payments" className="text-xs font-semibold text-blue-700 hover:text-blue-900">View all</Link>
+                  <Link to="/company/sales/payments" className="board-card-link text-xs font-semibold text-blue-700 hover:text-blue-900">View all</Link>
                 </div>
 
                 <div className="divide-y divide-slate-100">
@@ -679,11 +689,11 @@ const Sales = () => {
                     ))
                   )}
                 </div>
-              </div>
+              </section>
             </div>
           </div>
 
-          <aside className="space-y-6">
+          <aside className="finance-board-resources content-start">
             <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="text-lg font-bold text-slate-950">Sales Setup</h2>
@@ -754,8 +764,8 @@ const Sales = () => {
             </div>
 
             <BillingReadinessCard
+              key={`${recentlySelectedCompany}/${stripeConnectedAccountId}`}
               activeSubscriptionCount={activeSubscriptions.length}
-              billingProfileCount={billingProfiles.length}
               companyId={recentlySelectedCompany}
               connectedAccountId={stripeConnectedAccountId}
             />

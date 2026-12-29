@@ -1,24 +1,6 @@
 import { jsPDF } from "jspdf";
-import regularFontUrl from "../assets/fonts/NotoSans-Regular.ttf";
-import boldFontUrl from "../assets/fonts/NotoSans-Bold.ttf";
 import { performanceDate, performanceTypeLabel } from "./performanceTimelineExport";
-
-let fontPromise;
-const loadFonts = () => {
-    if (!fontPromise) {
-        fontPromise = Promise.all([regularFontUrl, boldFontUrl].map(async (url) => {
-            const response = await fetch(url);
-            if (!response.ok) throw new Error("Could not load the PDF fonts.");
-            const bytes = new Uint8Array(await response.arrayBuffer());
-            let binary = "";
-            for (let offset = 0; offset < bytes.length; offset += 32768) {
-                binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
-            }
-            return btoa(binary);
-        })).catch((error) => { fontPromise = null; throw error; });
-    }
-    return fontPromise;
-};
+import { registerNotoSansPdfFonts } from "./pdfFonts";
 
 // Strip non-printing controls while preserving the note's line breaks.
 // eslint-disable-next-line no-control-regex
@@ -29,12 +11,8 @@ const SLATE = [71, 85, 105];
 const tones = { kudo: [4, 120, 87], complaint: [190, 18, 60], coaching: [161, 98, 7] };
 
 export async function createPerformanceTimelinePdf({ reviews, technicianName, settings, range, generatedAt = new Date() }) {
-    const [regular, bold] = await loadFonts();
     const pdf = new jsPDF({ unit: "pt", format: "letter", compress: true, putOnlyUsedFonts: true });
-    pdf.addFileToVFS("NotoSans-Regular.ttf", regular);
-    pdf.addFont("NotoSans-Regular.ttf", "NotoSans", "normal");
-    pdf.addFileToVFS("NotoSans-Bold.ttf", bold);
-    pdf.addFont("NotoSans-Bold.ttf", "NotoSans", "bold");
+    await registerNotoSansPdfFonts(pdf);
     pdf.setProperties({ title: `Performance Timeline - ${cleanText(technicianName)}`, subject: range.label, author: "Drip Drop", creator: "Drip Drop" });
 
     const margin = 42;

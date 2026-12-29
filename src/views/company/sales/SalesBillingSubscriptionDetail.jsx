@@ -9,8 +9,8 @@ import { doc, getDoc, onSnapshot, serverTimestamp, Timestamp, updateDoc, writeBa
 import { httpsCallable } from 'firebase/functions';
 import toast from 'react-hot-toast';
 import {
-  FaArrowLeft,
   FaBan,
+  FaCalendarAlt,
   FaCreditCard,
   FaEdit,
   FaExternalLinkAlt,
@@ -18,6 +18,7 @@ import {
   FaFileContract,
   FaRoute,
   FaSave,
+  FaSlidersH,
   FaSyncAlt,
   FaTimes,
   FaTrash,
@@ -28,7 +29,6 @@ import { Context } from '../../../context/AuthContext';
 import { getCallableAuthPayload } from '../../../utils/callableAuth';
 import { db, functions } from '../../../utils/config';
 import {
-  SalesBillingCollectionMethod,
   SalesBillingSubscriptionStatus,
   SalesInvoiceDeliveryMethod,
   salesCollectionNames,
@@ -41,8 +41,12 @@ import {
   createManualSubscriptionInvoice,
   getSubscriptionBillingPeriodPreview,
 } from '../../../utils/sales/manualBilling';
+import { subscriptionBilling } from '../../../utils/sales/subscriptionBilling';
 import CustomerBillingNotesPanel from './components/CustomerBillingNotesPanel';
 import LineItemSectionTables from '../../../components/billing/LineItemSectionTables';
+import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
+import WorkspaceSectionHeader from '../../../components/workspace/WorkspaceSectionHeader';
+import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -86,7 +90,7 @@ const formatDate = (value) => {
   }).format(new Date(millis));
 };
 
-const formatDateTime = (value) => {
+const formatDateTime = (value, timeZone) => {
   const millis = toMillis(value);
   if (!millis) return 'Not set';
   return new Intl.DateTimeFormat('en-US', {
@@ -95,6 +99,7 @@ const formatDateTime = (value) => {
     year: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+    ...(timeZone && { timeZone, timeZoneName: 'short' }),
   }).format(new Date(millis));
 };
 
@@ -135,6 +140,47 @@ const dueDateTimestampForTerms = (paymentTerms, baseTimestamp) => {
 
 const formatCurrency = (amountCents = 0) => currencyFormatter.format((Number(amountCents) || 0) / 100);
 
+const invoiceEmailModes = {
+  blocked: { label: 'Blocked', tone: 'amber' },
+  test: { label: 'Test inbox', tone: 'blue', detail: 'Invoice emails go to the test inbox.' },
+  customer: { label: 'Customer email', tone: 'emerald' },
+  checking: { label: 'Checking…', tone: 'slate' },
+  unavailable: { label: 'Unavailable', tone: 'slate', detail: 'Could not check the company email settings.' },
+};
+
+function InvoiceEmailDeliveryStatus({ companyId, billingEmail }) {
+  const { featureFlags } = useContext(Context);
+  const realEmailsEnabled = featureFlags?.feature_flag_012?.enabled;
+  const hasBillingEmail = typeof billingEmail === 'string' && Boolean(billingEmail.trim());
+  const [delivery, setDelivery] = useState(null);
+
+  useEffect(() => {
+    if (!companyId || !hasBillingEmail) return undefined;
+    let current = true;
+    setDelivery(null);
+    const getEmailStatus = httpsCallable(functions, 'getServiceAgreementEmailStatus');
+    getEmailStatus({ companyId }).then(({ data }) => {
+      if (current) setDelivery(data);
+    }).catch(() => {
+      if (current) setDelivery({ deliveryMode: 'unavailable' });
+    });
+    return () => { current = false; };
+  }, [companyId, hasBillingEmail, realEmailsEnabled]);
+
+  const mode = !hasBillingEmail ? 'blocked' : delivery ? delivery.deliveryMode : 'checking';
+  const { label, tone, detail } = invoiceEmailModes[mode] || invoiceEmailModes.unavailable;
+  const message = !hasBillingEmail ? 'Add a billing email to this subscription.' : delivery?.blockedReason || detail;
+  return (
+    <div role="status" className="mt-4 border-t border-slate-200 pt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold text-slate-900">Invoice email delivery</span>
+        <span className={`workspace-status workspace-status-${tone}`}>{label}</span>
+      </div>
+      {message && <p className="mt-1.5 text-sm text-slate-600">{message}</p>}
+    </div>
+  );
+}
+
 function VariableAutopayAuthorization({ authorization, subscriptionId, companyId }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -171,13 +217,13 @@ const statusTone = {
   canceled: 'border-slate-200 bg-slate-100 text-slate-600',
 };
 
-const StatusBadge = ({ status }) => {
+const StatusBadge = ({ status, label }) => {
   const key = normalizeStatus(status);
   const tone = statusTone[key] || statusTone.notstarted;
 
   return (
     <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${tone}`}>
-      {labelize(status)}
+      {label || labelize(status)}
     </span>
   );
 };
@@ -238,7 +284,9 @@ const createDraft = (subscription) => ({
   currentPeriodStart: toInputDate(subscription?.currentPeriodStart,subscription?.billingTimeZone||'UTC'),
   currentPeriodEnd: toInputDate(subscription?.currentPeriodEnd,subscription?.billingTimeZone||'UTC'),
   manualBillingAutoSendEnabled: subscription?.manualBillingAutoSendEnabled === true,
+  manualBillingAutoSendChanged: false,
   manualBillingNextInvoiceAt: toInputDateTime(subscription?.manualBillingNextInvoiceAt || subscription?.manualBillingNextPeriodStart || subscription?.currentPeriodStart,subscription?.billingTimeZone||'UTC'),
+  manualBillingNextInvoiceAtChanged: false,
   cancelAtPeriodEnd: Boolean(subscription?.cancelAtPeriodEnd),
   customerCanPayImmediately: Boolean(subscription?.customerCanPayImmediately),
   applicationFeePercent: subscription?.applicationFeePercent === null || subscription?.applicationFeePercent === undefined
@@ -307,13 +355,11 @@ const SalesBillingSubscriptionDetail = () => {
     subscription.companyId &&
     subscription.companyId !== recentlySelectedCompany
   );
-  const statusKey = normalizeStatus(subscription?.checkoutCancellationRequested ? subscription?.status : subscription?.stripeStatus || subscription?.status);
-  const hasActiveStripeSubscription = ['active', 'trialing'].includes(statusKey);
-  const billingCollectionMethod = subscription?.billingCollectionMethod || SalesBillingCollectionMethod.manualUntilAutopay;
-  const isStripeManagedBilling = billingCollectionMethod === SalesBillingCollectionMethod.automaticStripe || hasActiveStripeSubscription;
-  const agreementOnHold = Boolean(subscription?.serviceLifecycle?.status && subscription.serviceLifecycle.status !== 'active');
-  const manualBillingAllowed = Boolean(!agreementOnHold && subscription?.manualBillingEnabled !== false && !isStripeManagedBilling && !subscription?.checkoutHold && !subscription?.stripeSubscriptionId);
-  const billingWorkflowLabel = isStripeManagedBilling ? 'Automatic Stripe billing' : 'Manual invoices until autopay';
+  const { status, statusLabel, workflow, stripeManaged, autopay, agreementOnHold, manualBillingAllowed, autoSend } =
+    subscriptionBilling(subscription || undefined);
+  const statusKey = normalizeStatus(status);
+  const canEditSubscription = Boolean(canManageBilling && subscription && !companyMismatch && !autopay &&
+    !subscription.checkoutHold && subscription.onboardingWorkflowVersion !== 1);
   const receiptWorkflowLabel = subscription?.receiptsEnabled === false
     ? 'Receipts disabled'
     : labelize(subscription?.receiptDeliveryMethod || subscription?.invoiceDeliveryMethod || SalesInvoiceDeliveryMethod.email);
@@ -321,8 +367,7 @@ const SalesBillingSubscriptionDetail = () => {
     canManageBilling &&
     subscription &&
     !companyMismatch &&
-    !isStripeManagedBilling && !agreementOnHold && subscription.onboardingWorkflowVersion !== 1 &&
-    !hasActiveStripeSubscription &&
+    !autopay && !agreementOnHold && subscription.onboardingWorkflowVersion !== 1 &&
     !subscription.checkoutCancellationRequested && !['canceled','expired','superseded','cancellationpending'].includes(statusKey) &&
     Number(subscription.amountCents || 0) > 0 &&
     subscription.stripeConnectedAccountId &&
@@ -330,7 +375,8 @@ const SalesBillingSubscriptionDetail = () => {
     !stripeAction
   );
   const canEnableInvoices = Boolean(canManageBilling && !companyMismatch && !agreementOnHold && subscription?.agreementId &&
-    subscription?.manualBillingEnabled === false && subscription.onboardingWorkflowVersion !== 1 && !isStripeManagedBilling &&
+    subscription?.manualBillingEnabled !== true && subscription.onboardingWorkflowVersion !== 1 && !autopay &&
+    subscription.billingCollectionMethod !== 'externalBilling' &&
     !subscription.stripeSubscriptionId && !subscription.checkoutHold && !subscription.checkoutCancellationRequested &&
     !['canceled', 'expired', 'superseded', 'paused'].includes(statusKey));
   const canCreateManualInvoice = Boolean(
@@ -338,7 +384,6 @@ const SalesBillingSubscriptionDetail = () => {
     subscription &&
     !companyMismatch &&
     manualBillingAllowed &&
-    !hasActiveStripeSubscription &&
     !editing &&
     !creatingManualInvoice &&
     Number(subscription.amountCents || 0) > 0
@@ -392,7 +437,8 @@ const SalesBillingSubscriptionDetail = () => {
   });
   const recurringSetupUrl = `/company/recurring-service-stops/create/${encodeURIComponent(subscription?.customerId || 'NA')}?${recurringSetupQuery.toString()}`;
   const manualInvoicePreview = useMemo(
-    () => (subscription ? getSubscriptionBillingPeriodPreview(subscription) : null),
+    () => (subscription && (subscription.manualBillingNextInvoiceAt || subscription.manualBillingNextPeriodStart || subscription.currentPeriodStart)
+      ? getSubscriptionBillingPeriodPreview(subscription) : null),
     [subscription]
   );
 
@@ -401,7 +447,7 @@ const SalesBillingSubscriptionDetail = () => {
   };
 
   const startEditing = () => {
-    if (!canManageBilling || subscription?.stripeSubscriptionId || subscription?.checkoutHold) return;
+    if (!canEditSubscription) return;
     setDraft(createDraft(subscription));
     setEditing(true);
   };
@@ -413,7 +459,7 @@ const SalesBillingSubscriptionDetail = () => {
 
   const saveSubscription = async (event) => {
     event.preventDefault();
-    if (!subscription || !draft || saving || companyMismatch || !canManageBilling || subscription.stripeSubscriptionId || subscription.checkoutHold) return;
+    if (!canEditSubscription || !draft || saving) return;
 
     const amountCents = moneyInputToCents(draft.amount);
     const intervalCount = Math.max(Number(draft.intervalCount || 1), 1);
@@ -426,7 +472,10 @@ const SalesBillingSubscriptionDetail = () => {
       : Number(draft.applicationFeePercent);
     try { new Intl.DateTimeFormat('en-US',{timeZone:draft.billingTimeZone}).format(new Date()); }
     catch (_) { toast.error(userFacingErrorMessage(_, 'Choose a valid billing timezone, such as America/Los_Angeles.')); return; }
-    const manualBillingNextInvoiceAt = dateTimeFromInput(draft.manualBillingNextInvoiceAt,draft.billingTimeZone);
+    const invoiceDateChanged = draft.manualBillingNextInvoiceAtChanged || draft.billingTimeZone !== (subscription.billingTimeZone || 'UTC');
+    const manualBillingNextInvoiceAt = invoiceDateChanged
+      ? dateTimeFromInput(draft.manualBillingNextInvoiceAt, draft.billingTimeZone)
+      : subscription.manualBillingNextInvoiceAt || subscription.manualBillingNextPeriodStart || subscription.currentPeriodStart;
 
     if (amountCents < 0) {
       toast.error('Amount cannot be negative.');
@@ -438,7 +487,8 @@ const SalesBillingSubscriptionDetail = () => {
       return;
     }
 
-    if (draft.manualBillingAutoSendEnabled && !manualBillingNextInvoiceAt) {
+    const autoSendEnabled = draft.manualBillingAutoSendChanged ? draft.manualBillingAutoSendEnabled : subscription.manualBillingAutoSendEnabled === true;
+    if (autoSendEnabled && !manualBillingNextInvoiceAt) {
       toast.error('Choose when the next recurring invoice should be sent.');
       return;
     }
@@ -465,10 +515,14 @@ const SalesBillingSubscriptionDetail = () => {
         nextAction: draft.nextAction.trim() || 'collectPaymentMethod',
         currentPeriodStart: dateFromInput(draft.currentPeriodStart,draft.billingTimeZone),
         currentPeriodEnd: dateFromInput(draft.currentPeriodEnd,draft.billingTimeZone),
-        manualBillingAutoSendEnabled: Boolean(draft.manualBillingAutoSendEnabled),
-        manualBillingNextInvoiceAt,
-        manualBillingNextDueDate: dueDateTimestampForTerms(draft.paymentTerms, manualBillingNextInvoiceAt),
-        manualBillingScheduleUpdatedAt: serverTimestamp(),
+        ...(draft.manualBillingAutoSendChanged && {
+          manualBillingAutoSendEnabled: autoSendEnabled,
+          manualBillingScheduleUpdatedAt: serverTimestamp(),
+        }),
+        ...(invoiceDateChanged && { manualBillingNextInvoiceAt }),
+        ...((invoiceDateChanged || draft.paymentTerms !== (subscription.paymentTerms || 'dueOnReceipt')) && {
+          manualBillingNextDueDate: dueDateTimestampForTerms(draft.paymentTerms, manualBillingNextInvoiceAt),
+        }),
         cancelAtPeriodEnd: Boolean(draft.cancelAtPeriodEnd),
         customerCanPayImmediately: Boolean(draft.customerCanPayImmediately),
         applicationFeePercent,
@@ -659,104 +713,74 @@ const SalesBillingSubscriptionDetail = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-3 py-5 text-slate-900 sm:px-4 lg:px-5">
-      <div className="w-full space-y-6">
-        <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <Link to="/company/sales/subscriptions" className="inline-flex items-center gap-2 text-sm font-semibold text-slate-600 hover:text-slate-900">
-                <FaArrowLeft className="text-xs" />
-                Billing Subscriptions
-              </Link>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-600">
-                  {recentlySelectedCompanyName || subscription?.companyName || 'Selected company'}
-                </span>
-                {subscription?.status && <StatusBadge status={subscription.stripeStatus || subscription.status} />}
-              </div>
-              <h1 className="mt-3 text-3xl font-bold text-slate-950">
-                {subscription?.customerId ? (
-                  <Link
-                    to={`/company/customers/details/${subscription.customerId}`}
-                    className="text-blue-700 hover:text-blue-900"
-                  >
-                    {subscription?.customerName || 'Billing Subscription'}
+    <div className="workspace-screen min-h-screen bg-slate-50 px-2 py-4 text-slate-900 sm:px-3 sm:py-6 lg:px-4">
+      <div className="w-full space-y-4 sm:space-y-6">
+        <WorkspaceHeader
+          title={subscription?.customerName || 'Billing Subscription'}
+          eyebrow="Billing subscription"
+          backLink={{ to: '/company/sales/subscriptions', label: 'Back to Billing Subscriptions' }}
+          meta={subscription && !companyMismatch && (
+            <>
+              {status && <StatusBadge status={status} label={statusLabel} />}
+              {(recentlySelectedCompanyName || subscription.companyName) && (
+                <span className="workspace-header-badge">{recentlySelectedCompanyName || subscription.companyName}</span>
+              )}
+            </>
+          )}
+          actions={subscription && !companyMismatch && (
+            <div className="flex w-full flex-wrap items-start justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {subscription.agreementId && (
+                  <Link to={`/company/sales/agreements/${subscription.agreementId}`} className={workspaceButtonClass({ tone: 'slate' })}>
+                    <FaFileContract aria-hidden="true" />
+                    Service Agreement
                   </Link>
-                ) : (
-                  subscription?.customerName || 'Billing Subscription'
                 )}
-              </h1>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {!companyMismatch && <ChemicalBillingLink />}
-              {!companyMismatch && canManageBilling && subscription?.variableAutopayAuthorization?.id &&
-                <VariableAutopayAuthorization authorization={subscription.variableAutopayAuthorization} subscriptionId={billingSubscriptionId} companyId={subscriptionCompanyId} />}
-              {subscription?.agreementId && (
-                <Link
-                  to={`/company/sales/agreements/${subscription.agreementId}`}
-                  className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
-                >
-                  <FaFileContract className="text-xs" />
-                  Agreement
-                </Link>
-              )}
-              <button
-                type="button"
-                onClick={startCheckout}
-                disabled={!canStartCheckout}
-                className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <FaCreditCard className="text-xs" />
-                {startingCheckout ? 'Opening Stripe...' : hasActiveStripeSubscription ? 'Stripe Active' : 'Start Checkout'}
-              </button>
-              <button
-                type="button"
-                onClick={createManualInvoice}
-                disabled={!canCreateManualInvoice}
-                className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 shadow-sm transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <FaFileInvoiceDollar className="text-xs" />
-                {creatingManualInvoice ? 'Creating...' : 'Create Manual Invoice'}
-              </button>
-              {!editing ? (
-                <button
-                  type="button"
-                  onClick={startEditing}
-                  disabled={!subscription || companyMismatch || !canManageBilling || Boolean(subscription.stripeSubscriptionId || subscription.checkoutHold)}
-                  className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <FaEdit className="text-xs" />
-                  Edit
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmingDelete(true);
-                      setDeleteConfirmation('');
-                    }}
-                    disabled={!canDeleteSubscription}
-                    title={canDeleteSubscription ? 'Delete billing subscription' : 'Cancel active Stripe billing before deleting'}
-                    className="inline-flex items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <FaTrash className="text-xs" />
-                    Delete
+                <ChemicalBillingLink />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {canManageBilling && !editing && !autopay && subscription.onboardingWorkflowVersion !== 1 &&
+                  (subscription.stripeConnectedAccountId || subscription.checkoutHold || subscription.checkoutCancellationRequested) && (
+                    <button type="button" onClick={startCheckout} disabled={!canStartCheckout}
+                      className={workspaceButtonClass({ tone: 'slate' })}>
+                      <FaCreditCard aria-hidden="true" />
+                      {startingCheckout ? 'Opening Stripe…' : 'Start Checkout'}
+                    </button>
+                  )}
+                {canManageBilling && !editing && manualBillingAllowed && (
+                  <button type="button" onClick={createManualInvoice} disabled={!canCreateManualInvoice}
+                    className={workspaceButtonClass({ tone: 'emerald' })}>
+                    <FaFileInvoiceDollar aria-hidden="true" />
+                    {creatingManualInvoice ? 'Creating…' : 'Create Invoice'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={cancelEditing}
-                    className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
-                  >
-                    <FaTimes className="text-xs" />
-                    Cancel
+                )}
+                {canEditSubscription && !editing && (
+                  <button type="button" onClick={startEditing} className={workspaceButtonClass()}>
+                    <FaEdit aria-hidden="true" />
+                    Edit
                   </button>
-                </>
-              )}
+                )}
+                {editing && (
+                  <>
+                    {canDeleteSubscription && (
+                      <button type="button" onClick={() => {
+                        setConfirmingDelete(true);
+                        setDeleteConfirmation('');
+                      }} className={workspaceButtonClass({ tone: 'rose' })}>
+                        <FaTrash aria-hidden="true" />
+                        Delete
+                      </button>
+                    )}
+                    <button type="button" onClick={cancelEditing} className={workspaceButtonClass({ tone: 'slate' })}>
+                      <FaTimes aria-hidden="true" />
+                      Cancel
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
-          </div>
-        </section>
+          )}
+        />
 
         {error && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
@@ -770,56 +794,29 @@ const SalesBillingSubscriptionDetail = () => {
           </div>
         )}
 
-        {statusKey === 'pastdue' && !companyMismatch && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-            Stripe marked this subscription as past due. The next action is to collect or update the customer payment method before billing can continue normally.
-          </div>
-        )}
-
-        {hasActiveStripeSubscription && editing && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-            This subscription is active in Stripe. These edits update DripDrop billing records only; they do not change the Stripe subscription amount, price, or schedule yet.
+        {stripeManaged && statusKey === 'pastdue' && !companyMismatch && (
+          <div role="status" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+            Stripe marked this subscription as past due. Update the customer’s payment method to resume billing.
           </div>
         )}
 
         {subscription && !companyMismatch && (
-          <div className={`rounded-lg border p-4 text-sm ${isStripeManagedBilling ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-blue-200 bg-blue-50 text-blue-800'}`}>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-              <div className="mt-0.5">
-                {isStripeManagedBilling ? <FaCreditCard className="text-base" /> : <FaFileInvoiceDollar className="text-base" />}
-              </div>
-              <div>
-                <p className="font-bold">{billingWorkflowLabel}</p>
-                <p className="mt-1 leading-6">
-                  {isStripeManagedBilling
-                    ? 'Stripe is the billing source for this recurring agreement. DripDrop records invoices, payments, and receipt links from Stripe events, while manual recurring invoices stay disabled.'
-                    : 'Manual recurring invoices are the default for this agreement until the customer completes automatic payment setup.'}
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {subscription && !companyMismatch && (
-          <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-            <main className="space-y-6">
-              <form onSubmit={saveSubscription} className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className="text-lg font-bold text-slate-950">Billing Setup</h2>
-                  {editing && (
-                    <button
-                      type="submit"
-                      disabled={saving}
-                      className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <FaSave className="text-xs" />
-                      {saving ? 'Saving...' : 'Save Changes'}
+          <div className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,29%)]">
+            <div className="min-w-0 space-y-4 sm:space-y-6">
+              <form onSubmit={saveSubscription} className="rounded-lg border border-slate-200 bg-white shadow-sm">
+                <WorkspaceSectionHeader
+                  title="Billing Setup"
+                  icon={FaSlidersH}
+                  actions={editing && (
+                    <button type="submit" disabled={saving || !canEditSubscription} className={workspaceButtonClass()}>
+                      <FaSave aria-hidden="true" />
+                      {saving ? 'Saving…' : 'Save Changes'}
                     </button>
                   )}
-                </div>
+                />
 
                 {editing ? (
-                  <div className="mt-5 grid gap-4 md:grid-cols-2">
+                  <div className="grid gap-4 p-4 sm:grid-cols-2 sm:p-5">
                     <TextInput label="Customer Name" value={draft.customerName} onChange={(value) => updateDraft('customerName', value)} />
                     <TextInput label="Billing Email" value={draft.email} onChange={(value) => updateDraft('email', value)} type="email" />
                     <TextInput label="Amount" value={draft.amount} onChange={(value) => updateDraft('amount', value)} type="number" min="0" step="0.01" />
@@ -858,10 +855,14 @@ const SalesBillingSubscriptionDetail = () => {
                     <TextInput label="Current Period Start" value={draft.currentPeriodStart} onChange={(value) => updateDraft('currentPeriodStart', value)} type="date" />
                     <TextInput label="Current Period End" value={draft.currentPeriodEnd} onChange={(value) => updateDraft('currentPeriodEnd', value)} type="date" />
                     <TextInput label="Billing Timezone" value={draft.billingTimeZone} onChange={(value) => updateDraft('billingTimeZone', value)} />
-                    <p className="text-sm text-slate-500 md:col-span-2">Send times use this billing timezone. Scheduled invoices run within 15 minutes of the chosen time.</p>
-                    <TextInput label="Next Invoice Send" value={draft.manualBillingNextInvoiceAt} onChange={(value) => updateDraft('manualBillingNextInvoiceAt', value)} type="datetime-local" />
+                    <p className="text-sm text-slate-500 sm:col-span-2">Send times use this billing timezone. Scheduled invoices run within 15 minutes of the chosen time.</p>
+                    <TextInput label="Next Invoice Send" value={draft.manualBillingNextInvoiceAt}
+                      onChange={value => setDraft(current => ({
+                        ...current, manualBillingNextInvoiceAt: value, manualBillingNextInvoiceAtChanged: true,
+                      }))}
+                      type="datetime-local" />
                     <TextInput label="Application Fee Percent" value={draft.applicationFeePercent} onChange={(value) => updateDraft('applicationFeePercent', value)} type="number" min="0" step="0.01" />
-                    <label className="space-y-1.5 md:col-span-2">
+                    <label className="space-y-1.5 sm:col-span-2">
                       <span className="text-sm font-semibold text-slate-700">Service Locations</span>
                       <input
                         value={draft.serviceLocationIds}
@@ -874,7 +875,10 @@ const SalesBillingSubscriptionDetail = () => {
                       <input
                         type="checkbox"
                         checked={draft.manualBillingAutoSendEnabled}
-                        onChange={(event) => updateDraft('manualBillingAutoSendEnabled', event.target.checked)}
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setDraft(current => ({ ...current, manualBillingAutoSendEnabled: checked, manualBillingAutoSendChanged: true }));
+                        }}
                       />
                       Email invoices automatically after they are created
                     </label>
@@ -896,204 +900,205 @@ const SalesBillingSubscriptionDetail = () => {
                     </label>
                   </div>
                 ) : (
-                  <dl className="mt-5 grid gap-5 md:grid-cols-2">
-                    <Field label="Billing Workflow" value={billingWorkflowLabel} />
-                    <Field label="Autopay Status" value={labelize(subscription.autopayStatus)} />
-                    <Field label="Manual Invoicing" value={manualBillingAllowed ? 'Enabled' : 'Disabled'} />
-                    <Field label="Receipts" value={receiptWorkflowLabel} />
-                    <Field label="Amount" value={formatCurrency(subscription.amountCents)} />
-                    <Field label="Billing Frequency" value={formatBillingFrequency(subscription) || `Every ${subscription.intervalCount > 1 ? `${subscription.intervalCount} ` : ''}${subscription.interval || 'month'}`} />
-                    <Field label="Service Frequency" value={formatServiceFrequency(subscription)} />
-                    <Field label="Payment Terms" value={labelize(subscription.paymentTerms)} />
-                    <Field label="Invoice Delivery" value={labelize(subscription.invoiceDeliveryMethod)} />
-                    <Field label="Next Action" value={labelize(subscription.nextAction)} />
-                    <Field label="Next Invoice Sends" value={formatDateTime(manualInvoicePreview?.invoiceSendAt || subscription.manualBillingNextInvoiceAt)} />
-                    <Field label="Next Invoice Due" value={formatDate(subscription.manualBillingNextDueDate || manualInvoicePreview?.dueDate)} />
-                    <Field label="Customer Can Pay" value={subscription.customerCanPayImmediately ? 'Ready' : 'No'} />
-                    <Field label="Current Period" value={`${formatDate(subscription.currentPeriodStart)} - ${formatDate(subscription.currentPeriodEnd)}`} />
-                    <Field label="Cancel At Period End" value={subscription.cancelAtPeriodEnd ? 'Yes' : 'No'} />
-                    <Field label="Scheduled Billing End" value={formatDate(subscription.stripeCancelAt || subscription.billingEndAt)} />
-                  </dl>
+                  <div className="space-y-5 p-4 sm:p-5">
+                    <dl className="grid gap-4 rounded-md border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3">
+                      <Field label="Recurring Amount" value={formatCurrency(subscription.amountCents)} />
+                      <Field label="Billing Frequency" value={formatBillingFrequency(subscription) || `Every ${subscription.intervalCount > 1 ? `${subscription.intervalCount} ` : ''}${subscription.interval || 'month'}`} />
+                      <Field label="Collection" value={workflow} />
+                    </dl>
+                    <dl className="grid grid-cols-2 gap-4 sm:gap-5">
+                      <Field label="Billing Email" value={subscription.email} />
+                      <Field label="Service Frequency" value={formatServiceFrequency(subscription)} />
+                      <Field label="Payment Terms" value={labelize(subscription.paymentTerms)} />
+                      <Field label="Autopay Status" value={labelize(subscription.autopayStatus || 'unavailable')} />
+                      <Field label="Current Period" value={subscription.currentPeriodStart && `${formatDate(subscription.currentPeriodStart)} – ${formatDate(subscription.currentPeriodEnd)}`} />
+                      <Field label="Receipts" value={receiptWorkflowLabel} />
+                      {subscription.cancelAtPeriodEnd && <Field label="Cancel At Period End" value="Yes" />}
+                      {(subscription.stripeCancelAt || subscription.billingEndAt) && (
+                        <Field label="Scheduled Billing End" value={formatDate(subscription.stripeCancelAt || subscription.billingEndAt)} />
+                      )}
+                    </dl>
+                  </div>
                 )}
               </form>
 
-              <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-lg font-bold text-slate-950">Services & Products</h2>
-                <div className="mt-4">
+              {(!autopay || subscription.manualBillingLastInvoiceId) && (
+                <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
+                  <WorkspaceSectionHeader
+                    title="Recurring Invoices"
+                    icon={FaCalendarAlt}
+                    actions={canEnableInvoices && (
+                      <button type="button" onClick={enableRecurringInvoices} disabled={Boolean(stripeAction)} className={workspaceButtonClass()}>
+                        Enable Recurring Invoices
+                      </button>
+                    )}
+                  />
+                  <div className="p-4 sm:p-5">
+                    <dl className="grid grid-cols-2 gap-4 sm:gap-5">
+                      <Field label="Invoice Delivery" value={labelize(subscription.invoiceDeliveryMethod || SalesInvoiceDeliveryMethod.email)} />
+                      <Field label="Automatic Delivery" value={autoSend ? 'Enabled' : 'Off'} />
+                      {manualBillingAllowed && (
+                        <>
+                          <Field label="Next Invoice Sends" value={autoSend ? formatDateTime(manualInvoicePreview?.invoiceSendAt, manualInvoicePreview?.timeZone) : 'Send manually'} />
+                          <Field label="Next Invoice Due" value={formatDate(subscription.manualBillingNextDueDate || manualInvoicePreview?.dueDate)} />
+                          {manualInvoicePreview && (
+                            <Field label="Next Invoice Period" value={`${formatDate(manualInvoicePreview.periodStart)} – ${formatDate(manualInvoicePreview.periodEnd)}`} />
+                          )}
+                        </>
+                      )}
+                      {subscription.billingReviewRequired && <Field label="Billing Status" value={labelize(subscription.manualBillingStatus)} />}
+                      <Field label="Last Invoice">
+                        {subscription.manualBillingLastInvoiceId ? (
+                          <Link to={`/company/sales/invoices/${subscription.manualBillingLastInvoiceId}`} className="text-blue-700 hover:underline">
+                            {subscription.manualBillingLastInvoiceNumber || 'Open invoice'}
+                          </Link>
+                        ) : 'None yet'}
+                      </Field>
+                    </dl>
+                    {manualBillingAllowed &&
+                      [SalesInvoiceDeliveryMethod.email, SalesInvoiceDeliveryMethod.customerPortal].includes(
+                        subscription.invoiceDeliveryMethod || SalesInvoiceDeliveryMethod.email
+                      ) && (
+                        <InvoiceEmailDeliveryStatus key={subscriptionCompanyId} companyId={subscriptionCompanyId} billingEmail={subscription.email} />
+                      )}
+                  </div>
+                </section>
+              )}
+
+              <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
+                <WorkspaceSectionHeader title="Services & Products" icon={FaFileInvoiceDollar} />
+                <div className="p-4 sm:p-5">
                   <LineItemSectionTables
                     lineItems={lineItems}
                     formatCurrency={formatCurrency}
                     emptyMessage="No services or products saved."
-                    includeStripePrice
+                    includeStripePrice={hasStripeSubscription}
+                    mobileCards
                   />
                 </div>
               </section>
-            </main>
+            </div>
 
-            <aside className="space-y-6">
+            <aside className="min-w-0 space-y-4 sm:space-y-6">
+              <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
+                <WorkspaceSectionHeader title="Related Records" icon={FaRoute} />
+                <div className="p-4 sm:p-5">
+                  <dl className="grid gap-4">
+                    <Field label="Customer">
+                      {subscription.customerId ? (
+                        <Link to={`/company/customers/details/${subscription.customerId}`} className="text-blue-700 hover:underline">
+                          {subscription.customerName || 'Open customer'}
+                        </Link>
+                      ) : 'Not linked'}
+                    </Field>
+                    <Field label="Billing Profile" value={subscription.billingProfileId ? 'Linked' : 'Not linked'} />
+                    <Field label="Service Locations" value={subscription.serviceLocationIds?.length ? `${subscription.serviceLocationIds.length} linked` : 'Not linked'} />
+                    <Field label="Recurring Service" value={hasRecurringServiceStop ? 'Recurring stop linked' : labelize(recurringSetupStatus)} />
+                  </dl>
+                  {!hasRecurringServiceStop && (
+                    <Link to={recurringSetupUrl} className={workspaceButtonClass({ className: 'mt-4' })}>
+                      <FaRoute aria-hidden="true" />
+                      Create Recurring Stop
+                    </Link>
+                  )}
+                </div>
+              </section>
+
               <CustomerBillingNotesPanel
-                companyId={subscription.companyId || recentlySelectedCompany}
+                companyId={subscriptionCompanyId}
                 customerId={subscription.customerId}
                 customerName={subscription.customerName}
               />
 
-              <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-lg font-bold text-slate-950">Manual Billing</h2>
-                <dl className="mt-4 space-y-4">
-                  <Field label="Manual Status" value={labelize(subscription.manualBillingStatus || (manualBillingAllowed ? 'readyToInvoice' : 'disabled'))} />
-                  <Field label="Reason" value={labelize(subscription.manualBillingReason || (manualBillingAllowed ? 'manualUntilAutopay' : 'automaticBilling'))} />
-                  <Field label="Auto Send" value={subscription.manualBillingAutoSendEnabled ? 'Enabled' : 'Disabled'} />
-                  <Field label="Next Invoice Sends" value={formatDateTime(manualInvoicePreview?.invoiceSendAt || subscription.manualBillingNextInvoiceAt)} />
-                  <Field label="Next Invoice Due" value={formatDate(subscription.manualBillingNextDueDate || manualInvoicePreview?.dueDate)} />
-                  <Field label="Next Invoice Period" value={manualInvoicePreview ? `${formatDate(manualInvoicePreview.periodStart)} - ${formatDate(manualInvoicePreview.periodEnd)}` : 'Not set'} />
-                  <Field label="Invoice Number" value={manualInvoicePreview?.invoiceNumber} />
-                  <Field label="Last Manual Invoice">
-                    {subscription.manualBillingLastInvoiceId ? (
-                      <Link to={`/company/sales/invoices/${subscription.manualBillingLastInvoiceId}`} className="text-blue-700 hover:text-blue-900">
-                        {subscription.manualBillingLastInvoiceNumber || 'Open invoice'}
-                      </Link>
-                    ) : 'Not created'}
-                  </Field>
-                  <Field label="Last Generated" value={formatDate(subscription.manualBillingLastInvoiceAt)} />
-                  <Field label="Last Auto Run" value={formatDateTime(subscription.manualBillingLastAutoRunAt)} />
-                </dl>
-                <button
-                  type="button"
-                  onClick={createManualInvoice}
-                  disabled={!canCreateManualInvoice}
-                  className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <FaFileInvoiceDollar className="text-xs" />
-                  {creatingManualInvoice ? 'Creating...' : 'Create Invoice For Period'}
-                </button>
-                {canEnableInvoices && (
-                  <button type="button" onClick={enableRecurringInvoices} disabled={Boolean(stripeAction)}
-                    className="mt-3 w-full rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">
-                    Enable Recurring Invoices
-                  </button>
-                )}
-                {manualBillingAllowed ? (
-                  <p className="mt-3 text-xs leading-5 text-slate-500">
-                    Use manual invoices for each recurring period until the customer completes automatic payment setup.
-                  </p>
-                ) : (
-                  <p className="mt-3 text-xs leading-5 text-slate-500">
-                    {agreementOnHold ? 'Recurring billing is held by the service agreement.' : 'Recurring invoices are unavailable for the current billing setup.'}
-                  </p>
-                )}
-              </section>
-
-              <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-lg font-bold text-slate-950">Stripe</h2>
-                <dl className="mt-4 space-y-4">
-                  <Field label="Connected Account" value={displayReferenceValue(subscription.stripeConnectedAccountId, "Connected Account")} />
-                  <Field label="Stripe Customer" value={displayReferenceValue(subscription.stripeCustomerId, "Stripe Customer")} />
-                  <Field label="Stripe Subscription" value={displayReferenceValue(subscription.stripeSubscriptionId, "Stripe Subscription")} />
-                  <Field label="Stripe Status" value={subscription.stripeStatus || 'Not synced'} />
-                  <Field label="Checkout Status" value={labelize(subscription.checkoutStatus)} />
-                </dl>
-                <div className="mt-4 grid gap-2">
-                  <button
-                    type="button"
-                    onClick={syncStripeSubscription}
-                    disabled={!canSyncStripe}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <FaSyncAlt className="text-xs" />
-                    {stripeAction === 'syncSalesBillingSubscriptionFromStripe' ? 'Syncing...' : 'Sync Stripe'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={applyPricingToStripe}
-                    disabled={!canApplyStripePricing}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <FaUpload className="text-xs" />
-                    {stripeAction === 'updateSalesBillingSubscriptionStripeItems' ? 'Updating...' : 'Apply Items To Stripe'}
-                  </button>
-                  {canResumeStripe ? (
-                    <button
-                      type="button"
-                      onClick={resumeStripeSubscription}
-                      disabled={!canResumeStripe}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+              <details className="rounded-lg border border-slate-200 bg-white shadow-sm" open={stripeManaged || subscription.checkoutHold || undefined}>
+                <summary className="cursor-pointer p-4 text-base font-bold text-slate-950 sm:p-5">Payment Settings</summary>
+                <div className="space-y-4 border-t border-slate-200 p-4 sm:p-5">
+                  {canManageBilling && subscription.variableAutopayAuthorization?.id && (
+                    <VariableAutopayAuthorization authorization={subscription.variableAutopayAuthorization}
+                      subscriptionId={billingSubscriptionId} companyId={subscriptionCompanyId} />
+                  )}
+                  <dl className="space-y-4">
+                    <Field label="Connected Account" value={displayReferenceValue(subscription.stripeConnectedAccountId, "Connected Account")} />
+                    <Field label="Stripe Customer" value={displayReferenceValue(subscription.stripeCustomerId, "Stripe Customer")} />
+                    <Field label="Stripe Subscription" value={displayReferenceValue(subscription.stripeSubscriptionId, "Stripe Subscription")} />
+                    <Field label="Stripe Status" value={subscription.stripeStatus || 'Not synced'} />
+                    <Field label="Checkout Status" value={labelize(subscription.checkoutStatus)} />
+                  </dl>
+                  <div className="grid gap-2">
+                    {hasStripeSubscription && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={syncStripeSubscription}
+                          disabled={!canSyncStripe}
+                          className={workspaceButtonClass({ tone: 'slate', className: 'justify-center' })}
+                        >
+                          <FaSyncAlt className="text-xs" />
+                          {stripeAction === 'syncSalesBillingSubscriptionFromStripe' ? 'Syncing...' : 'Sync Stripe'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={applyPricingToStripe}
+                          disabled={!canApplyStripePricing}
+                          className={workspaceButtonClass({ className: 'justify-center' })}
+                        >
+                          <FaUpload className="text-xs" />
+                          {stripeAction === 'updateSalesBillingSubscriptionStripeItems' ? 'Updating...' : 'Apply Items To Stripe'}
+                        </button>
+                      </>
+                    )}
+                    {canResumeStripe ? (
+                      <button
+                        type="button"
+                        onClick={resumeStripeSubscription}
+                        disabled={!canResumeStripe}
+                        className={workspaceButtonClass({ tone: 'emerald', className: 'justify-center' })}
+                      >
+                        <FaUndo className="text-xs" />
+                        {stripeAction === 'resumeSalesBillingSubscription' ? 'Resuming...' : 'Resume Stripe Billing'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={cancelStripeSubscription}
+                        disabled={!canCancelStripe}
+                        className={workspaceButtonClass({ tone: 'rose', className: 'justify-center' })}
+                      >
+                        <FaBan className="text-xs" />
+                        {stripeAction === 'cancelSalesBillingSubscription' ? 'Canceling...' : subscription.checkoutCancellationRequested && subscription.checkoutCancellationStatus!=='complete' ? 'Finish cancellation' : hasStripeSubscription ? 'Cancel At Period End' : 'Cancel billing setup'}
+                      </button>
+                    )}
+                  </div>
+                  {lineItemsMissingStripePrices.length > 0 && hasStripeSubscription && (
+                    <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
+                      {lineItemsMissingStripePrices.length} line item{lineItemsMissingStripePrices.length === 1 ? '' : 's'} will get connected-account Stripe prices when you apply items to Stripe.
+                    </div>
+                  )}
+                  {subscription.checkoutUrl && !stripeManaged && (
+                    <a
+                      href={subscription.checkoutUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={workspaceButtonClass({ className: 'w-full justify-center' })}
                     >
-                      <FaUndo className="text-xs" />
-                      {stripeAction === 'resumeSalesBillingSubscription' ? 'Resuming...' : 'Resume Stripe Billing'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={cancelStripeSubscription}
-                      disabled={!canCancelStripe}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <FaBan className="text-xs" />
-                      {stripeAction === 'cancelSalesBillingSubscription' ? 'Canceling...' : subscription.checkoutCancellationRequested && subscription.checkoutCancellationStatus!=='complete' ? 'Finish cancellation' : hasStripeSubscription ? 'Cancel At Period End' : 'Cancel billing setup'}
-                    </button>
+                      Existing Checkout Link
+                      <FaExternalLinkAlt className="text-xs" />
+                    </a>
                   )}
                 </div>
-                {lineItemsMissingStripePrices.length > 0 && hasStripeSubscription && (
-                  <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-800">
-                    {lineItemsMissingStripePrices.length} line item{lineItemsMissingStripePrices.length === 1 ? '' : 's'} will get connected-account Stripe prices when you apply items to Stripe.
-                  </div>
-                )}
-                {subscription.checkoutUrl && !isStripeManagedBilling && (
-                  <a
-                    href={subscription.checkoutUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 transition hover:bg-blue-100"
-                  >
-                    Existing Checkout Link
-                    <FaExternalLinkAlt className="text-xs" />
-                  </a>
-                )}
-              </section>
+              </details>
 
-              <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-lg font-bold text-slate-950">Operations Setup</h2>
-                <dl className="mt-4 space-y-4">
-                  <Field label="Setup Status" value={labelize(recurringSetupStatus)} />
-                  <Field label="Recurring Stop" value={displayReferenceValue(subscription.recurringServiceStopId || 'Not created', "Recurring Stop")} />
-                  <Field label="Service Location" value={firstServiceLocationId ? "Location linked" : "Not linked"} />
-                </dl>
-                {!hasRecurringServiceStop && (
-                  <Link
-                    to={recurringSetupUrl}
-                    className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800"
-                  >
-                    <FaRoute className="text-xs" />
-                    Create Recurring Stop
-                  </Link>
-                )}
-              </section>
-
-              <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-lg font-bold text-slate-950">Source</h2>
-                <dl className="mt-4 space-y-4">
-                  <Field label="Agreement">
-                    {subscription.agreementId ? (
-                      <Link to={`/company/sales/agreements/${subscription.agreementId}`} className="text-blue-700 hover:text-blue-900">
-                        Open Service Agreement
-                      </Link>
-                    ) : 'Not linked'}
-                  </Field>
-                  <Field label="Billing Profile" value={subscription.billingProfileId ? 'Billing profile linked' : 'Not linked'} />
-                  <Field label="Customer" value={displayReferenceValue(subscription.customerName || (subscription.customerId ? 'Customer' : ''), "Customer")} />
-                  <Field label="Service Locations" value={(subscription.serviceLocationIds || []).length ? `${subscription.serviceLocationIds.length} linked` : 'Not linked'} />
-                </dl>
-              </section>
-
-              <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-lg font-bold text-slate-950">Audit</h2>
-                <dl className="mt-4 space-y-4">
+              <details className="rounded-lg border border-slate-200 bg-white shadow-sm">
+                <summary className="cursor-pointer p-4 text-base font-bold text-slate-950 sm:p-5">Record History</summary>
+                <dl className="space-y-4 border-t border-slate-200 p-4 sm:p-5">
                   <Field label="Created" value={formatDate(subscription.createdAt)} />
                   <Field label="Updated" value={formatDate(subscription.updatedAt)} />
-                  <Field label="Latest Invoice" value={displayReferenceValue(subscription.stripeLatestInvoiceId, "Latest Invoice")} />
-                  <Field label="Default Payment Method" value={displayReferenceValue(subscription.stripeDefaultPaymentMethodId, "Default Payment Method")} />
+                  <Field label="Last Invoice Generated" value={formatDate(subscription.manualBillingLastInvoiceAt)} />
+                  <Field label="Last Automatic Run" value={formatDateTime(subscription.manualBillingLastAutoRunAt)} />
+                  <Field label="Latest Stripe Invoice" value={displayReferenceValue(subscription.stripeLatestInvoiceId, 'Latest Invoice')} />
+                  <Field label="Default Payment Method" value={displayReferenceValue(subscription.stripeDefaultPaymentMethodId, 'Default Payment Method')} />
                 </dl>
-              </section>
+              </details>
             </aside>
           </div>
         )}

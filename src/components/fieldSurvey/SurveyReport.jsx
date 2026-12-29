@@ -1,23 +1,9 @@
 import React from 'react';
-import { printableReportHtml } from '../../utils/reports/reportExport';
+import { openCustomerPrint } from '../../utils/customerPrint';
+import { printableSurveyReportHtml } from './printableSurveyReport';
 
 export function printSurveyReport(report) {
-  const preview = window.open('', '_blank');
-  if (!preview) return false;
-
-  preview.opener = null;
-  preview.document.open();
-  preview.document.write(printableReportHtml(report));
-  preview.document.close();
-  preview.focus();
-  const images = Array.from(preview.document.images);
-  const loaded = Promise.allSettled(images.map(image => image.decode?.()));
-  let fallback;
-  Promise.race([loaded, new Promise(resolve => { fallback = setTimeout(resolve, 4000); })]).then(() => {
-    clearTimeout(fallback);
-    if (!preview.closed) preview.print();
-  });
-  return true;
+  return openCustomerPrint(printableSurveyReportHtml(report));
 }
 
 export default function SurveyReport({ report }) {

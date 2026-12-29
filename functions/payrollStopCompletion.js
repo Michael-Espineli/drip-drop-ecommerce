@@ -1,10 +1,11 @@
 const { createHash } = require("node:crypto");
 const { companyActor, can, documentId, fail, key } = require("./companyActor");
 const { addCalendarDays, calendarDate, date, dateKey, finished, timeZone } = require("./routeState");
-const { assertServiceOnboardingReady } = require("./serviceOnboardingGate");
+const { serviceSetupWarning, SERVICE_SETUP_CHECK_FAILED } = require("./serviceOnboardingGate");
 const { isTaskPayLine } = require("./payrollCalculation");
 
 const COMPANY_ID = "com_b0a2fcda-6eb8-4024-8703-23aa6c53f78e";
+const AUTHORIZED_UID = "tFkiKf61vdgcUD3wR6CP6qf30od2";
 const AUTHORIZED_EMAIL = "michaelespineli@murdockpoolservice.com";
 const SOURCE = "payroll_bulk_completion";
 const MAX_STOPS = 40;
@@ -17,7 +18,6 @@ const openTask = task => ["", "notfinished", "scheduled", "inprogress", "accepte
 const asId = value => typeof value === "object" ? value?.id || "" : value || "";
 const fingerprint = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const snapshotVersion = snap => [snap.id, snap.updateTime?.seconds, snap.updateTime?.nanoseconds];
-const readableError = error => error.code === "failed-precondition" ? error.message : null;
 const pickTaskIds = values => {
   if (!Array.isArray(values) || values.length > 150) fail("invalid-argument", "Choose up to 150 tasks per stop.");
   return [...new Set(values.map(value => documentId(value, "Task")))].sort();
@@ -64,7 +64,7 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
   async function authorize(transaction, { auth }, companyId, edit = false) {
     if (companyId !== COMPANY_ID) fail("permission-denied", "This payroll action is available for Murdock Pool Service.");
     if (!auth?.uid) fail("unauthenticated", "Sign in first.");
-    if (auth.token?.email_verified !== true || String(auth.token.email || "").toLowerCase() !== AUTHORIZED_EMAIL) {
+    if (auth.uid !== AUTHORIZED_UID || String(auth.token?.email || "").toLowerCase() !== AUTHORIZED_EMAIL) {
       fail("permission-denied", "This payroll action is restricted to the designated account.");
     }
     const actor = await companyActor(db, transaction, companyId, auth.uid, auth.token);
@@ -148,14 +148,6 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
     if (requirePhoto(config, stop) && (!Array.isArray(stop.photoUrls) || !stop.photoUrls.length)) {
       blockedReason = "A service photo is required to finish this stop.";
     }
-    if (!blockedReason) {
-      try {
-        await assertServiceOnboardingReady(transaction, db, company.id, stop);
-      } catch (error) {
-        blockedReason = readableError(error);
-        if (!blockedReason) throw error;
-      }
-    }
     if (selected.some(choice => !choice || choice.reason)) blockedReason = "A selected task changed or must be finished from its service stop.";
     const taskPatch = { status: "Finished", completedAt: patch.completedAt };
     return { stop, patch, item: { ...item, blockedReason }, selected, taskPatch, simulation: {
@@ -183,11 +175,18 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
       const page = await Promise.all(candidates.slice(offset, offset + 10).map(async snap => {
         const plan = await inspect(reader, company, snap, picks.get(snap.id), actor, range, config.data() || {}, at);
         if (!plan || plan.item.blockedReason) return plan?.item;
+        const warning = serviceSetupWarning(reader, db, company.id, plan.stop, { checkRecordedVisit: true }).catch(error => {
+          console.error("[payrollStopCompletion][serviceSetup]", error);
+          return SERVICE_SETUP_CHECK_FAILED;
+        });
         if (historyCutoff && plan.patch.completedAt <= historyCutoff) {
-          return { ...plan.item, pay: { lineItems: [], conflictLineItemIds: [], skippedHistoricalWork: true, historyResetAtMillis: historyCutoff.getTime() } };
+          return { ...plan.item, serviceSetupWarning: await warning,
+            pay: { lineItems: [], conflictLineItemIds: [], skippedHistoricalWork: true, historyResetAtMillis: historyCutoff.getTime() } };
         }
-        const pay = await payroll.reconcileStop(company.id, snap.id, { simulation: plan.simulation, includeLineItems: true, loadBatchContext: () => cached });
-        return { ...plan.item, pay };
+        const [pay, setupWarning] = await Promise.all([
+          payroll.reconcileStop(company.id, snap.id, { simulation: plan.simulation, includeLineItems: true, loadBatchContext: () => cached }), warning,
+        ]);
+        return { ...plan.item, pay, serviceSetupWarning: setupWarning };
       }));
       items.push(...page.filter(Boolean));
     }
@@ -274,7 +273,8 @@ function createPayrollStopCompletion(db, { payroll, requirePhoto, now = () => ne
         const pay = historyCutoff && receiptPay?.skippedHistoricalWork ? { ...receiptPay, historyResetAtMillis: historyCutoff.getTime() } : receiptPay;
         const status = statusFor(data, now(), pay);
         const messages = data.errorMessages || [];
-        return { ...item, status, pay, ...(Object.hasOwn(run.clearedClosedHistory || {}, item.stopId) && { closedHistoryReviewCleared: true }),
+        return { ...item, status, pay, serviceSetupWarning: data.result?.serviceSetup?.warning ?? "",
+          ...(Object.hasOwn(run.clearedClosedHistory || {}, item.stopId) && { closedHistoryReviewCleared: true }),
           errorMessages: status === "failed" && messages.length === 0
           ? [data.skippedReason || "Payroll did not finish processing. Retry this stop."] : messages };
       });

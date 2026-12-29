@@ -1,23 +1,23 @@
 import WorkspaceHeader from "../../../components/workspace/WorkspaceHeader";
 import { reportDisplayValue, visibleReportColumns } from '../../../utils/reports/reportDisplay';
 import { individualReportDataForGroup, individualPerformanceNoteText, individualCustomerPerformanceNoteText } from "../../../utils/reports/reportPerformance";
-import { safeFilePart, reportFileName, reportRowsForExport, reportSummarySheetRows, csvCell, printableReportHtml } from "../../../utils/reports/reportExport";
+import { safeFilePart, reportFileName, reportRowsForExport, reportSummarySheetRows, csvCell } from "../../../utils/reports/reportExport";
+import { webReportPrintHtml } from "../../../utils/reports/webReportPrint";
+import { webReportWorkbook } from "../../../utils/reports/webReportWorkbook";
+import { openCustomerPrint } from "../../../utils/customerPrint";
 import { generateReport, loadReportSources, validateReportOptions } from "../../../utils/reports/reportRuntime";
-import { dateRangePresets, defaultDateRange, sanitizeDateRange, readingOperatorOptions, dateFromValue, formatDecimal, readingTemplateKey, readingTemplateLabel, sortReadingTemplates, defaultReadingHealthFilterFor, withReadingPerformanceStandardId, defaultReadingPerformanceStandardsFor, parseReadingNumber, activeReadingPerformanceStandards } from "../../../utils/reports/reportEngine";
-import { reportCategories, reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, readingPerformanceViewOptions, groupOptions, regionalManagerReportType, companyWideDepartmentTypes } from "../../../utils/reports/reportCatalog";
+import { dateRangePresets, sanitizeDateRange, readingOperatorOptions, dateFromValue, formatDecimal, readingTemplateKey, readingTemplateLabel, sortReadingTemplates, defaultReadingHealthFilterFor, withReadingPerformanceStandardId, defaultReadingPerformanceStandardsFor, parseReadingNumber, activeReadingPerformanceStandards } from "../../../utils/reports/reportEngine";
+import { reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, readingPerformanceViewOptions, reportGroupOptions, regionalManagerReportType, companyWideDepartmentTypes, pnlRegionGrouping } from "../../../utils/reports/reportCatalog";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import { readCompanyTodos } from '../../../utils/companyTodoAccess';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, where } from "firebase/firestore";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import { format } from "date-fns";
-import * as XLSX from "xlsx";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import {
-  ArrowTopRightOnSquareIcon,
   DocumentTextIcon,
-  MagnifyingGlassIcon,
   PlusIcon,
   PrinterIcon,
   TableCellsIcon,
@@ -32,6 +32,7 @@ import {
   filterCustomersByRegionalAccess,
   getCustomerRegionAccessTags,
   getCustomerTagOptions,
+  normalizeCustomerTags,
 } from "../../../utils/customerTags";
 import { CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID } from "../../../utils/models/FeatureFlag";
 
@@ -41,8 +42,6 @@ const getCollection = async (companyId, collectionName) => {
   const snap = await getDocs(collection(db, "companies", companyId, collectionName));
   return normalizeDocs(snap);
 };
-
-const customReportDocRef = (companyId, reportId) => doc(db, "companies", companyId, "customReports", reportId);
 
 const downloadBlob = (blob, fileName) => {
   const url = URL.createObjectURL(blob);
@@ -78,15 +77,14 @@ const exportReportExcel = (reportData) => {
     return;
   }
 
-  const workbook = XLSX.utils.book_new();
-  const summarySheet = XLSX.utils.aoa_to_sheet(reportSummarySheetRows(reportData));
-  const rows = reportRowsForExport(reportData);
-  const dataSheet = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Message: "No rows in this report." }]);
-
-  XLSX.utils.book_append_sheet(workbook, summarySheet, "Summary");
-  if (reportData.columns.length) XLSX.utils.book_append_sheet(workbook, dataSheet, "Report Data");
-  XLSX.writeFile(workbook, reportFileName(reportData, "xlsx"));
-  toast.success("Excel export ready.");
+  try {
+    const bytes = webReportWorkbook(reportData);
+    downloadBlob(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), reportFileName(reportData, "xlsx"));
+    toast.success("Excel export ready.");
+  } catch (error) {
+    console.error("Unable to export report workbook", error);
+    toast.error("Could not export this report to Excel.");
+  }
 };
 
 const exportReportPdf = (reportData) => {
@@ -95,19 +93,7 @@ const exportReportPdf = (reportData) => {
     return;
   }
 
-  const printWindow = window.open("", "_blank");
-  if (!printWindow) {
-    toast.error("Allow popups to export PDF.");
-    return;
-  }
-
-  printWindow.document.open();
-  printWindow.document.write(printableReportHtml(reportData));
-  printWindow.document.close();
-  printWindow.focus();
-  setTimeout(() => {
-    printWindow.print();
-  }, 250);
+  if (!openCustomerPrint(webReportPrintHtml(reportData))) toast.error("Allow popups to export PDF.");
 };
 
 const performanceReviewsRef = (companyId, companyUserId) => (
@@ -141,44 +127,43 @@ const ReportSummaryBar = ({ stats = [], total }) => {
   );
 };
 
-const ReportCatalogCard = ({ report, selected, onSelect }) => (
-  <button
-    type="button"
-    onClick={() => onSelect(report.value)}
-    className={`h-full w-full min-w-0 rounded-lg border p-3 text-left shadow-sm transition ${selected ? "border-blue-600 bg-blue-50 text-slate-950 ring-1 ring-blue-600" : "border-slate-200 bg-white text-slate-900 hover:border-blue-300 hover:bg-blue-50"
-      }`}
-  >
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0 break-words">
-        <p className="font-bold">{report.label}</p>
-        <p className={`mt-1 text-xs ${selected ? "text-slate-600" : "text-slate-600"}`}>{report.source}</p>
-      </div>
-      <span className={`rounded-full px-2 py-1 text-xs font-semibold ${selected ? "bg-slate-900 text-white" : "bg-blue-50 text-blue-700"}`}>
-        {report.status}
-      </span>
-    </div>
-  </button>
-);
+const statementRowClasses = {
+  section: "border-y border-sky-200 bg-sky-100 font-bold text-slate-900",
+  line: "border-b border-slate-100 bg-white even:bg-slate-50",
+  subtotal: "border-t border-slate-400 bg-slate-50 font-bold",
+  total: "border-y-2 border-slate-600 bg-sky-50 font-bold",
+};
 
-const ReportTable = ({ columns: sourceColumns, rows, footerRow }) => {
+const ReportTable = ({ columns: sourceColumns, rows, footerRow, label }) => {
   const columns = visibleReportColumns(sourceColumns);
+  const isStatement = rows[0]?.statementRole === "section";
   return (
   <div className="mt-4 max-w-full overflow-x-auto">
-    <table className="min-w-full text-sm">
+    <table aria-label={label} className="min-w-full text-sm">
       <thead>
         <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
           {columns.map((column) => (
-            <th key={column.key} className={`py-2 pr-4 ${column.align === "right" ? "text-right" : ""}`}>{column.label}</th>
+            <th key={column.key} scope="col" className={`py-2 pr-4 ${column.align === "right" ? "text-right" : ""} ${
+              isStatement ? (column.key === "label" ? "sticky left-0 min-w-[10rem] bg-slate-50 pl-3" : "min-w-[7rem] px-3") : ""
+            }`}>{column.label}</th>
           ))}
         </tr>
       </thead>
       <tbody>
         {rows.length ? rows.map((row, index) => (
-          <tr key={row.id || `${row.name || "row"}-${index}`} className="border-b border-slate-100 align-top last:border-0">
+          <tr key={row.id || `${row.name || "row"}-${index}`} className={statementRowClasses[row.statementRole] || "border-b border-slate-100 align-top last:border-0"}>
             {columns.map((column) => {
-              const value = reportDisplayValue(column.render ? column.render(row) : row[column.key] ?? "-", column.label || "Record");
+              const value = row.statementRole === "section" && column.align === "right" ? ""
+                : reportDisplayValue(column.render ? column.render(row) : row[column.key] ?? "-", column.label || "Record");
+              if (isStatement && column.key === "label") {
+                return (
+                  <th key={column.key} scope="row" className={`sticky left-0 bg-inherit py-2 pr-3 text-left ${row.statementRole === "line" ? "pl-6 font-normal" : "pl-3"}`}>
+                    {value}
+                  </th>
+                );
+              }
               return (
-                <td key={column.key} className={`py-2 pr-4 ${column.align === "right" ? "text-right font-semibold text-slate-900" : "text-slate-700"}`}>
+                <td key={column.key} className={isStatement ? "whitespace-nowrap px-3 py-2 text-right tabular-nums" : `py-2 pr-4 ${column.align === "right" ? "text-right font-semibold text-slate-900" : "text-slate-700"}`}>
                   {row.href && row.linkColumn === column.key
                     ? <Link to={row.href} className="font-semibold text-blue-700 hover:underline">{value}</Link>
                     : value}
@@ -216,7 +201,7 @@ const SummarySectionsView = ({ sections = [] }) => {
       {sections.map((section) => (
         <div key={section.title} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
           <h3 className="text-sm font-bold uppercase tracking-wide text-slate-500">{section.title}</h3>
-          <ReportTable columns={section.columns || []} rows={section.rows || []} />
+          <ReportTable columns={section.columns || []} rows={section.rows || []} label={section.title} />
         </div>
       ))}
     </div>
@@ -396,23 +381,23 @@ const GeneratedReportView = ({ data }) => {
 
   return (
     <section className="flex min-h-[560px] min-w-0 flex-col rounded-lg border border-slate-200 bg-white shadow-sm xl:h-full xl:min-h-0">
-      <div className="shrink-0 border-b border-slate-200 p-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="shrink-0 border-b border-[#d0dee7] p-3">
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg bg-[#1e394e] px-4 py-3 text-white">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">{data.title || "Generated Report"}</h2>
-            {data.description ? <p className="mt-1 text-sm text-slate-600">{data.description}</p> : null}
-            {(data.warnings || []).map((warning) => <p key={warning} role="note" className="mt-2 text-sm font-semibold text-amber-700">{warning}</p>)}
+            <h2 className="break-words text-lg font-bold">{data.title || "Generated Report"}</h2>
+            {data.description ? <p className="mt-1 text-sm text-[#dceff9]">{data.description}</p> : null}
           </div>
           {groupIds.length ? (
             <button
               type="button"
               onClick={toggleAllGroups}
-              className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:border-slate-400"
+              className="rounded-md border border-[#d0dee7] bg-[#edf5fb] px-3 py-2 text-sm font-semibold text-[#1e394e] transition hover:bg-[#dceff9]"
             >
               {allGroupsCollapsed ? "Expand All" : "Collapse All"}
             </button>
           ) : null}
         </div>
+        {(data.warnings || []).map((warning) => <p key={warning} role="note" className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">{warning}</p>)}
 
         <ReportSummaryBar stats={data.stats || []} total={data.total} />
       </div>
@@ -460,16 +445,16 @@ const ExportSection = ({ reportData }) => {
   const disabled = !reportData;
   const buttonClass = (accent) =>
     `flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${accent === "dark"
-      ? "border-slate-900 bg-slate-900 text-white hover:bg-slate-800"
+      ? "border-[#1e394e] bg-[#1e394e] text-white hover:bg-[#28649a]"
       : "border-slate-200 bg-white text-slate-700 hover:border-slate-400"
     }`;
 
   return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+    <div className="rounded-lg border border-[#d0dee7] bg-[#f5f9fc] p-3">
       <div className="flex items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-bold text-slate-900">Export</h3>
-          <p className="mt-1 text-xs text-slate-500">Current report data</p>
+          <p className="mt-1 text-xs text-slate-500">Print-ready PDF, formatted Excel, or CSV data.</p>
         </div>
       </div>
       <div className="mt-3 grid gap-2">
@@ -637,7 +622,7 @@ const IndividualUsersExportSection = ({
   );
 };
 
-const Reports = () => {
+const Reports = ({ reportType, savedReport }) => {
   const {
     recentlySelectedCompany,
     recentlySelectedCompanyName,
@@ -650,10 +635,6 @@ const Reports = () => {
     isFeatureEnabled,
   } = useContext(Context);
   const { can, permissionsReady } = useCompanyPermissions();
-  const [searchParams] = useSearchParams();
-  const customReportId = searchParams.get("customReportId") || "";
-  const appliedCustomReportKeyRef = useRef("");
-  const loadedCustomReportToastRef = useRef("");
   const canViewReports = can("870");
   const canViewCustomers = can("10");
   const canCreatePerformanceNotes = featureFlagsLoaded && isFeatureEnabled("feature_flag_003") && can("274");
@@ -663,32 +644,44 @@ const Reports = () => {
   const reportPermissions = useMemo(() => reportPermissionKey.split(",").filter(Boolean), [reportPermissionKey]);
   const canUseReport = useCallback((type) => canRunReport(type, (id) => reportPermissions.includes(id)), [reportPermissions]);
   const customerAreaFilteringEnabled = featureFlagsLoaded && isFeatureEnabled(CUSTOMER_AREA_FILTERING_FEATURE_FLAG_ID);
-  const [reportType, setReportType] = useState("readings");
-  const [mode, setMode] = useState("summary");
-  const [groupBy, setGroupBy] = useState("company");
+  const controls = savedReport?.controls;
+  const [mode, setMode] = useState(controls?.mode === "detail" ? "detail" : "summary");
+  const [groupBy, setGroupBy] = useState(() => (
+    reportGroupOptions(reportType).some((option) => option.value === controls?.groupBy) ? controls.groupBy : "company"
+  ));
   const [availableCustomerTags, setAvailableCustomerTags] = useState([]);
-  const [selectedCustomerTags, setSelectedCustomerTags] = useState([]);
+  const [selectedCustomerTags, setSelectedCustomerTags] = useState(() => normalizeCustomerTags(controls?.selectedCustomerTags));
   const [availableReadingTemplates, setAvailableReadingTemplates] = useState([]);
   const [readingHealthFilters, setReadingHealthFilters] = useState({
-    templateId: "",
-    operator: "gt",
-    threshold: "",
+    templateId: controls?.readingHealthFilters?.templateId || "",
+    operator: controls?.readingHealthFilters?.operator || "gt",
+    threshold: controls?.readingHealthFilters?.threshold ?? "",
   });
-  const [readingPerformanceStandards, setReadingPerformanceStandards] = useState([]);
-  const [readingPerformanceView, setReadingPerformanceView] = useState("users");
-  const [quickDateRange, setQuickDateRange] = useState("thisMonth");
-  const [dateRange, setDateRange] = useState(defaultDateRange);
+  const [readingPerformanceStandards, setReadingPerformanceStandards] = useState(() => (
+    (Array.isArray(controls?.readingPerformanceStandards) ? controls.readingPerformanceStandards : [])
+      .map((standard, index) => withReadingPerformanceStandardId({
+        templateId: String(standard.templateId || ""),
+        operator: standard.operator || "gt",
+        threshold: standard.threshold ?? "",
+      }, index))
+  ));
+  const [readingPerformanceView, setReadingPerformanceView] = useState(controls?.readingPerformanceView === "customers" ? "customers" : "users");
+  const [quickDateRange, setQuickDateRange] = useState(() => {
+    const savedRange = controls?.quickDateRange || "thisMonth";
+    return dateRangePresets.some((preset) => preset.value === savedRange) ? savedRange : "custom";
+  });
+  const [dateRange, setDateRange] = useState(() => (
+    dateRangePresets.find((preset) => preset.value === quickDateRange)?.getRange?.() || sanitizeDateRange(controls?.dateRange ?? undefined)
+  ));
   const [regionalExpenseEntry, setRegionalExpenseEntry] = useState(null);
   const [reportData, setReportData] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [reportSearchDraft, setReportSearchDraft] = useState("");
-  const [reportSearchTerm, setReportSearchTerm] = useState("");
-  const [activeCustomReportTitle, setActiveCustomReportTitle] = useState("");
   const [creatingPerformanceNoteGroupId, setCreatingPerformanceNoteGroupId] = useState("");
   const [isCreatingAllPerformanceNotes, setIsCreatingAllPerformanceNotes] = useState(false);
   const [copyPerformanceNotesToCustomerNotes, setCopyPerformanceNotesToCustomerNotes] = useState(false);
 
   const isRegionalReport = reportType === regionalManagerReportType;
+  const isPnlByRegion = pnlRegionGrouping(reportType, groupBy);
   const usesCustomerTags = !companyWideDepartmentTypes.has(reportType);
   const regionalExpenseScope = JSON.stringify([recentlySelectedCompany, selectedCustomerRegionTag, selectedCustomerTags, dateRange]);
   const regionalExpenses = regionalExpenseEntry?.scope === regionalExpenseScope ? regionalExpenseEntry.expenses : {};
@@ -711,134 +704,12 @@ const Reports = () => {
     return () => { generationRequestRef.current += 1; };
   }, [generationScope]);
 
-  const selectedReport = useMemo(
-    () => reportCatalog.find((report) => report.value === reportType) || reportCatalog[0],
-    [reportType]
-  );
-
-  const filteredReportCatalog = useMemo(() => {
-    const permittedReports = reportCatalog.filter((report) => canUseReport(report.value));
-    const search = reportSearchTerm.trim().toLowerCase();
-    if (!search) return permittedReports;
-
-    return permittedReports.filter((report) => {
-      const category = reportCategories.find((item) => item.value === report.category)?.label || "";
-      return [report.label, report.source, category]
-        .filter(Boolean)
-        .some((value) => value.toLowerCase().includes(search));
-    });
-  }, [canUseReport, reportSearchTerm]);
+  const selectedReport = reportCatalog.find((report) => report.value === reportType);
 
   const regionalTagAccess = useMemo(
     () => getCustomerRegionAccessTags({ userAccess: companyUserAccess, role: companyRole }),
     [companyUserAccess, companyRole]
   );
-
-  const normalizeSavedReadingPerformanceStandards = useCallback((standards = []) => {
-    const templateKeys = new Set(availableReadingTemplates.map(readingTemplateKey));
-    const normalizedStandards = standards
-      .map((standard, index) => withReadingPerformanceStandardId({
-        templateId: String(standard.templateId || ""),
-        operator: standard.operator || "gt",
-        threshold: standard.threshold ?? "",
-      }, index))
-      .filter((standard) => !templateKeys.size || templateKeys.has(String(standard.templateId || "")));
-
-    return normalizedStandards.length
-      ? normalizedStandards
-      : defaultReadingPerformanceStandardsFor(availableReadingTemplates);
-  }, [availableReadingTemplates]);
-
-  const applyCustomReportControls = useCallback((customReport) => {
-    const controls = customReport.controls || {};
-    const savedReportType = controls.reportType || customReport.reportType || "readings";
-    const nextReportType = reportCatalog.some((report) => report.value === savedReportType) ? savedReportType : "readings";
-
-    if (!canUseReport(nextReportType)) {
-      toast.error("Your role does not have access to all required report data.");
-      return false;
-    }
-
-    const savedQuickDateRange = controls.quickDateRange || "thisMonth";
-    const nextQuickDateRange = dateRangePresets.some((preset) => preset.value === savedQuickDateRange)
-      ? savedQuickDateRange
-      : "custom";
-    const nextPreset = dateRangePresets.find((preset) => preset.value === nextQuickDateRange);
-    const nextDateRange = nextPreset?.getRange && nextQuickDateRange !== "custom"
-      ? nextPreset.getRange()
-      : sanitizeDateRange(controls.dateRange);
-    const nextGroupBy = groupOptions.some((option) => option.value === controls.groupBy)
-      ? controls.groupBy
-      : "company";
-
-    setReportType(nextReportType);
-    setMode(controls.mode === "detail" ? "detail" : "summary");
-    setGroupBy(nextGroupBy);
-    setQuickDateRange(nextQuickDateRange);
-    setDateRange(nextDateRange);
-    setSelectedCustomerTags(Array.isArray(controls.selectedCustomerTags) ? controls.selectedCustomerTags : []);
-    setReadingHealthFilters({
-      templateId: controls.readingHealthFilters?.templateId || "",
-      operator: controls.readingHealthFilters?.operator || "gt",
-      threshold: controls.readingHealthFilters?.threshold ?? "",
-    });
-    setReadingPerformanceView(controls.readingPerformanceView === "customers" ? "customers" : "users");
-    setReadingPerformanceStandards(normalizeSavedReadingPerformanceStandards(
-      Array.isArray(controls.readingPerformanceStandards) ? controls.readingPerformanceStandards : []
-    ));
-    setActiveCustomReportTitle(customReport.title || "Custom Report");
-    setReportData(null);
-    return true;
-  }, [canUseReport, normalizeSavedReadingPerformanceStandards]);
-
-  useEffect(() => {
-    if (!customReportId) {
-      appliedCustomReportKeyRef.current = "";
-      loadedCustomReportToastRef.current = "";
-      setActiveCustomReportTitle("");
-      return;
-    }
-
-    if (!recentlySelectedCompany) return;
-
-    const readingTemplateSignature = availableReadingTemplates.map(readingTemplateKey).join("|");
-    const applyKey = `${recentlySelectedCompany}:${customReportId}:${readingTemplateSignature}`;
-    if (appliedCustomReportKeyRef.current === applyKey) return;
-
-    let isActive = true;
-
-    const loadCustomReport = async () => {
-      try {
-        const reportSnap = await getDoc(customReportDocRef(recentlySelectedCompany, customReportId));
-        if (!isActive) return;
-
-        if (!reportSnap.exists()) {
-          appliedCustomReportKeyRef.current = applyKey;
-          toast.error("Custom report not found.");
-          return;
-        }
-
-        const customReport = { id: reportSnap.id, ...reportSnap.data() };
-        const applied = applyCustomReportControls(customReport);
-        appliedCustomReportKeyRef.current = applyKey;
-
-        const toastKey = `${recentlySelectedCompany}:${customReportId}`;
-        if (applied && loadedCustomReportToastRef.current !== toastKey) {
-          loadedCustomReportToastRef.current = toastKey;
-          toast.success(`${customReport.title || "Custom report"} controls loaded.`);
-        }
-      } catch (error) {
-        console.error("Failed to load custom report:", error);
-        toast.error(userFacingErrorMessage(error, `Could not load custom report: ${error.message}`));
-      }
-    };
-
-    loadCustomReport();
-
-    return () => {
-      isActive = false;
-    };
-  }, [applyCustomReportControls, availableReadingTemplates, customReportId, recentlySelectedCompany]);
 
   useEffect(() => {
     if (!recentlySelectedCompany || !canViewCustomers) {
@@ -858,9 +729,11 @@ const Reports = () => {
           regionalAccessEnabled: customerAreaFilteringEnabled,
         });
         if (!isActive) return;
-        setAvailableCustomerTags(getCustomerTagOptions(visibleCustomers));
+        const customerTags = getCustomerTagOptions(visibleCustomers);
+        setAvailableCustomerTags(customerTags);
+        const visibleTags = new Set(customerTags.map((tag) => tag.toLowerCase()));
         setSelectedCustomerTags((currentTags) =>
-          currentTags.filter((tag) => getCustomerTagOptions(visibleCustomers).includes(tag))
+          currentTags.filter((tag) => visibleTags.has(tag.toLowerCase()))
         );
       } catch (error) {
         console.error("Failed to load customer tags for reports:", error);
@@ -909,34 +782,6 @@ const Reports = () => {
       isActive = false;
     };
   }, [recentlySelectedCompany]);
-
-  useEffect(() => {
-    if (!canUseReport(reportType)) {
-      setReportType("readings");
-    }
-  }, [canUseReport, reportType]);
-
-  const handleReportSelect = (value) => {
-    if (!canUseReport(value)) {
-      toast.error("Your role does not have access to all required report data.");
-      return;
-    }
-
-    setReportType(value);
-    if (value === regionalManagerReportType) setSelectedCustomerTags((tags) => tags.length === 1 ? tags : []);
-    setActiveCustomReportTitle("");
-    appliedCustomReportKeyRef.current = "";
-  };
-
-  const handleReportSearch = (event) => {
-    event.preventDefault();
-    setReportSearchTerm(reportSearchDraft.trim());
-  };
-
-  const clearReportSearch = () => {
-    setReportSearchDraft("");
-    setReportSearchTerm("");
-  };
 
   const handleQuickDateRangeChange = (value) => {
     setQuickDateRange(value);
@@ -997,11 +842,11 @@ const Reports = () => {
   };
 
   const toggleCustomerTagFilter = (tag) => {
-    setSelectedCustomerTags((currentTags) =>
-      currentTags.includes(tag)
-        ? currentTags.filter((currentTag) => currentTag !== tag)
-        : isRegionalReport ? [tag] : [...currentTags, tag]
-    );
+    setSelectedCustomerTags((currentTags) => {
+      const remainingTags = currentTags.filter((currentTag) => currentTag.toLowerCase() !== tag.toLowerCase());
+      if (remainingTags.length !== currentTags.length) return remainingTags;
+      return isRegionalReport ? [tag] : [...currentTags, tag];
+    });
   };
 
   const createCustomerNotesForPerformanceGroup = async ({
@@ -1102,7 +947,7 @@ const Reports = () => {
       "Management"
     );
 
-    const reportHtml = printableReportHtml(individualReport);
+    const reportHtml = webReportPrintHtml(individualReport);
     const reportBlob = new Blob([reportHtml], { type: "text/html;charset=utf-8" });
     const storageRef = ref(storage, storagePath);
 
@@ -1368,24 +1213,18 @@ const Reports = () => {
   return (
     <div className="min-h-screen bg-slate-50 px-2 py-4 sm:px-3 lg:px-4">
       <div className="w-full">
-        <WorkspaceHeader className="mb-3" title="Reports" eyebrow="Books" description="Operations, marketing, performance and finance reporting." actions={
-          <Link
-            to="/company/reports/custom"
-            className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-slate-500 hover:text-slate-950"
-          >
-            <ArrowTopRightOnSquareIcon className="h-4 w-4" />
-            Custom Reports
-          </Link>
-        } />
+        <WorkspaceHeader
+          className="mb-3"
+          title={savedReport ? savedReport.title || "Untitled Custom Report" : selectedReport.label}
+          description={selectedReport.source}
+          backLink={{ to: "/company/reports", label: "All Reports" }}
+        />
 
-        <div className="grid min-w-0 grid-cols-1 gap-4 xl:h-[calc(100vh-100px)] xl:grid-cols-[minmax(0,1fr)_340px] xl:overflow-hidden">
-          <div className="grid min-h-0 min-w-0 grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)] xl:grid-cols-[320px_minmax(0,1fr)]">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)] xl:h-[calc(100vh-11rem)] xl:min-h-[28rem] xl:grid-cols-[320px_minmax(0,1fr)]">
             <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm xl:h-full xl:overflow-y-auto">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">Report Controls</h2>
-                <p className="mt-1 text-sm font-semibold text-slate-500">
-                  {activeCustomReportTitle ? `${activeCustomReportTitle} - ${selectedReport.label}` : selectedReport.label}
-                </p>
+                {savedReport && <p className="mt-1 text-sm font-semibold text-slate-500">{selectedReport.label}</p>}
               </div>
               <div className="mt-4 space-y-4">
                 <div>
@@ -1404,15 +1243,16 @@ const Reports = () => {
 
                 {!fixedGroupingReportTypes.has(reportType) ? (
                   <div>
-                    <label className="block text-sm font-semibold text-slate-700">Group By</label>
+                    <label htmlFor="report-group-by" className="block text-sm font-semibold text-slate-700">Group By</label>
                     <select
+                      id="report-group-by"
                       value={groupBy}
                       onChange={(event) => {
                         setGroupBy(event.target.value);
                       }}
                       className="mt-1 w-full rounded-md border border-slate-300 bg-white p-2 text-sm"
                     >
-                      {groupOptions.map((option) => (
+                      {reportGroupOptions(reportType).map((option) => (
                         <option key={option.value} value={option.value}>{option.label}</option>
                       ))}
                     </select>
@@ -1580,7 +1420,7 @@ const Reports = () => {
 
                 {usesCustomerTags ? <div>
                   <div className="flex items-center justify-between gap-3">
-                    <label className="block text-sm font-semibold text-slate-700">{isRegionalReport ? "Region tag" : "Customer Tags"}</label>
+                    <label className="block text-sm font-semibold text-slate-700">{isRegionalReport ? "Region tag" : isPnlByRegion ? "Region tags" : "Customer Tags"}</label>
                     {selectedCustomerTags.length > 0 ? (
                       <button
                         type="button"
@@ -1594,6 +1434,7 @@ const Reports = () => {
                     ) : null}
                   </div>
                   {isRegionalReport ? <p className="mt-1 text-xs text-slate-500">Select one customer tag for the region.</p> : null}
+                  {isPnlByRegion ? <p className="mt-1 text-xs text-slate-500">Select one or more customer tags to compare regions.</p> : null}
                   {customerAreaFilteringEnabled && regionalTagAccess.length > 0 ? (
                     <p className="mt-1 text-xs text-blue-700">
                       Access limited to {regionalTagAccess.join(", ")}.
@@ -1603,7 +1444,7 @@ const Reports = () => {
                   <div className="mt-2 flex flex-wrap gap-2">
                     {availableCustomerTags.length > 0 ? (
                       availableCustomerTags.map((tag) => {
-                        const selected = selectedCustomerTags.includes(tag);
+                        const selected = selectedCustomerTags.some((selectedTag) => selectedTag.toLowerCase() === tag.toLowerCase());
                         return (
                           <button
                             key={tag}
@@ -1706,73 +1547,6 @@ const Reports = () => {
 
             <GeneratedReportView data={reportData} />
           </div>
-
-          <aside className="order-first min-h-0 min-w-0 xl:order-none">
-            <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm xl:flex xl:h-full xl:flex-col">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">Report Library</h2>
-                  <p className="mt-1 text-sm text-slate-500">{filteredReportCatalog.length} report(s)</p>
-                </div>
-                {reportSearchTerm ? (
-                  <button
-                    type="button"
-                    onClick={clearReportSearch}
-                    className="rounded-md border border-slate-200 p-2 text-slate-500 transition hover:border-slate-400 hover:text-slate-900"
-                    title="Clear search"
-                  >
-                    <XMarkIcon className="h-4 w-4" />
-                  </button>
-                ) : null}
-              </div>
-
-              <form onSubmit={handleReportSearch} className="mt-4 flex gap-2">
-                <div className="relative min-w-0 flex-1">
-                  <MagnifyingGlassIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="search"
-                    value={reportSearchDraft}
-                    onChange={(event) => setReportSearchDraft(event.target.value)}
-                    className="w-full rounded-md border border-slate-300 py-2 pl-9 pr-3 text-sm"
-                    placeholder="Search reports"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-900 px-3 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
-                  title="Search reports"
-                >
-                  <MagnifyingGlassIcon className="h-4 w-4" />
-                  Search
-                </button>
-              </form>
-
-              <div className="mt-4 max-h-[calc(100vh-220px)] space-y-4 overflow-y-auto pr-1 xl:min-h-0 xl:flex-1 xl:max-h-none">
-                {reportCategories.map((category) => {
-                  const reports = filteredReportCatalog.filter((report) => report.category === category.value);
-                  if (!reports.length) return null;
-
-                  return (
-                    <section key={category.value}>
-                      <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">{category.label}</h3>
-                      <div className="grid gap-2">
-                        {reports.map((report) => (
-                          <ReportCatalogCard key={report.value} report={report} selected={report.value === reportType} onSelect={handleReportSelect} />
-                        ))}
-                      </div>
-                    </section>
-                  );
-                })}
-
-                {!filteredReportCatalog.length ? (
-                  <div className="rounded-lg border border-dashed border-slate-300 p-4 text-center text-sm text-slate-500">
-                    No reports match that search.
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </aside>
-        </div>
       </div>
     </div>
   );

@@ -24,7 +24,7 @@ const defaultRate = { technicianId: 'a', payBasis: 'technicianHourly', rateType:
 function fixture(extra = {}, initialDate = baseDate) {
   let clock = initialDate;
   const db = new MemoryFirestore({
-    'featureFlags/feature_flag_017': { enabled: true },
+    'featureFlags/feature_flag_023': { enabled: true },
     [root]: { ownerId: 'owner', timeZone },
     'users/a/userAccess/pool': { status: 'active' },
     'users/b/userAccess/pool': { status: 'active' },
@@ -43,6 +43,110 @@ function fixture(extra = {}, initialDate = baseDate) {
 }
 const earnings = db => [...db.records.entries()].filter(([path]) => path.startsWith(root + '/technicianPayLineItems/')).map(([, line]) => line);
 const log = (uid, startTime, endTime) => ({ userId: uid, startTime: at(startTime), endTime: at(endTime), type: 'Working', current: false });
+
+test('only flag 23 activates hourly shifts, and toggling preserves the basis of already recorded punches', async () => {
+  const flag = 'featureFlags/feature_flag_023';
+  const f = fixture({ [flag]: { enabled: false }, 'featureFlags/feature_flag_017': { enabled: true } });
+  const withoutFlag = await f.punch('clockIn', 'a');
+  assert.equal(f.db.records.get(root + '/shifts/' + withoutFlag.shiftId).employeePayBasis, null);
+  assert.equal((await f.punch('status', 'a')).employeePayBasis, undefined);
+  f.setNow('2026-11-16T16:00:00Z');
+  await f.punch('clockOut', 'a');
+  f.db.set(flag, { enabled: true });
+  await f.time.reconcile('pool', 'workLogs', withoutFlag.shiftId);
+  assert.deepEqual(earnings(f.db), []);
+
+  const withFlag = await f.punch('clockIn', 'a');
+  assert.equal(f.db.records.get(root + '/shifts/' + withFlag.shiftId).employeePayBasis, 'hourly');
+  f.db.set(flag, { enabled: false });
+  f.setNow('2026-11-16T17:00:00Z');
+  await f.punch('clockOut', 'a');
+  await f.time.reconcile('pool', 'workLogs', withFlag.shiftId);
+  assert.deepEqual(earnings(f.db), []);
+  assert.equal(f.db.records.get(root + '/workLogs/' + withFlag.logId).employeePayBasis, 'hourly');
+  f.db.set(flag, { enabled: true });
+  await assert.rejects(f.call('recheckShiftEarnings', { logId: withFlag.logId }, 'a'), { code: 'permission-denied' });
+  await f.call('recheckShiftEarnings', { logId: withFlag.logId });
+  assert.deepEqual(earnings(f.db).map(line => line.totalAmountCents), [3000]);
+});
+
+test('California hour categories use the full workweek, and the export excludes subcontractor pay', async () => {
+  const f = fixture({ [schedulePath]: { ...profile, overtimePolicy: 'california', workweekStartDay: 1 } });
+  for (const [day, hours] of [[9, 9], [10, 8], [11, 8], [12, 8], [13, 13], [14, 4], [15, 10]]) {
+    const start = at(`2026-11-${String(day).padStart(2, '0')}T15:00:00Z`);
+    f.setNow(start);
+    await f.punch('clockIn', 'a');
+    f.setNow(new Date(start.getTime() + hours * 3600000));
+    const { closedShiftId } = await f.punch('clockOut', 'a');
+    await f.time.reconcile('pool', 'workLogs', closedShiftId);
+  }
+  f.db.set(root + '/technicianPayLineItems/contractor', {
+    technicianId: 'contractor', workerType: 'Contractor', completedDate: at('2026-11-14T18:00:00Z'),
+    totalAmountCents: 92500, calculationStatus: 'calculated',
+  });
+  f.setNow(baseDate);
+  const dates = { startDay: '2026-11-13', endDay: range.endDay };
+  const { run: prepared } = await f.call('prepare', dates);
+  const { run } = await f.call('view', { runId: prepared.id });
+  assert.deepEqual(run.problems, []);
+  assert.deepEqual(run.workers.map(worker => worker.id), ['a']);
+  assert.deepEqual(run.workers[0].daily.map(day => [day.day, ...['regularMs', 'overtimeMs', 'doubleTimeMs'].map(key => day[key] / 3600000)]), [
+    ['2026-11-13', 8, 4, 1], ['2026-11-14', 0, 4, 0], ['2026-11-15', 0, 8, 2],
+  ]);
+  await f.call('approve', { runId: run.id, fingerprint: run.fingerprint });
+  const { csv } = await f.call('export', { runId: run.id });
+  assert.match(csv, /"Regular hours","Overtime hours","Double overtime hours"/);
+  assert.match(csv, /"2026-11-09",0,8,2/);
+  assert.equal(f.db.records.get(root + '/technicianPayLineItems/contractor').exportBatchId, undefined);
+});
+
+test('employees can request a missed clock-out, and approval closes and reconciles it once', async () => {
+  const f = fixture();
+  f.setNow('2026-11-10T15:00:00Z');
+  const { logId, shiftId } = await f.punch('clockIn', 'a');
+  f.setNow(baseDate);
+  const proposal = { logId, requestId: 'missed-clock-out', reason: 'Forgot to stop the clock',
+    startMillis: +at('2026-11-10T15:00:00Z'), endMillis: +at('2026-11-10T21:00:00Z'), type: 'Working' };
+  await assert.rejects(f.call('requestTimeCorrection', proposal, 'b'), { code: 'permission-denied' });
+  const { correction } = await f.call('requestTimeCorrection', proposal, 'a');
+  assert.equal(correction.original.endMillis, null);
+  assert.equal(correction.status, 'pending');
+  await f.call('prepare', range);
+  const { run } = await f.call('view', { runId });
+  assert.match(run.problems.join(' '), /pending time corrections/);
+  const review = { logId, requestId: proposal.requestId, decision: 'approved', reason: 'Verified route closeout' };
+  await assert.rejects(f.call('reviewTimeCorrection', review, 'a'), { code: 'permission-denied' });
+  await f.call('reviewTimeCorrection', review);
+  f.setNow('2026-11-16T16:00:00Z');
+  const retry = await f.call('reviewTimeCorrection', review);
+  assert.equal(retry.correction.decidedAtMillis, +baseDate);
+  assert.equal((await f.punch('status', 'a')).shiftId, null);
+  await f.time.reconcile('pool', 'workLogs', shiftId);
+  const { run: refreshed } = await f.call('refresh', { runId });
+  assert.equal(refreshed.totalCents, 18000);
+  await f.call('approve', { runId, fingerprint: refreshed.fingerprint });
+  await f.call('export', { runId });
+  await assert.rejects(f.call('requestTimeCorrection', { ...proposal, requestId: 'late-edit' }, 'a'), { code: 'failed-precondition' });
+});
+
+test('only paid employee payroll accepts external results and employees see their own confirmation', async () => {
+  const f = fixture({ [root + '/payrollRuns/' + runId]: {
+    ...range, status: 'readyForExport', workers: [{ id: 'a', bases: ['hourly'], timeMs: 8 * 3600000 }],
+  } });
+  const input = { runId, workerId: 'a', revision: 0,
+    amounts: { grossCents: 24000, withholdingCents: 3300, deductionsCents: 0, netCents: 20700, employerTaxesCents: 1900 } };
+  await assert.rejects(f.call('recordEmployeeResults', input), { code: 'failed-precondition' });
+  f.db.set(root + '/payrollRuns/' + runId, { status: 'paidExternally', paidDay: '2026-11-16' }, { merge: true });
+  await assert.rejects(f.call('recordEmployeeResults', input, 'a'), { code: 'permission-denied' });
+  await f.call('recordEmployeeResults', input);
+  await f.call('recordEmployeeResults', input);
+  await assert.rejects(f.call('recordEmployeeResults', { ...input, amounts: { ...input.amounts, employerTaxesCents: 2000 } }), { code: 'aborted' });
+  const own = await f.call('ownResults', { year: 2026 }, 'a');
+  assert.equal(own.results.length, 1);
+  assert.equal(own.totals.withholdingCents, 3300);
+  assert.equal(own.totals.timeMs, 8 * 3600000);
+  assert.deepEqual((await f.call('ownResults', { year: 2026, workerId: 'a' }, 'b')).results, []);
+});
 
 test('calendar frequency uses company local time, preserves monthly anchors and handles daylight saving', () => {
   const weekly = payrollPeriod('2026-10-26', 'weekly', timeZone);
@@ -65,10 +169,12 @@ test('payroll settings are permission and flag gated, versioned and effective-da
   assert.equal(saved.effectiveDay, '2026-11-17');
   const policy = f.db.records.get(schedulePath);
   assert.equal(employeePayBasis(policy, hourly, baseDate), 'hourly');
+  assert.equal(employeePayBasis(policy, { ...hourly, workerType: { rawValue: 'Employee' } }, baseDate), 'hourly');
   assert.equal(employeePayBasis(policy, hourly, at('2026-11-17T08:00:00Z')), 'pieceRate');
   assert.equal(employeePayBasis(policy, { ...piece, workerType: 'Independent Contractor' }, baseDate), null);
   await assert.rejects(f.call('save', options), { code: 'aborted' });
-  f.db.set('featureFlags/feature_flag_017', { enabled: false });
+  f.db.set('featureFlags/feature_flag_017', { enabled: true });
+  f.db.set('featureFlags/feature_flag_023', { enabled: false });
   await assert.rejects(f.call('load'), { code: 'failed-precondition' });
   assert.equal(await f.payroll.runScheduled(), 0);
 });

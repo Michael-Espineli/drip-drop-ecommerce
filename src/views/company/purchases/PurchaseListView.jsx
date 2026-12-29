@@ -15,7 +15,7 @@ import Select from "react-select";
 import { syncLinkedShoppingPurchase } from "../../../utils/shoppingPurchaseSync";
 import { addShoppingItemCustomerNames } from "./shoppingItemCustomerNames";
 import { getCompanyUserDisplayName, sortCompanyUsersByName } from "../../../utils/companyUsers";
-import { purchaseInvoiceId, purchaseIsConnectedToJob, purchaseNeedsStandaloneInvoice } from "../../../utils/purchaseBillingStatus";
+import { purchaseInvoiceId, purchaseInvoiceStatusLabel, purchaseIsConnectedToJob, purchaseNeedsStandaloneInvoice } from "../../../utils/purchaseBillingStatus";
 import {
   ArrowsRightLeftIcon,
   ArrowsPointingInIcon,
@@ -153,11 +153,12 @@ const loadPurchaseColumnWidths = () => {
 
 const purchaseStatusLabel = (item = {}) => {
   if (item.returned) return "Returned";
+  const invoiceLabel = purchaseInvoiceStatusLabel(item);
+  if (invoiceLabel === "Invoice Draft") return invoiceLabel;
   if (purchaseIsConnectedToJob(item)) {
-    return item.invoiced ? "Job invoiced" : "Connected to Job";
+    return invoiceLabel === "Invoiced" ? "Job invoiced" : "Connected to Job";
   }
-  if (item.invoiced) return "Invoiced";
-  if (purchaseInvoiceId(item)) return item.invoiceStatus?.toLowerCase() === "draft" ? "Invoice Draft" : "Invoice Linked";
+  if (invoiceLabel) return invoiceLabel;
   if (purchaseNeedsStandaloneInvoice(item)) return "Needs invoice";
   return "Non-billable";
 };
@@ -608,7 +609,7 @@ const PurchaseListView = () => {
   const summary = useMemo(() => {
     const activeItems = filteredItems.filter((item) => !item.returned);
     const billableItems = activeItems.filter((item) => item.billable);
-    const invoicedItems = billableItems.filter((item) => item.invoiced);
+    const invoicedItems = billableItems.filter((item) => purchaseInvoiceStatusLabel(item) === "Invoiced");
     const needsInvoiceItems = activeItems.filter(purchaseNeedsStandaloneInvoice);
     const nonBillableItems = activeItems.filter((item) => !item.billable);
     const totalSpentCents = activeItems.reduce((total, item) => total + Number(item.totalAfterTax || 0), 0);

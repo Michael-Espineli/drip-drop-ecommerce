@@ -1,18 +1,18 @@
 const { getFirestore } = require('firebase-admin/firestore');
 const { onCall } = require('firebase-functions/v2/https');
 const { HttpsError } = require('./appErrors');
-const { isPlatformAdmin } = require('./platformAccess');
+const { hasPlatformAdminAccess } = require('./platformAccess');
 
 const text = (value) => typeof value === 'string' ? value.trim() : '';
 
 function createAdminDashboardChatPreview(getDb) {
   return async ({ auth }) => {
     if (!auth?.uid) throw new HttpsError('unauthenticated', 'Sign in to view the chat preview.');
-    if (!isPlatformAdmin(auth.uid, auth.token)) {
+    const db = getDb();
+    if (!(await hasPlatformAdminAccess(auth.uid, auth.token || {}, db))) {
       throw new HttpsError('permission-denied', 'Only platform admins can view the chat preview.');
     }
 
-    const db = getDb();
     const flag = await db.doc('featureFlags/feature_flag_001').get();
     if (flag.data()?.enabled !== true) return [];
 

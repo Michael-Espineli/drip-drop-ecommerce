@@ -2,8 +2,9 @@ const { HttpsError } = require('./appErrors');
 const {randomUUID}=require('node:crypto');
 const {createTechnicianWorkWorkflow,id,record,rows,date,key,stable,routeIds}=require('./technicianWorkWorkflow');
 const {calculatePayLines,reconcilePayLines,selectPayRate}=require('./payrollCalculation');
-const {clockIntervals,employeePayBasis,isEmployee,scheduleRef,splitClockInterval}=require('./employeePayroll');
+const {clockIntervals,employeePayBasis,hourlyPayrollFlag,isEmployee,scheduleRef,splitClockInterval}=require('./employeePayroll');
 const {dateKey,timeZone}=require('./routeState');
+const { resetStateRef, resetsLabor } = require('./companyBillingResetState');
 const fail=(code,message)=>{throw new HttpsError(code,message);};
 function createTechnicianTime(db,now=()=>new Date()) {
  const work=createTechnicianWorkWorkflow(db,now);
@@ -25,17 +26,18 @@ function createTechnicianTime(db,now=()=>new Date()) {
    const staleShifts=openShifts.filter(v=>v.id!==shift?.id);
    const staleLogs=await Promise.all(staleShifts.map(v=>t.get(c.collection('workLogs').where('shiftId','==',v.id))));
    const when=now();
-   const basisFor=schedule=>shift && Object.hasOwn(shift,'employeePayBasis') ? shift.employeePayBasis
-     : employeePayBasis(schedule,actor.user,shift?.startTime || when,uid);
+   const basisFor=(schedule,hourlyEnabled)=>shift && Object.hasOwn(shift,'employeePayBasis') ? shift.employeePayBasis
+     : employeePayBasis(schedule,actor.user,shift?.startTime || when,uid,hourlyEnabled);
    if(d.action==='status') {
-     const schedule=isEmployee(actor.user) ? (await t.get(scheduleRef(c))).data() : null;
-     const basis=basisFor(schedule);
-     return {shiftId:shift?.id || null,logId:log?.id || null,...(basis ? { employeePayBasis:basis } : {})};
+     const [schedule, flag] = isEmployee(actor.user) ? await Promise.all([t.get(scheduleRef(c)), t.get(hourlyPayrollFlag(db))]) : [];
+     const hourlyEnabled = flag?.data()?.enabled === true;
+     const basis=basisFor(schedule?.data(),hourlyEnabled);
+     return {shiftId:shift?.id || null,logId:log?.id || null,...(basis && (basis !== 'hourly' || hourlyEnabled) ? { employeePayBasis:basis } : {})};
    }
    if(clock.lastRequestId===requestId) return {shiftId:clock.shiftId || '',logId:clock.logId || '',alreadyApplied:true};
    const ctx=await work.context(t,c,actor);
    const schedule=ctx.employeeSchedule;
-   const employeeBasis=basisFor(schedule);
+   const employeeBasis=basisFor(schedule,ctx.hourlyPayrollEnabled);
    const zone=schedule?.timeZone || timeZone(actor.company);
    const linkedOfferId=d.action==='clockOut' || d.offerId===undefined ? id(log?.workOfferId) : id(d.offerId);
    const linkedOffer=linkedOfferId ? record(await t.get(c.collection('workOffers').doc(linkedOfferId))) : null;
@@ -90,8 +92,19 @@ function createTechnicianTime(db,now=()=>new Date()) {
    const settings=settingsSnap.data() || {},wideData=wide.data() || {};
    if(parent.payrollHistoricalRepairOnly && oldSnap.empty) return;
    if([settings.payrollEnabled,settings.companyPayrollEnabled,wideData.payrollEnabled,wideData.companyPayrollEnabled].includes(false) || settings.payrollDisabled===true || wideData.payrollDisabled===true) return;
+   const worker = rows(workerSnap).find(isEmployee);
+   const flag = worker || parent.employeePayBasis === 'hourly' ? await t.get(hourlyPayrollFlag(db)) : null;
+   const hourlyEnabled = flag?.data()?.enabled === true;
    const employeeBasis=Object.hasOwn(parent,'employeePayBasis') ? parent.employeePayBasis
-     : employeePayBasis(scheduleSnap.data(),rows(workerSnap).find(isEmployee),parent.startTime || parent.date,parent.techId);
+     : employeePayBasis(scheduleSnap.data(),worker,parent.startTime || parent.date,parent.techId,hourlyEnabled);
+   if (employeeBasis === 'hourly' && !hourlyEnabled) return;
+   if (!hourlyEnabled && source === 'activeRoutes' && parent.startTime &&
+     employeePayBasis(scheduleSnap.data(),worker,parent.startTime,parent.techId) === 'hourly') {
+     const prior = await t.get(c.collection('shifts').where('techId','==',parent.techId)
+       .where('startTime','<=',parent.startTime).orderBy('startTime','desc').limit(1));
+     const shift = prior.docs[0]?.data();
+     if (shift?.employeePayBasis === 'hourly' && (shift.isCurrent || date(shift.endTime) >= date(parent.startTime))) return;
+   }
    if(employeeBasis) {
      if(source!=='workLogs') {
        const result=reconcilePayLines({existing:rows(oldSnap)});
@@ -99,6 +112,11 @@ function createTechnicianTime(db,now=()=>new Date()) {
        return;
      }
      if(parent.isCurrent!==false || !parent.endTime) return;
+     if (employeeBasis === 'hourly') {
+       const reset = (await t.get(resetStateRef(db, companyId))).data();
+       if ((reset?.activeRequestId && resetsLabor(reset.activeScope)) ||
+         (reset?.laborHistoryResetAt && date(parent.endTime) <= date(reset.laborHistoryResetAt))) return;
+     }
      const zone=parent.payrollTimeZone || scheduleSnap.data()?.timeZone || 'UTC';
      const finishedAt=date(parent.endTime),startedAt=date(parent.startTime || parent.date);
      const elapsed=finishedAt-startedAt, valid=elapsed>0 && elapsed<=7*86400000;

@@ -375,6 +375,39 @@ test('actual v2 edit accepts nested iOS-compatible data without allowing pay inj
   assert.equal(result.success, true);
   assert.equal(memory.records.get(c + '/recurringServiceStop/rss').payrollAgreement, undefined);
 });
+
+test('an existing recurring stop edit saves and reports broken sales links without writing to them', async () => {
+  fixture();
+  const linked = { ...rss, salesAgreementId: 'unverified', salesBillingSubscriptionId: 'missing-plan' };
+  const foreignAgreement = { companyId: 'another-company', customerId: 'customer', serviceCadence: 'monthly' };
+  memory.set(c + '/recurringServiceStop/rss', linked);
+  memory.set('salesAgreements/unverified', foreignAgreement);
+  const result = await general.updateRecurringServiceStop.run(request({
+    recurringServiceStop: { ...linked, description: 'Updated instructions' }, syncRoute: false,
+  }, 'owner'));
+  assert.equal(result.success, true);
+  assert.match(result.serviceSetupWarning, /linked service agreement could not be verified/i);
+  assert.match(result.serviceSetupWarning, /linked billing plan could not be verified/i);
+  assert.equal(routeRecord('recurringServiceStop', 'rss').description, 'Updated instructions');
+  assert.deepEqual(memory.records.get('salesAgreements/unverified'), foreignAgreement);
+  assert.equal(memory.records.has('salesBillingSubscriptions/missing-plan'), false);
+});
+
+test('an existing recurring stop edit syncs the verified agreement and plan schedule', async () => {
+  fixture();
+  const linked = { ...rss, salesBillingSubscriptionId: 'plan' };
+  memory.set(c + '/recurringServiceStop/rss', linked);
+  memory.set('salesAgreements/agreement', { companyId: 'company', customerId: 'customer', serviceCadence: 'monthly' });
+  memory.set('salesBillingSubscriptions/plan', {
+    companyId: 'company', customerId: 'customer', agreementId: 'agreement', serviceCadence: 'monthly',
+  });
+  const result = await general.updateRecurringServiceStop.run(request({ recurringServiceStop: linked, syncRoute: false }, 'owner'));
+  assert.equal(result.serviceSetupWarning, '');
+  for (const path of ['salesAgreements/agreement', 'salesBillingSubscriptions/plan']) {
+    assert.equal(memory.records.get(path).serviceCadence, 'weekly');
+    assert.equal(memory.records.get(path).recurringServiceStopId, 'rss');
+  }
+});
 test('actual rolling worker keeps the biweekly anchor and a repeat dispatch adds no visits', async () => {
   fixture();
   const last = new Date(); last.setHours(12, 0, 0, 0);
@@ -404,7 +437,7 @@ test('a queued recurring worker rechecks the current agreement before creating v
   fixture();
   const start = new Date();
   start.setDate(start.getDate() - 14);
-  memory.set(c + '/recurringServiceStop/rss', { ...rss, salesAgreementId: 'agreement', startDate: start, lastCreated: start });
+  memory.set(c + '/recurringServiceStop/rss', { ...rss, salesAgreementId: 'agreement', salesBillingSubscriptionId: 'missing-plan', startDate: start, lastCreated: start });
   memory.set('salesAgreements/agreement', { companyId: 'company', customerId: 'customer', status: 'accepted', serviceLifecycle: { status: 'paused' } });
   const task = { data: { companyId: 'company', recurringServiceStopId: 'rss' } };
   const visits = () => [...memory.records].filter(([path, value]) => path.startsWith(c + '/serviceStops/') && value.recurringServiceStopId === 'rss' && value.serviceDate);
@@ -414,6 +447,27 @@ test('a queued recurring worker rechecks the current agreement before creating v
   await timed.processRecurringServiceStopTask.run(task);
   assert.ok(visits().length > 0);
   assert.ok(visits().every(([, stop]) => stop.salesAgreementId === 'agreement'));
+});
+
+test('an invalid legacy agreement link warns while the same recurring schedule keeps generating visits', async context => {
+  fixture();
+  const warnings = context.mock.method(console, 'warn');
+  const start = new Date();
+  start.setDate(start.getDate() - 14);
+  memory.set(c + '/recurringServiceStop/rss', { ...rss, salesAgreementId: 'wrong-agreement', startDate: start, lastCreated: start });
+  memory.set('salesAgreements/wrong-agreement', { companyId: 'different-company', customerId: 'customer', status: 'accepted' });
+  const task = { data: { companyId: 'company', recurringServiceStopId: 'rss' } };
+  const visits = () => [...memory.records.values()].filter(record => record.recurringServiceStopId === 'rss' && record.serviceDate);
+
+  await timed.processRecurringServiceStopTask.run(task);
+  assert.ok(visits().length > 0);
+  assert.ok(visits().every(stop => !stop.salesAgreementId));
+  assert.equal(routeRecord('recurringServiceStop', 'rss').salesAgreementId, 'wrong-agreement');
+  assert.ok(warnings.mock.calls.some(call => call.arguments.some(argument =>
+    String(argument).includes('The linked service agreement could not be verified'))));
+  const count = visits().length;
+  await timed.processRecurringServiceStopTask.run(task);
+  assert.equal(visits().length, count);
 });
 
 // Canonical task-group defaults are shared by initial and later recurring generation.

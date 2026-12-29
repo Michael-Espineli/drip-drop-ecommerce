@@ -83,6 +83,7 @@ export const allNav = [
     { id: 12, title: 'Documentation', icon: <AiOutlineFileText />, role: 'Admin', path: '/admin/documentation', category: 'Development' },
     { id: 2, title: 'Companies', icon: <AiOutlineShoppingCart />, role: 'Admin', path: '/admin/company', category: 'Management' },
     { id: 18, title: 'Users', icon: <FaUsers />, role: 'Admin', path: '/admin/users', category: 'Management' },
+    { id: 129, title: 'Admin Users', icon: <FaUserCog />, role: 'Admin', path: '/admin/admin-users', category: 'Management' },
     { id: 19, title: 'Homeowners', icon: <FaHouseUser />, role: 'Admin', path: '/admin/homeowners', category: 'Management' },
     { id: 3, title: 'Subscriptions', icon: <BiCategory />, role: 'Admin', path: '/admin/subscriptions', category: 'Management' },
     { id: 15, title: 'Billing Calculator', icon: <MdOutlineCalculate />, role: 'Admin', path: '/admin/billing-fee-calculator', category: 'Management' },
@@ -97,7 +98,7 @@ export const allNav = [
     // Main Navigation
     { id: 10, title: 'Dashboard', icon: <BiTachometer />, role: 'Company', path: '/company/dashboard', category: 'NA', permissionId: DASHBOARD_PERMISSION_ID },
     { id: 118, title: 'Pipeline', icon: <FaProjectDiagram />, role: 'Company', path: '/company/pipeline', category: 'NA', permissionId: '630' },
-    { id: 38, title: 'Todo List', icon: <FaClipboardList />, role: 'Company', path: '/company/todo-list', category: 'NA', permissionId: TODO_LIST_PERMISSION_ID, featureFlagId: 'feature_flag_010' },
+    { id: 38, title: 'To Do List', icon: <FaClipboardList />, role: 'Company', path: '/company/todo-list', category: 'NA', permissionId: TODO_LIST_PERMISSION_ID, featureFlagId: 'feature_flag_010' },
     { id: 80, title: 'Messages', icon: <MdEmail />, role: 'Company', path: '/company/messages', category: 'NA', permissionId: MESSAGES_PERMISSION_ID, featureFlagId: 'feature_flag_001' },
     { id: 82, title: 'Notifications', icon: <FaBell />, role: 'Company', path: '/company/alerts', category: 'NA', featureFlagId: 'feature_flag_011', hideFromSidebar: true },
     { id: 81, title: 'Setup Guide', icon: <FaClipboardQuestion />, role: 'Company', path: '/company/setup-guide', category: 'NA', permissionId: '900' },
@@ -108,7 +109,7 @@ export const allNav = [
     { id: 90, title: 'Public Page', icon: <FaStore />, role: 'Company', path: '/company/public-profile', category: 'Marketing', permissionId: PUBLIC_PAGE_PERMISSION_ID, featureFlagId: 'feature_flag_007' },
 
     // Finance
-    { id: 62, title: 'Sales Dashboard', icon: <FaFileInvoiceDollar />, role: 'Company', path: '/company/sales', category: 'Finance', permissionId: '400', featureFlagId: 'feature_flag_004' },
+    { id: 62, title: 'Finance Dashboard', icon: <FaFileInvoiceDollar />, role: 'Company', path: '/company/sales', category: 'Finance', permissionId: '400', featureFlagId: 'feature_flag_004' },
     { id: 124, title: 'PNL Viewer', icon: <MdOutlineCalculate />, role: 'Company', path: '/company/sales/pnl-viewer', category: 'Finance', permissionId: '420', featureFlagId: 'feature_flag_004', featureFlagIds: [PNL_VIEWER_FEATURE_FLAG_ID] },
     { id: 63, title: 'Finished Jobs', icon: <MdOutlineRequestQuote />, role: 'Company', path: '/company/jobs/billing', category: 'Finance', permissionId: FINISHED_JOBS_PERMISSION_ID, featureFlagId: 'feature_flag_007' },
     ...companyBillingNav,

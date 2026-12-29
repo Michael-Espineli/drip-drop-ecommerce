@@ -1,5 +1,5 @@
 import WorkspaceHeader from "../../../components/workspace/WorkspaceHeader";
-import { reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, regionalManagerReportType, companyWideDepartmentTypes } from "../../../utils/reports/reportCatalog";
+import { reportCatalog, fixedGroupingReportTypes, canRunReport, reportSourcePermissions, reportGroupOptions, regionalManagerReportType, companyWideDepartmentTypes, pnlRegionGrouping, pnlRegionTagsRequired } from "../../../utils/reports/reportCatalog";
 import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -26,7 +26,7 @@ import toast from "react-hot-toast";
 import { Context } from "../../../context/AuthContext";
 import useCompanyPermissions from "../../../hooks/useCompanyPermissions";
 import { db } from "../../../utils/config";
-import { filterCustomersByRegionalAccess, getCustomerTagOptions } from "../../../utils/customerTags";
+import { filterCustomersByRegionalAccess, getCustomerTagOptions, normalizeCustomerTags } from "../../../utils/customerTags";
 
 const readingOperatorOptions = [
   { value: "gt", label: "Over" },
@@ -39,12 +39,6 @@ const readingOperatorOptions = [
 const readingPerformanceViewOptions = [
   { value: "users", label: "User" },
   { value: "customers", label: "Customer" },
-];
-
-const groupOptions = [
-  { value: "company", label: "Company" },
-  { value: "user", label: "User" },
-  { value: "customer", label: "Customer" },
 ];
 
 const dateInputValue = (date) => format(date, "yyyy-MM-dd");
@@ -199,16 +193,17 @@ const withTemplateDefaults = (form, readingTemplates = []) => {
 
 const formFromCustomReport = (customReport, readingTemplates = []) => {
   const controls = customReport.controls || {};
+  const reportType = controls.reportType || customReport.reportType || "readingPerformance";
   return withTemplateDefaults({
     ...createDefaultForm(),
     title: customReport.title || "",
     subtitle: customReport.subtitle || "",
-    reportType: controls.reportType || customReport.reportType || "readingPerformance",
+    reportType,
     mode: controls.mode || "summary",
-    groupBy: controls.groupBy || "company",
+    groupBy: reportGroupOptions(reportType).some((option) => option.value === controls.groupBy) ? controls.groupBy : "company",
     quickDateRange: controls.quickDateRange || "thisMonth",
     dateRange: sanitizeDateRange(controls.dateRange),
-    selectedCustomerTags: Array.isArray(controls.selectedCustomerTags) ? controls.selectedCustomerTags : [],
+    selectedCustomerTags: normalizeCustomerTags(controls.selectedCustomerTags),
     readingHealthFilters: {
       templateId: controls.readingHealthFilters?.templateId || "",
       operator: controls.readingHealthFilters?.operator || "gt",
@@ -357,6 +352,7 @@ const CustomReports = () => {
 
   const handleReportTypeChange = (reportType) => {
     updateForm(withTemplateDefaults({ reportType,
+      ...(!reportGroupOptions(reportType).some((option) => option.value === form.groupBy) ? { groupBy: "company" } : {}),
       ...(companyWideDepartmentTypes.has(reportType) || (reportType === regionalManagerReportType && form.selectedCustomerTags.length !== 1)
         ? { selectedCustomerTags: [] } : {}),
     }, availableReadingTemplates));
@@ -425,10 +421,12 @@ const CustomReports = () => {
   };
 
   const toggleCustomerTagFilter = (tag) => {
+    const currentTags = form.selectedCustomerTags;
+    const remainingTags = currentTags.filter((currentTag) => currentTag.toLowerCase() !== tag.toLowerCase());
     updateForm({
-      selectedCustomerTags: form.selectedCustomerTags.includes(tag)
-        ? form.selectedCustomerTags.filter((currentTag) => currentTag !== tag)
-        : form.reportType === regionalManagerReportType ? [tag] : [...form.selectedCustomerTags, tag],
+      selectedCustomerTags: remainingTags.length !== currentTags.length
+        ? remainingTags
+        : form.reportType === regionalManagerReportType ? [tag] : [...currentTags, tag],
     });
   };
 
@@ -468,6 +466,10 @@ const CustomReports = () => {
     }
     if (form.reportType === regionalManagerReportType && form.selectedCustomerTags.length !== 1) {
       toast.error("Select one customer tag for the region.");
+      return false;
+    }
+    if (pnlRegionGrouping(form.reportType, form.groupBy) && !form.selectedCustomerTags.length) {
+      toast.error(pnlRegionTagsRequired);
       return false;
     }
 
@@ -799,13 +801,14 @@ const CustomReports = () => {
               </div>
               {!fixedGroupingReportTypes.has(form.reportType) ? (
                 <div>
-                  <label className="block text-sm font-semibold text-slate-700">Group By</label>
+                  <label htmlFor="custom-report-group-by" className="block text-sm font-semibold text-slate-700">Group By</label>
                   <select
+                    id="custom-report-group-by"
                     value={form.groupBy}
                     onChange={(event) => updateForm({ groupBy: event.target.value })}
                     className="mt-1 w-full rounded-md border border-slate-300 bg-white p-2 text-sm"
                   >
-                    {groupOptions.map((option) => (
+                    {reportGroupOptions(form.reportType).map((option) => (
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
                   </select>
@@ -850,7 +853,9 @@ const CustomReports = () => {
 
             {!companyWideDepartmentTypes.has(form.reportType) ? <div className="mt-4 border-t border-slate-200 pt-4">
               <div className="flex items-center justify-between gap-3">
-                <label className="block text-sm font-semibold text-slate-700">{form.reportType === regionalManagerReportType ? "Region tag" : "Customer Tags"}</label>
+                <span className="block text-sm font-semibold text-slate-700">
+                  {form.reportType === regionalManagerReportType ? "Region tag" : pnlRegionGrouping(form.reportType, form.groupBy) ? "Region tags" : "Customer Tags"}
+                </span>
                 {form.selectedCustomerTags.length ? (
                   <button
                     type="button"
@@ -861,10 +866,13 @@ const CustomReports = () => {
                   </button>
                 ) : null}
               </div>
+              {pnlRegionGrouping(form.reportType, form.groupBy) ? (
+                <p className="mt-1 text-xs text-slate-500">Select one or more customer tags to compare regions.</p>
+              ) : null}
               <div className="mt-2 flex flex-wrap gap-2">
                 {availableCustomerTags.length ? (
                   availableCustomerTags.map((tag) => {
-                    const selected = form.selectedCustomerTags.includes(tag);
+                    const selected = form.selectedCustomerTags.some((selectedTag) => selectedTag.toLowerCase() === tag.toLowerCase());
                     return (
                       <button
                         key={tag}

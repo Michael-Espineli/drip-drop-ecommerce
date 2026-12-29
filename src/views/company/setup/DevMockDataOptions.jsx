@@ -6,21 +6,22 @@ import { userFacingErrorMessage } from '../../../utils/permissionErrors';
 export const DEFAULT_MOCK_HISTORY_DAYS = '30';
 export const MAX_MOCK_HISTORY_DAYS = 90;
 
-export function DevMockDataOptions({ children, days, onDaysChange, showDays = true, disabled = false }) {
+export function DevMockDataOptions({ children, days, onDaysChange, showDays = true, disabled = false, adminDemo = false }) {
   const titleId = useId();
   return (
-    <section aria-labelledby={titleId} className="overflow-hidden rounded-lg border border-amber-300 bg-white">
-      <div className="border-b border-amber-200 bg-amber-50 px-5 py-3">
-        <p className="text-xs font-bold uppercase tracking-wide text-amber-900">Development only</p>
-        <h2 id={titleId} className="mt-1 text-base font-semibold text-slate-950">Mock company data</h2>
+    <section aria-labelledby={titleId} className={`overflow-hidden rounded-lg ${adminDemo ? 'bg-slate-900/40 ring-1 ring-slate-800/60' : 'border border-amber-300 bg-white'}`}>
+      <div className={`border-b px-5 py-3 ${adminDemo ? 'border-slate-800/60' : 'border-amber-200 bg-amber-50'}`}>
+        {!adminDemo && <p className="text-xs font-bold uppercase tracking-wide text-amber-900">Development only</p>}
+        <h2 id={titleId} className={adminDemo ? 'text-lg font-bold text-[#efb12f]' : 'mt-1 text-base font-semibold text-slate-950'}>
+          {adminDemo ? 'Demo company data' : 'Mock company data'}
+        </h2>
       </div>
-      <div className="space-y-3 p-5">
-        <p className="text-sm text-slate-700">
-          Set up 75 fictional customers from Lord of the Rings, Star Wars, and Marvel, three technicians, and
-          15 pool visits each weekday across their planned routes.
+      <div className={`space-y-3 p-5 text-sm ${adminDemo ? 'text-slate-200' : 'text-slate-700'}`}>
+        <p>
+          Set up 75 fictional customers and three technicians. New demos average 15 weekday visits, with two to seven visits per technician route.
         </p>
         {showDays && (
-          <label className="block text-sm font-medium text-slate-800">
+          <label className="block font-medium">
             Days of history to generate
             <input
               type="number"
@@ -31,7 +32,7 @@ export function DevMockDataOptions({ children, days, onDaysChange, showDays = tr
               onChange={(event) => onDaysChange(event.target.value)}
               disabled={disabled}
               required
-              className="ml-3 w-24 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+              className={`ml-3 w-24 rounded-md border px-3 py-2 text-sm ${adminDemo ? 'border-slate-700 bg-slate-900' : 'border-slate-300 bg-white'}`}
             />
           </label>
         )}
@@ -42,7 +43,11 @@ export function DevMockDataOptions({ children, days, onDaysChange, showDays = tr
 }
 
 export function DevMockDataSettings({ companyId }) {
-  const daysInputId = useId();
+  return <CompanyDemoDataSettings companyId={companyId} />;
+}
+
+export function CompanyDemoDataSettings({ companyId, adminDemo = false, companyName, onDemoChange }) {
+  const confirmationInputId = useId();
   const [days, setDays] = useState(DEFAULT_MOCK_HISTORY_DAYS);
   const [busy, setBusy] = useState('');
   const [status, setStatus] = useState(null);
@@ -50,7 +55,9 @@ export function DevMockDataSettings({ companyId }) {
   const [confirmation, setConfirmation] = useState('');
   const [resetVersion, setResetVersion] = useState(0);
   const primaryClass = 'rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60';
-  const warningClass = 'rounded-md border border-rose-700 px-4 py-2 text-sm font-semibold text-rose-800 disabled:opacity-60';
+  const warningClass = `rounded-md border border-rose-700 px-4 py-2 text-sm font-semibold disabled:opacity-60 ${adminDemo ? 'text-rose-200' : 'text-rose-800'}`;
+  const resetConfirmation = adminDemo ? `RESET ${companyId}` : 'RESET';
+  const canReset = !busy && confirmation === resetConfirmation;
 
   const generate = async (action) => {
     if (busy) return;
@@ -62,11 +69,13 @@ export function DevMockDataSettings({ companyId }) {
     setBusy(action);
     setStatus(null);
     try {
-      const { data } = await httpsCallable(functions, 'generateDevCompanyMockData', { timeout: 540000 })({
+      const callable = adminDemo ? 'manageAdminCompanyDemoData' : 'generateDevCompanyMockData';
+      const { data } = await httpsCallable(functions, callable, { timeout: 540000 })({
         companyId, action, ...(action === 'history' ? { days: count } : {}),
       });
+      if (adminDemo) onDemoChange?.();
       if (action === 'setup') {
-        setStatus({ message: `Ready to use. ${data.customers} mock customers, ${data.technicians} technicians, and ${data.plannedRoutes} planned routes.` });
+        setStatus({ message: `Ready to use. ${data.customers} ${adminDemo ? 'demo' : 'mock'} customers, ${data.technicians} technicians, and ${data.plannedRoutes} planned routes.` });
       } else {
         setStatus({ message: data.historyWeekdays
           ? `History is ready for ${data.historyWeekdays} weekdays in the past ${data.days} calendar days.`
@@ -81,15 +90,20 @@ export function DevMockDataSettings({ companyId }) {
 
   const reset = async (event) => {
     event.preventDefault();
-    if (busy || confirmation !== 'RESET') return;
+    if (!canReset) return;
     setBusy('reset');
     setStatus(null);
     try {
-      await httpsCallable(functions, 'resetDevCompanyData', { timeout: 540000 })({ companyId, confirmation });
+      const callable = adminDemo ? 'manageAdminCompanyDemoData' : 'resetDevCompanyData';
+      await httpsCallable(functions, callable, { timeout: 540000 })({
+        companyId, confirmation, ...(adminDemo ? { action: 'reset' } : {}),
+      });
+      if (adminDemo) onDemoChange?.();
       setConfirmingReset(false);
       setConfirmation('');
       setResetVersion(version => version + 1);
-      setStatus({ message: 'The company was reset. You can load new mock setup data whenever you’re ready.' });
+      setStatus({ message: adminDemo ? `${companyName} was reset to its starter settings.`
+        : 'The company was reset. You can load new mock setup data whenever you’re ready.' });
     } catch (error) {
       setStatus({ error: true, message: userFacingErrorMessage(error, error.message || 'Could not finish the reset. Try again.') });
     } finally {
@@ -98,32 +112,33 @@ export function DevMockDataSettings({ companyId }) {
   };
 
   return (
-    <div className="mb-6 space-y-5">
-      <DevMockDataOptions days={days} onDaysChange={setDays} disabled={Boolean(busy)}>
+    <div className={adminDemo ? undefined : 'mb-6 space-y-5'}>
+      <DevMockDataOptions days={days} onDaysChange={setDays} disabled={Boolean(busy)} adminDemo={adminDemo}>
+        {adminDemo && <p>Start with a new, unused company. Adding demo data hides the company from Browse.</p>}
         <div className="flex flex-wrap items-start gap-3">
           <button type="button" disabled={Boolean(busy) || confirmingReset} onClick={() => generate('setup')} className={primaryClass}>
-            {busy === 'setup' ? 'Adding setup data…' : 'Add mock setup data'}
+            {busy === 'setup' ? 'Adding setup data…' : adminDemo ? 'Add demo information' : 'Add mock setup data'}
           </button>
           <button type="button" disabled={Boolean(busy) || confirmingReset} onClick={() => generate('history')} className={primaryClass}>
-            {busy === 'history' ? 'Generating history…' : 'Generate mock history'}
+            {busy === 'history' ? 'Generating history…' : adminDemo ? 'Add demo history' : 'Generate mock history'}
           </button>
           <button type="button" disabled={Boolean(busy) || confirmingReset} onClick={() => setConfirmingReset(true)} className={warningClass}>
-            Reset dev company
+            {adminDemo ? 'Reset demo company' : 'Reset dev company'}
           </button>
         </div>
-        <p className="text-sm text-slate-700">Setup adds customers, properties, pools, staff, equipment, and routes. History adds completed weekday visits and sample activity. It also loads setup data if needed.</p>
+        <p>Setup adds the product and service catalogs, customer notes, and equipment with maintenance due dates. History adds completed weekday visits, jobs, receipts, purchases, and shopping list activity. It also loads setup data if needed.</p>
         {confirmingReset && (
-          <form onSubmit={reset} className="space-y-3 rounded-md border border-rose-300 bg-rose-50 p-4">
-            <p className="text-sm font-semibold text-rose-950">Reset this development company to its starter settings?</p>
-            <p className="text-sm text-rose-900">
-              This clears company records, uploads, and staff access, including data you entered yourself.
-              Your owner login, company profile, and Stripe sandbox connection are kept.
+          <form onSubmit={reset} className={`space-y-3 rounded-md border p-4 ${adminDemo ? 'border-rose-800 bg-rose-950/40 text-rose-100' : 'border-rose-300 bg-rose-50 text-rose-950'}`}>
+            <p className="text-sm font-semibold">Reset {adminDemo ? companyName : 'this development company'} to its starter settings?</p>
+            <p>
+              This clears company records, uploads, and staff access, including data entered manually.{' '}
+              {adminDemo ? 'The company profile, owner login, and admin notes are kept.' : 'Your owner login, company profile, and Stripe sandbox connection are kept.'}
             </p>
-            <label htmlFor={daysInputId} className="block text-sm font-medium text-rose-950">Type RESET to confirm</label>
-            <input id={daysInputId} autoFocus value={confirmation} onChange={event => setConfirmation(event.target.value)}
-              disabled={Boolean(busy)} className="rounded-md border border-rose-300 px-3 py-2 text-sm" />
+            <label htmlFor={confirmationInputId} className="block break-all font-medium">Type {resetConfirmation} to confirm</label>
+            <input id={confirmationInputId} autoFocus value={confirmation} onChange={event => setConfirmation(event.target.value)}
+              disabled={Boolean(busy)} className={`w-full rounded-md border px-3 py-2 text-sm ${adminDemo ? 'border-rose-800 bg-slate-900' : 'border-rose-300'}`} />
             <div className="flex flex-wrap gap-3">
-              <button type="submit" disabled={Boolean(busy) || confirmation !== 'RESET'} className={warningClass}>
+              <button type="submit" disabled={!canReset} className={warningClass}>
                 {busy === 'reset' ? 'Resetting company…' : 'Confirm company reset'}
               </button>
               <button type="button" disabled={Boolean(busy)} onClick={() => { setConfirmingReset(false); setConfirmation(''); }}
@@ -131,9 +146,9 @@ export function DevMockDataSettings({ companyId }) {
             </div>
           </form>
         )}
-        {status && <p role={status.error ? 'alert' : 'status'} className={status.error ? 'text-sm text-rose-800' : 'text-sm text-slate-700'}>{status.message}</p>}
+        {status && <p role={status.error ? 'alert' : 'status'} className={status.error ? (adminDemo ? 'text-rose-200' : 'text-rose-800') : undefined}>{status.message}</p>}
       </DevMockDataOptions>
-      <DevHomeownerBilling key={`${companyId}-${resetVersion}`} companyId={companyId} disabled={Boolean(busy) || confirmingReset} />
+      {!adminDemo && <DevHomeownerBilling key={`${companyId}-${resetVersion}`} companyId={companyId} disabled={Boolean(busy) || confirmingReset} />}
     </div>
   );
 }

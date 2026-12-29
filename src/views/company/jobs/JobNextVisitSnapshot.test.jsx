@@ -62,6 +62,29 @@ test("completed or cancelled work does not supply a stale unscheduled technician
   expect(result.state).toBe("Not scheduled");
 });
 
+test("shows who worked the latest completed visit when there is no next assignment", () => {
+  renderSnapshot({ serviceStops: [
+    visit("earlier", "2026-12-19T08:00:00", { operationStatus: "Finished", tech: "Earlier technician" }),
+    visit("completed", "2026-12-22T08:00:00", { operationStatus: "Completed", tech: "Not Assigned", techName: "Alex Rivera" }),
+    visit("skipped", "2026-12-23T08:00:00", { operationStatus: "Skipped", tech: "Skipped technician" }),
+  ] });
+  expect(screen.getByText("Alex Rivera")).toBeInTheDocument();
+  expect(screen.getByText("Last completed visit:")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "View visit" })).toHaveAttribute("href", "/company/serviceStops/detail/completed");
+  expect(screen.queryByText("Earlier technician")).not.toBeInTheDocument();
+  expect(screen.queryByText("Overdue")).not.toBeInTheDocument();
+});
+
+test("new assigned work takes precedence over a completed visit", () => {
+  renderSnapshot({
+    serviceStops: [visit("completed", "2026-12-22T08:00:00", { operationStatus: "Finished" })],
+    tasks: [{ id: "next-task", workerId: "blair", workerName: "Blair Chen", status: "Assigned" }],
+  });
+  expect(screen.getByText("Blair Chen")).toBeInTheDocument();
+  expect(screen.getByText("Assigned · needs scheduling")).toBeInTheDocument();
+  expect(screen.queryByText("Last completed visit:")).not.toBeInTheDocument();
+});
+
 test("loading does not flash an unassigned warning", () => {
   renderSnapshot({ loading: true });
   expect(screen.getByRole("status")).toHaveTextContent("Loading next assignment");

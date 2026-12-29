@@ -40,6 +40,61 @@ async function openProfile(firstNote = 'No admin notes yet.') {
     await screen.findByText(firstNote);
 }
 
+test('company API access starts off and saves the selected value through Platform Admin', async () => {
+    getDoc.mockResolvedValue({ id: 'pool-co', exists: () => true, data: () => ({ name: 'Pool Company' }) });
+    const save = jest.fn(async ({ apiAccessEnabled }) => ({ data: { company: { apiAccessEnabled } } }));
+    httpsCallable.mockImplementation((_, name) => name === 'setCompanyDeveloperApiAccess' ? save
+        : async () => ({ data: { ready: true, connections: [] } }));
+    await openProfile();
+
+    const toggle = screen.getByRole('checkbox', { name: /API Access/ });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(save).toHaveBeenLastCalledWith({ companyId: 'pool-co', idToken: 'admin-token', apiAccessEnabled: true });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(save).toHaveBeenLastCalledWith({ companyId: 'pool-co', idToken: 'admin-token', apiAccessEnabled: false });
+});
+
+test('adds demo setup and history and confirms reset for the company on the admin page', async () => {
+    getDoc.mockResolvedValue({ id: 'pool-co', exists: () => true, data: () => ({ name: 'Pool Company' }) });
+    const manageDemo = jest.fn(async ({ action, days }) => ({ data: action === 'reset' ? { reset: true } : {
+        customers: 75, technicians: 3, plannedRoutes: 15, days, historyWeekdays: 5,
+    } }));
+    httpsCallable.mockImplementation((_, name) => name === 'manageAdminCompanyDemoData' ? manageDemo
+        : async () => ({ data: { ready: true, connections: [] } }));
+
+    await openProfile();
+    const demo = within(screen.getByRole('region', { name: 'Demo company data' }));
+    fireEvent.click(demo.getByRole('button', { name: 'Add demo information' }));
+    expect(await demo.findByText(/75 demo customers/)).toBeInTheDocument();
+    expect(httpsCallable).toHaveBeenCalledWith(expect.anything(), 'manageAdminCompanyDemoData', { timeout: 540000 });
+    expect(manageDemo).toHaveBeenLastCalledWith({ companyId: 'pool-co', action: 'setup' });
+    expect(screen.getByRole('checkbox', { name: /Hide From Browse/ })).toBeChecked();
+
+    fireEvent.change(demo.getByLabelText('Days of history to generate'), { target: { value: '91' } });
+    fireEvent.click(demo.getByRole('button', { name: 'Add demo history' }));
+    expect(demo.getByRole('alert')).toHaveTextContent('Choose a whole number of days from 1 to 90.');
+    expect(manageDemo).toHaveBeenCalledTimes(1);
+    fireEvent.change(demo.getByLabelText('Days of history to generate'), { target: { value: '7' } });
+    fireEvent.click(demo.getByRole('button', { name: 'Add demo history' }));
+    expect(await demo.findByText(/5 weekdays in the past 7 calendar days/)).toBeInTheDocument();
+    expect(manageDemo).toHaveBeenLastCalledWith({ companyId: 'pool-co', action: 'history', days: 7 });
+
+    fireEvent.click(demo.getByRole('button', { name: 'Reset demo company' }));
+    expect(demo.getByText('Reset Pool Company to its starter settings?')).toBeInTheDocument();
+    const confirmation = demo.getByLabelText('Type RESET pool-co to confirm');
+    const reset = demo.getByRole('button', { name: 'Confirm company reset' });
+    fireEvent.change(confirmation, { target: { value: 'RESET other-co' } });
+    expect(reset).toBeDisabled();
+    fireEvent.change(confirmation, { target: { value: 'RESET pool-co' } });
+    expect(reset).toBeEnabled();
+    fireEvent.click(reset);
+    expect(await demo.findByText('Pool Company was reset to its starter settings.')).toBeInTheDocument();
+    expect(manageDemo).toHaveBeenLastCalledWith({ companyId: 'pool-co', action: 'reset', confirmation: 'RESET pool-co' });
+});
+
 test('loads a saved company override and sends only the selected mode and required date', async () => {
     getDoc.mockResolvedValue({
         id: 'pool-co',

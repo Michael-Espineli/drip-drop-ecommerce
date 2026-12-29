@@ -109,7 +109,8 @@ const calculatePayLines = ({ companyId, settings = {}, serviceStop = {}, tasks =
   const completion = dateValue(serviceStop.reopenedVisit?.endTime || serviceStop.endTime || serviceStop.completedAt || serviceStop.finishedAt);
   const performed = dateValue(serviceStop.startTime || serviceStop.startedAt) || completion;
   const on = (mode === "actual" && performed) || dateValue(serviceStop.serviceDate) || dateValue(date) || new Date();
-  const types = new Map(workTypes.map(type => [type.id, type]));
+  const types = new Map(workTypes.filter(type => !type.rideAlongMode && !['system_trainee_ride_along', 'system_manager_ride_along'].includes(type.id))
+    .map(type => [type.id, type]));
   const stopPayId = payId(serviceStop) || (types.has(serviceStop.typeId) ? serviceStop.typeId : "")
     || (serviceStop.defaultWorkTypeIds || [])[0] || "";
   const custom = !fixed && (hasCustomPay(serviceStop) || serviceStop.payrollMode === "custom");

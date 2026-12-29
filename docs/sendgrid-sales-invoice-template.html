@@ -51,22 +51,26 @@ Expected dynamic data:
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <title>Sales Invoice</title>
 </head>
-<body style="margin:0; padding:0; background-color:#F5F7FB; font-family:Arial, sans-serif; color:#172033;">
+<body style="margin:0; padding:0; background-color:#F1F6FA; font-family:Arial, sans-serif; color:#1E394E;">
   <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">
     {{preHeader}}
   </div>
 
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F5F7FB; margin:0; padding:24px 0;">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F1F6FA; margin:0; padding:24px 0;">
     <tr>
       <td align="center" style="padding:0 12px;">
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:680px; background-color:#FFFFFF; border-radius:12px; overflow:hidden;">
           <tr>
-            <td style="background-color:#1D2E76; padding:32px 36px;">
-              <p style="margin:0 0 8px; color:#E0AE36; font-size:13px; line-height:18px; font-weight:700; text-transform:uppercase;">Invoice</p>
+            <td style="background-color:#1E394E; padding:32px 36px;background-image:linear-gradient(90deg,#1E394E 42%,transparent 68%),repeating-radial-gradient(ellipse 138px 89px at 88% 54%,transparent 0 16px,#365970 16.25px 17px,transparent 17.5px 18.5px);">
+              <table role="presentation" align="right" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 4px 14px;width:64px;">
+                  <tr><td align="center"><img src="https://dripdrop-poolapp.com/duck192.png" alt="" width="58" height="58" style="display:block;background:#E8F4FC;border:0;border-radius:50%;"></td></tr>
+                  <tr><td align="center" aria-hidden="true" style="color:#81B3DD;font-family:Arial,sans-serif;font-size:17px;line-height:7px;padding-top:6px;">&#8767;&#8767;<br>&#8767;&#8767;</td></tr>
+              </table>
+              <p style="margin:0 0 8px; color:#DCEFF9; font-size:13px; line-height:18px; font-weight:700; text-transform:uppercase;">{{companyName}}</p>
               <h1 style="margin:0; color:#FFFFFF; font-size:28px; line-height:36px; font-weight:700;">
-                {{companyName}} sent you an invoice
+                Invoice {{invoiceNumber}}
               </h1>
-              <p style="margin:12px 0 0; color:#DCE4F6; font-size:15px; line-height:23px;">
+              <p style="margin:12px 0 0; color:#DCEFF9; font-size:15px; line-height:23px;">
                 Hi {{customer}}, invoice {{invoiceNumber}} is ready to review.
               </p>
             </td>
@@ -74,7 +78,7 @@ Expected dynamic data:
 
           <tr>
             <td style="padding:30px 36px 8px;">
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E5E7EB; border-radius:10px;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F5F9FC; border:1px solid #D0DEE7; border-radius:10px;">
                 <tr>
                   <td style="padding:20px;">
                     <table width="100%" cellpadding="0" cellspacing="0" border="0">
@@ -88,7 +92,7 @@ Expected dynamic data:
                         </td>
                       </tr>
                       <tr>
-                        <td style="border-top:1px solid #E5E7EB; padding-top:14px;">
+                        <td style="border-top:1px solid #D0DEE7; padding-top:14px;">
                           <table width="100%" cellpadding="0" cellspacing="0" border="0">
                             <tr>
                               <td width="50%" style="padding:6px 8px 6px 0;">
@@ -124,8 +128,8 @@ Expected dynamic data:
             <td style="padding:18px 36px 10px;">
               <table cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td style="background-color:#E0AE36; border-radius:8px;">
-                    <a href="{{invoiceUrl}}" target="_blank" style="display:inline-block; padding:14px 24px; color:#111827; font-size:15px; line-height:20px; font-weight:700; text-decoration:none;">
+                  <td style="background-color:#28649A; border-radius:8px;">
+                    <a href="{{invoiceUrl}}" target="_blank" style="display:inline-block; padding:14px 24px; color:#FFFFFF; font-size:15px; line-height:20px; font-weight:700; text-decoration:none;">
                       Review Invoice
                     </a>
                   </td>
@@ -141,7 +145,7 @@ Expected dynamic data:
                 <tr>
                   <td style="padding:14px 16px; color:#1E3A8A; font-size:14px; line-height:21px;">
                     Want this connected to your homeowner account?
-                    <a href="{{claimAccountUrl}}" target="_blank" style="color:#1D4ED8; font-weight:700; text-decoration:none;">Connect your account</a>.
+                    <a href="{{claimAccountUrl}}" target="_blank" style="color:#28649A; font-weight:700; text-decoration:none;">Connect your account</a>.
                   </td>
                 </tr>
               </table>
@@ -151,22 +155,22 @@ Expected dynamic data:
 
           <tr>
             <td style="padding:10px 36px 22px;">
-              <h2 style="margin:0 0 12px; color:#1D2E76; font-size:20px; line-height:26px;">Invoice Items</h2>
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #E5E7EB; border-radius:10px; overflow:hidden;">
+              <h2 style="margin:0 0 12px; color:#1E394E; font-size:20px; line-height:26px;">Invoice Items</h2>
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #D0DEE7; border-radius:10px; overflow:hidden;">
                 <tr>
-                  <th align="left" style="background-color:#F8FAFC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Item</th>
-                  <th align="center" style="background-color:#F8FAFC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Qty</th>
-                  <th align="right" style="background-color:#F8FAFC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Total</th>
+                  <th align="left" style="background-color:#F5F9FC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Item</th>
+                  <th align="center" style="background-color:#F5F9FC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Qty</th>
+                  <th align="right" style="background-color:#F5F9FC; color:#475569; font-size:12px; line-height:16px; font-weight:700; text-transform:uppercase; padding:12px;">Total</th>
                 </tr>
                 {{#each lineItems}}
                 <tr>
-                  <td style="padding:14px 12px; border-top:1px solid #E5E7EB; color:#1F2937; font-size:14px; line-height:20px;">
+                  <td style="padding:14px 12px; border-top:1px solid #D0DEE7; color:#1F2937; font-size:14px; line-height:20px;">
                     <strong>{{this.name}}</strong>
                     {{#if this.description}}<div style="color:#64748B; font-size:13px; line-height:19px; margin-top:3px;">{{this.description}}</div>{{/if}}
                     <div style="color:#64748B; font-size:13px; line-height:19px; margin-top:3px;">{{this.unitAmount}} each</div>
                   </td>
-                  <td align="center" style="padding:14px 12px; border-top:1px solid #E5E7EB; color:#1F2937; font-size:14px; line-height:20px;">{{this.quantity}}</td>
-                  <td align="right" style="padding:14px 12px; border-top:1px solid #E5E7EB; color:#111827; font-size:14px; line-height:20px; font-weight:700;">{{this.totalAmount}}</td>
+                  <td align="center" style="padding:14px 12px; border-top:1px solid #D0DEE7; color:#1F2937; font-size:14px; line-height:20px;">{{this.quantity}}</td>
+                  <td align="right" style="padding:14px 12px; border-top:1px solid #D0DEE7; color:#111827; font-size:14px; line-height:20px; font-weight:700;">{{this.totalAmount}}</td>
                 </tr>
                 {{/each}}
               </table>
@@ -175,14 +179,14 @@ Expected dynamic data:
 
           <tr>
             <td style="padding:0 36px 26px;">
-              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F8FAFC; border:1px solid #E5E7EB; border-radius:10px;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F5F9FC; border:1px solid #D0DEE7; border-radius:10px;">
                 <tr>
                   <td style="padding:16px 18px; color:#374151; font-size:14px; line-height:22px;">
                     <table width="100%" cellpadding="0" cellspacing="0" border="0">
                       <tr><td style="padding:5px 0; color:#64748B;">Subtotal</td><td align="right" style="padding:5px 0; font-weight:700;">{{subtotalAmount}}</td></tr>
                       <tr><td style="padding:5px 0; color:#64748B;">Discount</td><td align="right" style="padding:5px 0; font-weight:700;">{{discountAmount}}</td></tr>
                       <tr><td style="padding:5px 0; color:#64748B;">Tax</td><td align="right" style="padding:5px 0; font-weight:700;">{{taxAmount}}</td></tr>
-                      <tr><td style="padding:10px 0 5px; color:#111827; border-top:1px solid #E5E7EB; font-weight:700;">Amount Due</td><td align="right" style="padding:10px 0 5px; color:#111827; border-top:1px solid #E5E7EB; font-weight:700;">{{amountDue}}</td></tr>
+                      <tr><td style="padding:10px 0 5px; color:#111827; border-top:1px solid #D0DEE7; font-weight:700;">Amount Due</td><td align="right" style="padding:10px 0 5px; color:#111827; border-top:1px solid #D0DEE7; font-weight:700;">{{amountDue}}</td></tr>
                     </table>
                     {{#if memo}}<p style="margin:14px 0 0; color:#64748B;">{{memo}}</p>{{/if}}
                   </td>
@@ -192,14 +196,14 @@ Expected dynamic data:
           </tr>
 
           <tr>
-            <td style="background-color:#172033; padding:24px 36px; color:#D8DEE9; font-size:13px; line-height:20px;">
+            <td style="background-color:#1E394E; padding:24px 36px; color:#D8DEE9; font-size:13px; line-height:20px;">
               <strong style="color:#FFFFFF;">{{companyName}}</strong><br>
               {{#if companyPhone}}{{companyPhone}}<br>{{/if}}
-              {{#if companyEmail}}<a href="mailto:{{companyEmail}}" style="color:#E0AE36; text-decoration:none;">{{companyEmail}}</a><br>{{/if}}
+              {{#if companyEmail}}<a href="mailto:{{companyEmail}}" style="color:#DCEFF9; text-decoration:none;">{{companyEmail}}</a><br>{{/if}}
               <br>
-              <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#E0AE36; text-decoration:none;">Unsubscribe</a>
+              <a href="<%asm_group_unsubscribe_raw_url%>" style="color:#DCEFF9; text-decoration:none;">Unsubscribe</a>
               &nbsp;|&nbsp;
-              <a href="<%asm_preferences_raw_url%>" style="color:#E0AE36; text-decoration:none;">Preferences</a>
+              <a href="<%asm_preferences_raw_url%>" style="color:#DCEFF9; text-decoration:none;">Preferences</a>
             </td>
           </tr>
         </table>

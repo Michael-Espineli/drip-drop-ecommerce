@@ -180,6 +180,7 @@ function PayrollStopReviewForm({ companyId, item, canEdit, hasNext, locked, setB
       <form onSubmit={updatePay} className="mt-4 space-y-4">
         {error && <p className="text-sm text-red-800" role="alert">{error}</p>}
         {message && <p className="text-sm text-slate-700" role="status">{message}</p>}
+        {item.serviceSetupWarning && <p className="text-sm text-amber-900">Service setup warning. {item.serviceSetupWarning}</p>}
         {!stop && !error && <p className="text-sm text-slate-700">Loading service stop…</p>}
         {closedHistory && !complete && <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-slate-900">
           <p className="font-semibold">Closed payroll history</p>

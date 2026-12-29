@@ -4,23 +4,24 @@ const { fail } = require('./companyActor');
 
 const LEASE_MS = 11 * 60 * 1000;
 const expires = value => value?.toMillis?.() ?? value?.getTime?.() ?? 0;
-const operationRef = (db, companyId) => db.collection('devCompanyDataOperations').doc(companyId);
+const companyDemoOperationRef = (db, companyId) => db.collection('devCompanyDataOperations').doc(companyId);
 
-async function withDevCompanyDataLock(db, companyId, uid, action, work) {
+async function withDevCompanyDataLock(db, companyId, uid, action, work, prepare) {
   const companyRef = db.collection('companies').doc(companyId);
-  const ref = operationRef(db, companyId);
+  const ref = companyDemoOperationRef(db, companyId);
   const billingRef = resetStateRef(db, companyId);
   const token = randomUUID();
   const company = await db.runTransaction(async tx => {
     const [companySnap, operation, billing] = await Promise.all([tx.get(companyRef), tx.get(ref), tx.get(billingRef)]);
     const company = companySnap.data(), current = operation.data(), billingState = billing.data();
-    if (company?.ownerId !== uid) fail('permission-denied', 'Only the company owner can manage mock data.');
-    if (expires(current?.leaseUntil) > Date.now()) fail('aborted', 'A development data operation is running. Try again shortly.');
+    if (!prepare && company?.ownerId !== uid) fail('permission-denied', 'Only the company owner can manage mock data.');
+    if (expires(current?.leaseUntil) > Date.now()) fail('aborted', 'A company data operation is running. Try again shortly.');
     if (current?.resetPending && action !== 'reset') fail('failed-precondition', 'Finish resetting this company before adding more mock data.');
     if (billingState?.activeRequestId && billingState.activeRequestId !== current?.billingResetToken) {
       fail('failed-precondition', 'Customer billing is being reset. Try again after it finishes.');
     }
-    const update = { token, leaseUntil: new Date(Date.now() + LEASE_MS) };
+    const prepared = prepare ? await prepare(tx, companyRef, company, current) : {};
+    const update = { ...prepared, token, leaseUntil: new Date(Date.now() + LEASE_MS) };
     if (action === 'reset') {
       Object.assign(update, { resetPending: true, billingResetToken: token });
       tx.set(billingRef, { activeRequestId: token, activeScope: 'all' }, { merge: true });
@@ -51,4 +52,4 @@ async function withDevCompanyDataLock(db, companyId, uid, action, work) {
   }
 }
 
-module.exports = { withDevCompanyDataLock };
+module.exports = { withDevCompanyDataLock, companyDemoOperationRef };

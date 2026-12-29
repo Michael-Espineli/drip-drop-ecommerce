@@ -2674,7 +2674,9 @@ exports.deleteSalesAgreement = legacyCallable(async (data, context) => {
       tx.get(db.collection('salesBillingSubscriptions').where('agreementId', '==', agreementId).limit(1)),
       tx.get(db.collection('salesInvoices').where('agreementId', '==', agreementId).limit(1)),
       tx.get(company.collection('recurringServiceStop').where('salesAgreementId', '==', agreementId).limit(1)),
+      tx.get(company.collection('recurringServiceStop').where('serviceAgreementId', '==', agreementId).limit(1)),
       tx.get(company.collection('serviceStops').where('salesAgreementId', '==', agreementId).limit(1)),
+      tx.get(company.collection('serviceStops').where('serviceAgreementId', '==', agreementId).limit(1)),
     ]);
     if (related.some(result => !result.empty)) throw new HttpsError('failed-precondition', 'This draft has linked service or billing history.');
     tx.delete(ref);

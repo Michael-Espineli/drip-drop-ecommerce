@@ -2,15 +2,18 @@ const { createHash } = require('node:crypto');
 const { addInterval, parts } = require('./billingCalendar');
 const { active, can, companyActor, documentId, fail } = require('./companyActor');
 const { addCalendarDays, calendarDate, date, dateKey, timeZone } = require('./routeState');
-const { clockIntervals, configuredBases, employeePayBasis, isEmployee, scheduleRef, splitClockInterval } = require('./employeePayroll');
+const { clockIntervals, configuredBases, employeePayBasis, hourlyBreakdown, hourlyPayrollFlag, isEmployee, overtimePolicies,
+  scheduleRef, splitClockInterval, workweekStart } = require('./employeePayroll');
 const { isTaskPayLine } = require('./payrollCalculation');
+const { correctionActions, manageTimeCorrection } = require('./employeeTimeCorrections');
+const { createTechnicianTime } = require('./technicianTime');
 
-const FLAG_ID = 'feature_flag_017';
 const MODES = ['manual', 'scheduledReview', 'automatic'];
 const FREQUENCIES = ['weekly', 'biweekly', 'monthly'];
 const MAX_SOURCE_ROWS = 4000;
 const MAX_WORKERS = 150;
 const LEDGER_PAGE = 200;
+const resultFields = ['grossCents', 'withholdingCents', 'deductionsCents', 'netCents', 'employerTaxesCents'];
 const records = snap => snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
 const ms = value => date(value)?.getTime() ?? 0;
 const configView = (saved = {}, zone = 'UTC') => ({
@@ -18,6 +21,7 @@ const configView = (saved = {}, zone = 'UTC') => ({
   timeZone: saved.timeZone || zone, nextRunAtMillis: ms(saved.nextRunAt) || null, revision: saved.revision || 0,
   employeeDefault: saved.employeeHistory?.at(-1)?.basis || 'legacy',
   employeeOverrides: Object.fromEntries(Object.entries(saved.employeeOverrides || {}).map(([uid, history]) => [uid, history.at(-1)?.basis || 'companyDefault'])),
+  overtimePolicy: saved.overtimePolicy || 'external', workweekStartDay: saved.workweekStartDay ?? 1,
 });
 
 function payrollPeriod(startDay, frequency, zone, anchorDay = Number(startDay.slice(-2))) {
@@ -41,10 +45,17 @@ function reportFor({ period, schedule, people, lines, logs, openLogs, zone }) {
   const rows = new Map();
   const problems = new Set();
   const includedLines = [];
-  const work = (uid, name, workerType, basis) => {
+  const overtimePolicy = schedule?.overtimePolicy || 'external';
+  const startWeekday = schedule?.workweekStartDay ?? 1;
+  const categorizeOvertime = overtimePolicy !== 'external';
+  const historyStart = categorizeOvertime
+    ? calendarDate(workweekStart(period.startDay, startWeekday), zone, 0).getTime() : period.start.getTime();
+  const periodEnd = period.end.getTime();
+  const inPeriod = day => day.day >= period.startDay && day.day < period.endDay;
+  const work = (uid, name, basis) => {
     if (!rows.has(uid)) rows.set(uid, {
       id: uid, name: workers.get(uid)?.userName || name || uid,
-      workerType: workers.get(uid)?.workerType || workerType || 'Not Assigned',
+      workerType: 'Employee',
       bases: new Set(), days: new Map(), excludedCents: 0, reviewCount: 0,
     });
     const row = rows.get(uid);
@@ -57,12 +68,21 @@ function reportFor({ period, schedule, people, lines, logs, openLogs, zone }) {
     return worker.days.get(day);
   };
   const tracked = new Map();
+  const timeSources = [];
   for (const log of [...logs, ...openLogs]) {
     const uid = log.userId || log.techId;
     if (!uid || ms(log.startTime) >= period.end.getTime()) continue;
-    const basis = log.employeePayBasis || employeePayBasis(schedule, workers.get(uid), log.startTime, uid);
+    const basis = Object.hasOwn(log, 'employeePayBasis') ? log.employeePayBasis
+      : employeePayBasis(schedule, workers.get(uid), log.startTime, uid);
     if (!basis) continue;
-    const worker = work(uid, log.userName, 'Employee', basis);
+    if (basis !== 'hourly' && ms(log.endTime) && ms(log.endTime) <= period.start.getTime()) continue;
+    const worker = work(uid, log.userName, basis);
+    timeSources.push([log.id || '', uid, ms(log.startTime), ms(log.endTime), log.type || log.status || '',
+      log.current === true, log.pendingPayrollTimeCorrectionId || '', log.lastPayrollTimeCorrectionId || '']);
+    if (log.pendingPayrollTimeCorrectionId) {
+      worker.reviewCount++;
+      problems.add('Some employees have pending time corrections.');
+    }
     if (log.current === true || !log.endTime || ms(log.endTime) <= ms(log.startTime)) {
       worker.reviewCount++;
       problems.add('Employee time clock entries need review.');
@@ -81,7 +101,7 @@ function reportFor({ period, schedule, people, lines, logs, openLogs, zone }) {
       }
       latestEnd = Math.max(latestEnd, ms(log.endTime));
     }
-    for (const interval of clockIntervals(intervals, null, { start: period.start.getTime(), end: period.end.getTime() })) {
+    for (const interval of clockIntervals(intervals, null, { start: historyStart, end: periodEnd })) {
       for (const segment of splitClockInterval(interval, zone)) {
         const day = getDay(worker, segment.day);
         day[interval.type + 'Ms'] += segment.milliseconds;
@@ -94,7 +114,8 @@ function reportFor({ period, schedule, people, lines, logs, openLogs, zone }) {
     if (!uid || line.calculationStatus === 'voided' || line.voidedAt) continue;
     if (isTaskPayLine(line) && !line.approvedAt && !['approved', 'paid', 'adjusted'].includes(line.calculationStatus)) continue;
     const basis = line.employeePayBasis || employeePayBasis(schedule, workers.get(uid), line.completedDate, uid);
-    const worker = work(uid, line.technicianName, line.workerType, basis);
+    if (!basis) continue;
+    const worker = work(uid, line.technicianName, basis);
     const cents = Number(line.totalAmountCents);
     if (!Number.isSafeInteger(cents) || !['calculated', 'approved', 'adjusted', 'paid'].includes(line.calculationStatus)) {
       worker.reviewCount++;
@@ -107,6 +128,10 @@ function reportFor({ period, schedule, people, lines, logs, openLogs, zone }) {
     if (line.paidAt || line.calculationStatus === 'paid' || line.exportBatchId || line.payStatementId) {
       worker.excludedCents += cents;
       day.excludedCents += cents;
+      if (isHourly) {
+        worker.reviewCount++;
+        problems.add('Some hourly time is already assigned to a payment or statement. Review it with your payroll provider.');
+      }
       continue;
     }
     const field = isHourly ? 'hourlyCents'
@@ -115,7 +140,9 @@ function reportFor({ period, schedule, people, lines, logs, openLogs, zone }) {
     if (cents !== 0) includedLines.push({ id: line.id, cents });
   }
   const result = [...rows.values()].map(({ bases, days, ...worker }) => {
-    const daily = [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
+    const orderedDays = [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
+    if (categorizeOvertime && !bases.has('pieceRate')) hourlyBreakdown(orderedDays, overtimePolicy, startWeekday);
+    const daily = orderedDays.filter(inPeriod);
     const totalCents = daily.reduce((sum, day) => sum + day.hourlyCents + day.pieceCents + day.otherCents, 0);
     const timeMs = daily.reduce((sum, day) => sum + day.workedMs + day.paidBreakMs, 0);
     if (isEmployee(worker) && bases.size && totalCents > 0 && timeMs === 0) {
@@ -131,11 +158,12 @@ function reportFor({ period, schedule, people, lines, logs, openLogs, zone }) {
       problems.add('Some workers have negative payroll totals.');
     }
     return { ...worker, bases: [...bases].sort(), timeMs, totalCents, daily };
-  }).sort((a, b) => a.id.localeCompare(b.id));
+  }).filter(worker => worker.daily.length || worker.reviewCount).sort((a, b) => a.id.localeCompare(b.id));
   if (result.length > MAX_WORKERS || Buffer.byteLength(JSON.stringify([result, includedLines])) > 650000) {
     return { workers: [], problems: ['This payroll period exceeds the report size limit.'], totalCents: 0 };
   }
-  return { workers: result, problems: [...problems].sort(), includedLines: includedLines.sort((a, b) => a.id.localeCompare(b.id)),
+  const timeSourceVersion = createHash('sha256').update(JSON.stringify(timeSources.sort())).digest('hex');
+  return { workers: result, problems: [...problems].sort(), includedLines: includedLines.sort((a, b) => a.id.localeCompare(b.id)), timeSourceVersion,
     totalCents: result.reduce((sum, row) => sum + row.totalCents, 0) };
 }
 
@@ -148,22 +176,47 @@ function payrollCsv(run) {
   };
   const minutes = value => Math.round(value / 60) / 1000;
   const columns = ['Worker ID', 'Worker', 'Worker type', 'Pay basis', 'Date', 'Worked minutes', 'Paid break minutes',
-    'Unpaid break minutes', 'Hourly wages (cents)', 'Piece-rate wages (cents)', 'Other earnings (cents)', 'Already paid or allocated (cents)'];
+    'Unpaid break minutes', run.overtimePolicy ? 'Straight-time reference (cents)' : 'Hourly wages (cents)',
+    'Piece-rate wages (cents)', 'Other earnings (cents)', 'Already paid or allocated (cents)'];
+  if (run.overtimePolicy) columns.push('Payable hourly shift hours');
+  const hasBreakdown = run.overtimePolicy === 'federal' || run.overtimePolicy === 'california';
+  if (hasBreakdown) columns.push('Workweek starts', 'Regular hours', 'Overtime hours', 'Double overtime hours');
+  const decimalHours = value => Number((value / 3600000).toFixed(6));
   return [columns, ...run.workers.flatMap(row => row.daily.map(day => [
     row.id, row.name, row.workerType, row.bases.join(' / '), day.day, minutes(day.workedMs), minutes(day.paidBreakMs),
     minutes(day.unpaidBreakMs), day.hourlyCents, day.pieceCents, day.otherCents, day.excludedCents,
+    ...(run.overtimePolicy ? [day.hourlyTimeMs > 0 ? decimalHours(day.hourlyTimeMs) : ''] : []),
+    ...(hasBreakdown ? day.workweekStart ? [day.workweekStart, decimalHours(day.regularMs), decimalHours(day.overtimeMs), decimalHours(day.doubleTimeMs)]
+      : ['', '', '', ''] : []),
   ]))].map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
 }
 
 function createCompanyPayroll(db, now = () => new Date()) {
-  const flagRef = db.collection('featureFlags').doc(FLAG_ID);
+  const flagRef = hourlyPayrollFlag(db);
   const company = id => db.collection('companies').doc(id);
   const runs = c => c.collection('payrollRuns');
   const brief = run => {
-    const { workers, includedLines, exportCursor, paymentCursor, exportReceipt, paymentReceivedAt, ...rest } = run;
+    const { workers, includedLines, exportCursor, paymentCursor, exportReceipt, paymentReceivedAt, employeeResults, ...rest } = run;
     return { ...rest, workerCount: workers?.length || 0, createdAt: ms(run.createdAt), updatedAt: ms(run.updatedAt),
       reviewedAt: ms(run.reviewedAt) || null, paidAt: ms(run.paidAt) || null, exportedAt: ms(run.exportedAt) || null };
   };
+
+  async function ownResults(t, c, uid, year) {
+    if (!/^20\d{2}$/.test(String(year))) fail('invalid-argument', 'Choose a four-digit payroll year.');
+    const snapshots = await t.get(runs(c).where('paidDay', '>=', year + '-01-01')
+      .where('paidDay', '<=', year + '-12-31').orderBy('paidDay', 'desc'));
+    const results = records(snapshots).flatMap(run => {
+      const result = run.employeeResults?.[uid];
+      if (run.status !== 'paidExternally' || !result) return [];
+      const amounts = Object.fromEntries(resultFields.map(field => [field, result[field]]));
+      const worker = run.workers.find(row => row.id === uid);
+      return [{ id: run.id, startDay: run.startDay, endDay: run.endDay, paidDay: run.paidDay,
+        timeMs: worker?.timeMs ?? 0, ...amounts }];
+    });
+    const totals = Object.fromEntries([...resultFields, 'timeMs']
+      .map(field => [field, results.reduce((sum, result) => sum + result[field], 0)]));
+    return { results, totals };
+  }
   async function listPeriods(t, c, before) {
     let query = runs(c).orderBy('endDay', 'desc').orderBy('__name__', 'desc');
     if (before) {
@@ -177,10 +230,12 @@ function createCompanyPayroll(db, now = () => new Date()) {
 
   async function report(t, c, period, schedule, zone) {
     const logs = c.collection('workLogs');
+    const timeStart = schedule.overtimePolicy && schedule.overtimePolicy !== 'external'
+      ? calendarDate(workweekStart(period.startDay, schedule.workweekStartDay ?? 1), zone, 0) : period.start;
     const [people, earnings, closed, open] = await Promise.all([
       t.get(c.collection('companyUsers').limit(MAX_WORKERS + 1)),
       t.get(c.collection('technicianPayLineItems').where('completedDate', '>=', period.start).where('completedDate', '<', period.end).limit(MAX_SOURCE_ROWS + 1)),
-      t.get(logs.where('endTime', '>', period.start).where('startTime', '<', period.end).orderBy('endTime').orderBy('startTime').limit(MAX_SOURCE_ROWS + 1)),
+      t.get(logs.where('endTime', '>', timeStart).where('startTime', '<', period.end).orderBy('endTime').orderBy('startTime').limit(MAX_SOURCE_ROWS + 1)),
       t.get(logs.where('current', '==', true).limit(MAX_WORKERS + 1)),
     ]);
     if (people.size > MAX_WORKERS || open.size > MAX_WORKERS || Math.max(earnings.size, closed.size) > MAX_SOURCE_ROWS) {
@@ -192,9 +247,11 @@ function createCompanyPayroll(db, now = () => new Date()) {
   async function prepare(t, c, schedule, period, mode, actorId, existing = {}) {
     const zone = schedule.timeZone;
     const data = await report(t, c, period, schedule, zone);
-    const fingerprint = createHash('sha256').update(JSON.stringify(data)).digest('hex');
-    const status = data.problems.length ? 'needsReview' : mode === 'automatic' ? 'readyForExport' : 'reviewRequired';
-    return { ...data, fingerprint, status, mode, timeZone: zone, startDay: period.startDay, endDay: period.endDay,
+    const overtimePolicy = schedule.overtimePolicy || 'external';
+    const hasHourlyTime = data.workers.some(worker => worker.bases.includes('hourly'));
+    const fingerprint = createHash('sha256').update(JSON.stringify([data, overtimePolicy, schedule.workweekStartDay ?? 1])).digest('hex');
+    const status = data.problems.length ? 'needsReview' : mode === 'automatic' && !hasHourlyTime ? 'readyForExport' : 'reviewRequired';
+    return { ...data, fingerprint, status, mode, overtimePolicy, timeZone: zone, startDay: period.startDay, endDay: period.endDay,
       createdAt: existing.createdAt || now(), createdByUserId: existing.createdByUserId || actorId, updatedAt: now(),
       reviewedAt: null, reviewedByUserId: null };
   }
@@ -219,6 +276,7 @@ function createCompanyPayroll(db, now = () => new Date()) {
     const ref = runs(c).doc(id), ledger = c.collection('technicianPayLineItems'), batchId = 'payrollRun_' + id;
     for (let attempt = 0; attempt < 2 * Math.ceil(MAX_SOURCE_ROWS / LEDGER_PAGE) + 3; attempt++) {
       const step = await db.runTransaction(async t => {
+        if ((await t.get(flagRef)).data()?.enabled !== true) fail('failed-precondition', 'Employee payroll and automation are disabled.');
         const run = (await t.get(ref)).data();
         if (!run) fail('not-found', 'Payroll period not found.');
         const lines = run.includedLines || [];
@@ -272,10 +330,18 @@ function createCompanyPayroll(db, now = () => new Date()) {
     const input = request.data || {}, id = documentId(input.companyId, 'Company'), c = company(id);
     const response = await db.runTransaction(async t => {
       const actor = await companyActor(db, t, id, request.auth?.uid, request.auth?.token);
-      if (!can(actor, '424')) fail('permission-denied', 'Manage Payroll permission is required.');
+      const isCorrection = correctionActions.includes(input.action), isOwnResults = input.action === 'ownResults';
+      if (!isCorrection && !isOwnResults && !can(actor, '424')) fail('permission-denied', 'Manage Payroll permission is required.');
       const [flag, config] = await Promise.all([t.get(flagRef), t.get(scheduleRef(c))]);
       if (flag.data()?.enabled !== true) fail('failed-precondition', 'Employee payroll and automation are disabled.');
       const saved = config.data() || {};
+      if (isCorrection) return manageTimeCorrection(t, c, actor, saved, input, now());
+      if (isOwnResults) return ownResults(t, c, actor.uid, input.year);
+      if (input.action === 'recheckShiftEarnings') {
+        const log = (await t.get(c.collection('workLogs').doc(documentId(input.logId, 'Clock entry')))).data();
+        if (log?.employeePayBasis !== 'hourly' || log.current || !log.shiftId) fail('failed-precondition', 'Choose a closed hourly clock entry.');
+        return { recheckShiftId: log.shiftId };
+      }
       const zone = saved.timeZone || timeZone(actor.company);
       const dateNow = now(), today = dateKey(dateNow, zone);
       if (input.action === 'load') {
@@ -291,6 +357,11 @@ function createCompanyPayroll(db, now = () => new Date()) {
           fail('invalid-argument', 'Choose a payroll mode, frequency, and employee pay basis.');
         }
         if (input.revision !== (saved.revision || 0)) fail('aborted', 'Payroll settings changed. Reload and try again.');
+        const overtimePolicy = input.overtimePolicy ?? saved.overtimePolicy ?? 'external';
+        const workweekStartDay = input.workweekStartDay ?? saved.workweekStartDay ?? 1;
+        if (!overtimePolicies.includes(overtimePolicy) || !Number.isInteger(workweekStartDay) || workweekStartDay < 0 || workweekStartDay > 6) {
+          fail('invalid-argument', 'Choose an overtime policy and the day your workweek starts.');
+        }
         const startDay = mode === 'manual' ? '' : String(input.startDay || '');
         if (startDay) calendarDate(startDay, zone);
         if (mode !== 'manual' && (!startDay || startDay < addCalendarDays(today, -62) || startDay < (saved.lastScheduledEndDay || ''))) {
@@ -316,7 +387,7 @@ function createCompanyPayroll(db, now = () => new Date()) {
             overrides.set(uid, withBasis(overrides.get(uid), basis, 'companyDefault'));
           }
         }
-        const next = { ...saved, mode, frequency, startDay, nextStartDay, nextRunAt, timeZone: zone,
+        const next = { ...saved, mode, frequency, startDay, nextStartDay, nextRunAt, timeZone: zone, overtimePolicy, workweekStartDay,
           employeeHistory: withBasis(saved.employeeHistory, employeeDefault, 'legacy'), employeeOverrides: Object.fromEntries(overrides),
           revision: (saved.revision || 0) + 1, updatedAt: dateNow, updatedByUserId: actor.uid, companyId: id };
         t.set(scheduleRef(c), next);
@@ -337,7 +408,26 @@ function createCompanyPayroll(db, now = () => new Date()) {
       const snapshot = await t.get(ref);
       if (!snapshot.exists) fail('not-found', 'Payroll period not found.');
       const run = snapshot.data();
-      if (input.action === 'view') return { run: { ...brief({ ...run, id: runId }), workers: run.workers } };
+      if (input.action === 'view') return { run: { ...brief({ ...run, id: runId }), workers: run.workers, employeeResults: run.employeeResults || {} } };
+      if (input.action === 'recordEmployeeResults') {
+        if (run.status !== 'paidExternally') fail('failed-precondition', 'Record the external payment before entering confirmed results.');
+        const workerId = documentId(input.workerId, 'Employee');
+        if (!run.workers.some(worker => worker.id === workerId && worker.bases.includes('hourly'))) {
+          fail('invalid-argument', 'Choose an hourly employee included in this payroll run.');
+        }
+        const amounts = Object.fromEntries(resultFields.map(field => [field, input.amounts?.[field]]));
+        if (Object.values(amounts).some(amount => !Number.isSafeInteger(amount) || amount < 0 || amount > 100000000000)) {
+          fail('invalid-argument', 'Enter each confirmed payroll amount in whole cents.');
+        }
+        const previous = run.employeeResults?.[workerId], revision = previous?.revision || 0;
+        if (previous && resultFields.every(field => previous[field] === amounts[field])) return { result: previous };
+        if (input.revision !== revision) fail('aborted', 'The payroll results changed. Reload the period and try again.');
+        const result = { ...amounts, revision: revision + 1, recordedBy: actor.uid, recordedAtMillis: dateNow.getTime() };
+        const auditId = createHash('sha256').update(workerId + ':' + result.revision).digest('hex');
+        t.set(ref.collection('employeeResultRevisions').doc(auditId), { workerId, ...result });
+        t.update(ref, { employeeResults: { ...run.employeeResults, [workerId]: result }, updatedAt: dateNow });
+        return { result };
+      }
       if (input.action === 'export') {
         if (run.exportedAt || run.exportState) return { advance: 'export', runId };
         if (run.status !== 'readyForExport') fail('failed-precondition', 'Review and approve this payroll period before exporting.');
@@ -381,6 +471,10 @@ function createCompanyPayroll(db, now = () => new Date()) {
       t.set(ref, fresh);
       return { run: brief({ ...fresh, id: runId }) };
     });
+    if (response.recheckShiftId) {
+      await createTechnicianTime(db, now).reconcile(id, 'workLogs', response.recheckShiftId);
+      return { checked: true };
+    }
     return response.advance ? advanceLedger(c, response.runId, response.advance) : response;
   }
 

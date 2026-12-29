@@ -2,7 +2,7 @@ import WorkspaceHeader from '../../../components/workspace/WorkspaceHeader';
 import { workspaceButtonClass } from '../../../components/workspace/workspaceStyles';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { collection, onSnapshot, or, query, where } from 'firebase/firestore';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   FaBriefcase,
   FaCalendarAlt,
@@ -15,7 +15,19 @@ import {
 import { Context } from '../../../context/AuthContext';
 import { db } from '../../../utils/config';
 import useCompanyPermissions from '../../../hooks/useCompanyPermissions';
-import { SalesAgreementSourceType, salesCollectionNames } from '../../../utils/models/Sales';
+import { getCustomerTagOptions, getEffectiveCustomerRegionAccess } from '../../../utils/customerTags';
+import { DASHBOARD_SCOPE_IDS, getEffectiveDashboardScopeAccess, getManagerDashboardArea, recordMatchesManagerDashboardArea } from '../../../utils/dashboardAccess';
+import { salesCollectionNames } from '../../../utils/models/Sales';
+import { isPendingServiceAgreement } from '../../../utils/sales/agreementStatusFilters';
+import {
+  FULL_ESTIMATE_AGREEMENT_PERMISSIONS,
+  PENDING_JOB_ESTIMATES_FILTER,
+  getEstimateJobId,
+  getJobEstimateAreaRecord,
+  getJobEstimateRecords,
+  jobEstimateAgreementQuery,
+  legacyEstimateQuery,
+} from '../../../utils/sales/jobEstimates';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -90,11 +102,12 @@ const StatusBadge = ({ status }) => {
 
 const statusFilterFromParams = (searchParams) => normalizeStatus(searchParams.get('status')) || 'all';
 
-const estimateListPathForStatus = (statusKey) => (
-  !statusKey || statusKey === 'all'
-    ? '/company/estimates'
-    : `/company/estimates?status=${encodeURIComponent(statusKey)}`
-);
+const estimateSearchParamsForStatus = (searchParams, statusKey) => {
+  const nextParams = new URLSearchParams(searchParams);
+  if (statusKey === 'all') nextParams.delete('status');
+  else nextParams.set('status', statusKey);
+  return nextParams;
+};
 
 const StatTileContent = ({ icon: Icon, label, value, helper, selected }) => (
   <>
@@ -214,18 +227,9 @@ const cadenceLabelForAgreement = (agreement) => {
 
 const actionLinksForRow = (row) => {
   if (row.sourceCollection === salesCollectionNames.agreements) {
-    if (row.estimateCategory === 'job') {
-      return {
-        primary: { to: `/company/estimates/${row.id}`, label: 'Open Estimate' },
-        secondary: row.jobId ? { to: `/company/jobs/detail/${row.jobId}`, label: 'Open Job' } : null,
-      };
-    }
-
-    const agreementLink = `/company/sales/agreements/${row.id}`;
-
     return {
-      primary: { to: agreementLink, label: 'Open Agreement' },
-      secondary: null,
+      primary: { to: `/company/estimates/${row.id}`, label: 'Open Estimate' },
+      secondary: row.jobId ? { to: `/company/jobs/detail/${row.jobId}`, label: 'Open Job' } : null,
     };
   }
 
@@ -256,17 +260,7 @@ const actionLinksForRow = (row) => {
   };
 };
 
-const normalizeSalesAgreement = (docSnap) => {
-  const data = docSnap.data();
-  const sourceType = data.sourceType || '';
-  const jobId = data.jobId || data.workOrderId || (
-    sourceType === SalesAgreementSourceType.oneOffJob ? data.sourceId : ''
-  ) || '';
-  const isJobEstimate =
-    sourceType === SalesAgreementSourceType.oneOffJob ||
-    data.rateType === 'oneTime' ||
-    data.serviceCadence === 'oneTime' ||
-    Boolean(jobId);
+const normalizeSalesAgreement = (data) => {
   const planOptions = planOptionsForAgreement(data);
   const selectedPlanId = selectedPlanIdForAgreement(data);
   const selectedPlan = planOptions.find((option) => planOptionId(option) === selectedPlanId) || planOptions[0] || null;
@@ -277,24 +271,22 @@ const normalizeSalesAgreement = (docSnap) => {
   );
 
   return {
-    id: docSnap.id,
+    id: data.id,
     sourceCollection: salesCollectionNames.agreements,
-    sourceLabel: isJobEstimate ? 'Plan Estimate' : 'Sales Agreement',
-    estimateCategory: isJobEstimate ? 'job' : 'service',
-    cadenceType: isJobEstimate ? 'oneTime' : 'recurring',
-    kindLabel: isJobEstimate ? 'Job Estimate' : 'Service Agreement',
+    sourceLabel: 'Plan Estimate',
+    kindLabel: 'Job Estimate',
     cadenceLabel: cadenceLabelForAgreement(data),
-    title: data.title || (isJobEstimate ? 'Job Estimate' : 'Service Agreement'),
+    title: data.title || 'Job Estimate',
     customerName: data.customerName || data.receiverName || 'Customer',
     customerDetail: data.email || data.termsTemplateName || (data.id ? 'Sales agreement' : ''),
     status: data.status || 'draft',
     statusKey: normalizeStatus(data.status || 'draft'),
     amountCents: selectedPlan ? getPlanOptionAmountCents(selectedPlan) || getAgreementAmountCents(data) : getAgreementAmountCents(data),
-    amountLabel: isJobEstimate ? planAmountLabelForAgreement(data) : formatCurrency(getAgreementAmountCents(data)),
+    amountLabel: planAmountLabelForAgreement(data),
     updatedAt: data.updatedAt || data.sentAt || data.createdAt || null,
     sentAt: data.sentAt || null,
     acceptBy: data.expiresAt || null,
-    jobId: isJobEstimate ? jobId : '',
+    jobId: getEstimateJobId(data),
     leadId: data.leadId || '',
     planOptionCount: planOptions.length,
     selectedPlanTitle: selectedPlan ? planOptionTitle(selectedPlan) : '',
@@ -314,15 +306,11 @@ const normalizeSalesAgreement = (docSnap) => {
   };
 };
 
-const normalizeLegacyContract = (docSnap) => {
-  const data = docSnap.data();
-
+const normalizeLegacyContract = (data) => {
   return {
-    id: docSnap.id,
+    id: data.id,
     sourceCollection: 'contracts',
     sourceLabel: data.salesAgreementId ? 'Linked Contract' : 'Legacy Contract',
-    estimateCategory: 'job',
-    cadenceType: 'oneTime',
     kindLabel: data.jobId ? 'Job Estimate' : 'One-Time Estimate',
     cadenceLabel: 'One Time',
     title: data.title || data.jobInternalId || data.notes || 'One-Time Estimate',
@@ -336,7 +324,6 @@ const normalizeLegacyContract = (docSnap) => {
     acceptBy: data.lastDateToAccept || null,
     jobId: data.jobId || '',
     leadId: data.leadId || '',
-    linkedSalesAgreementId: data.salesAgreementId || '',
     searchText: [
       data.title,
       data.customerName,
@@ -444,11 +431,27 @@ const EstimatesTable = ({ rows, loading }) => {
 };
 
 function Estimates() {
-  const { recentlySelectedCompany } = useContext(Context);
+  const { recentlySelectedCompany, companyRole, companyUserAccess } = useContext(Context);
   const { can } = useCompanyPermissions();
-  const canReadAgreementCollection = ['400', '430', '628'].some((permission) => can(permission));
+  const canReadAgreementCollection = FULL_ESTIMATE_AGREEMENT_PERMISSIONS.some((permission) => can(permission));
   const [searchParams, setSearchParams] = useSearchParams();
-  const searchParamsString = searchParams.toString();
+  const statusFilter = statusFilterFromParams(searchParams);
+  const managerScope = searchParams.get('scope') === 'manager';
+  const requestedArea = managerScope ? searchParams.get('area')?.trim() || '' : '';
+  const regionAccess = useMemo(() => getEffectiveCustomerRegionAccess({ userAccess: companyUserAccess, role: companyRole }), [companyRole, companyUserAccess]);
+  const { scopes } = useMemo(() => getEffectiveDashboardScopeAccess({ userAccess: companyUserAccess, role: companyRole }), [companyRole, companyUserAccess]);
+  const needsAreaCustomers = managerScope && Boolean(requestedArea || !regionAccess.fullAccess || !scopes.includes(DASHBOARD_SCOPE_IDS.company));
+  const [areaCustomerResult, setAreaCustomerResult] = useState(null);
+  const areaCustomers = areaCustomerResult?.companyId === recentlySelectedCompany ? areaCustomerResult : null;
+  const loadingArea = needsAreaCustomers && Boolean(recentlySelectedCompany) && !areaCustomers;
+  const areaError = needsAreaCustomers ? areaCustomers?.error : '';
+  const areaCustomersById = useMemo(() => new Map((areaCustomers?.customers || []).map((customer) => [customer.id, customer])), [areaCustomers]);
+  const managerArea = useMemo(() => managerScope ? getManagerDashboardArea({
+    scopes, regionAccess, availableTags: getCustomerTagOptions(areaCustomers?.customers || []), selectedTag: requestedArea,
+  }) : null, [areaCustomers, managerScope, regionAccess, requestedArea, scopes]);
+  const areaUnavailable = managerArea && (!managerArea.hasAccess || (
+    requestedArea && managerArea.selectedTag.toLowerCase() !== requestedArea.toLowerCase()
+  ));
 
   const [salesAgreementRows, setSalesAgreementRows] = useState([]);
   const [legacyContractRows, setLegacyContractRows] = useState([]);
@@ -458,11 +461,21 @@ function Estimates() {
   });
   const [error, setError] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState(() => statusFilterFromParams(searchParams));
-
   useEffect(() => {
-    setStatusFilter(statusFilterFromParams(new URLSearchParams(searchParamsString)));
-  }, [searchParamsString]);
+    if (!needsAreaCustomers || !recentlySelectedCompany) return undefined;
+    setAreaCustomerResult(null);
+    return onSnapshot(
+      query(collection(db, 'companies', recentlySelectedCompany, 'customers'), where('active', '==', true)),
+      (snapshot) => setAreaCustomerResult({
+        companyId: recentlySelectedCompany,
+        customers: snapshot.docs.map((docSnap) => ({ ...docSnap.data(), id: docSnap.id })),
+      }),
+      (snapshotError) => {
+        console.error('Unable to load the estimate customer area:', snapshotError);
+        setAreaCustomerResult({ companyId: recentlySelectedCompany, error: 'Unable to load the customer area.' });
+      }
+    );
+  }, [needsAreaCustomers, recentlySelectedCompany]);
 
   useEffect(() => {
     if (!recentlySelectedCompany) {
@@ -475,18 +488,10 @@ function Estimates() {
     setError('');
     setLoadingSources({ salesAgreements: true, contracts: true });
 
-    const constraints = [where('companyId', '==', recentlySelectedCompany)];
-    if (!canReadAgreementCollection) {
-      constraints.push(or(
-        where('sourceType', '==', SalesAgreementSourceType.oneOffJob),
-        where('rateType', '==', 'oneTime'),
-        where('serviceCadence', '==', 'oneTime')
-      ));
-    }
     const unsubscribeSalesAgreements = onSnapshot(
-      query(collection(db, salesCollectionNames.agreements), ...constraints),
+      jobEstimateAgreementQuery(db, recentlySelectedCompany, canReadAgreementCollection),
       (snapshot) => {
-        setSalesAgreementRows(snapshot.docs.map(normalizeSalesAgreement));
+        setSalesAgreementRows(snapshot.docs.map((docSnap) => ({ ...docSnap.data(), id: docSnap.id })));
         setLoadingSources((prev) => ({ ...prev, salesAgreements: false }));
       },
       (snapshotError) => {
@@ -497,12 +502,9 @@ function Estimates() {
     );
 
     const unsubscribeContracts = onSnapshot(
-      query(
-        collection(db, 'contracts'),
-        where('senderId', '==', recentlySelectedCompany)
-      ),
+      legacyEstimateQuery(db, recentlySelectedCompany),
       (snapshot) => {
-        setLegacyContractRows(snapshot.docs.map(normalizeLegacyContract));
+        setLegacyContractRows(snapshot.docs.map((docSnap) => ({ ...docSnap.data(), id: docSnap.id })));
         setLoadingSources((prev) => ({ ...prev, contracts: false }));
       },
       (snapshotError) => {
@@ -519,22 +521,17 @@ function Estimates() {
   }, [recentlySelectedCompany, canReadAgreementCollection]);
 
   const allRows = useMemo(() => {
-    const jobSalesAgreementRows = salesAgreementRows.filter((row) => (
-      row.estimateCategory === 'job' && row.cadenceType !== 'recurring'
-    ));
-    const linkedAgreementIds = new Set(
-      salesAgreementRows
-        .map((row) => row.id)
-        .filter(Boolean)
+    if (loadingArea || areaError || areaUnavailable) return [];
+    const { agreements, contracts } = getJobEstimateRecords(salesAgreementRows, legacyContractRows);
+    const matchesArea = (estimate) => !managerArea || recordMatchesManagerDashboardArea(
+      getJobEstimateAreaRecord(estimate), areaCustomersById, regionAccess, managerArea
     );
-
-    const unlinkedLegacyContracts = legacyContractRows.filter((row) => (
-      !row.linkedSalesAgreementId || !linkedAgreementIds.has(row.linkedSalesAgreementId)
-    ));
-
-    return [...jobSalesAgreementRows, ...unlinkedLegacyContracts]
+    return [
+      ...agreements.filter(matchesArea).map(normalizeSalesAgreement),
+      ...contracts.filter(matchesArea).map(normalizeLegacyContract),
+    ]
       .sort((a, b) => toMillis(b.updatedAt || b.sentAt) - toMillis(a.updatedAt || a.sentAt));
-  }, [legacyContractRows, salesAgreementRows]);
+  }, [areaCustomersById, areaError, areaUnavailable, legacyContractRows, loadingArea, managerArea, regionAccess, salesAgreementRows]);
 
   const statusOptions = useMemo(() => {
     const statuses = new Map();
@@ -551,7 +548,9 @@ function Estimates() {
     const search = normalizeText(searchTerm);
 
     return allRows.filter((row) => {
-      if (statusFilter !== 'all' && row.statusKey !== statusFilter) return false;
+      if (statusFilter === PENDING_JOB_ESTIMATES_FILTER) {
+        if (!isPendingServiceAgreement(row)) return false;
+      } else if (statusFilter !== 'all' && row.statusKey !== statusFilter) return false;
 
       if (!search) return true;
 
@@ -578,20 +577,11 @@ function Estimates() {
     };
   }, [allRows]);
 
-  const loading = Object.values(loadingSources).some(Boolean);
-
-  const handleStatusFilterChange = (event) => {
-    const nextStatusFilter = event.target.value;
-    const nextParams = new URLSearchParams(searchParamsString);
-
-    setStatusFilter(nextStatusFilter);
-    if (nextStatusFilter === 'all') {
-      nextParams.delete('status');
-    } else {
-      nextParams.set('status', nextStatusFilter);
-    }
-
-    setSearchParams(nextParams);
+  const loading = loadingArea || Object.values(loadingSources).some(Boolean);
+  const displayError = error || areaError || (!loadingArea && areaUnavailable ? 'The selected Manager area is unavailable.' : '');
+  const estimateListPathForStatus = (statusKey) => {
+    const params = estimateSearchParamsForStatus(searchParams, statusKey).toString();
+    return params ? `/company/estimates?${params}` : '/company/estimates';
   };
 
   return (
@@ -601,6 +591,9 @@ function Estimates() {
           eyebrow="Company finance"
           title="Estimates"
           description="Review one-time job estimates and track customer approval before invoicing."
+          meta={managerArea?.hasAccess && !areaUnavailable && !loadingArea && !areaError && (
+            <span className="workspace-header-badge">Manager: {managerArea.selectedTag || managerArea.allAreasLabel}</span>
+          )}
           actions={can('622') && (
             <Link
               to="/company/jobs/createNew"
@@ -612,9 +605,9 @@ function Estimates() {
           )}
         />
 
-        {error && (
+        {displayError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-            {error}
+            {displayError}
           </div>
         )}
 
@@ -642,10 +635,11 @@ function Estimates() {
             <select
               aria-label="Estimate status"
               value={statusFilter}
-              onChange={handleStatusFilterChange}
+              onChange={(event) => setSearchParams(estimateSearchParamsForStatus(searchParams, event.target.value))}
               className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
             >
               <option value="all">All Statuses</option>
+              <option value={PENDING_JOB_ESTIMATES_FILTER}>Draft, Sent, or Revised</option>
               {statusOptions.map(([statusKey, status]) => (
                 <option key={statusKey} value={statusKey}>{labelize(status)}</option>
               ))}

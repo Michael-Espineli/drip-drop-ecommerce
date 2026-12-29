@@ -22,12 +22,34 @@ test('platform authority uses trusted claims and never user profile accountType'
   assert.equal(isPlatformAdmin('trusted', { admin: true }), true);
   await assert.rejects(authority(new MemoryFirestore(base()), 'profile-admin', 'company'), { code: 'permission-denied' });
 });
+test('revoked platform claims leave ordinary company membership permissions intact', async () => {
+  const token = { admin: true };
+  const records = base();
+  assert.equal((await authority(new MemoryFirestore(records), 'tech', 'company', token)).admin, true);
+  records['platformAdminAccessChanges/tech'] = { revocation: { pending: false } };
+  records['platformAdminAccessChanges/removed'] = { revocation: { pending: false } };
+  const db = new MemoryFirestore(records);
+  const actor = await authority(db, 'tech', 'company', token);
+  assert.equal(actor.admin, false);
+  assert.deepEqual(actor.permissions, ['10', '262']);
+  await assert.rejects(authority(db, 'removed', 'company', token), { code: 'permission-denied' });
+});
 test('delegation allows a valid subset and rejects administrative names, additional and recursive authority', async () => {
   const db = new MemoryFirestore(base()), actor = await requirePermission(db, 'tech', 'company', '262');
   assert.equal((await delegatedRole(db, actor, 'viewer')).name, 'Viewer');
   for (const role of ['admin','payroll','delegator','missing']) await assert.rejects(delegatedRole(db, actor, role), { code: 'permission-denied' });
   const owner = await requirePermission(db, 'owner', 'company', '262');
   assert.equal((await delegatedRole(db, owner, 'payroll')).name, 'Payroll');
+});
+test('only the company owner can delegate the company-wide integration key grant', async () => {
+  const records = base();
+  records['companies/company/roles/tech'].permissionIdList.push('930');
+  records['companies/company/roles/integrations'] = { name: 'Integration operator', permissionIdList: ['930'] };
+  const db = new MemoryFirestore(records);
+  const delegate = await requirePermission(db, 'tech', 'company', '930');
+  await assert.rejects(delegatedRole(db, delegate, 'integrations'), { code: 'permission-denied' });
+  const owner = await requirePermission(db, 'owner', 'company', '930');
+  assert.deepEqual((await delegatedRole(db, owner, 'integrations')).permissionIdList, ['930']);
 });
 test('every inactive alias blocks authorization, offered work and clocks before any write', async () => {
   for (const status of [{active:false},{isActive:false},{accessActive:false},{revoked:true},{status:'Revoked'},{userStatus:'Inactive'},{companyUserStatus:'Pending'},{accessStatus:'Expired'},{userAccessStatus:'Past'}]) {
@@ -59,6 +81,38 @@ firestore.batch = () => {
 const callables = require('./callableFunctions/general');
 const auth = uid => ({uid,token:{email:`${uid}@example.test`,email_verified:true}});
 const invite = (uid, extra = {}) => callables.createCompanyUserInvite.run({auth:auth(uid),data:{companyId:'company',roleId:'viewer',roleName:'Forged Manager',email:'new@example.test',sendEmail:false,...extra}});
+test('company user updates use the callable sign-in and reserve administrative changes for the owner', async () => {
+  const records = base();
+  const targetPath = 'companies/company/companyUsers/target';
+  records[targetPath] = { userId: 'target', roleId: 'admin', roleName: 'Manager', status: 'Active' };
+  records['users/manager/userAccess/company'] = { roleId: 'admin', roleName: 'Manager', active: true };
+  store.records = new Map(Object.entries(records));
+  const updateAs = uid => callables.updateCompanyUserAccess.run({
+    auth: auth(uid),
+    data: { companyId: 'company', companyUserId: 'target', updates: { roleId: 'viewer' } },
+  });
+
+  await assert.rejects(updateAs('manager'), {
+    code: 'permission-denied',
+    message: 'Only the company owner can change administrative access.',
+  });
+  assert.equal(store.records.get(targetPath).roleId, 'admin');
+  assert.equal((await updateAs('owner')).status, 200);
+  assert.equal(store.records.get(targetPath).roleId, 'viewer');
+  assert.equal(store.records.get('users/target/userAccess/company').roleName, 'Viewer');
+});
+test('a company user edit for the former owner cannot commit after ownership changes', async () => {
+  store.records = new Map(Object.entries(base()));
+  const targetPath = 'companies/company/companyUsers/target';
+  store.set(targetPath, { userId: 'target', roleId: 'admin', roleName: 'Manager', status: 'Active' });
+  store.beforeCommit = () => store.set('companies/company', { ownerId: 'target', ownershipTransferId: 'completed' }, { merge: true });
+  await assert.rejects(callables.updateCompanyUserAccess.run({
+    auth: auth('owner'),
+    data: { companyId: 'company', companyUserId: 'target', updates: { roleId: 'viewer' } },
+  }), { code: 'failed-precondition' });
+  assert.equal(store.records.get(targetPath).roleId, 'admin');
+  assert.equal(store.records.has('users/target/userAccess/company'), false);
+});
 test('actual invitation handler rejects unauthorized callers and derives role labels from the saved role', async () => {
   store.records = new Map(Object.entries(base()));
   store.set('users/empty/userAccess/company',{roleId:'empty',roleName:'Custom'});

@@ -13,7 +13,8 @@ import AlphaReceiptWorkspace, {
 } from "./AlphaReceiptWorkspace";
 import {
   emailReceiptButton, emailReceiptInput, emailReceiptPrimary, emailReceiptRequest, receiptReviewPath,
-  hasAlphaCreditAmounts, hasAlphaReturnLine, ignoredReceiptReviewPath, negativeAlphaAmount, sourceDate, sourceTime, technicianAliasesPath,
+  hasAlphaCreditAmounts, hasAlphaReturnLine, ignoredReceiptReviewPath, negativeAlphaAmount, receiptReconciliationSettingsPath,
+  sourceDate, sourceTime, technicianAliasesPath,
 } from "./emailReceiptApi";
 
 const blankLine = { vendorItemId: "", returnPurchaseId: "", sku: "", name: "", description: "", quantity: "1", uom: "", price: "", amount: "", lotSerial: "", taxable: false };
@@ -32,7 +33,7 @@ const editableLine = (line = {}, creditDocument = false) => {
   };
 };
 
-function ReviewQueue({ companyId, canUpdateReceipts, ignored }) {
+function ReviewQueue({ companyId, canUpdateReceipts, canConfigureReceipts, ignored }) {
   const { refreshReceiptReviewCount } = usePurchaseActionCounts();
   const [drafts, setDrafts] = useState([]);
   const [cursor, setCursor] = useState("");
@@ -76,6 +77,7 @@ function ReviewQueue({ companyId, canUpdateReceipts, ignored }) {
         backLink={ignored ? { to: receiptReviewPath, label: "Receipt Reconciliation" } : { to: "/company/receipts", label: "Receipts" }}
         actions={<>
           {!ignored && <Link className={emailReceiptButton} to={ignoredReceiptReviewPath}>Ignored Receipts</Link>}
+          {!ignored && canConfigureReceipts && <Link className={emailReceiptButton} to={receiptReconciliationSettingsPath}>Receipt Reconciliation Settings</Link>}
           {!ignored && canUpdateReceipts && <Link className={emailReceiptButton} to={technicianAliasesPath}>Manage Technician Aliases</Link>}
           <button type="button" className={emailReceiptButton} onClick={() => { load(); refreshReceiptReviewCount(); }} disabled={busy || Boolean(pendingId)}>Refresh</button>
         </>} />
@@ -525,7 +527,8 @@ export default function EmailReceiptReview({ ignored = false }) {
   if (draftId) return <ReceiptDraft key={recentlySelectedCompany + "/" + draftId} companyId={recentlySelectedCompany} id={draftId} />;
   return (
     <div className="space-y-4 bg-slate-50 p-4 text-slate-900 sm:p-6">
-      <ReviewQueue key={`${recentlySelectedCompany}/${ignored}`} companyId={recentlySelectedCompany} canUpdateReceipts={can("104")} ignored={ignored} />
+      <ReviewQueue key={`${recentlySelectedCompany}/${ignored}`} companyId={recentlySelectedCompany}
+        canUpdateReceipts={can("104")} canConfigureReceipts={can("900")} ignored={ignored} />
     </div>
   );
 }
