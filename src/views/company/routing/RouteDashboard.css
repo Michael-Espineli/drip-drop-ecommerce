@@ -28,7 +28,6 @@
 .daily-route-pulse-metrics,
 .daily-route-dispatch-grid,
 .daily-route-overview-grid,
-.daily-route-detail-grid,
 .daily-route-vehicle-actions,
 .daily-route-form-grid,
 .daily-route-pretext-fields {
@@ -61,8 +60,7 @@
 }
 
 .daily-route-dispatch-grid,
-.daily-route-overview-grid,
-.daily-route-detail-grid {
+.daily-route-overview-grid {
     align-items: start;
     gap: 1rem;
 }
@@ -70,9 +68,7 @@
 .daily-route-pulse-main { container: daily-route-pulse / inline-size; }
 .daily-route-workload-card { container: daily-route-card / inline-size; }
 .daily-route-activity-card { container: daily-route-activity / inline-size; }
-.daily-route-stop-panel { container: daily-route-stops / inline-size; }
-.daily-route-move-panel,
-.daily-route-edit-panel { container: daily-route-form / inline-size; }
+.daily-route-stop-panel { container: daily-route-stops daily-route-form / inline-size; }
 .daily-route-modal { container: daily-route-modal / inline-size; }
 
 .daily-route-vehicle-actions {
@@ -93,16 +89,12 @@
     gap: .25rem .5rem;
 }
 
-.daily-route-stop-row .daily-route-stop-select { grid-area: select; }
+.daily-route-stop-actions { grid-area: select; }
 .daily-route-stop-name { grid-area: name; }
 .daily-route-stop-badges { grid-area: badges; }
 
 .daily-route-stops-heading {
     scroll-margin-top: 6rem;
-}
-
-.daily-route-detail-stop-name {
-    flex: 1 1 min(100%, 11rem);
 }
 
 .daily-route-map-controls select {
@@ -123,10 +115,6 @@
 .daily-route-scroll:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: -2px;
-}
-
-.daily-route-stop-table {
-    min-width: 42rem;
 }
 
 .daily-route-timeline-scroll {
@@ -190,12 +178,6 @@
     }
 }
 
-@container company-board (min-width: 1000px) {
-    .daily-route-detail-grid {
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    }
-}
-
 @container daily-route-pulse (max-width: 439px) {
     .daily-route-pulse-metrics {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -244,8 +226,7 @@
 }
 
 @media (pointer: coarse) {
-    .daily-route-page :is(.daily-route-actions, .daily-route-week-navigation, .daily-route-workload, .daily-route-detail, .daily-route-follow-up, .daily-route-map-controls, .daily-route-text-footer, .daily-route-modal) :is(a, button:not(.react-datepicker__navigation), input, select),
-    .daily-route-page :is(.daily-route-stop-select, .daily-route-table-customer) {
+    .daily-route-page :is(.daily-route-actions, .daily-route-week-navigation, .daily-route-workload, .daily-route-stop-panel, .daily-route-follow-up, .daily-route-map-controls, .daily-route-text-footer, .daily-route-modal) :is(a, button:not(.react-datepicker__navigation), input, select) {
         min-height: 44px;
     }
 
@@ -257,7 +238,7 @@
         font-size: 16px;
     }
 
-    .daily-route-page :is(.daily-route-actions, .daily-route-workload, .daily-route-detail, .daily-route-map-controls, .daily-route-modal) :is(select, input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])) {
+    .daily-route-page :is(.daily-route-actions, .daily-route-workload, .daily-route-stop-panel, .daily-route-map-controls, .daily-route-modal) :is(select, input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])) {
         height: 44px;
     }
 }

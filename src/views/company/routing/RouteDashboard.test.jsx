@@ -3,12 +3,14 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { getDocs } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
+import { moveRouteStops } from '../../../utils/routeMoves';
 import RouteDashboard from './RouteDashboard';
 
 jest.mock('../../../context/AuthContext', () => ({ Context: require('react').createContext() }));
 jest.mock('../../../utils/config', () => ({ db: {}, functions: {} }));
 jest.mock('../../components/AddressAutocomplete', () => () => null);
 jest.mock('../../../utils/vendors', () => ({ fetchCompanyVendors: async () => [] }));
+jest.mock('../../../utils/routeMoves', () => ({ moveRouteStops: jest.fn() }));
 jest.mock('firebase/functions', () => ({ httpsCallable: jest.fn() }));
 jest.mock('firebase/firestore', () => ({
     collection: (_db, ...parts) => parts.join('/'),
@@ -57,7 +59,7 @@ const mapPositions = [
     { lat: 33.81, lng: -118.18 },
 ];
 
-const mockBoardMap = (computeRoutes) => {
+const mockBoardMap = (computeRoutes, { extraStops = [], technicians = [] } = {}) => {
     const stops = mapPositions.map(({ lat, lng }, index) => ({
         id: `stop-${index}`,
         data: () => ({
@@ -71,9 +73,14 @@ const mockBoardMap = (computeRoutes) => {
         id: 'route-1',
         data: () => ({ techId: 'tech-1', techName: 'Test Technician', serviceStopsIds: stops.map(stop => stop.id) }),
     };
+    const otherStops = extraStops.map(({ id, ...details }) => ({
+        id,
+        data: () => ({ serviceDate: new Date(2026, 10, 2, 12), ...details }),
+    }));
     getDocs.mockImplementation(async ({ path }) => {
-        if (path?.endsWith('/serviceStops')) return { docs: stops };
+        if (path?.endsWith('/serviceStops')) return { docs: [...stops, ...otherStops] };
         if (path?.endsWith('/activeRoutes')) return { docs: [route] };
+        if (path?.endsWith('/companyUsers')) return { docs: technicians.map(tech => ({ id: tech.userId, data: () => tech })) };
         return { docs: [] };
     });
 
@@ -103,6 +110,7 @@ beforeEach(() => {
     jest.useFakeTimers();
     jest.setSystemTime(new Date(2026, 10, 2, 12));
     getDocs.mockReset().mockResolvedValue({ docs: [] });
+    moveRouteStops.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -211,7 +219,7 @@ test('a denied Routes API request still shows the stop markers and a straight-li
     expect(markers).toHaveLength(3);
 });
 
-test('View Stops opens and focuses the route stop list directly below the map', async () => {
+test('View Stops opens one route stop list above the map and supports editing the route order there', async () => {
     mockBoardMap(jest.fn().mockResolvedValue({ routes: [] }));
     await openBoard();
 
@@ -223,11 +231,63 @@ test('View Stops opens and focuses the route stop list directly below the map', 
     await click(within(workload).getByRole('button', { name: 'View Stops' }));
 
     const stops = within(activity).getByRole('region', { name: 'Route Stops' });
-    expect(stops.previousElementSibling).toHaveClass('daily-route-map');
+    expect(stops.compareDocumentPosition(activity.querySelector('.daily-route-map')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(stops).getByRole('heading', { name: 'Route Stops' })).toHaveFocus();
-    expect(within(stops).getByRole('button', { name: /^Customer 1\b/ })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Select Customer 1 for move' })).toHaveLength(1);
+    expect(screen.queryByText('Active Route Detail')).not.toBeInTheDocument();
+
+    await click(within(stops).getByRole('button', { name: 'Edit Order' }));
+    await click(within(stops).getByRole('button', { name: 'Move Customer 2 up' }));
+    expect(within(stops).getAllByRole('listitem')[0]).toHaveTextContent('Customer 2');
+    expect(within(stops).getByRole('button', { name: 'Save Today' })).toBeEnabled();
+    await click(within(stops).getByRole('button', { name: 'Cancel Order Edit' }));
+    expect(within(stops).getAllByRole('listitem')[0]).toHaveTextContent('Customer 1');
 
     await click(within(activity).getByRole('button', { name: 'Hide Map' }));
     expect(stops).toBeInTheDocument();
     expect(within(activity).getByRole('button', { name: 'Show Map' })).toBeInTheDocument();
+});
+
+test('day and route selections share one list and one move form above the map', async () => {
+    mockBoardMap(jest.fn().mockResolvedValue({ routes: [] }), {
+        extraStops: [
+            { id: 'unassigned', customerName: 'Unassigned Customer' },
+            { id: 'finished', customerName: 'Finished Customer', startTime: new Date(2026, 10, 2, 8), endTime: new Date(2026, 10, 2, 9) },
+        ],
+        technicians: [{ userId: 'destination', userName: 'Destination Technician' }],
+    });
+    await openBoard();
+
+    const workload = screen.getByRole('region', { name: 'Daily Routes & Technicians' });
+    const activity = screen.getByRole('region', { name: 'Map & Activity' });
+    const dayStops = within(activity).getByRole('region', { name: 'Service Stops' });
+    await click(within(dayStops).getByRole('button', { name: 'View All Stops' }));
+    expect(within(dayStops).getByRole('button', { name: 'Select Finished Customer for move' })).toBeDisabled();
+    await click(within(dayStops).getByRole('button', { name: 'Select Unassigned Customer for move' }));
+    await click(within(workload).getByRole('button', { name: 'Select Open Stops' }));
+
+    const routeStops = within(activity).getByRole('region', { name: 'Route Stops' });
+    expect(within(routeStops).getByRole('heading', { name: 'Route Stops' })).toHaveFocus();
+    expect(within(routeStops).getByRole('status')).toHaveTextContent('4 selected');
+    await click(within(routeStops).getByRole('button', { name: 'Selected Only' }));
+    const selected = within(routeStops).getByRole('list', { name: 'Selected stops' });
+    expect(within(selected).getAllByRole('listitem')).toHaveLength(4);
+    expect(within(selected).getByRole('button', { name: /^Unassigned Customer\b/ })).toBeInTheDocument();
+
+    await click(screen.getByRole('button', { name: 'Move Stops' }));
+    const form = screen.getByRole('group', { name: 'Move destination' });
+    expect(routeStops).toContainElement(form);
+    expect(form.compareDocumentPosition(activity.querySelector('.daily-route-map')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(form).getByRole('textbox', { name: 'Destination Date' })).toBeInTheDocument();
+    await click(within(form).getByRole('button', { name: 'Permanent' }));
+    expect(within(form).getByRole('combobox', { name: 'Recurring Day' })).toBeInTheDocument();
+    await click(within(form).getByRole('button', { name: 'One Time' }));
+    fireEvent.change(within(form).getByRole('combobox', { name: 'Technician' }), { target: { value: 'destination' } });
+    await click(within(form).getByRole('button', { name: 'Move Selected Stops' }));
+
+    expect(moveRouteStops).toHaveBeenCalledTimes(1);
+    const [move] = moveRouteStops.mock.calls[0];
+    expect(move.techId).toBe('destination');
+    expect(move.stops.map(stop => stop.id).sort()).toEqual(['stop-0', 'stop-1', 'stop-2', 'unassigned']);
+    expect(screen.queryByRole('group', { name: 'Move destination' })).not.toBeInTheDocument();
 });

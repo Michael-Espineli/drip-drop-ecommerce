@@ -1914,6 +1914,7 @@ const RouteDashboard = () => {
 
     useEffect(() => {
         setSelectedStopIds([]);
+        setShowMoveStopsPanel(false);
         setMoveDate(new Date(serviceDate));
         setMoveDay(format(serviceDate, 'EEEE'));
     }, [serviceDate]);
@@ -1926,6 +1927,7 @@ const RouteDashboard = () => {
     };
 
     const toggleSelectedStop = (stop) => {
+        if (isMovingStops) return;
         if (!isStopMovable(stop)) {
             toast.error('Finished stops cannot be moved from the active route manager.');
             return;
@@ -1939,6 +1941,7 @@ const RouteDashboard = () => {
     };
 
     const toggleRouteUnfinishedStops = (route) => {
+        if (isMovingStops) return;
         const routeStopIds = getOrderedRouteStops(route, serviceStops)
             .filter(isStopMovable)
             .map(stop => stop.id);
@@ -1958,6 +1961,8 @@ const RouteDashboard = () => {
 
             return Array.from(new Set([...currentIds, ...routeStopIds]));
         });
+
+        viewRouteStops(route.id);
     };
 
     const selectAllUnfinishedStops = () => {
@@ -1973,18 +1978,8 @@ const RouteDashboard = () => {
         setSelectedStopIds(unfinishedStopIds);
     };
 
-    const selectAllActiveRouteStops = () => {
-        if (!selectedRoute) return;
-
-        const routeStopIds = selectedRouteStops
-            .filter(isStopMovable)
-            .map(stop => stop.id);
-
-        setSelectedStopIds(currentIds => Array.from(new Set([...currentIds, ...routeStopIds])));
-    };
-
     const moveSelectedStops = async () => {
-        if (!recentlySelectedCompany || selectedStopsForMove.length === 0) return;
+        if (!recentlySelectedCompany || selectedStopsForMove.length === 0 || isMovingStops) return;
 
         const destinationTech = technicians.find(tech => tech.userId === moveTechId);
         if (!destinationTech) {
@@ -2020,6 +2015,7 @@ const RouteDashboard = () => {
             }
 
             setSelectedStopIds([]);
+            setShowMoveStopsPanel(false);
             await fetchData(serviceDate);
             refreshWeekMetrics();
         } catch (error) {
@@ -2214,11 +2210,7 @@ const RouteDashboard = () => {
 
     const moveStopsPanel = showMoveStopsPanel ? (
         <MoveStopsPanel
-            route={selectedRoute}
-            routeStops={selectedRouteStops}
-            selectedStops={selectedStopsForMove}
-            selectedStopIds={selectedStopIds}
-            totalStops={serviceStops.length}
+            selectedCount={selectedStopsForMove.length}
             technicians={technicians}
             moveMode={moveMode}
             moveDate={moveDate}
@@ -2230,9 +2222,6 @@ const RouteDashboard = () => {
             onMoveDayChange={setMoveDay}
             onMoveTechChange={setMoveTechId}
             onMoveSelectedStops={moveSelectedStops}
-            onSelectAllUnfinished={selectAllUnfinishedStops}
-            onSelectAllRouteStops={selectAllActiveRouteStops}
-            onClearSelection={() => setSelectedStopIds([])}
         />
     ) : null;
 
@@ -2324,10 +2313,7 @@ const RouteDashboard = () => {
                                 onSelectRoute={viewRouteStops}
                                 onSelectRouteStops={toggleRouteUnfinishedStops}
                                 onVehicleChange={updateRouteVehicle}
-                                moveStopsPanel={moveStopsPanel}
-                                showMoveStopsPanel={showMoveStopsPanel}
-                                selectedMoveStopCount={selectedStopsForMove.length}
-                                onToggleMoveStopsPanel={() => setShowMoveStopsPanel((current) => !current)}
+                                isMovingStops={isMovingStops}
                             />
 
                             <section aria-labelledby="daily-route-map-heading" className="daily-route-activity-card min-w-0 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
@@ -2372,6 +2358,25 @@ const RouteDashboard = () => {
                                     </div>
                                 </div>
 
+                                {serviceStops.length > 0 && (
+                                    <RouteStopsPanel
+                                        route={selectedRoute}
+                                        stops={selectedRoute ? selectedRouteStops : allRouteStops}
+                                        selectedStops={selectedStopsForMove}
+                                        headingRef={routeStopsHeadingRef}
+                                        now={now}
+                                        vendors={vendors}
+                                        moveStopsPanel={moveStopsPanel}
+                                        isMovingStops={isMovingStops}
+                                        onToggleMoveStops={() => setShowMoveStopsPanel(current => !current)}
+                                        onSelectAllOpen={selectAllUnfinishedStops}
+                                        onClearSelection={() => setSelectedStopIds([])}
+                                        onSaveRouteOrder={saveRouteOrder}
+                                        onToggleStop={toggleSelectedStop}
+                                        onOpenStop={openStopPreview}
+                                    />
+                                )}
+
                                 {showMapPanel && (
                                     <>
                                         <div className="daily-route-pulse-metrics mt-4">
@@ -2401,20 +2406,6 @@ const RouteDashboard = () => {
                                         </div>
 
                                         {selectedRoute && (
-                                            <div className="mt-4 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">
-                                                <span className="font-semibold text-gray-900">Vehicle:</span>{" "}
-                                                {routeVehicleSummary(selectedRoute, fleetVehicles, technicians)}
-                                                <span className="ml-2 rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-gray-500">
-                                                    {routeVehicleSourceLabel(selectedRoute)}
-                                                </span>
-                                            </div>
-                                        )}
-
-                                        {isAllRoutesSelected ? (
-                                            <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-sm font-semibold text-blue-700">
-                                                Showing service stops only across all technicians.
-                                            </div>
-                                        ) : (
                                             <div className="daily-route-map-controls mt-4 flex flex-wrap gap-2">
                                                 <OverlayButton
                                                     label="Stops"
@@ -2459,18 +2450,7 @@ const RouteDashboard = () => {
                                     </>
                                 )}
 
-                                {selectedRoute && selectedRouteStops.length > 0 && (
-                                    <RouteStopsPanel
-                                        route={selectedRoute}
-                                        stops={selectedRouteStops}
-                                        selectedStopIds={selectedStopIds}
-                                        headingRef={routeStopsHeadingRef}
-                                        onToggleStop={toggleSelectedStop}
-                                        onOpenStop={openStopPreview}
-                                    />
-                                )}
-
-                                {showMapPanel && selectedRoute && (
+                                {selectedRoute && (
                                     <RouteProgressTimeline
                                         route={selectedRoute}
                                         stops={selectedRouteStops}
@@ -2479,27 +2459,10 @@ const RouteDashboard = () => {
                                         now={now}
                                     />
                                 )}
-                            </section>
-                        </div>
 
-                            {!isAllRoutesSelected && selectedRoute && (
-                                <ActiveRouteDetailPanel
-                                    route={selectedRoute}
-                                    stops={selectedRouteStops}
-                                    locations={selectedRouteLocations}
-                                    areaEstimates={selectedRouteAreaEstimates}
-                                    routeLogs={selectedRouteLogs}
-                                    selectedStopIds={selectedStopIds}
-                                    selectedStopsForMove={selectedStopsForMove}
-                                    totalStopsForMove={serviceStops.length}
-                                    vendors={vendors}
-                                    technicians={technicians}
-                                    moveMode={moveMode}
-                                    moveDate={moveDate}
-                                    moveDay={moveDay}
-                                    moveTechId={moveTechId}
-                                    isMovingStops={isMovingStops}
-                                    routeCompletion={selectedRoute.techId === user?.uid || can('234') ? (
+                                {selectedRoute && (selectedRoute.techId === user?.uid || can('234')) && (
+                                    <section aria-labelledby="daily-route-completion" className="mt-4 rounded-lg border border-gray-200 p-4">
+                                        <h3 id="daily-route-completion" className="mb-3 font-semibold text-gray-800">Route Completion</h3>
                                         <RouteMileageControls
                                             key={`${recentlySelectedCompany}:${selectedRoute.id}`}
                                             companyId={recentlySelectedCompany}
@@ -2518,34 +2481,10 @@ const RouteDashboard = () => {
                                             onChanged={(patch) => setActiveRoutes((current) => current.map((item) =>
                                                 item.id === selectedRoute.id ? { ...item, ...patch } : item))}
                                         />
-                                    ) : null}
-                                    onSaveRouteOrder={saveRouteOrder}
-                                    onToggleStop={toggleSelectedStop}
-                                    onSelectRouteStops={toggleRouteUnfinishedStops}
-                                    onMoveModeChange={setMoveMode}
-                                    onMoveDateChange={setMoveDate}
-                                    onMoveDayChange={setMoveDay}
-                                    onMoveTechChange={setMoveTechId}
-                                    onMoveSelectedStops={moveSelectedStops}
-                                    onSelectAllUnfinished={selectAllUnfinishedStops}
-                                    onSelectAllRouteStops={selectAllActiveRouteStops}
-                                    onClearSelection={() => setSelectedStopIds([])}
-                                    onOpenStop={openStopPreview}
-                                />
-                            )}
-
-                            <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-                                <h2 id="daily-route-service-stops" className="text-lg font-bold text-gray-800">
-                                    Service Stops ({serviceStops.length})
-                                </h2>
-                                <ServiceStopTable
-                                    stops={serviceStops}
-                                    now={now}
-                                    selectedStopIds={selectedStopIds}
-                                    onToggleStop={toggleSelectedStop}
-                                    onOpenStop={openStopPreview}
-                                />
+                                    </section>
+                                )}
                             </section>
+                        </div>
                     </div>
                 )}
             </div>
@@ -3205,10 +3144,7 @@ const RouteWorkloadBoard = ({
     onSelectRoute,
     onSelectRouteStops,
     onVehicleChange,
-    moveStopsPanel,
-    showMoveStopsPanel,
-    selectedMoveStopCount,
-    onToggleMoveStopsPanel,
+    isMovingStops,
 }) => {
     const routeGroups = useMemo(() => {
         const routedStopIds = new Set();
@@ -3251,29 +3187,15 @@ const RouteWorkloadBoard = ({
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                 <div>
                     <h2 id="daily-route-workload-heading" className="text-lg font-bold text-gray-800">Daily Routes & Technicians</h2>
-                    <p className="text-sm text-gray-500">Route stops, technician status, vehicle assignment, and move tools in one dispatch view.</p>
+                    <p className="text-sm text-gray-500">Route stops, technician status, and vehicle assignments.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                    <button
-                        type="button"
-                        onClick={onToggleMoveStopsPanel}
-                        className={`rounded-lg border px-3 py-2 text-sm font-semibold shadow-sm transition ${showMoveStopsPanel
-                                ? 'border-red-600 bg-red-600 text-white hover:bg-red-700'
-                                : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                            }`}
-                    >
-                        {showMoveStopsPanel
-                            ? 'Cancel Move'
-                            : `Move Stops${selectedMoveStopCount ? ` (${selectedMoveStopCount})` : ''}`}
-                    </button>
                     <DetailPill label="Stops" value={stops.length} />
                     <DetailPill label="Routes" value={routes.length} />
                     <DetailPill label="Finished" value={finishedCount} />
                     <DetailPill label="Open" value={unfinishedCount} />
                 </div>
             </div>
-
-            {moveStopsPanel && <div className="mb-4">{moveStopsPanel}</div>}
 
             <div className="min-w-0 space-y-3">
                 <div className="flex items-center justify-between gap-3">
@@ -3293,7 +3215,8 @@ const RouteWorkloadBoard = ({
                         return start && !end;
                     }).length;
                     const openCount = group.stops.length - finishedCount - inProgressCount;
-                    const selectedInRoute = group.stops.filter(stop => selectedStopIds.includes(stop.id)).length;
+                    const movableStops = group.stops.filter(isStopMovable);
+                    const selectedAllOpen = movableStops.length > 0 && movableStops.every(stop => selectedStopIds.includes(stop.id));
                     const isFocused = group.route && selectedRouteId === group.route.id;
 
                     return (
@@ -3353,9 +3276,10 @@ const RouteWorkloadBoard = ({
                                         <button
                                             type="button"
                                             onClick={() => onSelectRouteStops(group.route)}
-                                            className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100"
+                                            disabled={!movableStops.length || isMovingStops}
+                                            className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
                                         >
-                                            {selectedInRoute ? `${selectedInRoute} Selected` : 'Select Open Stops'}
+                                            {selectedAllOpen ? 'Clear Route Selection' : 'Select Open Stops'}
                                         </button>
                                     </div>
                                 )}
@@ -3372,286 +3296,28 @@ const RouteWorkloadBoard = ({
     );
 };
 
-const RouteStopsPanel = ({ route, stops, selectedStopIds, headingRef, onToggleStop, onOpenStop }) => {
-    const selectedCount = stops.filter(stop => selectedStopIds.includes(stop.id)).length;
-
-    return (
-        <section aria-labelledby="daily-route-stops-heading" className="daily-route-stop-panel mt-4 rounded-lg border border-gray-200 bg-gray-50 p-3 sm:p-4">
-            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-                <div>
-                    <h3 id="daily-route-stops-heading" ref={headingRef} tabIndex={-1} className="daily-route-stops-heading text-sm font-bold uppercase tracking-wide text-gray-500">
-                        Route Stops
-                    </h3>
-                    <p className="text-sm font-semibold text-gray-900">{route.techName || route.name || 'Route'}</p>
-                    <p className="text-xs text-gray-500">
-                        {stops.length} stop{stops.length === 1 ? '' : 's'} on this route.
-                    </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                    <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold ${getRouteStatusClass(route.status)}`}>
-                        {route.status || 'Did Not Start'}
-                    </span>
-                    <span className="shrink-0 rounded-full bg-white px-2 py-1 text-[11px] font-semibold text-gray-600 ring-1 ring-gray-200">
-                        {selectedCount} selected
-                    </span>
-                </div>
-            </div>
-
-            <div className="max-h-[560px] divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 bg-white">
-                {stops.map((stop, index) => {
-                    const status = getStopDisplayStatus(stop);
-                    const routeIndex = stop.routeStopIndex || index + 1;
-                    const isSelected = selectedStopIds.includes(stop.id);
-                    const movable = isStopMovable(stop);
-                    const stopKindMeta = getServiceStopKindMeta(stop);
-
-                    return (
-                        <div
-                            key={stop.id}
-                            className={`daily-route-stop-row border-l-4 px-2 py-2 sm:px-3 ${stopKindMeta.rowClassName} ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}
-                        >
-                            <button
-                                type="button"
-                                onClick={() => onToggleStop(stop)}
-                                disabled={!movable}
-                                className={`daily-route-stop-select flex h-8 w-8 items-center justify-center rounded-full border text-xs font-bold ${isSelected
-                                        ? 'border-blue-600 bg-blue-600 text-white'
-                                        : movable
-                                            ? 'border-blue-100 bg-blue-50 text-blue-700 hover:border-blue-400'
-                                            : 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400'
-                                    }`}
-                                title={movable ? 'Select stop to move' : 'Finished stops cannot be moved'}
-                                aria-label={`${isSelected ? 'Remove' : 'Select'} ${stop.customerName || 'service stop'} for move`}
-                                aria-pressed={isSelected}
-                            >
-                                {isSelected ? '✓' : routeIndex}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => onOpenStop(stop)}
-                                className="daily-route-stop-name min-w-0 text-left"
-                            >
-                                <span className="block text-sm font-semibold text-gray-900">{stop.customerName || 'Service Stop'}</span>
-                                <span className="block text-xs text-gray-500">{stop.address?.streetAddress || 'No address'}</span>
-                            </button>
-                            <span className="daily-route-stop-badges flex flex-wrap items-center gap-1.5">
-                                <ServiceStopKindBadge stop={stop} compact />
-                                <span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${status.className}`}>
-                                    {status.label}
-                                </span>
-                            </span>
-                        </div>
-                    );
-                })}
-            </div>
-        </section>
-    );
-};
-
-const MoveStopsPanel = ({
-    route,
-    routeStops,
-    selectedStops,
-    selectedStopIds,
-    totalStops,
-    technicians,
-    moveMode,
-    moveDate,
-    moveDay,
-    moveTechId,
-    isMovingStops,
-    onMoveModeChange,
-    onMoveDateChange,
-    onMoveDayChange,
-    onMoveTechChange,
-    onMoveSelectedStops,
-    onSelectAllUnfinished,
-    onSelectAllRouteStops,
-    onClearSelection,
-}) => {
-    const selectedCount = selectedStops.length;
-    const selectedPreview = selectedStops.slice(0, 4);
-
-    return (
-        <section className="daily-route-move-panel rounded-xl border border-blue-200 bg-white p-3 shadow-sm">
-            <div className="flex flex-col gap-3">
-                <div className="min-w-0">
-                    <h2 className="text-lg font-bold text-gray-800">Move Stops</h2>
-                    <p className="text-sm text-gray-500">{selectedCount} selected out of {totalStops}</p>
-                    <span className="mt-2 inline-flex rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700">
-                        {selectedCount}
-                    </span>
-                </div>
-
-                <div className="daily-route-form-grid">
-                    <div>
-                        <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Move Type</span>
-                        <div className="mt-1 grid grid-cols-2 rounded-lg border border-gray-200 bg-gray-50 p-1">
-                            <button
-                                type="button"
-                                onClick={() => onMoveModeChange(MOVE_MODE_ONE_TIME)}
-                                className={`rounded-md px-3 py-2 text-sm font-semibold ${moveMode === MOVE_MODE_ONE_TIME ? 'bg-white text-blue-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
-                            >
-                                One Time
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => onMoveModeChange(MOVE_MODE_PERMANENT)}
-                                className={`rounded-md px-3 py-2 text-sm font-semibold ${moveMode === MOVE_MODE_PERMANENT ? 'bg-white text-blue-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
-                            >
-                                Permanent
-                            </button>
-                        </div>
-                    </div>
-
-                    {moveMode === MOVE_MODE_ONE_TIME ? (
-                        <label className="block">
-                            <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Destination Date</span>
-                            <DatePicker
-                                selected={moveDate}
-                                onChange={onMoveDateChange}
-                                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                                calendarClassName="route-day-calendar"
-                            />
-                        </label>
-                    ) : (
-                        <label className="block">
-                            <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Recurring Day</span>
-                            <select
-                                value={moveDay}
-                                onChange={(event) => onMoveDayChange(event.target.value)}
-                                className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
-                            >
-                                {DAYS_OF_WEEK.map(day => (
-                                    <option key={day} value={day}>{day}</option>
-                                ))}
-                            </select>
-                        </label>
-                    )}
-
-                    <label className="block">
-                        <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Technician</span>
-                        <select
-                            value={moveTechId}
-                            onChange={(event) => onMoveTechChange(event.target.value)}
-                            className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
-                        >
-                            <option value="">Select technician</option>
-                            {technicians.map(tech => (
-                                <option key={tech.userId || tech.docId} value={tech.userId}>
-                                    {tech.userName}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-
-                    <div>
-                        <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Selection</span>
-                        <button
-                            type="button"
-                            onClick={onSelectAllRouteStops}
-                            disabled={!route || !routeStops.some(isStopMovable) || isMovingStops}
-                            className="mt-1 w-full rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                            Select All Route Stops
-                        </button>
-                        <p className="mt-1 text-xs text-gray-500">
-                            {route
-                                ? `Open stops on ${route.techName || route.name || 'this route'}.`
-                                : 'Choose an active route to select its open stops.'}
-                        </p>
-                        <div className="mt-1 grid grid-cols-2 gap-2">
-                            <button
-                                type="button"
-                                onClick={onSelectAllUnfinished}
-                                className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50"
-                            >
-                                Select All Open
-                            </button>
-                            <button
-                                type="button"
-                                onClick={onClearSelection}
-                                disabled={selectedStopIds.length === 0}
-                                className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                Clear
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <div>
-                    <button
-                        type="button"
-                        onClick={onMoveSelectedStops}
-                        disabled={!selectedCount || !moveTechId || isMovingStops}
-                        className="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                        {isMovingStops ? 'Moving...' : `Move ${selectedCount || ''} Stop${selectedCount === 1 ? '' : 's'}`}
-                    </button>
-                    {moveMode === MOVE_MODE_PERMANENT && (
-                        <p className="mt-2 text-xs text-gray-500">Permanent moves update recurring and future unfinished stops.</p>
-                    )}
-                </div>
-            </div>
-
-            {selectedPreview.length > 0 && (
-                <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Selected</p>
-                    <div className="daily-route-form-grid mt-2">
-                        {selectedPreview.map(stop => (
-                            <div key={stop.id} className="min-w-0 text-sm">
-                                <p className="truncate font-semibold text-gray-900">{stop.customerName || 'Service Stop'}</p>
-                                <p className="truncate text-xs text-gray-500">{stop.routeTechName || stop.tech || 'Unassigned'}</p>
-                            </div>
-                        ))}
-                        {selectedStops.length > selectedPreview.length && (
-                            <p className="text-xs font-semibold text-gray-500">
-                                +{selectedStops.length - selectedPreview.length} more
-                            </p>
-                        )}
-                    </div>
-                </div>
-            )}
-        </section>
-    );
-};
-
-const ActiveRouteDetailPanel = ({
+const RouteStopsPanel = ({
     route,
     stops,
-    locations,
-    areaEstimates,
-    routeLogs,
-    selectedStopIds,
-    selectedStopsForMove,
-    totalStopsForMove,
-    vendors = [],
-    technicians,
-    moveMode,
-    moveDate,
-    moveDay,
-    moveTechId,
+    selectedStops,
+    headingRef,
+    now,
+    vendors,
+    moveStopsPanel,
     isMovingStops,
-    routeCompletion,
+    onToggleMoveStops,
+    onSelectAllOpen,
+    onClearSelection,
     onSaveRouteOrder,
     onToggleStop,
-    onSelectRouteStops,
-    onMoveModeChange,
-    onMoveDateChange,
-    onMoveDayChange,
-    onMoveTechChange,
-    onMoveSelectedStops,
-    onSelectAllUnfinished,
-    onSelectAllRouteStops,
-    onClearSelection,
     onOpenStop,
 }) => {
-    const expectedStopCount = route.serviceStopsIds?.length || 0;
-    const hasStopMismatch = expectedStopCount !== stops.length;
-    const latestLocation = locations[locations.length - 1] || null;
-    const selectedCount = stops.filter(stop => selectedStopIds.includes(stop.id)).length;
-    const unfinishedStops = stops.filter(isStopMovable);
+    const [showDayStops, setShowDayStops] = useState(false);
+    const [showSelectedOnly, setShowSelectedOnly] = useState(false);
+    const selectedIds = new Set(selectedStops.map(stop => stop.id));
+    const onlySelected = showSelectedOnly && selectedIds.size > 0;
+    const showStopList = Boolean(route || showDayStops || onlySelected || moveStopsPanel);
+    const expectedStopCount = route?.serviceStopsIds?.length || 0;
     const [isEditingOrder, setIsEditingOrder] = useState(false);
     const [draftStops, setDraftStops] = useState(stops);
     const [isOrderDirty, setIsOrderDirty] = useState(false);
@@ -3661,20 +3327,25 @@ const ActiveRouteDetailPanel = ({
     const [manualAnchorAddress, setManualAnchorAddress] = useState(null);
     const [manualAnchorInput, setManualAnchorInput] = useState('');
     const [isSavingOrder, setIsSavingOrder] = useState(false);
-    const stopSignature = useMemo(() => stops.map(stop => stop.id).join('|'), [stops]);
-    const displayStops = isEditingOrder ? draftStops : stops;
+    const displayedStops = isEditingOrder ? draftStops : onlySelected ? selectedStops : stops;
     const selectedVendor = vendors.find(vendor => vendor.id === selectedVendorId);
 
     useEffect(() => {
         setDraftStops(stops);
         setIsOrderDirty(false);
         setIsEditingOrder(false);
-    }, [route.id, stopSignature]);
+        setShowSelectedOnly(false);
+    }, [route?.id, stops]);
+
+    useEffect(() => {
+        if (!selectedStops.length) setShowSelectedOnly(false);
+    }, [selectedStops.length]);
 
     const startEditingOrder = () => {
         setDraftStops(stops);
         setIsOrderDirty(false);
         setIsEditingOrder(true);
+        setShowSelectedOnly(false);
     };
 
     const cancelEditingOrder = () => {
@@ -3752,323 +3423,393 @@ const ActiveRouteDetailPanel = ({
         }
     };
 
+
     return (
-        <div className="daily-route-detail rounded-xl border border-gray-200 bg-white p-4">
-            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                <div>
-                    <h3 className="text-lg font-bold text-gray-800">Active Route Detail</h3>
-                    <p className="text-sm text-gray-500">
-                        Stops, logs, latest location, and completion controls for {route.techName || 'this route'}.
-                    </p>
+        <section aria-labelledby="daily-route-stops-heading" className="daily-route-stop-panel mt-4 rounded-lg border border-gray-200 bg-gray-50 p-3 sm:p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                    <h3 id="daily-route-stops-heading" ref={headingRef} tabIndex={-1} className="daily-route-stops-heading text-sm font-bold text-gray-900">
+                        {route ? 'Route Stops' : 'Service Stops'}
+                    </h3>
+                    {selectedIds.size > 0 && (
+                        <span className="rounded-full bg-blue-100 px-2 py-1 text-xs font-semibold text-blue-800" role="status">
+                            {selectedIds.size} selected
+                        </span>
+                    )}
                 </div>
-                <div className="flex flex-wrap gap-2">
-                    <DetailPill label="Stops" value={`${route.finishedStops || 0}/${route.totalStops || expectedStopCount}`} />
-                    <DetailPill label="Logs" value={routeLogs.length} />
-                    <DetailPill label="GPS" value={locations.length} />
-                    <DetailPill label="Areas" value={areaEstimates.length} />
+                <div className="flex flex-wrap items-center gap-2">
+                    {!route && !onlySelected && !moveStopsPanel && (
+                        <button
+                            type="button"
+                            onClick={() => setShowDayStops(current => !current)}
+                            aria-expanded={showDayStops}
+                            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-100"
+                        >
+                            {showDayStops ? 'Hide All Stops' : 'View All Stops'}
+                        </button>
+                    )}
+                    {selectedIds.size > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => setShowSelectedOnly(!onlySelected)}
+                            aria-pressed={onlySelected}
+                            disabled={isEditingOrder}
+                            className={`rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50 ${onlySelected
+                                ? 'border-blue-200 bg-blue-100 text-blue-800'
+                                : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100'}`}
+                        >
+                            Selected Only
+                        </button>
+                    )}
+                    <button
+                        type="button"
+                        onClick={onToggleMoveStops}
+                        aria-expanded={Boolean(moveStopsPanel)}
+                        disabled={(!selectedIds.size && !moveStopsPanel) || isMovingStops || isEditingOrder}
+                        className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                        {moveStopsPanel ? 'Hide Move Options' : 'Move Stops'}
+                    </button>
                 </div>
             </div>
 
-            {hasStopMismatch && (
-                <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
-                    Route stop count mismatch. Route has {expectedStopCount} ID(s), but {stops.length} stop(s) loaded.
+            {showStopList && !isEditingOrder && (
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={onSelectAllOpen}
+                        disabled={isMovingStops}
+                        className="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                    >
+                        Select All Open for Day
+                    </button>
+                    {selectedIds.size > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowSelectedOnly(false);
+                                onClearSelection();
+                            }}
+                            disabled={isMovingStops}
+                            className="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                        >
+                            Clear Selection
+                        </button>
+                    )}
+                    {route && (
+                        <button
+                            type="button"
+                            onClick={startEditingOrder}
+                            disabled={!stops.length || isMovingStops}
+                            className="rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                        >
+                            Edit Order
+                        </button>
+                    )}
                 </div>
             )}
 
-            <div className="daily-route-detail-grid">
-                <div className="daily-route-edit-panel rounded-lg border border-gray-200">
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 bg-gray-50 px-4 py-3">
+            {route && expectedStopCount !== stops.length && (
+                <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                    Route stop count mismatch. Route has {expectedStopCount} ID(s), but {stops.length} stop(s) loaded.
+                </p>
+            )}
+
+            {isEditingOrder && (
+                <div className="mb-3 rounded-lg border border-blue-100 bg-blue-50/70 p-3">
+                    <div className="daily-route-form-grid items-end">
                         <div>
-                            <p className="font-semibold text-gray-800">Route Stops</p>
-                            <p className="text-xs text-gray-500">{unfinishedStops.length} unfinished stop(s) can be selected for one-time or permanent moves.</p>
+                            <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Optimize From</span>
+                            <div className="mt-1 grid grid-cols-2 rounded-lg border border-blue-200 bg-white p-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setAnchorPosition('start')}
+                                    className={`rounded-md px-3 py-2 text-sm font-semibold ${anchorPosition === 'start' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
+                                >
+                                    Start
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setAnchorPosition('end')}
+                                    className={`rounded-md px-3 py-2 text-sm font-semibold ${anchorPosition === 'end' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
+                                >
+                                    End
+                                </button>
+                            </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded-full bg-white px-2 py-1 text-xs font-semibold text-gray-600">
-                                {selectedCount} selected
-                            </span>
+
+                        <div>
+                            <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Location Type</span>
+                            <div className="mt-1 grid grid-cols-2 rounded-lg border border-blue-200 bg-white p-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setAnchorSource('vendor')}
+                                    className={`rounded-md px-3 py-2 text-sm font-semibold ${anchorSource === 'vendor' ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-200' : 'text-gray-600 hover:text-gray-900'}`}
+                                >
+                                    Vendor
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setAnchorSource('manual')}
+                                    className={`rounded-md px-3 py-2 text-sm font-semibold ${anchorSource === 'manual' ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-200' : 'text-gray-600 hover:text-gray-900'}`}
+                                >
+                                    Manual
+                                </button>
+                            </div>
+                        </div>
+
+                        {anchorSource === 'vendor' ? (
+                            <label className="block">
+                                <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Vendor Address</span>
+                                <select
+                                    value={selectedVendorId}
+                                    onChange={(event) => setSelectedVendorId(event.target.value)}
+                                    className="mt-1 w-full rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm"
+                                >
+                                    <option value="">Select vendor</option>
+                                    {vendors.map(vendor => {
+                                        const addressLabel = formatVendorAddress(vendor);
+
+                                        return (
+                                            <option key={vendor.id} value={vendor.id}>
+                                                {vendor.name}{addressLabel ? ` - ${addressLabel}` : ''}
+                                            </option>
+                                        );
+                                    })}
+                                </select>
+                            </label>
+                        ) : (
+                            <div>
+                                <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Manual Address</span>
+                                <AddressAutocomplete
+                                    initialValue={manualAnchorInput}
+                                    placeholder="Start typing an address"
+                                    onAddressSelect={(address) => {
+                                        setManualAnchorAddress(address);
+                                        setManualAnchorInput(formatAddressValue(address));
+                                    }}
+                                    onInputChange={setManualAnchorInput}
+                                    customClasses="mt-1 w-full rounded-lg border border-blue-200 bg-white py-2 pl-10 pr-3 text-sm text-gray-900"
+                                    iconClasses="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 transform text-blue-500"
+                                />
+                            </div>
+                        )}
+
+                        <button
+                            type="button"
+                            onClick={applyAutoOrder}
+                            disabled={isSavingOrder}
+                            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            Auto Reorder
+                        </button>
+                    </div>
+
+                    <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <p className="text-xs font-semibold text-blue-800">
+                            {isOrderDirty ? 'Order changes are ready to save.' : 'Use arrows or auto reorder to change this route.'}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
                             <button
                                 type="button"
-                                onClick={() => onSelectRouteStops(route)}
-                                disabled={!unfinishedStops.length}
-                                className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                onClick={cancelEditingOrder}
+                                disabled={isSavingOrder}
+                                className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
                             >
-                                {selectedCount === unfinishedStops.length && unfinishedStops.length > 0 ? 'Clear Route Stops' : 'Select Open Stops'}
+                                Cancel Order Edit
                             </button>
-                            {isEditingOrder ? (
-                                <button
-                                    type="button"
-                                    onClick={cancelEditingOrder}
-                                    disabled={isSavingOrder}
-                                    className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                    Cancel
-                                </button>
-                            ) : (
-                                <button
-                                    type="button"
-                                    onClick={startEditingOrder}
-                                    disabled={!stops.length}
-                                    className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                    Edit Order
-                                </button>
-                            )}
+                            <button
+                                type="button"
+                                onClick={resetDraftOrder}
+                                disabled={!isOrderDirty || isSavingOrder}
+                                className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                Reset
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => saveDraftOrder(false)}
+                                disabled={!isOrderDirty || isSavingOrder}
+                                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {isSavingOrder ? 'Saving...' : 'Save Today'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => saveDraftOrder(true)}
+                                disabled={!isOrderDirty || isSavingOrder}
+                                className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {isSavingOrder ? 'Saving...' : 'Save Today + Planned Route'}
+                            </button>
                         </div>
                     </div>
+                </div>
+            )}
 
-                    {isEditingOrder && (
-                        <div className="border-b border-blue-100 bg-blue-50/70 p-4">
-                            <div className="daily-route-form-grid items-end">
-                                <div>
-                                    <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Optimize From</span>
-                                    <div className="mt-1 grid grid-cols-2 rounded-lg border border-blue-200 bg-white p-1">
-                                        <button
-                                            type="button"
-                                            onClick={() => setAnchorPosition('start')}
-                                            className={`rounded-md px-3 py-2 text-sm font-semibold ${anchorPosition === 'start' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
-                                        >
-                                            Start
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setAnchorPosition('end')}
-                                            className={`rounded-md px-3 py-2 text-sm font-semibold ${anchorPosition === 'end' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
-                                        >
-                                            End
-                                        </button>
-                                    </div>
-                                </div>
+            {showStopList && (
+                <ul aria-label={onlySelected ? 'Selected stops' : route ? 'Stops on this route' : 'All stops for this date'} className="max-h-72 list-none divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200 bg-white p-0" tabIndex={0}>
+                    {displayedStops.map((stop, index) => {
+                        const status = getStopDisplayStatus(stop);
+                        const { start, end } = getStopTiming(stop);
+                        const isSelected = selectedIds.has(stop.id);
+                        const movable = isStopMovable(stop);
+                        const name = stop.customerName || 'Service Stop';
+                        const kind = getServiceStopKindMeta(stop);
+                        const stopNumber = isEditingOrder ? index + 1 : stop.routeStopIndex || (route && !onlySelected ? index + 1 : '+');
 
-                                <div>
-                                    <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Location Type</span>
-                                    <div className="mt-1 grid grid-cols-2 rounded-lg border border-blue-200 bg-white p-1">
-                                        <button
-                                            type="button"
-                                            onClick={() => setAnchorSource('vendor')}
-                                            className={`rounded-md px-3 py-2 text-sm font-semibold ${anchorSource === 'vendor' ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-200' : 'text-gray-600 hover:text-gray-900'}`}
-                                        >
-                                            Vendor
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setAnchorSource('manual')}
-                                            className={`rounded-md px-3 py-2 text-sm font-semibold ${anchorSource === 'manual' ? 'bg-white text-blue-700 shadow-sm ring-1 ring-blue-200' : 'text-gray-600 hover:text-gray-900'}`}
-                                        >
-                                            Manual
-                                        </button>
-                                    </div>
-                                </div>
-
-                                {anchorSource === 'vendor' ? (
-                                    <label className="block">
-                                        <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Vendor Address</span>
-                                        <select
-                                            value={selectedVendorId}
-                                            onChange={(event) => setSelectedVendorId(event.target.value)}
-                                            className="mt-1 w-full rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm"
-                                        >
-                                            <option value="">Select vendor</option>
-                                            {vendors.map(vendor => {
-                                                const addressLabel = formatVendorAddress(vendor);
-
-                                                return (
-                                                    <option key={vendor.id} value={vendor.id}>
-                                                        {vendor.name}{addressLabel ? ` - ${addressLabel}` : ''}
-                                                    </option>
-                                                );
-                                            })}
-                                        </select>
-                                    </label>
-                                ) : (
-                                    <div>
-                                        <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">Manual Address</span>
-                                        <AddressAutocomplete
-                                            initialValue={manualAnchorInput}
-                                            placeholder="Start typing an address"
-                                            onAddressSelect={(address) => {
-                                                setManualAnchorAddress(address);
-                                                setManualAnchorInput(formatAddressValue(address));
-                                            }}
-                                            onInputChange={setManualAnchorInput}
-                                            customClasses="mt-1 w-full rounded-lg border border-blue-200 bg-white py-2 pl-10 pr-3 text-sm text-gray-900"
-                                            iconClasses="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 transform text-blue-500"
-                                        />
-                                    </div>
-                                )}
-
-                                <button
-                                    type="button"
-                                    onClick={applyAutoOrder}
-                                    disabled={isSavingOrder}
-                                    className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                    Auto Reorder
-                                </button>
-                            </div>
-
-                            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                                <p className="text-xs font-semibold text-blue-800">
-                                    {isOrderDirty ? 'Order changes are ready to save.' : 'Use arrows or auto reorder to change this route.'}
-                                </p>
-                                <div className="flex flex-wrap gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={resetDraftOrder}
-                                        disabled={!isOrderDirty || isSavingOrder}
-                                        className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
-                                    >
-                                        Reset
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => saveDraftOrder(false)}
-                                        disabled={!isOrderDirty || isSavingOrder}
-                                        className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                                    >
-                                        {isSavingOrder ? 'Saving...' : 'Save Today'}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => saveDraftOrder(true)}
-                                        disabled={!isOrderDirty || isSavingOrder}
-                                        className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                                    >
-                                        {isSavingOrder ? 'Saving...' : 'Save Today + Planned Route'}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    <div className="divide-y divide-gray-100">
-                        {displayStops.length ? displayStops.map((stop, index) => {
-                            const status = getStopDisplayStatus(stop);
-                            const movable = isStopMovable(stop);
-                            const isSelected = selectedStopIds.includes(stop.id);
-                            const stopKindMeta = getServiceStopKindMeta(stop);
-
-                            return (
-                                <div key={stop.id} className={`daily-route-detail-stop flex flex-wrap items-center gap-2 border-l-4 px-3 py-3 ${stopKindMeta.rowClassName}`}>
+                        return (
+                            <li key={stop.id} className={`daily-route-stop-row border-l-4 px-2 py-2 sm:px-3 ${kind.rowClassName} ${isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'}`}>
+                                <div className="daily-route-stop-actions flex items-center gap-1">
                                     {isEditingOrder && (
-                                        <div className="flex shrink-0 gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => moveDraftStop(index, -1)}
-                                                disabled={index === 0 || isSavingOrder}
-                                                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                                                aria-label={`Move ${stop.customerName || 'service stop'} up`}
-                                            >
+                                        <>
+                                            <button type="button" onClick={() => moveDraftStop(index, -1)} disabled={index === 0 || isSavingOrder} className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40" aria-label={`Move ${name} up`}>
                                                 <ArrowUpIcon className="h-4 w-4" />
                                             </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => moveDraftStop(index, 1)}
-                                                disabled={index === draftStops.length - 1 || isSavingOrder}
-                                                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                                                aria-label={`Move ${stop.customerName || 'service stop'} down`}
-                                            >
+                                            <button type="button" onClick={() => moveDraftStop(index, 1)} disabled={index === draftStops.length - 1 || isSavingOrder} className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40" aria-label={`Move ${name} down`}>
                                                 <ArrowDownIcon className="h-4 w-4" />
                                             </button>
-                                        </div>
+                                        </>
                                     )}
-                                    <button
-                                        type="button"
-                                        onClick={() => onToggleStop(stop)}
-                                        disabled={!movable}
-                                        className={`daily-route-stop-select h-8 w-8 shrink-0 rounded-full border text-sm font-bold ${isSelected
+                                    {isEditingOrder ? (
+                                        <span className="px-1 text-xs font-semibold text-gray-500">{stopNumber}</span>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() => onToggleStop(stop)}
+                                            disabled={!movable || isMovingStops}
+                                            className={`daily-route-stop-select flex h-8 w-8 items-center justify-center rounded-full border text-xs font-bold ${isSelected
                                                 ? 'border-blue-600 bg-blue-600 text-white'
-                                                : !movable
-                                                    ? 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400'
-                                                    : 'border-gray-300 bg-white text-gray-600 hover:border-blue-400'
-                                            }`}
-                                        title={movable ? 'Select stop for move' : 'Finished stops cannot be moved'}
-                                        aria-label={`${isSelected ? 'Remove' : 'Select'} ${stop.customerName || 'service stop'} for move`}
-                                    >
-                                        {isSelected ? '✓' : index + 1}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => onOpenStop(stop)}
-                                        className="daily-route-detail-stop-name min-w-0 text-left"
-                                    >
-                                        <p className="font-semibold text-gray-900">{stop.customerName || 'Service Stop'}</p>
-                                        <p className="text-sm text-gray-500">{stop.address?.streetAddress || 'No address'}</p>
-                                    </button>
-                                    <ServiceStopKindBadge stop={stop} />
-                                    <span className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${status.className}`}>
-                                        {status.label}
-                                    </span>
+                                                : movable
+                                                    ? 'border-blue-100 bg-blue-50 text-blue-700 hover:border-blue-400'
+                                                    : 'border-gray-200 bg-gray-100 text-gray-400'} disabled:cursor-not-allowed`}
+                                            title={movable ? 'Select stop to move' : 'Finished stops cannot be moved'}
+                                            aria-label={`${isSelected ? 'Remove' : 'Select'} ${name} for move`}
+                                            aria-pressed={isSelected}
+                                        >
+                                            {isSelected ? '✓' : stopNumber}
+                                        </button>
+                                    )}
                                 </div>
-                            );
-                        }) : (
-                            <div className="px-4 py-6 text-sm text-gray-500">No stops loaded for this route.</div>
-                        )}
-                    </div>
-                </div>
-
-                <div className="space-y-4">
-                    <MoveStopsPanel
-                        route={route}
-                        routeStops={stops}
-                        selectedStops={selectedStopsForMove}
-                        selectedStopIds={selectedStopIds}
-                        totalStops={totalStopsForMove}
-                        technicians={technicians}
-                        moveMode={moveMode}
-                        moveDate={moveDate}
-                        moveDay={moveDay}
-                        moveTechId={moveTechId}
-                        isMovingStops={isMovingStops}
-                        onMoveModeChange={onMoveModeChange}
-                        onMoveDateChange={onMoveDateChange}
-                        onMoveDayChange={onMoveDayChange}
-                        onMoveTechChange={onMoveTechChange}
-                        onMoveSelectedStops={onMoveSelectedStops}
-                        onSelectAllUnfinished={onSelectAllUnfinished}
-                        onSelectAllRouteStops={onSelectAllRouteStops}
-                        onClearSelection={onClearSelection}
-                    />
-
-                    <div className="rounded-lg border border-gray-200 p-4">
-                        <p className="font-semibold text-gray-800">Latest Location</p>
-                        {latestLocation ? (
-                            <div className="mt-2 space-y-1 text-sm text-gray-600">
-                                <p>{latestLocation.userName || route.techName || 'Technician'}</p>
-                                <p>{latestLocation.timeDate ? `${format(latestLocation.timeDate, 'MMM d, yyyy')} at ${formatTimeValue(latestLocation.timeDate)}` : 'No timestamp'}</p>
-                                <p className="font-mono text-xs text-gray-500">{latestLocation.latitude}, {latestLocation.longitude}</p>
-                            </div>
-                        ) : (
-                            <p className="mt-2 text-sm text-gray-500">No GPS breadcrumbs loaded.</p>
-                        )}
-                    </div>
-
-                    {routeCompletion && (
-                        <div className="rounded-lg border border-gray-200 p-4">
-                            <p className="mb-3 font-semibold text-gray-800">Route Completion</p>
-                            {routeCompletion}
-                        </div>
-                    )}
-
-                    <div className="rounded-lg border border-gray-200 p-4">
-                        <p className="font-semibold text-gray-800">Route Logs</p>
-                        <div className="mt-2 max-h-48 space-y-2 overflow-y-auto">
-                            {routeLogs.length ? routeLogs.map(log => (
-                                <div key={log.id} className="rounded-lg bg-gray-50 px-3 py-2 text-sm">
-                                    <p className="font-semibold text-gray-800">{log.type || 'Route Log'}</p>
-                                    <p className="text-xs text-gray-500">
-                                        {formatTimeValue(log.startTimeDate)} - {log.endTimeDate ? formatTimeValue(log.endTimeDate) : 'Now'}
-                                    </p>
-                                </div>
-                            )) : (
-                                <p className="text-sm text-gray-500">No route logs loaded.</p>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
+                                <button type="button" onClick={() => onOpenStop(stop)} className="daily-route-stop-name min-w-0 text-left">
+                                    <span className="block text-sm font-semibold text-gray-900">{name}</span>
+                                    <span className="block text-xs text-gray-500">{stop.address?.streetAddress || 'No address'}</span>
+                                    {(!route || onlySelected) && (
+                                        <span className="block text-xs text-gray-500">{stop.routeTechName || stop.tech || 'Unassigned'}</span>
+                                    )}
+                                    {start && (
+                                        <span className="block text-xs text-gray-500">{formatTimeValue(start)} · {formatElapsedDuration(start, end || now)}</span>
+                                    )}
+                                </button>
+                                <span className="daily-route-stop-badges flex flex-wrap items-center gap-1.5">
+                                    <ServiceStopKindBadge stop={stop} compact />
+                                    <span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${status.className}`}>{status.label}</span>
+                                </span>
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
+            {!isEditingOrder && moveStopsPanel}
+        </section>
     );
 };
+
+const MoveStopsPanel = ({
+    selectedCount,
+    technicians,
+    moveMode,
+    moveDate,
+    moveDay,
+    moveTechId,
+    isMovingStops,
+    onMoveModeChange,
+    onMoveDateChange,
+    onMoveDayChange,
+    onMoveTechChange,
+    onMoveSelectedStops,
+}) => (
+    <div className="daily-route-move-panel mt-3 space-y-3 border-t border-gray-200 pt-3" role="group" aria-label="Move destination">
+        <fieldset className="daily-route-form-grid min-w-0 border-0 p-0" disabled={isMovingStops}>
+            <div>
+                <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Move Type</span>
+                <div className="mt-1 grid grid-cols-2 rounded-lg border border-gray-200 bg-gray-50 p-1">
+                    <button
+                        type="button"
+                        onClick={() => onMoveModeChange(MOVE_MODE_ONE_TIME)}
+                        aria-pressed={moveMode === MOVE_MODE_ONE_TIME}
+                        className={`rounded-md px-3 py-2 text-sm font-semibold ${moveMode === MOVE_MODE_ONE_TIME ? 'bg-white text-blue-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
+                    >
+                        One Time
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => onMoveModeChange(MOVE_MODE_PERMANENT)}
+                        aria-pressed={moveMode === MOVE_MODE_PERMANENT}
+                        className={`rounded-md px-3 py-2 text-sm font-semibold ${moveMode === MOVE_MODE_PERMANENT ? 'bg-white text-blue-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
+                    >
+                        Permanent
+                    </button>
+                </div>
+            </div>
+
+            {moveMode === MOVE_MODE_ONE_TIME ? (
+                <label className="block">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Destination Date</span>
+                    <DatePicker
+                        selected={moveDate}
+                        onChange={onMoveDateChange}
+                        className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                        calendarClassName="route-day-calendar"
+                    />
+                </label>
+            ) : (
+                <label className="block">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Recurring Day</span>
+                    <select
+                        value={moveDay}
+                        onChange={(event) => onMoveDayChange(event.target.value)}
+                        className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+                    >
+                        {DAYS_OF_WEEK.map(day => (
+                            <option key={day} value={day}>{day}</option>
+                        ))}
+                    </select>
+                </label>
+            )}
+
+            <label className="block">
+                <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Technician</span>
+                <select
+                    value={moveTechId}
+                    onChange={(event) => onMoveTechChange(event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+                >
+                    <option value="">Select technician</option>
+                    {technicians.map(tech => (
+                        <option key={tech.userId || tech.docId} value={tech.userId}>
+                            {tech.userName}
+                        </option>
+                    ))}
+                </select>
+            </label>
+        </fieldset>
+
+        <div>
+            <button
+                type="button"
+                onClick={onMoveSelectedStops}
+                disabled={!selectedCount || !moveTechId || (moveMode === MOVE_MODE_ONE_TIME && !moveDate) || isMovingStops}
+                className="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+                {isMovingStops ? 'Moving...' : 'Move Selected Stops'}
+            </button>
+            {moveMode === MOVE_MODE_PERMANENT && (
+                <p className="mt-2 text-xs text-gray-500">Permanent moves update recurring and future unfinished stops.</p>
+            )}
+        </div>
+    </div>
+);
 
 const DetailPill = ({ label, value }) => (
     <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
@@ -4647,7 +4388,8 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
                 infoContent: `
                     <div style="font-family: Arial, sans-serif; padding: 6px;">
                         <p style="font-weight: 700; margin: 0 0 4px 0;">Latest Location</p>
-                        <p style="margin: 0;">${escapeHtml(formatTimeValue(latestPoint.location.timeDate))}</p>
+                        <p style="margin: 0 0 4px 0;">${escapeHtml(latestPoint.location.timeDate ? `${format(latestPoint.location.timeDate, 'MMM d, yyyy')} at ${formatTimeValue(latestPoint.location.timeDate)}` : 'No timestamp')}</p>
+                        <p style="margin: 0;">${escapeHtml(`${latestPoint.position.lat}, ${latestPoint.position.lng}`)}</p>
                     </div>
                 `,
             });
@@ -4810,95 +4552,5 @@ const ServiceStopQuickView = ({ stop, route, now, isSelected, onToggleStop, onCl
         </div>
     );
 };
-
-const ServiceStopTable = ({ stops, now, selectedStopIds = [], onToggleStop, onOpenStop }) => (
-    <div className="daily-route-scroll" role="region" aria-labelledby="daily-route-service-stops" tabIndex={stops.length ? 0 : undefined}>
-        <table className={`w-full divide-y divide-gray-200 ${stops.length ? 'daily-route-stop-table' : ''}`}>
-            <thead className="bg-gray-50">
-                <tr>
-                    {['Move', 'Customer', 'Type', 'Address', 'Technician', 'Status', 'Start Time', 'Duration'].map(label => (
-                        <th key={label} scope="col" className="px-2 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">{label}</th>
-                    ))}
-                </tr>
-            </thead>
-
-            <tbody className="bg-white divide-y divide-gray-200">
-                {stops.length > 0 ? stops.map(stop => {
-                    const { start, end } = getStopTiming(stop);
-                    const status = getStopDisplayStatus(stop);
-                    const isSelected = selectedStopIds.includes(stop.id);
-                    const movable = isStopMovable(stop);
-
-                    return (
-                        <tr
-                            key={stop.id}
-                            onClick={() => onOpenStop(stop)}
-                            className="cursor-pointer hover:bg-gray-50"
-                        >
-                            <td className="whitespace-nowrap px-2 py-3">
-                                <button
-                                    type="button"
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        onToggleStop(stop);
-                                    }}
-                                    disabled={!movable}
-                                    className={`daily-route-stop-select flex h-8 w-8 items-center justify-center rounded-full border text-xs font-bold ${isSelected
-                                            ? 'border-blue-600 bg-blue-600 text-white'
-                                            : movable
-                                                ? 'border-blue-100 bg-blue-50 text-blue-700 hover:border-blue-400'
-                                                : 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400'
-                                        }`}
-                                    title={movable ? 'Select stop to move' : 'Finished stops cannot be moved'}
-                                    aria-label={`${isSelected ? 'Remove' : 'Select'} ${stop.customerName || 'service stop'} for move`}
-                                    aria-pressed={isSelected}
-                                >
-                                    {isSelected ? '✓' : '+'}
-                                </button>
-                            </td>
-                            <td className="px-2 py-3 text-sm font-medium text-gray-900">
-                                <button type="button" className="daily-route-table-customer text-left hover:text-blue-700">
-                                    {stop.customerName || 'Service Stop'}
-                                </button>
-                            </td>
-
-                            <td className="px-2 py-3">
-                                <ServiceStopKindBadge stop={stop} />
-                            </td>
-
-                            <td className="px-2 py-3 text-sm text-gray-600">
-                                {stop.address?.streetAddress || 'No Address'}
-                            </td>
-
-                            <td className="px-2 py-3 text-sm text-gray-600">
-                                {stop.tech || 'Unassigned'}
-                            </td>
-
-                            <td className="px-2 py-3">
-                                <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${status.className}`}>
-                                    {status.label}
-                                </span>
-                            </td>
-
-                            <td className="whitespace-nowrap px-2 py-3 text-sm text-gray-600">
-                                {formatTimeValue(start)}
-                            </td>
-
-                            <td className="whitespace-nowrap px-2 py-3 text-sm text-gray-600">
-                                {start ? formatElapsedDuration(start, end || now) : 'N/A'}
-                            </td>
-                        </tr>
-                    );
-                }) : (
-                    <tr>
-                        <td colSpan="8" className="text-center py-10 text-gray-500">
-                            No service stops for the selected date.
-                        </td>
-                    </tr>
-                )}
-            </tbody>
-        </table>
-    </div>
-);
 
 export default RouteDashboard;
