@@ -19,14 +19,15 @@
 }
 
 .daily-route-service-date .react-datepicker-wrapper {
-    width: min(100%, 9rem);
+    display: block;
+    width: 100%;
 }
 
 .daily-route-week-header,
 .daily-route-week-days,
 .daily-route-pulse-metrics,
 .daily-route-dispatch-grid,
-.daily-route-workload-grid,
+.daily-route-overview-grid,
 .daily-route-detail-grid,
 .daily-route-vehicle-actions,
 .daily-route-form-grid,
@@ -37,14 +38,21 @@
 }
 
 .daily-route-week-header {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "total navigation" "buckets buckets";
+    grid-template-areas: "total" "navigation" "buckets";
     align-items: center;
 }
 
 .daily-route-week-header > :first-child { grid-area: total; }
 .daily-route-week-totals { grid-area: buckets; }
-.daily-route-week-navigation { grid-area: navigation; }
+
+.daily-route-week-navigation {
+    grid-area: navigation;
+    display: grid;
+    grid-template-columns: auto minmax(0, 9rem) auto;
+    justify-content: start;
+    align-items: end;
+    gap: .5rem;
+}
 
 .daily-route-week-days,
 .daily-route-pulse-metrics {
@@ -53,7 +61,7 @@
 }
 
 .daily-route-dispatch-grid,
-.daily-route-workload-grid,
+.daily-route-overview-grid,
 .daily-route-detail-grid {
     align-items: start;
     gap: 1rem;
@@ -61,6 +69,7 @@
 
 .daily-route-pulse-main { container: daily-route-pulse / inline-size; }
 .daily-route-workload-card { container: daily-route-card / inline-size; }
+.daily-route-activity-card { container: daily-route-activity / inline-size; }
 .daily-route-stop-panel { container: daily-route-stops / inline-size; }
 .daily-route-move-panel,
 .daily-route-edit-panel { container: daily-route-form / inline-size; }
@@ -87,6 +96,10 @@
 .daily-route-stop-row .daily-route-stop-select { grid-area: select; }
 .daily-route-stop-name { grid-area: name; }
 .daily-route-stop-badges { grid-area: badges; }
+
+.daily-route-stops-heading {
+    scroll-margin-top: 6rem;
+}
 
 .daily-route-detail-stop-name {
     flex: 1 1 min(100%, 11rem);
@@ -141,12 +154,19 @@
 
 @container company-board (min-width: 460px) {
     .daily-route-week-header {
-        grid-template-columns: minmax(0, 1fr) auto auto;
-        grid-template-areas: "total buckets navigation";
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "total navigation" "buckets buckets";
     }
 
     .daily-route-week-days {
         grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+@container company-board (min-width: 640px) {
+    .daily-route-week-header {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        grid-template-areas: "total buckets navigation";
     }
 }
 
@@ -160,26 +180,29 @@
     }
 }
 
-@container company-board (min-width: 760px) {
-    .daily-route-workload-focused {
-        grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-    }
-}
-
 @container company-board (min-width: 900px) {
     .daily-route-dispatch-grid {
         grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
     }
+
+    .daily-route-overview-grid {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    }
 }
 
 @container company-board (min-width: 1000px) {
-    .daily-route-workload-moving,
     .daily-route-detail-grid {
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
 }
 
 @container daily-route-pulse (max-width: 439px) {
+    .daily-route-pulse-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@container daily-route-activity (max-width: 479px) {
     .daily-route-pulse-metrics {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }

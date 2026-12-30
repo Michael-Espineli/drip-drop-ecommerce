@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { getDocs } from 'firebase/firestore';
 import { Context } from '../../../context/AuthContext';
@@ -110,6 +110,21 @@ afterEach(() => {
     jest.useRealTimers();
 });
 
+test('the daily summary precedes the route week and the service date sits between the week arrows', async () => {
+    await openBoard();
+
+    const week = screen.getByRole('region', { name: 'Route week' });
+    expect(screen.getByText('Daily Route Pulse').compareDocumentPosition(week) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('Follow-up Queue').compareDocumentPosition(week) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const navigation = within(week).getByRole('group', { name: 'Week navigation' });
+    const date = within(navigation).getByRole('textbox', { name: 'Service date' });
+    const previous = within(navigation).getByRole('button', { name: 'Previous week' });
+    const next = within(navigation).getByRole('button', { name: 'Next week' });
+    expect(previous.nextElementSibling).toContainElement(date);
+    expect(next.previousElementSibling).toContainElement(date);
+});
+
 test('previous weeks retain the selected weekday and load historical daily and weekly stops', async () => {
     await openBoard();
     const previous = screen.getByRole('button', { name: 'Previous week' });
@@ -194,4 +209,25 @@ test('a denied Routes API request still shows the stop markers and a straight-li
 
     expect(Polyline).toHaveBeenCalledWith(expect.objectContaining({ path: mapPositions, geodesic: true, map }));
     expect(markers).toHaveLength(3);
+});
+
+test('View Stops opens and focuses the route stop list directly below the map', async () => {
+    mockBoardMap(jest.fn().mockResolvedValue({ routes: [] }));
+    await openBoard();
+
+    const workload = screen.getByRole('region', { name: 'Daily Routes & Technicians' });
+    const activity = screen.getByRole('region', { name: 'Map & Activity' });
+    expect(workload.nextElementSibling).toBe(activity);
+    expect(within(activity).queryByRole('region', { name: 'Route Stops' })).not.toBeInTheDocument();
+
+    await click(within(workload).getByRole('button', { name: 'View Stops' }));
+
+    const stops = within(activity).getByRole('region', { name: 'Route Stops' });
+    expect(stops.previousElementSibling).toHaveClass('daily-route-map');
+    expect(within(stops).getByRole('heading', { name: 'Route Stops' })).toHaveFocus();
+    expect(within(stops).getByRole('button', { name: /^Customer 1\b/ })).toBeInTheDocument();
+
+    await click(within(activity).getByRole('button', { name: 'Hide Map' }));
+    expect(stops).toBeInTheDocument();
+    expect(within(activity).getByRole('button', { name: 'Show Map' })).toBeInTheDocument();
 });
