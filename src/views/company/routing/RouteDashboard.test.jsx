@@ -51,13 +51,64 @@ const click = async (element) => {
     await act(async () => { fireEvent.click(element); });
 };
 
+const mapPositions = [
+    { lat: 33.79, lng: -118.21 },
+    { lat: 33.80, lng: -118.19 },
+    { lat: 33.81, lng: -118.18 },
+];
+
+const mockBoardMap = (computeRoutes) => {
+    const stops = mapPositions.map(({ lat, lng }, index) => ({
+        id: `stop-${index}`,
+        data: () => ({
+            address: { latitude: lat, longitude: lng },
+            customerName: `Customer ${index + 1}`,
+            serviceDate: new Date(2026, 10, 2, 12),
+            techId: 'tech-1',
+        }),
+    }));
+    const route = {
+        id: 'route-1',
+        data: () => ({ techId: 'tech-1', techName: 'Test Technician', serviceStopsIds: stops.map(stop => stop.id) }),
+    };
+    getDocs.mockImplementation(async ({ path }) => {
+        if (path?.endsWith('/serviceStops')) return { docs: stops };
+        if (path?.endsWith('/activeRoutes')) return { docs: [route] };
+        return { docs: [] };
+    });
+
+    const map = { fitBounds: jest.fn(), setCenter: jest.fn() };
+    const infoWindow = { setContent: jest.fn(), open: jest.fn(), close: jest.fn() };
+    const markers = [];
+    const AdvancedMarkerElement = jest.fn(options => {
+        const marker = Object.assign(document.createElement('div'), options);
+        markers.push(marker);
+        return marker;
+    });
+    const Polyline = jest.fn(() => ({ setMap: jest.fn() }));
+    window.google = {
+        maps: {
+            Map: jest.fn(() => map),
+            LatLngBounds: jest.fn(() => ({ extend: jest.fn(), isEmpty: () => false })),
+            InfoWindow: jest.fn(() => infoWindow),
+            OverlayView: class {},
+            Polyline,
+            importLibrary: jest.fn(async library => library === 'marker' ? { AdvancedMarkerElement } : { Route: { computeRoutes } }),
+        },
+    };
+    return { map, markers, infoWindow, Polyline };
+};
+
 beforeEach(() => {
     jest.useFakeTimers();
     jest.setSystemTime(new Date(2026, 10, 2, 12));
     getDocs.mockReset().mockResolvedValue({ docs: [] });
 });
 
-afterEach(() => { jest.useRealTimers(); });
+afterEach(() => {
+    delete window.google;
+    jest.useRealTimers();
+});
 
 test('previous weeks retain the selected weekday and load historical daily and weekly stops', async () => {
     await openBoard();
@@ -109,4 +160,38 @@ test('future navigation still stops after three weeks and can return to earlier 
     await click(screen.getByRole('button', { name: 'Previous week' }));
     expect(screen.getByDisplayValue('11/21/2026')).toBeInTheDocument();
     expect(next).toBeEnabled();
+});
+
+test('the map requests roads in stop order and opens details from advanced markers', async () => {
+    const streetPolyline = { setMap: jest.fn() };
+    const computeRoutes = jest.fn().mockResolvedValue({ routes: [{ createPolylines: () => [streetPolyline] }] });
+    const { map, markers, infoWindow, Polyline } = mockBoardMap(computeRoutes);
+    await openBoard();
+
+    expect(computeRoutes).toHaveBeenCalledWith({
+        origin: mapPositions[0],
+        destination: mapPositions[2],
+        intermediates: [{ location: mapPositions[1] }],
+        travelMode: 'DRIVING',
+        fields: ['path'],
+    });
+    expect(streetPolyline.setMap).toHaveBeenLastCalledWith(map);
+    expect(Polyline).not.toHaveBeenCalled();
+    expect(markers.map(marker => marker.textContent)).toEqual(['TT-1', 'TT-2', 'TT-3']);
+    fireEvent(markers[0], new Event('gmp-click'));
+    expect(infoWindow.setContent).toHaveBeenCalledWith(expect.stringContaining('Customer 1'));
+    expect(infoWindow.open).toHaveBeenCalledWith({ map, anchor: markers[0] });
+
+    await click(screen.getByRole('button', { name: 'Hide Map' }));
+    expect(streetPolyline.setMap).toHaveBeenLastCalledWith(null);
+    expect(markers.every(marker => marker.map === null)).toBe(true);
+});
+
+test('a denied Routes API request still shows the stop markers and a straight-line path', async () => {
+    const computeRoutes = jest.fn().mockRejectedValue(new Error('REQUEST_DENIED'));
+    const { map, markers, Polyline } = mockBoardMap(computeRoutes);
+    await openBoard();
+
+    expect(Polyline).toHaveBeenCalledWith(expect.objectContaining({ path: mapPositions, geodesic: true, map }));
+    expect(markers).toHaveLength(3);
 });

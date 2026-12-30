@@ -100,6 +100,9 @@ const ROUTE_MAP_COLORS = Object.freeze([
     '#ca8a04',
 ]);
 const MAX_DIRECTIONS_POINTS = 25;
+const ROUTE_MAP_ID = process.env.REACT_APP_GOOGLE_MAPS_MAP_ID?.trim() || (
+    process.env.REACT_APP_FIREBASE_ENV === 'production' ? 'e9835f1c1256e15c68f01d0c' : 'DEMO_MAP_ID'
+);
 
 const hashString = (value = '') => (
     String(value)
@@ -4320,6 +4323,7 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
 
         const googleMaps = window.google.maps;
         const map = new googleMaps.Map(mapRef.current, {
+            mapId: ROUTE_MAP_ID,
             zoom: 11,
             mapTypeControl: false,
             streetViewControl: false,
@@ -4328,7 +4332,8 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
         const bounds = new googleMaps.LatLngBounds();
         const infoWindow = new googleMaps.InfoWindow();
         const overlaysToClear = [];
-        const directionsService = googleMaps.DirectionsService ? new googleMaps.DirectionsService() : null;
+        const markersToClear = [];
+        const markerOptions = [];
         const routeById = buildRouteMetaById(routes);
         let isDisposed = false;
 
@@ -4377,31 +4382,24 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
             }
         }
 
-        const addCircleMarker = ({ position, label, title, fillColor, strokeColor = '#ffffff', scale = 13, labelText, infoContent }) => {
-            const marker = new googleMaps.Marker({
+        const placeCircleMarker = (AdvancedMarkerElement, { position, label, title, fillColor, strokeColor = '#ffffff', scale = 13, labelText, infoContent }) => {
+            const marker = new AdvancedMarkerElement({
                 position,
                 map,
                 title,
-                label: label
-                    ? {
-                        text: String(label),
-                        color: '#ffffff',
-                        fontSize: '12px',
-                        fontWeight: '700',
-                    }
-                    : undefined,
-                icon: {
-                    path: googleMaps.SymbolPath.CIRCLE,
-                    fillColor,
-                    fillOpacity: 1,
-                    strokeColor,
-                    strokeWeight: 3,
-                    scale,
-                },
+                anchorTop: '-50%',
+                gmpClickable: Boolean(infoContent),
             });
 
-            overlaysToClear.push(marker);
-            bounds.extend(position);
+            const circle = document.createElement('span');
+            circle.className = 'box-border flex items-center justify-center whitespace-nowrap rounded-full border-[3px] border-solid text-xs font-bold text-white';
+            circle.style.width = `${scale * 2 + 3}px`;
+            circle.style.height = circle.style.width;
+            circle.style.backgroundColor = fillColor;
+            circle.style.borderColor = strokeColor;
+            circle.textContent = String(label ?? '');
+            marker.append(circle);
+            markersToClear.push(marker);
 
             if (labelText) {
                 const textLabel = new MapTextLabel(position, labelText, fillColor);
@@ -4410,13 +4408,22 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
             }
 
             if (infoContent) {
-                marker.addListener('click', () => {
+                marker.addEventListener('gmp-click', () => {
                     infoWindow.setContent(infoContent);
-                    infoWindow.open(map, marker);
+                    infoWindow.open({ map, anchor: marker });
                 });
             }
+        };
 
-            return marker;
+        const placeMarkers = async () => {
+            try {
+                const { AdvancedMarkerElement } = await googleMaps.importLibrary('marker');
+                if (isDisposed) return;
+
+                markerOptions.forEach(options => placeCircleMarker(AdvancedMarkerElement, options));
+            } catch (error) {
+                if (!isDisposed) console.warn('Unable to show the Daily Route Board map markers.', error);
+            }
         };
 
         const getStopRouteMeta = (stop, index) => {
@@ -4458,49 +4465,49 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
             overlaysToClear.push(fallbackPath);
         };
 
-        const drawStreetPath = (points, color) => {
+        const drawStreetPath = async (points, color) => {
             const positions = points.map(point => point.position);
 
             if (positions.length < 2) return;
 
-            if (!directionsService || !googleMaps.DirectionsRenderer || !googleMaps.TravelMode?.DRIVING) {
-                drawFallbackPath(positions, color);
+            let Route;
+            try {
+                ({ Route } = await googleMaps.importLibrary('routes'));
+            } catch {
+                if (!isDisposed) drawFallbackPath(positions, color);
                 return;
             }
+            if (isDisposed) return;
 
-            chunkRoutePositions(positions).forEach(chunk => {
-                const request = {
-                    origin: chunk[0],
-                    destination: chunk[chunk.length - 1],
-                    waypoints: chunk.slice(1, -1).map(position => ({
-                        location: position,
-                        stopover: true,
-                    })),
-                    optimizeWaypoints: false,
-                    travelMode: googleMaps.TravelMode.DRIVING,
-                };
-
-                directionsService.route(request, (result, status) => {
+            chunkRoutePositions(positions).forEach(async chunk => {
+                try {
+                    const { routes } = await Route.computeRoutes({
+                        origin: chunk[0],
+                        destination: chunk[chunk.length - 1],
+                        intermediates: chunk.slice(1, -1).map(location => ({ location })),
+                        travelMode: 'DRIVING',
+                        fields: ['path'],
+                    });
                     if (isDisposed) return;
 
-                    if (status === 'OK' && result) {
-                        const renderer = new googleMaps.DirectionsRenderer({
-                            directions: result,
-                            map,
-                            preserveViewport: true,
-                            suppressMarkers: true,
-                            polylineOptions: {
-                                strokeColor: color,
-                                strokeOpacity: 0.84,
-                                strokeWeight: 5,
-                            },
+                    const polylines = routes?.[0]?.createPolylines({
+                        polylineOptions: {
+                            strokeColor: color,
+                            strokeOpacity: 0.84,
+                            strokeWeight: 5,
+                        },
+                    });
+                    if (polylines?.length) {
+                        polylines.forEach(polyline => {
+                            polyline.setMap(map);
+                            overlaysToClear.push(polyline);
                         });
-
-                        overlaysToClear.push(renderer);
-                    } else {
-                        drawFallbackPath(chunk, color, 0.52);
+                        return;
                     }
-                });
+                } catch {
+                    // Keep showing the ordered stops if street routing fails.
+                }
+                if (!isDisposed) drawFallbackPath(chunk, color, 0.52);
             });
         };
 
@@ -4549,7 +4556,7 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
                 const fillColor = showTechnicianLabels ? routeColor : statusColor;
                 const markerLabel = showTechnicianLabels ? technicianStopLabel(stop, index) : index + 1;
 
-                addCircleMarker({
+                markerOptions.push({
                     position,
                     label: markerLabel,
                     title: stop.customerName || `Stop ${index + 1}`,
@@ -4588,7 +4595,7 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
                     ? formatTimeValue(point.location.timeDate)
                     : 'No time';
 
-                addCircleMarker({
+                markerOptions.push({
                     position: point.position,
                     label: index + 1,
                     labelText: `GPS ${index + 1}`,
@@ -4606,7 +4613,7 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
 
             const latestPoint = trailPoints[trailPoints.length - 1];
 
-            addCircleMarker({
+            markerOptions.push({
                 position: latestPoint.position,
                 label: '',
                 labelText: 'Now',
@@ -4624,7 +4631,7 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
 
         if (overlays.timeAreas && areaEstimates.length > 0) {
             areaEstimates.forEach(area => {
-                addCircleMarker({
+                markerOptions.push({
                     position: area.coordinate,
                     label: area.areaNumber,
                     labelText: area.durationText,
@@ -4642,6 +4649,11 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
             });
         }
 
+        if (markerOptions.length > 0) {
+            markerOptions.forEach(({ position }) => bounds.extend(position));
+            placeMarkers();
+        }
+
         if (!bounds.isEmpty()) {
             map.fitBounds(bounds);
 
@@ -4655,6 +4667,7 @@ const RouteActivityMap = ({ route, routes = [], stops, routeLocations, areaEstim
         return () => {
             isDisposed = true;
             overlaysToClear.forEach(overlay => overlay.setMap(null));
+            markersToClear.forEach(marker => { marker.map = null; });
             infoWindow.close();
         };
     }, [route, routes, stops, routeLocations, areaEstimates, overlays, showTechnicianLabels]);
