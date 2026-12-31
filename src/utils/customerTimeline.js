@@ -1,6 +1,5 @@
 import {
   collection,
-  doc,
   getDocs,
   query,
   where,
@@ -422,7 +421,7 @@ const buildSalesPaymentEvent = (payment) => ({
 });
 
 export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIdentity }) => {
-  if (!db || !companyId || !customerId) return { events: [], bodyOfWaterOptions: [] };
+  if (!db || !companyId || !customerId) return { events: [], bodyOfWaterOptions: [], expiredJobs: [] };
 
   const [
     serviceStopsSnap,
@@ -489,12 +488,13 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIden
   const equipmentEvents = (
     await Promise.all(
       equipment.map(async (item) => {
-        const historySnap = await getDocs(
+        const historySnap = await safeGetDocs(
           query(
-            collection(doc(db, "companies", companyId, "equipment", item.id), "serviceHistory"),
+            collection(db, "companies", companyId, "equipment", item.id, "serviceHistory"),
             orderBy("date", "desc"),
             limit(10)
-          )
+          ),
+          "equipment service history"
         );
         return historySnap.docs.map((historyDoc) =>
           buildEquipmentEvent(item, { id: historyDoc.id, ...historyDoc.data() })
@@ -506,12 +506,13 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIden
   const waterEvents = (
     await Promise.all(
       bodiesOfWater.map(async (item) => {
-        const historySnap = await getDocs(
+        const historySnap = await safeGetDocs(
           query(
-            collection(doc(db, "companies", companyId, "bodiesOfWater", item.id), "waterHistory"),
+            collection(db, "companies", companyId, "bodiesOfWater", item.id, "waterHistory"),
             orderBy("date", "desc"),
             limit(10)
-          )
+          ),
+          "body of water history"
         );
         return historySnap.docs.map((historyDoc) =>
           buildWaterHistoryEvent(item, { id: historyDoc.id, ...historyDoc.data() })
@@ -523,12 +524,13 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIden
   const commentEvents = (
     await Promise.all(
       workOrders.map(async (item) => {
-        const commentsSnap = await getDocs(
+        const commentsSnap = await safeGetDocs(
           query(
-            collection(doc(db, "companies", companyId, "workOrders", item.id), "comments"),
+            collection(db, "companies", companyId, "workOrders", item.id, "comments"),
             orderBy("date", "desc"),
             limit(10)
-          )
+          ),
+          "job comments"
         );
         return commentsSnap.docs.map((commentDoc) =>
           buildWorkOrderCommentEvent(item, { id: commentDoc.id, ...commentDoc.data() })
@@ -565,5 +567,5 @@ export const loadCustomerTimeline = async ({ db, companyId, customerId, todoIden
     ...toDos.map(buildToDoEvent),
   ].sort((a, b) => b.date - a.date);
 
-  return { events, bodyOfWaterOptions };
+  return { events, bodyOfWaterOptions, expiredJobs };
 };

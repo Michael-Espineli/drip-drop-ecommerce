@@ -1,5 +1,5 @@
 import React, { act } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { getDocs, getDocsFromServer, onSnapshot, updateDoc, writeBatch } from 'firebase/firestore';
 import Chart from 'react-apexcharts';
@@ -25,7 +25,7 @@ jest.mock('firebase/firestore', () => {
         doc: path,
         collection: path,
         query: (reference, ...filters) => {
-            if (/\/todo(Items|Boards)$/.test(reference)) return { reference, filters };
+            if (reference === 'homeownerServiceRequests' || /\/todo(Items|Boards)$/.test(reference)) return { reference, filters };
             const location = filters.find(filter => filter?.field === 'serviceLocationId')?.value;
             const body = filters.find(filter => filter?.field === 'bodyOfWaterId')?.value;
             if (body) return `${reference}?body=${body}`;
@@ -189,6 +189,85 @@ test('customer history skips follow-up queries without To-Do List permission', a
     expect(await screen.findByText(/no service, job, note/i)).toBeInTheDocument();
     expect(getDocsFromServer).not.toHaveBeenCalled();
     expect(getDocs).not.toHaveBeenCalledWith('companies/company/toDos');
+});
+
+test('lead history queries the selected company and customer together', async () => {
+    const leadFilters = [
+        { field: 'companyId', operator: '==', value: 'company' },
+        { field: 'customerId', operator: '==', value: 'customer' },
+    ];
+    getDocs.mockImplementation(async (request) => ({
+        docs: request.reference === 'homeownerServiceRequests'
+            ? [record('lead', { serviceName: 'New pool consultation', status: 'Converted' })]
+            : [],
+    }));
+
+    renderCustomerHistory();
+
+    expect(await screen.findByText('New pool consultation')).toBeInTheDocument();
+    expect(getDocs).toHaveBeenCalledWith({ reference: 'homeownerServiceRequests', filters: leadFilters });
+});
+
+test('optional history permission errors preserve other events and the expired jobs summary', async () => {
+    const date = new Date();
+    const expiredJobsPath = 'companies/company/customers/customer/expiredJobs';
+    const docs = {
+        'companies/company/bodiesOfWater': [record('pool', { name: 'Main Pool' })],
+        'companies/company/bodiesOfWater/pool/waterHistory': [record('fill', { date, type: 'Fill' })],
+        'companies/company/equipment': [record('filter', { name: 'Filter' })],
+        'companies/company/workOrders': [record('job', { dateCreated: date, type: 'Pump replacement' })],
+        [expiredJobsPath]: [record('expired-job', { expiredAt: date, title: 'Old pump quote' })],
+    };
+    const permissionError = Object.assign(new Error('Missing permissions'), { code: 'permission-denied' });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    getDocs.mockImplementation(async (reference) => {
+        if (['companies/company/equipment/filter/serviceHistory', 'companies/company/workOrders/job/comments'].includes(reference)) {
+            throw permissionError;
+        }
+        return { docs: docs[reference] || [] };
+    });
+
+    try {
+        renderCustomerHistory();
+
+        expect(await screen.findByText('Fill - Main Pool')).toBeInTheDocument();
+        expect(screen.getByText('Pump replacement')).toBeInTheDocument();
+        expect(screen.getAllByText('Old pump quote')).toHaveLength(2);
+        expect(getDocs.mock.calls.filter(([reference]) => reference === expiredJobsPath)).toHaveLength(1);
+        expect(warn).toHaveBeenCalledWith('Unable to load customer timeline job comments.', permissionError);
+    } finally {
+        warn.mockRestore();
+    }
+});
+
+test('the event legend opens on hover or activation and displays readable event labels', async () => {
+    getDocs.mockImplementation(async (reference) => ({ docs: reference === 'companies/company/serviceStops'
+        ? [record('stop', { serviceDate: new Date(), type: 'Weekly Cleaning' })]
+        : [] }));
+
+    renderCustomerHistory();
+
+    const trigger = await screen.findByRole('button', { name: 'System event legend' });
+    const legendName = { name: 'System event types' };
+    expect(screen.queryByRole('list', legendName)).not.toBeInTheDocument();
+
+    const hover = createEvent.pointerOver(trigger);
+    Object.defineProperty(hover, 'pointerType', { value: 'mouse' });
+    fireEvent(trigger, hover);
+    const legend = screen.getByRole('list', legendName);
+    expect(within(legend).getAllByRole('listitem')).toHaveLength(18);
+    for (const label of ['Service Stop', 'Equipment Maintenance', 'Sales Agreement', 'To-Do']) {
+        expect(within(legend).getByText(label)).toBeInTheDocument();
+    }
+
+    const leave = createEvent.pointerOut(trigger);
+    Object.defineProperty(leave, 'pointerType', { value: 'mouse' });
+    fireEvent(trigger, leave);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(trigger, { key: 'Escape' });
+    expect(screen.queryByRole('list', legendName)).not.toBeInTheDocument();
 });
 
 test('customer history keeps readings and dosages for each body of water separate in charts and events', async () => {

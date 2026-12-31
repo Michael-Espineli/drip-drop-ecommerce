@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
+import { InformationCircleIcon } from '@heroicons/react/24/outline';
 import Chart from 'react-apexcharts';
 import { format } from 'date-fns';
 
@@ -46,24 +47,24 @@ const escapeChartLabel = (label) => String(label ?? '')
     .replaceAll('>', '&gt;');
 
 const eventGroupStyles = {
-    serviceStop: { dot: 'bg-blue-600', rail: '#2563eb', chip: 'bg-blue-50 text-blue-700 border-blue-100' },
-    workOrder: { dot: 'bg-violet-500', rail: '#8b5cf6', chip: 'bg-violet-50 text-violet-700 border-violet-100' },
-    expiredJob: { dot: 'bg-rose-500', rail: '#f43f5e', chip: 'bg-rose-50 text-rose-700 border-rose-100' },
-    outstandingWork: { dot: 'bg-amber-500', rail: '#f59e0b', chip: 'bg-amber-50 text-amber-700 border-amber-100' },
-    suggestedWork: { dot: 'bg-blue-500', rail: '#3b82f6', chip: 'bg-blue-50 text-blue-700 border-blue-100' },
-    equipmentMaintenance: { dot: 'bg-amber-500', rail: '#f59e0b', chip: 'bg-amber-50 text-amber-700 border-amber-100' },
-    equipmentRepair: { dot: 'bg-red-500', rail: '#ef4444', chip: 'bg-red-50 text-red-700 border-red-100' },
-    equipmentReading: { dot: 'bg-cyan-500', rail: '#06b6d4', chip: 'bg-cyan-50 text-cyan-700 border-cyan-100' },
-    waterFill: { dot: 'bg-indigo-500', rail: '#6366f1', chip: 'bg-indigo-50 text-indigo-700 border-indigo-100' },
-    waterEmpty: { dot: 'bg-orange-500', rail: '#f97316', chip: 'bg-orange-50 text-orange-700 border-orange-100' },
-    repairRequest: { dot: 'bg-red-500', rail: '#ef4444', chip: 'bg-red-50 text-red-700 border-red-100' },
-    purchase: { dot: 'bg-lime-600', rail: '#65a30d', chip: 'bg-lime-50 text-lime-700 border-lime-100' },
-    salesAgreement: { dot: 'bg-sky-500', rail: '#0ea5e9', chip: 'bg-sky-50 text-sky-700 border-sky-100' },
-    salesSubscription: { dot: 'bg-teal-500', rail: '#14b8a6', chip: 'bg-teal-50 text-teal-700 border-teal-100' },
-    salesInvoice: { dot: 'bg-fuchsia-500', rail: '#d946ef', chip: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-100' },
-    salesPayment: { dot: 'bg-emerald-500', rail: '#10b981', chip: 'bg-emerald-50 text-emerald-700 border-emerald-100' },
-    note: { dot: 'bg-emerald-500', rail: '#10b981', chip: 'bg-emerald-50 text-emerald-700 border-emerald-100' },
-    toDo: { dot: 'bg-slate-500', rail: '#64748b', chip: 'bg-slate-50 text-slate-700 border-slate-100' },
+    serviceStop: { label: 'Service Stop', dot: 'bg-blue-600', rail: '#2563eb', chip: 'bg-blue-50 text-blue-700 border-blue-100' },
+    workOrder: { label: 'Work Order', dot: 'bg-violet-500', rail: '#8b5cf6', chip: 'bg-violet-50 text-violet-700 border-violet-100' },
+    expiredJob: { label: 'Expired Job', dot: 'bg-rose-500', rail: '#f43f5e', chip: 'bg-rose-50 text-rose-700 border-rose-100' },
+    outstandingWork: { label: 'Outstanding Work', dot: 'bg-amber-500', rail: '#f59e0b', chip: 'bg-amber-50 text-amber-700 border-amber-100' },
+    suggestedWork: { label: 'Suggested Work', dot: 'bg-blue-500', rail: '#3b82f6', chip: 'bg-blue-50 text-blue-700 border-blue-100' },
+    equipmentMaintenance: { label: 'Equipment Maintenance', dot: 'bg-amber-500', rail: '#f59e0b', chip: 'bg-amber-50 text-amber-700 border-amber-100' },
+    equipmentRepair: { label: 'Equipment Repair', dot: 'bg-red-500', rail: '#ef4444', chip: 'bg-red-50 text-red-700 border-red-100' },
+    equipmentReading: { label: 'Equipment Reading', dot: 'bg-cyan-500', rail: '#06b6d4', chip: 'bg-cyan-50 text-cyan-700 border-cyan-100' },
+    waterFill: { label: 'Water Fill', dot: 'bg-indigo-500', rail: '#6366f1', chip: 'bg-indigo-50 text-indigo-700 border-indigo-100' },
+    waterEmpty: { label: 'Water Empty', dot: 'bg-orange-500', rail: '#f97316', chip: 'bg-orange-50 text-orange-700 border-orange-100' },
+    repairRequest: { label: 'Repair Request', dot: 'bg-red-500', rail: '#ef4444', chip: 'bg-red-50 text-red-700 border-red-100' },
+    purchase: { label: 'Purchase', dot: 'bg-lime-600', rail: '#65a30d', chip: 'bg-lime-50 text-lime-700 border-lime-100' },
+    salesAgreement: { label: 'Sales Agreement', dot: 'bg-sky-500', rail: '#0ea5e9', chip: 'bg-sky-50 text-sky-700 border-sky-100' },
+    salesSubscription: { label: 'Sales Subscription', dot: 'bg-teal-500', rail: '#14b8a6', chip: 'bg-teal-50 text-teal-700 border-teal-100' },
+    salesInvoice: { label: 'Sales Invoice', dot: 'bg-fuchsia-500', rail: '#d946ef', chip: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-100' },
+    salesPayment: { label: 'Sales Payment', dot: 'bg-emerald-500', rail: '#10b981', chip: 'bg-emerald-50 text-emerald-700 border-emerald-100' },
+    note: { label: 'Note', dot: 'bg-emerald-500', rail: '#10b981', chip: 'bg-emerald-50 text-emerald-700 border-emerald-100' },
+    toDo: { label: 'To-Do', dot: 'bg-slate-500', rail: '#64748b', chip: 'bg-slate-50 text-slate-700 border-slate-100' },
 };
 
 const chartPalette = ['#0891b2', '#16a34a', '#7c3aed', '#dc2626', '#ea580c', '#2563eb'];
@@ -232,6 +233,47 @@ const getChartOptions = ({
 const percentageForDate = (date, start, end) => {
     if (!start || !end || start === end) return 50;
     return Math.min(100, Math.max(0, ((date - start) / (end - start)) * 100));
+};
+
+const EventLegend = () => {
+    const legendId = useId();
+    const [open, setOpen] = useState(false);
+
+    return (
+        <div className="relative shrink-0" onPointerLeave={(event) => {
+            if (event.pointerType === 'mouse') setOpen(false);
+        }}>
+            <button
+                type="button"
+                aria-label="System event legend"
+                aria-expanded={open}
+                aria-controls={legendId}
+                onPointerEnter={(event) => {
+                    if (event.pointerType === 'mouse') setOpen(true);
+                }}
+                onClick={() => setOpen((current) => !current)}
+                onBlur={() => setOpen(false)}
+                onKeyDown={(event) => {
+                    if (open && event.key === 'Escape') {
+                        event.stopPropagation();
+                        setOpen(false);
+                    }
+                }}
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-600"
+            >
+                <InformationCircleIcon className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <div id={legendId} hidden={!open} className="absolute right-0 top-full z-30 w-72 max-w-[calc(100vw-5rem)] pt-1">
+                <ul aria-label="System event types" className="flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
+                    {Object.entries(eventGroupStyles).map(([type, { label, chip }]) => (
+                        <li key={type} className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${chip}`}>
+                            {label}
+                        </li>
+                    ))}
+                </ul>
+            </div>
+        </div>
+    );
 };
 
 const EventRail = ({ events, rangeStart, rangeEnd }) => {
@@ -492,20 +534,14 @@ const CustomerTimelineGraph = ({ timeline, defaultRange, onRangeChange }) => {
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="mb-3 flex items-start justify-between gap-2">
                     <div>
                         <h4 className="text-sm font-bold text-slate-900">System Event Overlay</h4>
                         <p className="text-xs text-slate-500">
                             Maintenance, equipment, service, and body-of-water events aligned to the same dates as chemistry.
                         </p>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                        {Object.entries(eventGroupStyles).map(([type, style]) => (
-                            <span key={type} className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold ${style.chip}`}>
-                                {type.replace(/([A-Z])/g, ' $1').trim()}
-                            </span>
-                        ))}
-                    </div>
+                    <EventLegend />
                 </div>
                 <EventRail events={markerEvents} rangeStart={rangeStart} rangeEnd={rangeEnd} />
             </div>

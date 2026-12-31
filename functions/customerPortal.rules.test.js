@@ -10,7 +10,9 @@ const homeowner=client('homeowner'),other=client('other'),unverified=client('unv
 const seeded=(async()=>{const records={
  'companies/company':{ownerId:'owner'},'companies/company/customers/customer':{email:'homeowner@example.test',linkedCustomerIds:['homeowner']},
  'customerCompanyRelationships/relation':{companyId:'company',companyCustomerId:'customer',homeownerUserId:'homeowner',status:'active'},
- 'homeownerServiceRequests/request':{homeownerId:'homeowner',customerUserId:'homeowner',companyId:'company'},
+ 'homeownerServiceRequests/request':{homeownerId:'homeowner',customerUserId:'homeowner',companyId:'company',customerId:'customer'},
+ 'homeownerServiceRequests/foreign':{companyId:'foreign-company',customerId:'customer'},
+ 'homeownerServiceRequests/another-customer':{companyId:'company',customerId:'another-customer'},
  'homeownerServiceLocations/site':{userId:'homeowner',linkedCompanyId:'company'},
  'homeownerBodiesOfWater/pool':{userId:'homeowner',serviceLocationId:'site'},
  'homeownerEquipment/pump':{userId:'homeowner',bodyOfWaterId:'pool'},
@@ -22,6 +24,16 @@ const seeded=(async()=>{const records={
 };const batch=db.batch();Object.entries(records).forEach(([path,value])=>batch.set(db.doc(path),value));await batch.commit();})();
 const denied=fn=>assert.rejects(fn,error=>error.code==='permission-denied');
 test('homeowner request and connected company lists accept their canonical and legacy owner fields',async()=>{await seeded;assert.equal((await getDocs(query(collection(homeowner,'homeownerServiceRequests'),where('homeownerId','==','homeowner')))).size,1);assert.equal((await getDocs(query(collection(homeowner,'customerCompanyRelationships'),where('homeownerUserId','==','homeowner')))).size,1);await denied(()=>getDoc(doc(other,'customerCompanyRelationships/relation')));});
+test('company lead history is scoped to the selected company and customer', async () => {
+  await seeded;
+  const customerFilter = where('customerId', '==', 'customer');
+  const companyFilter = where('companyId', '==', 'company');
+  const requests = collection(owner, 'homeownerServiceRequests');
+  await denied(() => getDocs(query(requests, customerFilter)));
+  const matching = await getDocs(query(requests, companyFilter, customerFilter));
+  assert.deepEqual(matching.docs.map((record) => record.id), ['request']);
+  await denied(() => getDocs(query(collection(other, 'homeownerServiceRequests'), companyFilter, customerFilter)));
+});
 test('dependent pools, equipment and repair history require owner-scoped queries',async()=>{await seeded;for(const [group,parent,id]of [['homeownerBodiesOfWater','serviceLocationId','site'],['homeownerEquipment','bodyOfWaterId','pool'],['homeownerRepairRequests','equipmentId','pump']]){assert.equal((await getDocs(query(collection(homeowner,group),where(parent,'==',id),where('userId','==','homeowner')))).size,1);await denied(()=>getDocs(query(collection(other,group),where(parent,'==',id))));}});
 test('homeowners cannot forge company relationships, publish visits, bypass repair validation or change record ownership',async()=>{await seeded;await denied(()=>setDoc(doc(homeowner,'customerCompanyRelationships/forged'),{homeownerUserId:'homeowner',companyId:'company',status:'active'}));await denied(()=>setDoc(doc(homeowner,'homeownerRepairRequests/forged'),{userId:'homeowner',companyId:'company'}));await denied(()=>updateDoc(doc(homeowner,'homeownerServiceStops/stop'),{status:'Finished',notes:'Forged'}));await denied(()=>updateDoc(doc(homeowner,'homeownerServiceLocations/site'),{userId:'other'}));await denied(()=>updateDoc(doc(homeowner,'homeownerServiceLocations/site'),{linkedCompanyServiceLocationId:'foreign'}));await updateDoc(doc(homeowner,'homeownerServiceLocations/site'),{nickName:'My home'});});
 test('only company billing readers can read raw invoices and their breakdowns',async()=>{

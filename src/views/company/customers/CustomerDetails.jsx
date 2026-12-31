@@ -4193,21 +4193,28 @@ const LeadsTab = ({ customer }) => {
     const db = getFirestore();
 
     useEffect(() => {
+        let cancelled = false;
         const fetchLeads = async () => {
             setLoading(true);
+            setLeads([]);
             try {
-                const q = query(collection(db, 'homeownerServiceRequests'), where("customerId", "==", customer.id));
+                const q = query(
+                    collection(db, 'homeownerServiceRequests'),
+                    where('companyId', '==', recentlySelectedCompany),
+                    where('customerId', '==', customer.id)
+                );
                 const snapshot = await getDocs(q);
-                setLeads(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+                if (!cancelled) setLeads(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
             } catch (error) {
-                toast.error(userFacingErrorMessage(error, "Failed to fetch leads."));
+                if (!cancelled) toast.error(userFacingErrorMessage(error, "Failed to fetch leads."));
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
         if (customer.id && recentlySelectedCompany) {
             fetchLeads();
         }
+        return () => { cancelled = true; };
     }, [customer.id, recentlySelectedCompany, db]);
 
     return (
@@ -5190,15 +5197,12 @@ const HistoryTab = ({ customer }) => {
         const fetchTimeline = async () => {
             setLoading(true);
             try {
-                const [{ events, bodyOfWaterOptions }, expiredJobsSnapshot] = await Promise.all([
-                    loadCustomerTimeline({
-                        db,
-                        companyId: recentlySelectedCompany,
-                        customerId: customer.id,
-                        todoIdentity: { userId: todoUserId, companyUserId, companyUserDocId },
-                    }),
-                    getDocs(collection(db, 'companies', recentlySelectedCompany, 'customers', customer.id, 'expiredJobs')),
-                ]);
+                const { events, bodyOfWaterOptions, expiredJobs: loadedExpiredJobs } = await loadCustomerTimeline({
+                    db,
+                    companyId: recentlySelectedCompany,
+                    customerId: customer.id,
+                    todoIdentity: { userId: todoUserId, companyUserId, companyUserDocId },
+                });
                 if (cancelled) return;
                 const profileNoteEvent = buildCustomerProfileNoteEvent(customer);
                 setTimeline(
@@ -5208,9 +5212,7 @@ const HistoryTab = ({ customer }) => {
                 );
                 setBodyOfWaterOptions(bodyOfWaterOptions);
                 setExpiredJobs(
-                    expiredJobsSnapshot.docs
-                        .map((item) => ({ id: item.id, ...item.data() }))
-                        .sort((a, b) => toMillis(b.expiredAt || b.updatedAt || b.expiredAtMillis) - toMillis(a.expiredAt || a.updatedAt || a.expiredAtMillis))
+                    loadedExpiredJobs.sort((a, b) => toMillis(b.expiredAt || b.updatedAt || b.expiredAtMillis) - toMillis(a.expiredAt || a.updatedAt || a.expiredAtMillis))
                 );
             } catch (error) {
                 if (cancelled) return;
